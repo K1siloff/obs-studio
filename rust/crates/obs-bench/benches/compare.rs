@@ -436,6 +436,82 @@ fn modules(cr: &mut Criterion) {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// Un tic du fil audio : 8 sources stéréo donnent chacune 1024 échantillons,
+/// mixés vers une sortie bornée (piste 1) et une non bornée (piste 2).
+fn audio(cr: &mut Criterion) {
+    use obs_audio::{Audio, AudioInfo, ManualClock, format::audio_frames_to_ns};
+    use std::sync::{Arc, Mutex};
+    type Capture = Arc<Mutex<(u32, Vec<Vec<f32>>)>>;
+    const SOURCES: usize = 8;
+    let step = audio_frames_to_ns(48_000, 1024);
+    let t0 = 10_000_000_000u64;
+    let planes: Vec<Vec<f32>> =
+        (0..2).map(|c| (0..1024).map(|i| ((i * (c + 3)) as f32 * 0.003).sin() * 0.4).collect()).collect();
+    let refs: Vec<&[f32]> = planes.iter().map(|p| p.as_slice()).collect();
+    let mut g = cr.benchmark_group(format!("audio/mixer un tic ({SOURCES} sources, 2 sorties)"));
+    g.throughput(Throughput::Elements(1024));
+    {
+        let mut ca = c::CAudio::new(48_000, 2, 45, false, 2);
+        assert!(ca.connect(0, false) && ca.connect(1, true));
+        let ids: Vec<i32> = (0..SOURCES).map(|i| ca.create_source(&format!("Source {i}"))).collect();
+        for (i, id) in ids.iter().enumerate() {
+            ca.set_channel(1 + i as u32, Some(*id));
+        }
+        let mut t = t0;
+        g.bench_function(BenchmarkId::from_parameter(C_NAME), |b| {
+            b.iter(|| {
+                ca.set_time(t);
+                for id in &ids {
+                    ca.output(*id, &refs, 1024, t);
+                }
+                ca.tick(t + step, t);
+                t += step;
+            })
+        });
+        assert_eq!(ca.capture(0, false).0, 1);
+    }
+    {
+        let clock = Arc::new(ManualClock::default());
+        let audio = Audio::new(AudioInfo::default(), clock.clone());
+        let mut calls: Vec<Capture> = Vec::new();
+        for (mix, clip) in [(0, false), (1, true)] {
+            let buf: Capture = Arc::new(Mutex::new((0, vec![vec![0.0; 1024]; 2])));
+            let b2 = buf.clone();
+            audio
+                .connect(
+                    mix,
+                    clip,
+                    Box::new(move |_, data, _| {
+                        let mut b = b2.lock().unwrap();
+                        b.0 += 1;
+                        for (dst, src) in b.1.iter_mut().zip(data) {
+                            dst.copy_from_slice(src);
+                        }
+                    }),
+                )
+                .unwrap();
+            calls.push(buf);
+        }
+        let srcs: Vec<_> = (0..SOURCES).map(|i| audio.create_source(&format!("Source {i}"))).collect();
+        for (i, s) in srcs.iter().enumerate() {
+            audio.set_output_channel(1 + i, Some(s));
+        }
+        let mut t = t0;
+        g.bench_function(BenchmarkId::from_parameter(RUST_NAME), |b| {
+            b.iter(|| {
+                clock.set(t);
+                for s in &srcs {
+                    s.output_audio(&refs, 1024, t);
+                }
+                audio.tick(t + step, t);
+                t += step;
+            })
+        });
+        assert!(calls[0].lock().unwrap().0 > 0);
+    }
+    g.finish();
+}
+
 fn config() -> Criterion {
     c::init();
     Criterion::default().measurement_time(Duration::from_secs(4)).warm_up_time(Duration::from_secs(1))
@@ -444,6 +520,6 @@ fn config() -> Criterion {
 criterion_group! {
     name = benches;
     config = config();
-    targets = json_parse, json_write, settings_set_get, settings_apply, ini, callbacks, properties, hotkeys, modules
+    targets = json_parse, json_write, settings_set_get, settings_apply, ini, callbacks, properties, hotkeys, modules, audio
 }
 criterion_main!(benches);

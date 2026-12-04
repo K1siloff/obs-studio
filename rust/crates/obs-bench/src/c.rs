@@ -826,3 +826,181 @@ pub fn module_data_dir(name: &str, data: &str) -> String {
     let (n, d) = (CString::new(name).unwrap(), CString::new(data).unwrap());
     hk_take(unsafe { mod_c_data_dir(n.as_ptr(), d.as_ptr()) }).unwrap_or_default()
 }
+
+// ------------------------------------------------------------ audio
+
+mod au_ffi {
+    use std::ffi::c_char;
+    unsafe extern "C" {
+        pub fn au_c_init(sample_rate: u32, speakers: i32, max_buffering_ticks: u32, fixed_buffer: bool);
+        pub fn au_c_free();
+        pub fn au_c_set_time(t: u64);
+        pub fn au_c_connect(mix: usize, clipping: bool) -> bool;
+        pub fn au_c_source_create(name: *const c_char) -> i32;
+        pub fn au_c_set_channel(channel: u32, src: i32);
+        pub fn au_c_set_volume(src: i32, v: f32);
+        pub fn au_c_set_muted(src: i32, m: bool);
+        pub fn au_c_push_to_mute(src: i32, p: bool);
+        pub fn au_c_push_to_talk(src: i32, p: bool);
+        pub fn au_c_enable_push_to_mute(src: i32, e: bool);
+        pub fn au_c_enable_push_to_talk(src: i32, e: bool);
+        pub fn au_c_set_push_delays(src: i32, mute_ms: u64, talk_ms: u64);
+        pub fn au_c_set_enabled(src: i32, e: bool);
+        pub fn au_c_set_sync_offset(src: i32, o: i64);
+        pub fn au_c_set_balance(src: i32, b: f32);
+        pub fn au_c_set_force_mono(src: i32, m: bool);
+        pub fn au_c_set_mixers(src: i32, m: u32);
+        pub fn au_c_set_monitoring_type(src: i32, t: i32);
+        pub fn au_c_set_active(src: i32, a: bool);
+        pub fn au_c_output(src: i32, planes: *const *const f32, frames: u32, timestamp: u64);
+        pub fn au_c_tick(audio_time: u64, prev_time: u64);
+        pub fn au_c_capture(mix: usize, clipping: bool, timestamp: *mut u64, out: *mut f32) -> u32;
+        pub fn au_c_source_state(src: i32, st: *mut super::AuState);
+        pub fn au_c_core_state(total: *mut i32, wait: *mut u64, buffered: *mut u64);
+        pub fn au_c_source_input(src: i32, ch: usize, out: *mut f32, max: usize) -> usize;
+        pub fn au_c_balance_gains(balance: f32, left: *mut f32, right: *mut f32);
+    }
+}
+
+/// État d'une source côté C (`struct au_state`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AuState {
+    pub audio_ts: u64,
+    pub next_audio_ts_min: u64,
+    pub next_audio_sys_ts_min: u64,
+    pub timing_adjust: u64,
+    pub input_size: u64,
+    pub last_input_size: u64,
+    pub pending: u32,
+    pub timing_set: u32,
+    pub pending_stop: u32,
+    pub actions: u32,
+    pub volume: f32,
+    pub muted: u32,
+}
+
+/// Gains (gauche, droite) de `process_audio_balancing`.
+pub fn balance_gains(balance: f32) -> (f32, f32) {
+    let (mut l, mut r) = (0.0, 0.0);
+    unsafe { au_ffi::au_c_balance_gains(balance, &mut l, &mut r) };
+    (l, r)
+}
+
+/// Le vrai moteur audio de libobs (obs-audio.c, audio-io.c et l'audio
+/// d'obs-source.c), piloté pas à pas avec une horloge factice.
+pub struct CAudio {
+    _guard: std::sync::MutexGuard<'static, ()>,
+    names: Vec<CString>,
+    channels: usize,
+}
+
+impl CAudio {
+    pub fn new(sample_rate: u32, speakers: i32, max_buffering_ticks: u32, fixed_buffer: bool, channels: usize) -> Self {
+        let guard = HK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            hk_ffi::hk_c_init();
+            au_ffi::au_c_init(sample_rate, speakers, max_buffering_ticks, fixed_buffer);
+        }
+        Self { _guard: guard, names: Vec::new(), channels }
+    }
+    pub fn set_time(&self, t: u64) {
+        unsafe { au_ffi::au_c_set_time(t) }
+    }
+    pub fn connect(&self, mix: usize, clipping: bool) -> bool {
+        unsafe { au_ffi::au_c_connect(mix, clipping) }
+    }
+    pub fn create_source(&mut self, name: &str) -> i32 {
+        let n = CString::new(name).unwrap();
+        let id = unsafe { au_ffi::au_c_source_create(n.as_ptr()) };
+        self.names.push(n);
+        id
+    }
+    pub fn set_channel(&self, channel: u32, src: Option<i32>) {
+        unsafe { au_ffi::au_c_set_channel(channel, src.unwrap_or(-1)) }
+    }
+    pub fn set_volume(&self, s: i32, v: f32) {
+        unsafe { au_ffi::au_c_set_volume(s, v) }
+    }
+    pub fn set_muted(&self, s: i32, m: bool) {
+        unsafe { au_ffi::au_c_set_muted(s, m) }
+    }
+    pub fn push_to_mute(&self, s: i32, p: bool) {
+        unsafe { au_ffi::au_c_push_to_mute(s, p) }
+    }
+    pub fn push_to_talk(&self, s: i32, p: bool) {
+        unsafe { au_ffi::au_c_push_to_talk(s, p) }
+    }
+    pub fn enable_push_to_mute(&self, s: i32, e: bool) {
+        unsafe { au_ffi::au_c_enable_push_to_mute(s, e) }
+    }
+    pub fn enable_push_to_talk(&self, s: i32, e: bool) {
+        unsafe { au_ffi::au_c_enable_push_to_talk(s, e) }
+    }
+    pub fn set_push_delays(&self, s: i32, mute_ms: u64, talk_ms: u64) {
+        unsafe { au_ffi::au_c_set_push_delays(s, mute_ms, talk_ms) }
+    }
+    pub fn set_enabled(&self, s: i32, e: bool) {
+        unsafe { au_ffi::au_c_set_enabled(s, e) }
+    }
+    pub fn set_sync_offset(&self, s: i32, o: i64) {
+        unsafe { au_ffi::au_c_set_sync_offset(s, o) }
+    }
+    pub fn set_balance(&self, s: i32, b: f32) {
+        unsafe { au_ffi::au_c_set_balance(s, b) }
+    }
+    pub fn set_force_mono(&self, s: i32, m: bool) {
+        unsafe { au_ffi::au_c_set_force_mono(s, m) }
+    }
+    pub fn set_mixers(&self, s: i32, m: u32) {
+        unsafe { au_ffi::au_c_set_mixers(s, m) }
+    }
+    pub fn set_monitoring_type(&self, s: i32, t: i32) {
+        unsafe { au_ffi::au_c_set_monitoring_type(s, t) }
+    }
+    pub fn set_active(&self, s: i32, a: bool) {
+        unsafe { au_ffi::au_c_set_active(s, a) }
+    }
+    pub fn output(&self, s: i32, planes: &[&[f32]], frames: u32, timestamp: u64) {
+        assert!(planes.len() >= self.channels && planes.iter().all(|p| p.len() >= frames as usize));
+        let ptrs: Vec<*const f32> = planes.iter().map(|p| p.as_ptr()).collect();
+        unsafe { au_ffi::au_c_output(s, ptrs.as_ptr(), frames, timestamp) }
+    }
+    pub fn tick(&self, audio_time: u64, prev_time: u64) {
+        unsafe { au_ffi::au_c_tick(audio_time, prev_time) }
+    }
+    /// Ce que la sortie (piste, bornée ou non) a reçu au dernier tic :
+    /// (appels, horodatage, `channels` plans de 1024 échantillons à la suite).
+    pub fn capture(&self, mix: usize, clipping: bool) -> (u32, u64, Vec<f32>) {
+        let mut out = vec![0.0f32; self.channels * 1024];
+        let mut ts = 0;
+        let calls = unsafe { au_ffi::au_c_capture(mix, clipping, &mut ts, out.as_mut_ptr()) };
+        (calls, ts, out)
+    }
+    pub fn source_state(&self, s: i32) -> AuState {
+        let mut st = AuState::default();
+        unsafe { au_ffi::au_c_source_state(s, &mut st) };
+        st
+    }
+    /// (tics de tampon, tics d'attente, horodatages en attente)
+    pub fn core_state(&self) -> (i32, u64, u64) {
+        let (mut a, mut b, mut c) = (0, 0, 0);
+        unsafe { au_ffi::au_c_core_state(&mut a, &mut b, &mut c) };
+        (a, b, c)
+    }
+    pub fn source_input(&self, s: i32, ch: usize) -> Vec<f32> {
+        let mut out = vec![0.0f32; 1000 * 1024];
+        let n = unsafe { au_ffi::au_c_source_input(s, ch, out.as_mut_ptr(), out.len()) };
+        out.truncate(n);
+        out
+    }
+}
+
+impl Drop for CAudio {
+    fn drop(&mut self) {
+        unsafe {
+            au_ffi::au_c_free();
+            hk_ffi::hk_c_free();
+        }
+    }
+}

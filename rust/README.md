@@ -31,6 +31,7 @@ données. Détails, conditions et méthode : [BENCHMARKS.md](BENCHMARKS.md).
 | `obs-hotkey` | `obs-hotkey.c`, `obs-hotkey-name-map.c` | raccourcis : enregistrement (interface, sources, sorties, encodeurs, services), paires, combinaisons chargées et enregistrées dans les mêmes tableaux JSON, modificateurs stricts, rappels et signaux appelés hors verrou, fil de lecture du clavier, noms des 636 touches et table des codes virtuels Windows |
 | `obs-platform` | `obs-windows.c` (clavier) | lecture de l'état des touches et noms localisés des touches sous Windows ; la seule autre crate qui appelle le système (`unsafe` limité aux appels Win32) |
 | `obs-module` | `obs-module.c`, `get_plugin_info` | découverte des modules sur le disque (dossiers `%module%`, préfixe `lib`, dossier de données), reconnaissance des plugins par leur export `obs_module_load` (lecture du PE en Rust, sans charger la DLL), `manifest.json`, traductions des modules, listes sûre, désactivée et de base, décisions de chargement dans l'ordre du C ; les modules sont des types Rust, les plugins natifs sont recensés mais jamais exécutés |
+| `obs-audio` | `obs-audio.c`, `media-io/audio-io.c`, audio d'`obs-source.c` | moteur audio : réception des échantillons et recalage des horodatages (lissage sous 70 ms, sauts au-delà de 2 s), tampons d'entrée, mise en tampon globale jusqu'à 45 tics ou fixe, actions de volume datées à l'échantillon près, sourdine, appuyer-pour-parler et appuyer-pour-couper avec leurs délais, balance (loi du sinus), mono, six pistes, sorties bornées ou non, fil audio calé sur l'horloge |
 | `obs-cli` | — | outil `obs-rs` (ci-dessous) |
 | `obs-bench` | — | bancs d'essai et tests de parité contre le C d'OBS |
 
@@ -65,6 +66,13 @@ données. Détails, conditions et méthode : [BENCHMARKS.md](BENCHMARKS.md).
   reconnaissance des plugins donne la même réponse que `get_plugin_info` sur
   480 DLL réelles et 3 000 exécutables aléatoires (`PARITY_MODULES`,
   `PARITY_PE`, `PARITY_LOCALE`).
+- **Parité du moteur audio** : 3 000 scénarios aléatoires (450 000 tics :
+  1 à 5 sources, 44,1 ou 48 kHz, mono à 7.1, tampon variable ou fixe,
+  volumes, sourdines, appuyer-pour-parler, balance, mono, pistes, décalages,
+  horodatages qui sautent, reculent, s'arrêtent ou valent zéro) donnent
+  1 465 035 sorties identiques **au bit près** à `obs-audio.c` et
+  `audio-io.c`, avec le même état de tampon et des sources après chaque tic
+  (`PARITY_AUDIO`).
 - Aucun `unsafe` dans le moteur (interdit dans le workspace) ; seuls le banc
   d'essai (pour appeler le C) et `obs-platform` (appels Win32) en utilisent.
 
@@ -86,6 +94,9 @@ défauts de libobs. Le moteur Rust ne les reproduit pas :
   nom et la description d'un raccourci sans prendre son verrou.
 - `util/text-lookup.c` écrit hors de la mémoire allouée quand un fichier de
   langue se termine par une valeur réduite à un guillemet (`Clé="`).
+- `obs-audio.c` (`add_audio_buffering`) recopie la fin d'un intervalle jamais
+  initialisée quand aucun tic n'est ajouté au tampon. Le Rust garde la fin
+  de l'intervalle courant.
 
 D'autres bizarreries sont gardées, parce que des fichiers existants en
 dépendent ou parce que le résultat visible doit rester le même :
@@ -97,7 +108,15 @@ dépendent ou parce que le résultat visible doit rester le même :
   donne une espace) ;
 - `get_plugin_info` rejette une DLL dont les exports sont dans la dernière
   section (il relit l'en-tête de section suivant, qui n'existe pas) ;
-- `obs-module.c` prépare un essai en `.so` qu'il écrase aussitôt, sans effet.
+- `obs-module.c` prépare un essai en `.so` qu'il écrase aussitôt, sans effet ;
+- dans libobs, `M_PI` est un `float` (`graphics/math-defs.h`) : les gains de
+  balance sont calculés en simple précision, et le Rust fait de même pour
+  sortir les mêmes bits.
+
+Ce qui change sans changer le résultat : le C efface, copie et mixe les six
+pistes de chaque source à chaque tic ; le Rust ne touche que les pistes
+actives (ajouter +0 à un mixage ne change aucun bit) et n'alloue rien pendant
+un tic.
 
 ## Utilisation
 
@@ -122,7 +141,7 @@ lancer sur des fichiers qui contiennent une clé de stream.
 
 1. **Fondations de libobs** — réglages, `.ini`, collections de scènes, outil de vérification, bancs d'essai. *Fait.*
 2. **Moteur de sources** — signaux et procédures, propriétés (`obs-properties.c`), registre des types de sources et cycle de vie, raccourcis clavier (`obs-hotkey.c`), modules et traductions (`obs-module.c`, `text-lookup.c`). *Fait.*
-3. **Audio** — mixage 48 kHz par blocs de 1024 échantillons (`obs-audio.c`), volumes, balance, pistes, surveillance, filtres audio de base.
+3. **Audio** — mixage par blocs de 1024 échantillons (`obs-audio.c`, `audio-io.c`), volumes, balance, pistes : *fait*. Restent les vumètres et les faders (`obs-audio-controls.c`), les filtres audio de base, l'audio des scènes et le rééchantillonnage.
 4. **Vidéo** — rendu des scènes sur GPU avec `wgpu` (transformations, rognage, cadres, modes de fusion, filtres de mise à l'échelle), plusieurs canevas (horizontal et vertical).
 5. **Sortie** — encodeurs (matériels et x264 via FFmpeg), enregistrement, streaming RTMP/SRT/WHIP, tampon de relecture.
 6. **Plugins intégrés** — captures (écran, fenêtre, jeu, webcam, audio), source navigateur, et des fonctions de diffusion prêtes à l'emploi inspirées de StreamElements (alertes, widgets, chat), recodées de zéro.

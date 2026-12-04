@@ -129,6 +129,9 @@ fn label(group: &str) -> String {
         }
         "modules/chercher 40 modules sur le disque" => "Chercher 40 modules sur le disque".into(),
         "modules/reconnaître un plugin (500 exports)" => "Reconnaître un plugin (DLL, 500 exports)".into(),
+        g if g.starts_with("audio/mixer un tic ") => {
+            format!("Mixer un tic audio {}", &g["audio/mixer un tic ".len()..])
+        }
         g if g.starts_with("signaux/analyser ") => format!("Analyser les {}", &g["signaux/analyser ".len()..]),
         g if g.starts_with("signaux/émettre ") => format!("Émettre un signal {}", &g["signaux/émettre ".len()..]),
         g => g.into(),
@@ -238,6 +241,7 @@ fn main() {
         "modules/lire les traductions de l'interface (fr-FR, 103 Kio)",
         "modules/chercher 40 modules sur le disque",
         "modules/reconnaître un plugin (500 exports)",
+        "audio/mixer un tic ",
     ];
     // Une entrée terminée par une espace désigne un préfixe (nombre variable).
     let matches = |w: &str, g: &str| if w.ends_with(' ') { g.starts_with(w) } else { g == w };
@@ -301,7 +305,10 @@ fn main() {
          - raccourcis : 200 raccourcis de l'interface avec leurs combinaisons, une touche enfoncée ;\n\
          - modules : le fichier de langue français de l'interface d'OBS (`frontend/data/locale/fr-FR.ini`), \
          un dossier de 40 modules avec leurs données (et 10 fichiers à ignorer), une DLL de 500 exports \
-         dont `obs_module_load` en dernier.\n\n\
+         dont `obs_module_load` en dernier ;\n\
+         - audio : 48 kHz stéréo, 8 sources qui donnent chacune 1024 échantillons par tic, mixées vers \
+         une sortie bornée et une non bornée (`audio_callback` d'`obs-audio.c` puis `input_and_output` \
+         d'`audio-io.c` côté C).\n\n\
          ## Reproduire\n\n```sh\ncd rust\ncargo test -p obs-bench --release   # parité octet pour octet avec le C\n\
          cargo bench -p obs-bench\ncargo run -p obs-bench --bin bench-report\n```\n\n\
          Les mesures dépendent de la machine et de sa charge : seul l'ordre de grandeur est comparable \

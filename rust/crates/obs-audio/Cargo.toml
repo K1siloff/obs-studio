@@ -1,0 +1,13 @@
+[package]
+name = "obs-audio"
+description = "Moteur audio d'OBS (obs-audio.c, audio-io.c, audio d'obs-source.c) : tampons des sources, horodatage, volume, sourdine, mixage sur six pistes, sorties"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+log.workspace = true
+
+[lints]
+workspace = true

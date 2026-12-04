@@ -15,6 +15,7 @@ obs-properties.workspace = true
 obs-hotkey.workspace = true
 obs-util.workspace = true
 obs-module.workspace = true
+obs-audio.workspace = true
 serde_json.workspace = true
 
 [build-dependencies]

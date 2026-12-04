@@ -329,11 +329,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "obs-audio"
+version = "0.1.0"
+dependencies = [
+ "log",
+]
+
+[[package]]
 name = "obs-bench"
 version = "0.1.0"
 dependencies = [
  "cc",
  "criterion",
+ "obs-audio",
  "obs-callback",
  "obs-config",
  "obs-data",

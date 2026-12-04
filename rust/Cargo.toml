@@ -20,6 +20,7 @@ obs-source = { path = "crates/obs-source" }
 obs-hotkey = { path = "crates/obs-hotkey" }
 obs-platform = { path = "crates/obs-platform" }
 obs-module = { path = "crates/obs-module" }
+obs-audio = { path = "crates/obs-audio" }
 indexmap = "2"
 foldhash = "0.2"
 hashbrown = { version = "0.17", default-features = false }

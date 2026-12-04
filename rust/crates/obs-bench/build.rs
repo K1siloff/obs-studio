@@ -82,6 +82,32 @@ fn main() {
         .file(manifest.join("c/hotkey_shim.c"))
         .file(manifest.join("c/module_shim.c"));
 
+    // Fonctions audio d'obs-source.c, recopiées telles quelles (le reste du
+    // fichier tire le rendu, les images asynchrones, les transitions…).
+    let source_c = std::fs::read_to_string(libobs.join("obs-source.c")).unwrap().replace("\r\n", "\n");
+    let block = |start: &str, end: &str| -> String {
+        let a = source_c.find(start).unwrap_or_else(|| panic!("début introuvable : {start}"));
+        let b = a + source_c[a..].find(end).unwrap_or_else(|| panic!("fin introuvable : {end}"));
+        source_c[a..b].to_owned()
+    };
+    let destroying = {
+        let a = source_c.find("static inline bool destroying(").expect("destroying");
+        let b = a + source_c[a..].find("\n}\n").expect("fin de destroying") + 3;
+        source_c[a..b].to_owned()
+    };
+    let extract = [
+        destroying,
+        block("static inline uint64_t conv_frames_to_time(", "enum convert_type {"),
+        block("static inline struct obs_audio_data *filter_async_audio(", "void remove_async_frame("),
+        block("static float get_source_volume(", "bool obs_source_audio_pending("),
+    ]
+    .join("\n");
+    std::fs::write(generated.join("source_audio_extract.c"), extract).unwrap();
+    println!("cargo:rerun-if-changed={}", libobs.join("obs-source.c").display());
+    println!("cargo:rerun-if-changed={}", libobs.join("obs-audio.c").display());
+    println!("cargo:rerun-if-changed={}", libobs.join("media-io/audio-io.c").display());
+    build.file(manifest.join("c/audio_shim.c"));
+
     if cfg!(windows) {
         // Table touche -> code virtuel Windows : la fonction get_virtual_key
         // d'obs-windows.c, recopiée telle quelle (le reste du fichier tire
@@ -105,7 +131,8 @@ fn main() {
             .define("UNICODE", None)
             .define("_UNICODE", None)
             .file(pthreads.join("pthread.c"));
-        for lib in ["advapi32", "shell32", "ole32", "user32", "winmm", "psapi", "version", "shlwapi", "rpcrt4"] {
+        for lib in ["advapi32", "avrt", "shell32", "ole32", "user32", "winmm", "psapi", "version", "shlwapi", "rpcrt4"]
+        {
             println!("cargo:rustc-link-lib={lib}");
         }
     }
