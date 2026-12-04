@@ -285,6 +285,8 @@ dependencies = [
  "obs-callback",
  "obs-config",
  "obs-data",
+ "obs-properties",
+ "obs-util",
  "serde_json",
 ]
 
@@ -327,6 +329,19 @@ dependencies = [
  "obs-util",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "obs-properties"
+version = "0.1.0"
+dependencies = [
+ "compact_str",
+ "foldhash",
+ "indexmap",
+ "log",
+ "obs-data",
+ "obs-util",
+ "smallvec",
 ]
 
 [[package]]

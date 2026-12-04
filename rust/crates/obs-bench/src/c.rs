@@ -315,3 +315,202 @@ impl Drop for Calldata {
         }
     }
 }
+
+// ------------------------------------------------------- obs-properties
+
+/// Appels bruts à `obs-properties.c`, pour les tests de parité.
+#[allow(clippy::missing_safety_doc)]
+pub mod props {
+    use std::ffi::{c_char, c_int};
+
+    #[repr(C)]
+    pub struct Props {
+        _p: [u8; 0],
+    }
+    #[repr(C)]
+    pub struct Prop {
+        _p: [u8; 0],
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct Fps {
+        pub numerator: u32,
+        pub denominator: u32,
+    }
+
+    pub type ClickedFn = Option<unsafe extern "C" fn(*mut Props, *mut Prop, *mut std::ffi::c_void) -> bool>;
+
+    unsafe extern "C" {
+        pub fn bench_c_props_dump(p: *mut Props) -> *mut c_char;
+        pub fn bench_c_props_log_modified(p: *mut Prop);
+        pub fn bench_c_props_apply_log(p: *mut Props) -> *mut c_char;
+
+        pub fn obs_properties_create() -> *mut Props;
+        pub fn obs_properties_destroy(p: *mut Props);
+        pub fn obs_properties_get(p: *mut Props, name: *const c_char) -> *mut Prop;
+        pub fn obs_properties_remove_by_name(p: *mut Props, name: *const c_char);
+        pub fn obs_property_group_content(p: *mut Prop) -> *mut Props;
+        pub fn obs_property_get_type(p: *mut Prop) -> c_int;
+        pub fn obs_property_description(p: *mut Prop) -> *const c_char;
+
+        pub fn obs_properties_add_bool(p: *mut Props, n: *const c_char, d: *const c_char) -> *mut Prop;
+        pub fn obs_properties_add_int(
+            p: *mut Props,
+            n: *const c_char,
+            d: *const c_char,
+            a: c_int,
+            b: c_int,
+            s: c_int,
+        ) -> *mut Prop;
+        pub fn obs_properties_add_int_slider(
+            p: *mut Props,
+            n: *const c_char,
+            d: *const c_char,
+            a: c_int,
+            b: c_int,
+            s: c_int,
+        ) -> *mut Prop;
+        pub fn obs_properties_add_float(
+            p: *mut Props,
+            n: *const c_char,
+            d: *const c_char,
+            a: f64,
+            b: f64,
+            s: f64,
+        ) -> *mut Prop;
+        pub fn obs_properties_add_float_slider(
+            p: *mut Props,
+            n: *const c_char,
+            d: *const c_char,
+            a: f64,
+            b: f64,
+            s: f64,
+        ) -> *mut Prop;
+        pub fn obs_properties_add_text(p: *mut Props, n: *const c_char, d: *const c_char, t: c_int) -> *mut Prop;
+        pub fn obs_properties_add_path(
+            p: *mut Props,
+            n: *const c_char,
+            d: *const c_char,
+            t: c_int,
+            filter: *const c_char,
+            default_path: *const c_char,
+        ) -> *mut Prop;
+        pub fn obs_properties_add_list(
+            p: *mut Props,
+            n: *const c_char,
+            d: *const c_char,
+            t: c_int,
+            f: c_int,
+        ) -> *mut Prop;
+        pub fn obs_properties_add_color(p: *mut Props, n: *const c_char, d: *const c_char) -> *mut Prop;
+        pub fn obs_properties_add_color_alpha(p: *mut Props, n: *const c_char, d: *const c_char) -> *mut Prop;
+        pub fn obs_properties_add_button2(
+            p: *mut Props,
+            n: *const c_char,
+            text: *const c_char,
+            cb: ClickedFn,
+            priv_: *mut std::ffi::c_void,
+        ) -> *mut Prop;
+        pub fn obs_properties_add_font(p: *mut Props, n: *const c_char, d: *const c_char) -> *mut Prop;
+        pub fn obs_properties_add_editable_list(
+            p: *mut Props,
+            n: *const c_char,
+            d: *const c_char,
+            t: c_int,
+            filter: *const c_char,
+            default_path: *const c_char,
+        ) -> *mut Prop;
+        pub fn obs_properties_add_frame_rate(p: *mut Props, n: *const c_char, d: *const c_char) -> *mut Prop;
+        pub fn obs_properties_add_group(
+            p: *mut Props,
+            n: *const c_char,
+            d: *const c_char,
+            t: c_int,
+            g: *mut Props,
+        ) -> *mut Prop;
+
+        pub fn obs_property_set_visible(p: *mut Prop, v: bool);
+        pub fn obs_property_set_enabled(p: *mut Prop, v: bool);
+        pub fn obs_property_set_description(p: *mut Prop, d: *const c_char);
+        pub fn obs_property_set_long_description(p: *mut Prop, d: *const c_char);
+        pub fn obs_property_int_set_limits(p: *mut Prop, a: c_int, b: c_int, s: c_int);
+        pub fn obs_property_float_set_limits(p: *mut Prop, a: f64, b: f64, s: f64);
+        pub fn obs_property_int_set_suffix(p: *mut Prop, s: *const c_char);
+        pub fn obs_property_float_set_suffix(p: *mut Prop, s: *const c_char);
+        pub fn obs_property_text_set_monospace(p: *mut Prop, v: bool);
+        pub fn obs_property_text_set_info_type(p: *mut Prop, t: c_int);
+        pub fn obs_property_text_set_info_word_wrap(p: *mut Prop, v: bool);
+        pub fn obs_property_button_set_type(p: *mut Prop, t: c_int);
+        pub fn obs_property_button_set_url(p: *mut Prop, url: *const c_char);
+        pub fn obs_property_list_clear(p: *mut Prop);
+        pub fn obs_property_list_add_string(p: *mut Prop, n: *const c_char, v: *const c_char) -> usize;
+        pub fn obs_property_list_add_int(p: *mut Prop, n: *const c_char, v: i64) -> usize;
+        pub fn obs_property_list_add_float(p: *mut Prop, n: *const c_char, v: f64) -> usize;
+        pub fn obs_property_list_add_bool(p: *mut Prop, n: *const c_char, v: bool) -> usize;
+        pub fn obs_property_list_insert_string(p: *mut Prop, i: usize, n: *const c_char, v: *const c_char);
+        pub fn obs_property_list_insert_int(p: *mut Prop, i: usize, n: *const c_char, v: i64);
+        pub fn obs_property_list_insert_float(p: *mut Prop, i: usize, n: *const c_char, v: f64);
+        pub fn obs_property_list_insert_bool(p: *mut Prop, i: usize, n: *const c_char, v: bool);
+        pub fn obs_property_list_item_remove(p: *mut Prop, i: usize);
+        pub fn obs_property_list_item_disable(p: *mut Prop, i: usize, v: bool);
+        pub fn obs_property_list_item_count(p: *mut Prop) -> usize;
+        pub fn obs_property_list_format(p: *mut Prop) -> c_int;
+        pub fn obs_property_frame_rate_clear(p: *mut Prop);
+        pub fn obs_property_frame_rate_options_clear(p: *mut Prop);
+        pub fn obs_property_frame_rate_fps_ranges_clear(p: *mut Prop);
+        pub fn obs_property_frame_rate_option_add(p: *mut Prop, n: *const c_char, d: *const c_char) -> usize;
+        pub fn obs_property_frame_rate_fps_range_add(p: *mut Prop, a: Fps, b: Fps) -> usize;
+        pub fn obs_property_frame_rate_option_insert(p: *mut Prop, i: usize, n: *const c_char, d: *const c_char);
+        pub fn obs_property_frame_rate_fps_range_insert(p: *mut Prop, i: usize, a: Fps, b: Fps);
+        pub fn obs_property_frame_rate_options_count(p: *mut Prop) -> usize;
+        pub fn obs_property_frame_rate_fps_ranges_count(p: *mut Prop) -> usize;
+    }
+
+    /// Texte C alloué par libobs, rendu en `String` puis libéré.
+    ///
+    /// # Safety
+    /// `p` est nul ou une chaîne terminée par un octet nul, allouée par
+    /// `bmalloc` et qui n'est plus utilisée ailleurs.
+    pub unsafe fn take(p: *mut c_char) -> String {
+        if p.is_null() {
+            return String::new();
+        }
+        let s = unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned();
+        unsafe { super::bfree(p.cast()) };
+        s
+    }
+}
+
+unsafe extern "C" {
+    fn bench_c_props_build() -> *mut props::Props;
+    fn bench_c_props_lookup_all(p: *mut props::Props) -> i64;
+    fn bench_c_props_modified_count() -> i64;
+    fn obs_properties_apply_settings(p: *mut props::Props, settings: *mut ObsData);
+}
+
+/// Propriétés de `c/props_fixture.c` (source média + capture vidéo).
+pub struct PropsFixture(*mut props::Props);
+
+impl PropsFixture {
+    pub fn build() -> Self {
+        Self(unsafe { bench_c_props_build() })
+    }
+    pub fn lookup_all(&self) -> i64 {
+        unsafe { bench_c_props_lookup_all(self.0) }
+    }
+    pub fn apply_settings(&mut self, settings: &mut Data) {
+        unsafe { obs_properties_apply_settings(self.0, settings.0) }
+    }
+    pub fn modified_count() -> i64 {
+        unsafe { bench_c_props_modified_count() }
+    }
+    pub fn dump(&self) -> String {
+        unsafe { props::take(props::bench_c_props_dump(self.0)) }
+    }
+}
+
+impl Drop for PropsFixture {
+    fn drop(&mut self) {
+        unsafe { props::obs_properties_destroy(self.0) }
+    }
+}

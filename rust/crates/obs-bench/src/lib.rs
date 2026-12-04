@@ -7,3 +7,4 @@
 
 pub mod c;
 pub mod fixtures;
+pub mod props_fixture;

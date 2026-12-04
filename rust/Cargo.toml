@@ -15,6 +15,7 @@ obs-data = { path = "crates/obs-data" }
 obs-config = { path = "crates/obs-config" }
 obs-scene = { path = "crates/obs-scene" }
 obs-callback = { path = "crates/obs-callback" }
+obs-properties = { path = "crates/obs-properties" }
 indexmap = "2"
 foldhash = "0.2"
 serde = "1"

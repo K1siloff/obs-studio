@@ -285,6 +285,37 @@ fn callbacks(cr: &mut Criterion) {
     g.finish();
 }
 
+fn properties(cr: &mut Criterion) {
+    use obs_bench::props_fixture;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
+
+    let count = Arc::new(AtomicU64::new(0));
+    let mut g = cr.benchmark_group("propriétés/créer 30 propriétés");
+    g.bench_function(BenchmarkId::from_parameter(C_NAME), |b| b.iter(c::PropsFixture::build));
+    g.bench_function(BenchmarkId::from_parameter(RUST_NAME), |b| b.iter(|| props_fixture::build(black_box(&count))));
+    g.finish();
+
+    let cprops = c::PropsFixture::build();
+    let rprops = props_fixture::build(&count);
+    let mut g = cr.benchmark_group("propriétés/30 recherches par nom");
+    g.throughput(Throughput::Elements(props_fixture::NAMES.len() as u64));
+    g.bench_function(BenchmarkId::from_parameter(C_NAME), |b| b.iter(|| black_box(&cprops).lookup_all()));
+    g.bench_function(BenchmarkId::from_parameter(RUST_NAME), |b| {
+        b.iter(|| props_fixture::lookup_all(black_box(&rprops)))
+    });
+    g.finish();
+
+    let mut cprops = cprops;
+    let mut rprops = rprops;
+    let mut csettings = c::Data::new();
+    let mut rsettings = obs_data::Data::new();
+    let mut g = cr.benchmark_group("propriétés/apply_settings (5 rappels)");
+    g.bench_function(BenchmarkId::from_parameter(C_NAME), |b| b.iter(|| cprops.apply_settings(&mut csettings)));
+    g.bench_function(BenchmarkId::from_parameter(RUST_NAME), |b| b.iter(|| rprops.apply_settings(&mut rsettings)));
+    g.finish();
+}
+
 fn config() -> Criterion {
     c::init();
     Criterion::default().measurement_time(Duration::from_secs(4)).warm_up_time(Duration::from_secs(1))
@@ -293,6 +324,6 @@ fn config() -> Criterion {
 criterion_group! {
     name = benches;
     config = config();
-    targets = json_parse, json_write, settings_set_get, settings_apply, ini, callbacks
+    targets = json_parse, json_write, settings_set_get, settings_apply, ini, callbacks, properties
 }
 criterion_main!(benches);

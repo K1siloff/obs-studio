@@ -52,6 +52,7 @@ fn main() {
         "callback/decl.c",
         "callback/signal.c",
         "callback/proc.c",
+        "obs-properties.c",
     ];
     if cfg!(windows) {
         libobs_srcs.extend(["util/platform-windows.c", "util/threading-windows.c"]);
@@ -65,6 +66,7 @@ fn main() {
         .include(&uthash)
         .include(&generated)
         .include(&libobs)
+        .include(root.join("deps/libcaption"))
         .define("HAVE_CONFIG_H", None)
         .define("JANSSON_USING_CMAKE", None)
         .define("HAVE_OBSCONFIG_H", None)
@@ -73,7 +75,8 @@ fn main() {
         .warnings(false)
         .files(jansson_srcs.iter().map(|f| jansson.join(f)))
         .files(libobs_srcs.iter().map(|f| libobs.join(f)))
-        .file(manifest.join("c/shim.c"));
+        .file(manifest.join("c/shim.c"))
+        .file(manifest.join("c/props_fixture.c"));
 
     if cfg!(windows) {
         let pthreads = root.join("deps/w32-pthreads");
