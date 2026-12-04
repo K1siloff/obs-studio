@@ -10,10 +10,12 @@ pub mod collection;
 pub mod item;
 pub mod scene;
 pub mod source;
+pub mod transform;
 pub mod types;
 
 pub use collection::SceneCollection;
 pub use item::{ItemTransition, SceneItem, TransitionRef};
 pub use scene::{Canvas, Scene};
 pub use source::{Source, semantic_version, split_version};
+pub use transform::{Affine2, ItemTransform};
 pub use types::*;

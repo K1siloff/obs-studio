@@ -1,0 +1,26 @@
+[package]
+name = "obs-app"
+description = "Fenêtre du moteur Rust d'OBS : collections, aperçu des scènes, mixeur audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "obs-rs-studio"
+path = "src/main.rs"
+
+[dependencies]
+obs-data.workspace = true
+obs-config.workspace = true
+obs-scene.workspace = true
+obs-audio.workspace = true
+eframe = "0.38"
+egui-phosphor = "0.15"
+cpal = "0.18"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "tga", "webp"] }
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
+
+[lints]
+workspace = true

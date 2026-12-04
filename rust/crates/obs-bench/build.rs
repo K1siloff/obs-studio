@@ -108,6 +108,24 @@ fn main() {
     println!("cargo:rerun-if-changed={}", libobs.join("media-io/audio-io.c").display());
     build.file(manifest.join("c/audio_shim.c"));
 
+    // Faders et vumètres d'obs-audio-controls.c (sans l'attache aux sources,
+    // qui tire les signaux et les rappels de capture).
+    let controls_c = std::fs::read_to_string(libobs.join("obs-audio-controls.c")).unwrap().replace("\r\n", "\n");
+    let cblock = |start: &str, end: &str| -> String {
+        let a = controls_c.find(start).unwrap_or_else(|| panic!("début introuvable : {start}"));
+        let b = a + controls_c[a..].find(end).unwrap_or_else(|| panic!("fin introuvable : {end}"));
+        controls_c[a..b].to_owned()
+    };
+    let controls = [
+        cblock("#define CLAMP(", "static void signal_volume_changed("),
+        cblock("static int get_nr_channels_from_audio_data(", "static void volmeter_source_data_received("),
+        cblock("bool obs_fader_set_db(", "bool obs_fader_attach_source("),
+    ]
+    .join("\n");
+    std::fs::write(generated.join("controls_extract.c"), controls).unwrap();
+    println!("cargo:rerun-if-changed={}", libobs.join("obs-audio-controls.c").display());
+    build.file(manifest.join("c/controls_shim.c"));
+
     if cfg!(windows) {
         // Table touche -> code virtuel Windows : la fonction get_virtual_key
         // d'obs-windows.c, recopiée telle quelle (le reste du fichier tire

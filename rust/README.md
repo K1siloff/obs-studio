@@ -32,6 +32,9 @@ données. Détails, conditions et méthode : [BENCHMARKS.md](BENCHMARKS.md).
 | `obs-platform` | `obs-windows.c` (clavier) | lecture de l'état des touches et noms localisés des touches sous Windows ; la seule autre crate qui appelle le système (`unsafe` limité aux appels Win32) |
 | `obs-module` | `obs-module.c`, `get_plugin_info` | découverte des modules sur le disque (dossiers `%module%`, préfixe `lib`, dossier de données), reconnaissance des plugins par leur export `obs_module_load` (lecture du PE en Rust, sans charger la DLL), `manifest.json`, traductions des modules, listes sûre, désactivée et de base, décisions de chargement dans l'ordre du C ; les modules sont des types Rust, les plugins natifs sont recensés mais jamais exécutés |
 | `obs-audio` | `obs-audio.c`, `media-io/audio-io.c`, audio d'`obs-source.c` | moteur audio : réception des échantillons et recalage des horodatages (lissage sous 70 ms, sauts au-delà de 2 s), tampons d'entrée, mise en tampon globale jusqu'à 45 tics ou fixe, actions de volume datées à l'échantillon près, sourdine, appuyer-pour-parler et appuyer-pour-couper avec leurs délais, balance (loi du sinus), mono, six pistes, sorties bornées ou non, fil audio calé sur l'horloge |
+| `obs-audio::controls` | `obs-audio-controls.c` | faders (courbes cubique, CEI et logarithmique) et vumètres (moyenne quadratique, crête échantillon, crête vraie suréchantillonnée cinq fois, refaite voie par voie à partir du SSE du C) |
+| `obs-scene::transform` | `update_item_transform`, `calculate_bounds_data` | placement d'un élément dans le canevas : rognage, échelle, cadre (ajusté, couvrant, étiré…), rognage au cadre, alignement, rotation, cadre de sélection |
+| `obs-app` | interface | fenêtre `obs-rs-studio` (ci-dessous) |
 | `obs-cli` | — | outil `obs-rs` (ci-dessous) |
 | `obs-bench` | — | bancs d'essai et tests de parité contre le C d'OBS |
 
@@ -73,6 +76,11 @@ données. Détails, conditions et méthode : [BENCHMARKS.md](BENCHMARKS.md).
   1 465 035 sorties identiques **au bit près** à `obs-audio.c` et
   `audio-io.c`, avec le même état de tampon et des sources après chaque tic
   (`PARITY_AUDIO`).
+- **Parité des faders et des vumètres** : 12 000 000 de conversions des trois
+  courbes, 800 000 opérations de fader et 600 000 blocs audio mesurés
+  (1 à 8 canaux, tailles quelconques, crête échantillon et crête vraie,
+  valeurs extrêmes et NaN) donnent les mêmes bits qu'`obs-audio-controls.c`
+  (`PARITY_CONTROLS`).
 - Aucun `unsafe` dans le moteur (interdit dans le workspace) ; seuls le banc
   d'essai (pour appeler le C) et `obs-platform` (appels Win32) en utilisent.
 
@@ -118,6 +126,32 @@ pistes de chaque source à chaque tic ; le Rust ne touche que les pistes
 actives (ajouter +0 à un mixage ne change aucun bit) et n'alloue rien pendant
 un tic.
 
+## Fenêtre
+
+```sh
+cd rust
+cargo run --release -p obs-app      # ou target/release/obs-rs-studio.exe
+```
+
+`obs-rs-studio` ouvre la collection et le profil en cours d'OBS
+(`%APPDATA%\obs-studio`), en lecture seule. Disposition : un grand aperçu,
+puis les blocs Scènes (avec le choix de la collection), Sources (avec les
+filtres de la source choisie) et Mixeur audio, et un pied de page avec les
+mesures (processeur, images par seconde, temps de lecture de la collection,
+canevas).
+
+- L'aperçu place chaque élément avec le calcul de transformation d'OBS. Les
+  images, les couleurs et les scènes imbriquées sont dessinées ; les
+  captures montrent leur cadre (taille enregistrée des caméras, taille des
+  pages web) ou leur point d'ancrage, en attendant le moteur vidéo.
+- Le mixeur mesure pour de vrai les entrées et sorties audio de Windows
+  (WASAPI, la sortie en boucle comme OBS) avec le vumètre porté au bit près,
+  et règle le volume avec le fader d'OBS. Rien n'est enregistré ni envoyé.
+- Les commandes d'enregistrement et de diffusion sont visibles mais
+  désactivées jusqu'aux sorties (phase 5).
+- Aucune valeur de réglage d'une source n'est affichée (une adresse de page
+  web peut contenir un jeton).
+
 ## Utilisation
 
 ```sh
@@ -141,7 +175,7 @@ lancer sur des fichiers qui contiennent une clé de stream.
 
 1. **Fondations de libobs** — réglages, `.ini`, collections de scènes, outil de vérification, bancs d'essai. *Fait.*
 2. **Moteur de sources** — signaux et procédures, propriétés (`obs-properties.c`), registre des types de sources et cycle de vie, raccourcis clavier (`obs-hotkey.c`), modules et traductions (`obs-module.c`, `text-lookup.c`). *Fait.*
-3. **Audio** — mixage par blocs de 1024 échantillons (`obs-audio.c`, `audio-io.c`), volumes, balance, pistes : *fait*. Restent les vumètres et les faders (`obs-audio-controls.c`), les filtres audio de base, l'audio des scènes et le rééchantillonnage.
+3. **Audio** — mixage par blocs de 1024 échantillons (`obs-audio.c`, `audio-io.c`), volumes, balance, pistes, faders et vumètres (`obs-audio-controls.c`) : *fait*. Restent les filtres audio de base, l'audio des scènes et le rééchantillonnage.
 4. **Vidéo** — rendu des scènes sur GPU avec `wgpu` (transformations, rognage, cadres, modes de fusion, filtres de mise à l'échelle), plusieurs canevas (horizontal et vertical).
 5. **Sortie** — encodeurs (matériels et x264 via FFmpeg), enregistrement, streaming RTMP/SRT/WHIP, tampon de relecture.
 6. **Plugins intégrés** — captures (écran, fenêtre, jeu, webcam, audio), source navigateur, et des fonctions de diffusion prêtes à l'emploi inspirées de StreamElements (alertes, widgets, chat), recodées de zéro.

@@ -1004,3 +1004,99 @@ impl Drop for CAudio {
         }
     }
 }
+
+// ------------------------------------------------------------ faders, vumètres
+
+mod ac_ffi {
+    use std::ffi::c_void;
+    unsafe extern "C" {
+        pub fn ac_c_conv(which: i32, x: f32) -> f32;
+        pub fn ac_c_fader_new(kind: i32) -> *mut c_void;
+        pub fn ac_c_fader_free(f: *mut c_void);
+        pub fn ac_c_fader_op(f: *mut c_void, op: i32, v: f32) -> bool;
+        pub fn ac_c_fader_get(f: *mut c_void, out: *mut f32);
+        pub fn ac_c_vol_new(kind: i32, peak_type: i32) -> *mut c_void;
+        pub fn ac_c_vol_free(v: *mut c_void);
+        pub fn ac_c_vol_set_volume(v: *mut c_void, mul: f32);
+        pub fn ac_c_vol_process(
+            v: *mut c_void,
+            planes: *const *const f32,
+            nplanes: i32,
+            frames: u32,
+            silenced: bool,
+            magnitude: *mut f32,
+            peak: *mut f32,
+            input_peak: *mut f32,
+        );
+    }
+}
+
+/// Conversions du C : 0 cubic_def_to_db, 1 cubic_db_to_def, 2 iec_def_to_db,
+/// 3 iec_db_to_def, 4 log_def_to_db, 5 log_db_to_def.
+pub fn fader_conv(which: i32, x: f32) -> f32 {
+    unsafe { ac_ffi::ac_c_conv(which, x) }
+}
+
+/// `obs_fader` du C (0 cubique, 1 CEI, 2 logarithmique).
+pub struct CFader(*mut std::ffi::c_void);
+
+impl CFader {
+    pub fn new(kind: i32) -> Self {
+        Self(unsafe { ac_ffi::ac_c_fader_new(kind) })
+    }
+    /// 0 `set_db`, 1 `set_deflection`, 2 `set_mul`.
+    pub fn op(&mut self, op: i32, v: f32) -> bool {
+        unsafe { ac_ffi::ac_c_fader_op(self.0, op, v) }
+    }
+    /// (dB, déflexion, multiplicateur)
+    pub fn get(&self) -> [f32; 3] {
+        let mut out = [0.0f32; 3];
+        unsafe { ac_ffi::ac_c_fader_get(self.0, out.as_mut_ptr()) };
+        out
+    }
+}
+
+impl Drop for CFader {
+    fn drop(&mut self) {
+        unsafe { ac_ffi::ac_c_fader_free(self.0) }
+    }
+}
+
+/// `obs_volmeter` du C.
+pub struct CVolmeter(*mut std::ffi::c_void);
+
+impl CVolmeter {
+    /// `peak_type` : 0 crête échantillon, 1 crête vraie.
+    pub fn new(kind: i32, peak_type: i32) -> Self {
+        Self(unsafe { ac_ffi::ac_c_vol_new(kind, peak_type) })
+    }
+    pub fn set_volume(&mut self, mul: f32) {
+        unsafe { ac_ffi::ac_c_vol_set_volume(self.0, mul) }
+    }
+    /// (moyenne quadratique, crête, crête d'entrée) en dB, 8 canaux.
+    pub fn process(&mut self, planes: &[&[f32]], frames: u32, silenced: bool) -> [[f32; 8]; 3] {
+        assert!(planes.len() <= 8 && planes.iter().all(|p| p.len() >= frames as usize));
+        let ptrs: Vec<*const f32> = planes.iter().map(|p| p.as_ptr()).collect();
+        let mut out = [[0.0f32; 8]; 3];
+        let [m, p, i] = &mut out;
+        unsafe {
+            ac_ffi::ac_c_vol_process(
+                self.0,
+                ptrs.as_ptr(),
+                planes.len() as i32,
+                frames,
+                silenced,
+                m.as_mut_ptr(),
+                p.as_mut_ptr(),
+                i.as_mut_ptr(),
+            )
+        };
+        out
+    }
+}
+
+impl Drop for CVolmeter {
+    fn drop(&mut self) {
+        unsafe { ac_ffi::ac_c_vol_free(self.0) }
+    }
+}

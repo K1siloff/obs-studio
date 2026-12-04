@@ -4,15 +4,18 @@
 //! - [`source`] : l'audio d'une source (tampons, horodatage, volume, actions
 //!   datées, balance, mono) ;
 //! - [`engine`] : le tic de mixage (`obs-audio.c`) et les sorties
-//!   (`media-io/audio-io.c`).
+//!   (`media-io/audio-io.c`) ;
+//! - [`controls`] : faders et vumètres (`obs-audio-controls.c`).
 //!
 //! Le comportement est comparé au C de libobs, compilé à côté, par les
 //! tests de parité d'`obs-bench`.
 
+pub mod controls;
 pub mod engine;
 pub mod format;
 pub mod source;
 
+pub use controls::{Fader, FaderType, Levels, PeakMeterType, Volmeter};
 pub use engine::{
     Audio, AudioInfo, AudioSource, AudioThread, BufferingState, Clock, ManualClock, OutputFn, SystemClock,
 };
