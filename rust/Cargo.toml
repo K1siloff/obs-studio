@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+repository = "https://github.com/K1siloff/obs-studio"
+rust-version = "1.91"
+
+[workspace.dependencies]
+obs-util = { path = "crates/obs-util" }
+obs-data = { path = "crates/obs-data" }
+obs-config = { path = "crates/obs-config" }
+obs-scene = { path = "crates/obs-scene" }
+indexmap = "2"
+foldhash = "0.2"
+serde = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
+log = "0.4"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

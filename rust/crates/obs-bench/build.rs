@@ -1,0 +1,90 @@
+//! Compile le vrai code C d'OBS (fichiers de `libobs/` du dépôt, non
+//! modifiés) et jansson 2.14.1 (la version d'obs-deps), pour les comparer
+//! au moteur Rust.
+
+use std::path::PathBuf;
+
+fn main() {
+    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let root = manifest.join("../../..");
+    let libobs = root.join("libobs");
+    let jansson = manifest.join("c/jansson");
+    let uthash = manifest.join("c/uthash");
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let generated = out.join("generated");
+    std::fs::create_dir_all(&generated).unwrap();
+
+    // obsconfig.h est normalement produit par CMake.
+    std::fs::write(
+        generated.join("obsconfig.h"),
+        "#pragma once\n#define OBS_DATA_PATH \"\"\n#define OBS_PLUGIN_PATH \"\"\n\
+         #define OBS_PLUGIN_DESTINATION \"\"\n#define OBS_RELEASE_CANDIDATE 0\n#define OBS_BETA 0\n",
+    )
+    .unwrap();
+
+    let jansson_srcs = [
+        "dtoa.c",
+        "dump.c",
+        "error.c",
+        "hashtable.c",
+        "hashtable_seed.c",
+        "load.c",
+        "memory.c",
+        "pack_unpack.c",
+        "strbuffer.c",
+        "strconv.c",
+        "utf.c",
+        "value.c",
+        "version.c",
+    ];
+    let mut libobs_srcs = vec![
+        "obs-data.c",
+        "util/bmem.c",
+        "util/base.c",
+        "util/dstr.c",
+        "util/lexer.c",
+        "util/utf8.c",
+        "util/config-file.c",
+        "util/platform.c",
+    ];
+    if cfg!(windows) {
+        libobs_srcs.extend(["util/platform-windows.c", "util/threading-windows.c"]);
+    } else {
+        libobs_srcs.extend(["util/platform-nix.c", "util/threading-posix.c"]);
+    }
+
+    let mut build = cc::Build::new();
+    build
+        .include(&jansson)
+        .include(&uthash)
+        .include(&generated)
+        .include(&libobs)
+        .define("HAVE_CONFIG_H", None)
+        .define("JANSSON_USING_CMAKE", None)
+        .define("HAVE_OBSCONFIG_H", None)
+        .define("_CRT_SECURE_NO_WARNINGS", None)
+        .define("_CRT_NONSTDC_NO_WARNINGS", None)
+        .warnings(false)
+        .files(jansson_srcs.iter().map(|f| jansson.join(f)))
+        .files(libobs_srcs.iter().map(|f| libobs.join(f)))
+        .file(manifest.join("c/shim.c"));
+
+    if cfg!(windows) {
+        let pthreads = root.join("deps/w32-pthreads");
+        build
+            .include(&pthreads)
+            .define("PTW32_STATIC_LIB", None)
+            .define("HAVE_CONFIG_H", None)
+            .define("UNICODE", None)
+            .define("_UNICODE", None)
+            .file(pthreads.join("pthread.c"));
+        for lib in ["advapi32", "shell32", "ole32", "user32", "winmm", "psapi", "version", "shlwapi", "rpcrt4"] {
+            println!("cargo:rustc-link-lib={lib}");
+        }
+    }
+
+    build.compile("obs_c");
+
+    println!("cargo:rerun-if-changed=c");
+    println!("cargo:rerun-if-changed=build.rs");
+}

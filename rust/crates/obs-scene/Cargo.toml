@@ -1,0 +1,15 @@
+[package]
+name = "obs-scene"
+description = "Modèle des collections de scènes OBS : sources, scènes, éléments (transformations, coordonnées relatives)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+obs-util.workspace = true
+obs-data.workspace = true
+log.workspace = true
+
+[lints]
+workspace = true

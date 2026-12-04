@@ -1,0 +1,15 @@
+[package]
+name = "obs-config"
+description = "Fichiers .ini d'OBS (config_t) : sections, valeurs par défaut, échappements, sauvegarde sûre"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+obs-util.workspace = true
+indexmap.workspace = true
+foldhash.workspace = true
+
+[lints]
+workspace = true

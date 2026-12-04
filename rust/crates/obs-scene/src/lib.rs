@@ -1,0 +1,19 @@
+//! Modèle des collections de scènes, porté de `obs.c` (`obs_load_source`,
+//! `obs_save_source`) et `obs-scene.c` (`scene_load_item`, `scene_save_item`).
+//!
+//! Les types sont des vues typées sur le document [`obs_data::Data`] : on lit
+//! les champs avec les mêmes valeurs par défaut que libobs, et on les
+//! réécrit dans le même ordre, si bien qu'une collection relue puis
+//! réenregistrée reste identique.
+
+pub mod collection;
+pub mod item;
+pub mod scene;
+pub mod source;
+pub mod types;
+
+pub use collection::SceneCollection;
+pub use item::{ItemTransition, SceneItem, TransitionRef};
+pub use scene::{Canvas, Scene};
+pub use source::Source;
+pub use types::*;

@@ -1,0 +1,20 @@
+[package]
+name = "obs-cli"
+description = "obs-rs : inspecter et vérifier les fichiers d'OBS avec le moteur Rust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "obs-rs"
+path = "src/main.rs"
+
+[dependencies]
+obs-util.workspace = true
+obs-data.workspace = true
+obs-config.workspace = true
+obs-scene.workspace = true
+
+[lints]
+workspace = true
