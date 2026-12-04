@@ -1,5 +1,5 @@
 //! Compile le vrai code C d'OBS (fichiers de `libobs/` du dépôt, non
-//! modifiés : obs-data, config-file, callback/…) et jansson 2.14.1 (la version d'obs-deps), pour les comparer
+//! modifiés : obs-data, config-file, callback/…, obs-hotkey) et jansson 2.14.1 (la version d'obs-deps), pour les comparer
 //! au moteur Rust.
 
 use std::path::PathBuf;
@@ -53,6 +53,7 @@ fn main() {
         "callback/signal.c",
         "callback/proc.c",
         "obs-properties.c",
+        "obs-hotkey-name-map.c",
     ];
     if cfg!(windows) {
         libobs_srcs.extend(["util/platform-windows.c", "util/threading-windows.c"]);
@@ -76,9 +77,24 @@ fn main() {
         .files(jansson_srcs.iter().map(|f| jansson.join(f)))
         .files(libobs_srcs.iter().map(|f| libobs.join(f)))
         .file(manifest.join("c/shim.c"))
-        .file(manifest.join("c/props_fixture.c"));
+        .file(manifest.join("c/props_fixture.c"))
+        .file(manifest.join("c/hotkey_shim.c"));
 
     if cfg!(windows) {
+        // Table touche -> code virtuel Windows : la fonction get_virtual_key
+        // d'obs-windows.c, recopiée telle quelle (le reste du fichier tire
+        // trop de dépendances).
+        let src = std::fs::read_to_string(libobs.join("obs-windows.c")).unwrap().replace("\r\n", "\n");
+        let start = src.find("static int get_virtual_key(obs_key_t key)").expect("get_virtual_key");
+        let end = start + src[start..].find("\n}\n").expect("fin de get_virtual_key") + 3;
+        let vk = format!(
+            "#include \"obs.h\"\n#include <windows.h>\n{}\nint hk_c_virtual_key(int key) {{ return get_virtual_key((obs_key_t)key); }}\n",
+            &src[start..end]
+        );
+        std::fs::write(generated.join("vk_table.c"), vk).unwrap();
+        build.file(generated.join("vk_table.c"));
+        println!("cargo:rerun-if-changed={}", libobs.join("obs-windows.c").display());
+
         let pthreads = root.join("deps/w32-pthreads");
         build
             .include(&pthreads)

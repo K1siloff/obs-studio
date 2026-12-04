@@ -1,12 +1,14 @@
 //! Une source vivante (`struct obs_source`).
 
 use crate::core::CoreShared;
+use crate::hotkeys::{AudioHotkeys, SourceHotkeys};
 use crate::{LoadContext, RegisteredType, SaveContext, SourceImpl, SourceKind, flags};
 use obs_callback::{Calldata, Object, ProcHandler, SignalHandler};
 use obs_data::{Data, DataArray};
 use obs_properties::Properties;
 use obs_scene::{DeinterlaceFieldOrder, DeinterlaceMode};
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 pub(crate) struct State {
@@ -30,6 +32,18 @@ pub(crate) struct SourceInner {
     pub(crate) procs: ProcHandler,
     pub(crate) state: Mutex<State>,
     pub(crate) core: Weak<CoreShared>,
+    pub(crate) hotkeys: SourceHotkeys,
+    pub(crate) audio_hotkeys: Mutex<AudioHotkeys>,
+    pub(crate) user_push_to_mute_pressed: AtomicBool,
+    pub(crate) user_push_to_talk_pressed: AtomicBool,
+}
+
+impl Drop for SourceInner {
+    /// `obs_context_data_free` : les raccourcis de la source disparaissent
+    /// avec elle.
+    fn drop(&mut self) {
+        self.hotkeys.hotkeys.release_context(self.hotkeys.ctx);
+    }
 }
 
 /// Référence partagée vers une source ; se clone à moindre coût.
@@ -145,6 +159,44 @@ impl Source {
     pub fn with_instance<R>(&self, f: impl FnOnce(Option<&dyn SourceImpl>) -> R) -> R {
         let s = self.lock();
         f(s.instance.as_deref())
+    }
+
+    /// Accès en écriture à l'instance.
+    pub fn with_instance_mut<R>(&self, f: impl FnOnce(Option<&mut dyn SourceImpl>) -> R) -> R {
+        let mut s = self.lock();
+        match s.instance.as_mut() {
+            Some(i) => f(Some(&mut **i)),
+            None => f(None),
+        }
+    }
+
+    // ---------------------------------------------------------- raccourcis
+
+    /// Raccourcis de la source.
+    pub fn hotkeys(&self) -> &SourceHotkeys {
+        &self.0.hotkeys
+    }
+
+    /// Identifiants des raccourcis audio (muet, écoute, push-to-mute/talk).
+    pub fn audio_hotkeys(&self) -> AudioHotkeys {
+        *self.0.audio_hotkeys.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Touche push-to-mute enfoncée (`user_push_to_mute_pressed`).
+    pub fn user_push_to_mute_pressed(&self) -> bool {
+        self.0.user_push_to_mute_pressed.load(Ordering::Relaxed)
+    }
+
+    pub fn user_push_to_talk_pressed(&self) -> bool {
+        self.0.user_push_to_talk_pressed.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_user_push_to_mute_pressed(&self, pressed: bool) {
+        self.0.user_push_to_mute_pressed.store(pressed, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_user_push_to_talk_pressed(&self, pressed: bool) {
+        self.0.user_push_to_talk_pressed.store(pressed, Ordering::Relaxed);
     }
 
     // ---------------------------------------------------------- réglages
@@ -506,11 +558,12 @@ impl Source {
 
     /// `obs_source_load` : appelle `load` de l'instance puis émet « load ».
     pub(crate) fn load_one(&self, ctx: &LoadContext<'_>) {
+        let ctx = LoadContext { base_canvas: ctx.base_canvas, kinds: ctx.kinds, hotkeys: Some(self.0.hotkeys.clone()) };
         {
             let mut s = self.lock();
             let State { model, instance, .. } = &mut *s;
             if let Some(i) = instance {
-                i.load(&model.settings, ctx);
+                i.load(&model.settings, &ctx);
             }
         }
         self.dosignal(Some("source_load"), Some("load"));
@@ -534,6 +587,9 @@ impl Source {
                 i.save(&mut model.settings, ctx);
             }
             let mut m = model.clone();
+            // obs_hotkeys_save_source : les raccourcis enregistrés
+            // remplacent les données lues.
+            m.hotkeys = self.0.hotkeys.hotkeys.save_context_data(self.0.hotkeys.ctx);
             m.prev_ver = api_version;
             m.mixers = mixers;
             let mut d = saved.clone();

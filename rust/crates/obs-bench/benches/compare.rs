@@ -316,6 +316,65 @@ fn properties(cr: &mut Criterion) {
     g.finish();
 }
 
+/// Raccourcis : n raccourcis avec une combinaison chacun (comme
+/// `hk_c_bench_populate`), rappels vides, signaux branchés.
+fn rust_hotkeys(n: usize) -> std::sync::Arc<obs_hotkey::Hotkeys> {
+    use obs_hotkey::{Hotkeys, Key, KeyCombination};
+    use std::sync::Arc;
+    let sh = Arc::new(obs_callback::SignalHandler::new());
+    sh.add_all(obs_hotkey::HOTKEY_SIGNALS);
+    // Un abonné par signal, comme le shim C.
+    for name in ["hotkey_register", "hotkey_unregister", "hotkey_bindings_changed"] {
+        sh.connect(name, |_| {});
+    }
+    let hk = Arc::new(Hotkeys::new(Some(sh)));
+    for i in 0..n {
+        let id = hk.register_frontend("bench", "bench", |_, _, _| {});
+        hk.load_bindings(id, &[KeyCombination::new(((i % 4) << 1) as u32, Key(Key::A.0 + (i % 26) as u32))]);
+    }
+    hk
+}
+
+fn hotkeys(cr: &mut Criterion) {
+    use obs_hotkey::{Key, KeyCombination};
+    const N: usize = 200;
+
+    let ch = c::CHotkeys::new();
+    ch.tracing(false);
+    ch.bench_populate(N);
+    ch.set_key(Key::A.0, true);
+    let rh = rust_hotkeys(N);
+    let down = |k: Key| k == Key::A;
+
+    let mut g = cr.benchmark_group(format!("raccourcis/passage du fil ({N} raccourcis)"));
+    g.bench_function(BenchmarkId::from_parameter(C_NAME), |b| b.iter(|| ch.query()));
+    g.bench_function(BenchmarkId::from_parameter(RUST_NAME), |b| b.iter(|| rh.query(down)));
+    g.finish();
+
+    let mut g = cr.benchmark_group(format!("raccourcis/injecter une touche ({N} raccourcis)"));
+    g.bench_function(BenchmarkId::from_parameter(C_NAME), |b| b.iter(|| ch.inject(0, black_box(Key::B.0), true)));
+    g.bench_function(BenchmarkId::from_parameter(RUST_NAME), |b| {
+        b.iter(|| rh.inject_event(KeyCombination::new(0, black_box(Key::B)), true))
+    });
+    g.finish();
+
+    let mut g = cr.benchmark_group("raccourcis/enregistrer puis retirer 100 raccourcis");
+    g.bench_function(BenchmarkId::from_parameter(C_NAME), |b| b.iter(|| ch.bench_register_unregister(100)));
+    g.bench_function(BenchmarkId::from_parameter(RUST_NAME), |b| {
+        b.iter(|| {
+            // Comme le C : les identifiants se suivent.
+            let first = rh.register_frontend("tmp", "tmp", |_, _, _| {});
+            for _ in 1..100 {
+                rh.register_frontend("tmp", "tmp", |_, _, _| {});
+            }
+            for id in first..first + 100 {
+                rh.unregister(id);
+            }
+        })
+    });
+    g.finish();
+}
+
 fn config() -> Criterion {
     c::init();
     Criterion::default().measurement_time(Duration::from_secs(4)).warm_up_time(Duration::from_secs(1))
@@ -324,6 +383,6 @@ fn config() -> Criterion {
 criterion_group! {
     name = benches;
     config = config();
-    targets = json_parse, json_write, settings_set_get, settings_apply, ini, callbacks, properties
+    targets = json_parse, json_write, settings_set_get, settings_apply, ini, callbacks, properties, hotkeys
 }
 criterion_main!(benches);

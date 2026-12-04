@@ -11,6 +11,7 @@ obs-data.workspace = true
 obs-scene.workspace = true
 obs-callback.workspace = true
 obs-properties.workspace = true
+obs-hotkey.workspace = true
 log.workspace = true
 uuid.workspace = true
 

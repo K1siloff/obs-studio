@@ -373,7 +373,15 @@ fn collection_aller_retour() {
             "push-to-mute-delay": 0,
             "push-to-talk": false,
             "push-to-talk-delay": 0,
-            "hotkeys": {},
+            "hotkeys": {
+                "libobs.show_scene_item.1": [
+                    {
+                        "control": true,
+                        "key": "OBS_KEY_1"
+                    }
+                ],
+                "libobs.hide_scene_item.1": []
+            },
             "deinterlace_mode": 0,
             "deinterlace_field_order": 0,
             "monitoring_type": 0,
@@ -406,6 +414,22 @@ fn collection_aller_retour() {
     assert_eq!(items, Some(1));
     assert_eq!(obs.source_by_name("Fond").unwrap().filters()[0].settings().get_double("db"), -3.5);
 
+    // Raccourcis des éléments : Ctrl+1 masque puis réaffiche « Fond ».
+    use obs_hotkey::{Key, KeyCombination, modifiers};
+    let names: Vec<String> = obs.hotkeys().hotkeys().into_iter().map(|h| h.name.to_string()).collect();
+    assert_eq!(names, ["libobs.show_scene_item.1", "libobs.hide_scene_item.1"]);
+    let visible = || scene::with_scene_item(&scene, 1, |it| it.visible).unwrap();
+    obs.hotkeys()
+        .load_bindings(obs.hotkeys().hotkeys()[1].id, &[KeyCombination::new(modifiers::CONTROL, Key::DIGIT_2)]);
+    obs.hotkeys().inject_event(KeyCombination::new(modifiers::CONTROL, Key::DIGIT_2), true);
+    assert!(!visible());
+    obs.hotkeys().query(|_| false);
+    obs.hotkeys().inject_event(KeyCombination::new(modifiers::CONTROL, Key::DIGIT_1), true);
+    assert!(visible());
+    obs.hotkeys().query(|_| false);
+    // Revient à l'état du fichier pour la comparaison.
+    obs.hotkeys().load_bindings(obs.hotkeys().hotkeys()[1].id, &[]);
+
     obs.save_collection(&mut collection);
     assert_eq!(collection.data.to_json_pretty(), text);
 
@@ -416,4 +440,76 @@ fn collection_aller_retour() {
     let names: Vec<String> =
         collection.data.get_array("sources").unwrap().iter().map(|d| d.get_string("name").to_owned()).collect();
     assert_eq!(names, ["Scène", "Nouvelle"]);
+}
+
+/// Entrée audio de test.
+struct Mic;
+
+impl SourceType for Mic {
+    fn id(&self) -> &str {
+        "mic"
+    }
+    fn kind(&self) -> SourceKind {
+        SourceKind::Input
+    }
+    fn output_flags(&self) -> u32 {
+        flags::AUDIO
+    }
+    fn display_name(&self) -> String {
+        "Micro".into()
+    }
+    fn create(&self, _: &Data) -> Option<Box<dyn SourceImpl>> {
+        Some(Box::new(GainImpl))
+    }
+}
+
+#[test]
+fn raccourcis_audio() {
+    use obs_hotkey::{Key, KeyCombination};
+    let obs = Obs::new();
+    obs.register_source(Mic).unwrap();
+    let hk_data = Data::from_json(r#"{"libobs.mute":[{"key":"OBS_KEY_M"}],"libobs.unmute":[{"key":"OBS_KEY_U"}],"libobs.push-to-talk":[{"key":"OBS_KEY_T"}]}"#).unwrap();
+    let mut d = Data::new();
+    d.set_string("id", "mic");
+    d.set_string("versioned_id", "mic");
+    d.set_string("name", "Micro");
+    d.set_obj("hotkeys", hk_data);
+    let mic = obs.load_source(&d);
+
+    let names: Vec<String> = obs.hotkeys().hotkeys().into_iter().map(|h| h.name.to_string()).collect();
+    assert_eq!(
+        names,
+        [
+            "libobs.mute",
+            "libobs.unmute",
+            "libobs.monitor-on",
+            "libobs.monitor-off",
+            "libobs.push-to-mute",
+            "libobs.push-to-talk"
+        ]
+    );
+    let press = |k| {
+        obs.hotkeys().inject_event(KeyCombination::new(0, k), true);
+        obs.hotkeys().query(|_| false);
+    };
+    press(Key::M);
+    assert!(mic.muted());
+    press(Key::U);
+    assert!(!mic.muted());
+    obs.hotkeys().inject_event(KeyCombination::new(0, Key::T), true);
+    assert!(mic.user_push_to_talk_pressed());
+    obs.hotkeys().query(|_| false);
+    assert!(!mic.user_push_to_talk_pressed());
+
+    // Enregistrement : les raccourcis enregistrés remplacent les données lues.
+    let saved = obs.save_source(&mic);
+    assert_eq!(
+        saved.get_obj("hotkeys").unwrap().to_json(),
+        r#"{"libobs.mute":[{"key":"OBS_KEY_M"}],"libobs.unmute":[{"key":"OBS_KEY_U"}],"libobs.monitor-on":[],"libobs.monitor-off":[],"libobs.push-to-mute":[],"libobs.push-to-talk":[{"key":"OBS_KEY_T"}]}"#
+    );
+
+    // Les raccourcis disparaissent avec la source.
+    mic.remove();
+    drop(mic);
+    assert!(obs.hotkeys().hotkeys().is_empty());
 }

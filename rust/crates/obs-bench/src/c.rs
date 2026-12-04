@@ -514,3 +514,233 @@ impl Drop for PropsFixture {
         unsafe { props::obs_properties_destroy(self.0) }
     }
 }
+
+// ------------------------------------------------------------------ raccourcis
+
+mod hk_ffi {
+    use std::ffi::{c_char, c_void};
+    unsafe extern "C" {
+        pub fn hk_c_init();
+        pub fn hk_c_free();
+        pub fn hk_c_tracing(on: bool);
+        pub fn hk_c_free_str(s: *mut c_char);
+        pub fn hk_c_take_trace() -> *mut c_char;
+        pub fn hk_c_key_count() -> u32;
+        pub fn hk_c_key_name(key: u32) -> *const c_char;
+        pub fn hk_c_key_from_name(name: *const c_char) -> u32;
+        pub fn hk_c_register(name: *const c_char, desc: *const c_char) -> usize;
+        pub fn hk_c_register_pair(n0: *const c_char, d0: *const c_char, n1: *const c_char, d1: *const c_char) -> usize;
+        pub fn hk_c_unregister(id: usize);
+        pub fn hk_c_pair_unregister(id: usize);
+        pub fn hk_c_set_name(id: usize, name: *const c_char);
+        pub fn hk_c_set_description(id: usize, desc: *const c_char);
+        pub fn hk_c_pair_set_names(id: usize, n0: *const c_char, n1: *const c_char);
+        pub fn hk_c_load(id: usize, json: *const c_char);
+        pub fn hk_c_pair_load(id: usize, json0: *const c_char, json1: *const c_char);
+        pub fn hk_c_save(id: usize) -> *mut c_char;
+        pub fn hk_c_pair_save(id: usize) -> *mut c_char;
+        pub fn hk_c_load_bindings(id: usize, mods: *const u32, keys: *const u32, num: usize);
+        pub fn hk_c_ctx_create(json: *const c_char) -> *mut c_void;
+        pub fn hk_c_ctx_register(ctx: *mut c_void, name: *const c_char, desc: *const c_char) -> usize;
+        pub fn hk_c_ctx_register_pair(
+            ctx: *mut c_void,
+            n0: *const c_char,
+            d0: *const c_char,
+            n1: *const c_char,
+            d1: *const c_char,
+        ) -> usize;
+        pub fn hk_c_ctx_save(ctx: *mut c_void) -> *mut c_char;
+        pub fn hk_c_ctx_load(ctx: *mut c_void, json: *const c_char);
+        pub fn hk_c_ctx_release(ctx: *mut c_void);
+        pub fn hk_c_inject(mods: u32, key: u32, pressed: bool);
+        pub fn hk_c_set_key(key: u32, down: bool);
+        pub fn hk_c_query();
+        pub fn hk_c_background_press(enable: bool);
+        pub fn hk_c_strict(strict: bool);
+        pub fn hk_c_reroute(enable: bool);
+        pub fn hk_c_router(set: bool);
+        pub fn hk_c_trigger_routed(id: usize, pressed: bool);
+        pub fn hk_c_dump() -> *mut c_char;
+        pub fn hk_c_bench_populate(n: usize);
+        pub fn hk_c_bench_register_unregister(n: usize) -> usize;
+    }
+}
+
+/// Le gestionnaire de raccourcis de libobs (`obs->hotkeys`, global en C :
+/// une seule instance à la fois, garantie par un verrou).
+pub struct CHotkeys {
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+/// Contexte d'objet (une `obs_source` réduite à ses raccourcis).
+pub struct CHotkeyCtx(*mut std::ffi::c_void);
+
+static HK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn hk_take(p: *mut c_char) -> Option<String> {
+    if p.is_null() {
+        return None;
+    }
+    let s = unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
+    unsafe { hk_ffi::hk_c_free_str(p) };
+    Some(s)
+}
+
+fn opt_cstr(s: Option<&str>) -> Option<CString> {
+    s.map(|s| CString::new(s).unwrap())
+}
+
+fn ptr_or_null(s: &Option<CString>) -> *const c_char {
+    s.as_ref().map_or(std::ptr::null(), |c| c.as_ptr())
+}
+
+impl CHotkeys {
+    pub fn new() -> Self {
+        let guard = HK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe { hk_ffi::hk_c_init() };
+        Self { _guard: guard }
+    }
+    pub fn tracing(&self, on: bool) {
+        unsafe { hk_ffi::hk_c_tracing(on) }
+    }
+    pub fn take_trace(&self) -> String {
+        hk_take(unsafe { hk_ffi::hk_c_take_trace() }).unwrap_or_default()
+    }
+    pub fn key_count(&self) -> u32 {
+        unsafe { hk_ffi::hk_c_key_count() }
+    }
+    pub fn key_name(&self, key: u32) -> String {
+        unsafe { CStr::from_ptr(hk_ffi::hk_c_key_name(key)) }.to_string_lossy().into_owned()
+    }
+    pub fn key_from_name(&self, name: &str) -> u32 {
+        let c = CString::new(name).unwrap();
+        unsafe { hk_ffi::hk_c_key_from_name(c.as_ptr()) }
+    }
+    pub fn register(&self, name: &str, desc: &str) -> usize {
+        let (n, d) = (CString::new(name).unwrap(), CString::new(desc).unwrap());
+        unsafe { hk_ffi::hk_c_register(n.as_ptr(), d.as_ptr()) }
+    }
+    pub fn register_pair(&self, names: [&str; 2], descs: [&str; 2]) -> usize {
+        let c: Vec<CString> =
+            [names[0], descs[0], names[1], descs[1]].iter().map(|s| CString::new(*s).unwrap()).collect();
+        unsafe { hk_ffi::hk_c_register_pair(c[0].as_ptr(), c[1].as_ptr(), c[2].as_ptr(), c[3].as_ptr()) }
+    }
+    pub fn unregister(&self, id: usize) {
+        unsafe { hk_ffi::hk_c_unregister(id) }
+    }
+    pub fn pair_unregister(&self, id: usize) {
+        unsafe { hk_ffi::hk_c_pair_unregister(id) }
+    }
+    pub fn set_name(&self, id: usize, name: &str) {
+        let n = CString::new(name).unwrap();
+        unsafe { hk_ffi::hk_c_set_name(id, n.as_ptr()) }
+    }
+    pub fn set_description(&self, id: usize, desc: &str) {
+        let d = CString::new(desc).unwrap();
+        unsafe { hk_ffi::hk_c_set_description(id, d.as_ptr()) }
+    }
+    pub fn pair_set_names(&self, id: usize, names: [&str; 2]) {
+        let (a, b) = (CString::new(names[0]).unwrap(), CString::new(names[1]).unwrap());
+        unsafe { hk_ffi::hk_c_pair_set_names(id, a.as_ptr(), b.as_ptr()) }
+    }
+    /// `json` : `{"a":[...]}` ; `None` pour un tableau nul.
+    pub fn load(&self, id: usize, json: Option<&str>) {
+        let j = opt_cstr(json);
+        unsafe { hk_ffi::hk_c_load(id, ptr_or_null(&j)) }
+    }
+    pub fn pair_load(&self, id: usize, json0: Option<&str>, json1: Option<&str>) {
+        let (a, b) = (opt_cstr(json0), opt_cstr(json1));
+        unsafe { hk_ffi::hk_c_pair_load(id, ptr_or_null(&a), ptr_or_null(&b)) }
+    }
+    pub fn save(&self, id: usize) -> Option<String> {
+        hk_take(unsafe { hk_ffi::hk_c_save(id) })
+    }
+    pub fn pair_save(&self, id: usize) -> String {
+        hk_take(unsafe { hk_ffi::hk_c_pair_save(id) }).unwrap_or_default()
+    }
+    pub fn load_bindings(&self, id: usize, combos: &[(u32, u32)]) {
+        let mods: Vec<u32> = combos.iter().map(|c| c.0).collect();
+        let keys: Vec<u32> = combos.iter().map(|c| c.1).collect();
+        unsafe { hk_ffi::hk_c_load_bindings(id, mods.as_ptr(), keys.as_ptr(), combos.len()) }
+    }
+    pub fn ctx_create(&self, json: &str) -> CHotkeyCtx {
+        let j = CString::new(json).unwrap();
+        CHotkeyCtx(unsafe { hk_ffi::hk_c_ctx_create(j.as_ptr()) })
+    }
+    pub fn ctx_register(&self, ctx: &CHotkeyCtx, name: &str, desc: &str) -> usize {
+        let (n, d) = (CString::new(name).unwrap(), CString::new(desc).unwrap());
+        unsafe { hk_ffi::hk_c_ctx_register(ctx.0, n.as_ptr(), d.as_ptr()) }
+    }
+    pub fn ctx_register_pair(&self, ctx: &CHotkeyCtx, names: [&str; 2], descs: [&str; 2]) -> usize {
+        let c: Vec<CString> =
+            [names[0], descs[0], names[1], descs[1]].iter().map(|s| CString::new(*s).unwrap()).collect();
+        unsafe { hk_ffi::hk_c_ctx_register_pair(ctx.0, c[0].as_ptr(), c[1].as_ptr(), c[2].as_ptr(), c[3].as_ptr()) }
+    }
+    pub fn ctx_save(&self, ctx: &CHotkeyCtx) -> String {
+        hk_take(unsafe { hk_ffi::hk_c_ctx_save(ctx.0) }).unwrap_or_default()
+    }
+    pub fn ctx_load(&self, ctx: &CHotkeyCtx, json: &str) {
+        let j = CString::new(json).unwrap();
+        unsafe { hk_ffi::hk_c_ctx_load(ctx.0, j.as_ptr()) }
+    }
+    pub fn ctx_release(&self, ctx: CHotkeyCtx) {
+        unsafe { hk_ffi::hk_c_ctx_release(ctx.0) }
+    }
+    pub fn inject(&self, mods: u32, key: u32, pressed: bool) {
+        unsafe { hk_ffi::hk_c_inject(mods, key, pressed) }
+    }
+    pub fn set_key(&self, key: u32, down: bool) {
+        unsafe { hk_ffi::hk_c_set_key(key, down) }
+    }
+    pub fn query(&self) {
+        unsafe { hk_ffi::hk_c_query() }
+    }
+    pub fn background_press(&self, enable: bool) {
+        unsafe { hk_ffi::hk_c_background_press(enable) }
+    }
+    pub fn strict(&self, strict: bool) {
+        unsafe { hk_ffi::hk_c_strict(strict) }
+    }
+    pub fn reroute(&self, enable: bool) {
+        unsafe { hk_ffi::hk_c_reroute(enable) }
+    }
+    pub fn router(&self, set: bool) {
+        unsafe { hk_ffi::hk_c_router(set) }
+    }
+    pub fn trigger_routed(&self, id: usize, pressed: bool) {
+        unsafe { hk_ffi::hk_c_trigger_routed(id, pressed) }
+    }
+    pub fn dump(&self) -> String {
+        hk_take(unsafe { hk_ffi::hk_c_dump() }).unwrap_or_default()
+    }
+    pub fn bench_populate(&self, n: usize) {
+        unsafe { hk_ffi::hk_c_bench_populate(n) }
+    }
+    pub fn bench_register_unregister(&self, n: usize) -> usize {
+        unsafe { hk_ffi::hk_c_bench_register_unregister(n) }
+    }
+}
+
+impl Default for CHotkeys {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for CHotkeys {
+    fn drop(&mut self) {
+        unsafe { hk_ffi::hk_c_free() }
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "C" {
+    fn hk_c_virtual_key(key: i32) -> i32;
+}
+
+/// `get_virtual_key` d'`obs-windows.c` : code virtuel Windows d'une touche
+/// (0 si elle n'en a pas).
+#[cfg(windows)]
+pub fn virtual_key(key: u32) -> i32 {
+    unsafe { hk_c_virtual_key(key as i32) }
+}

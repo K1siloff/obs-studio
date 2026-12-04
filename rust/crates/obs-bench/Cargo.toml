@@ -12,6 +12,7 @@ obs-data.workspace = true
 obs-config.workspace = true
 obs-callback.workspace = true
 obs-properties.workspace = true
+obs-hotkey.workspace = true
 obs-util.workspace = true
 serde_json.workspace = true
 

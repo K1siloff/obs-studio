@@ -17,6 +17,8 @@ obs-scene = { path = "crates/obs-scene" }
 obs-callback = { path = "crates/obs-callback" }
 obs-properties = { path = "crates/obs-properties" }
 obs-source = { path = "crates/obs-source" }
+obs-hotkey = { path = "crates/obs-hotkey" }
+obs-platform = { path = "crates/obs-platform" }
 indexmap = "2"
 foldhash = "0.2"
 serde = "1"

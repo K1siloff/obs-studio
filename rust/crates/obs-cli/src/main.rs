@@ -220,6 +220,15 @@ fn verify_runtime(data: &Data) -> bool {
         .map(|s| s.get_int("prev_ver") as u32)
         .unwrap_or(obs_source::LIBOBS_API_VER);
     let obs = obs_source::Obs::with_api_version(prev_ver);
+    // Comme l'interface d'OBS (OBSBasic::SourceCreated puis AddScene) :
+    // chaque scène reçoit, dès sa création, le raccourci « SelectScene ».
+    obs.signals().connect("source_create", |cd| {
+        if let Some(s) = obs_source::source_param(cd, "source")
+            && s.id() == "scene"
+        {
+            s.hotkeys().register("OBSBasic.SelectScene", "Basic.Hotkeys.SelectScene", |_, _| {});
+        }
+    });
     let mut collection = SceneCollection::from_data(data.clone());
     let loaded = obs.load_collection(&collection);
     obs.save_collection(&mut collection);
@@ -230,10 +239,11 @@ fn verify_runtime(data: &Data) -> bool {
     let filters: usize = loaded.iter().map(|s| s.filters().len()).sum();
     if diffs.is_empty() {
         println!(
-            "  OK  moteur : {} sources chargées ({} filtres, {} types inconnus gardés tels quels) puis réenregistrées sans écart",
+            "  OK  moteur : {} sources chargées ({} filtres, {} types inconnus gardés tels quels, {} raccourcis) puis réenregistrées sans écart",
             loaded.len(),
             filters,
-            loaded.iter().filter(|s| s.is_missing_type()).count()
+            loaded.iter().filter(|s| s.is_missing_type()).count(),
+            obs.hotkeys().hotkeys().len()
         );
         if !migrated.is_empty() {
             println!("      + migration OBS 33 : monitoring_enabled ajouté à {} sources/filtres", migrated.len());

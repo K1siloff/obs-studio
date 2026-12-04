@@ -117,6 +117,13 @@ fn label(group: &str) -> String {
         "propriétés/créer 30 propriétés" => "Créer les propriétés d'une source (30)".into(),
         "propriétés/30 recherches par nom" => "30 recherches de propriété par nom".into(),
         "propriétés/apply_settings (5 rappels)" => "Appliquer des réglages (5 rappels modified)".into(),
+        g if g.starts_with("raccourcis/passage du fil ") => {
+            format!("Passage du fil des raccourcis {}", &g["raccourcis/passage du fil ".len()..])
+        }
+        g if g.starts_with("raccourcis/injecter une touche ") => {
+            format!("Injecter une touche {}", &g["raccourcis/injecter une touche ".len()..])
+        }
+        "raccourcis/enregistrer puis retirer 100 raccourcis" => "Enregistrer puis retirer 100 raccourcis".into(),
         g if g.starts_with("signaux/analyser ") => format!("Analyser les {}", &g["signaux/analyser ".len()..]),
         g if g.starts_with("signaux/émettre ") => format!("Émettre un signal {}", &g["signaux/émettre ".len()..]),
         g => g.into(),
@@ -220,6 +227,9 @@ fn main() {
         "propriétés/créer 30 propriétés",
         "propriétés/30 recherches par nom",
         "propriétés/apply_settings (5 rappels)",
+        "raccourcis/passage du fil ",
+        "raccourcis/injecter une touche ",
+        "raccourcis/enregistrer puis retirer 100 raccourcis",
     ];
     // Une entrée terminée par une espace désigne un préfixe (nombre variable).
     let matches = |w: &str, g: &str| if w.ends_with(' ') { g.starts_with(w) } else { g == w };
@@ -239,7 +249,7 @@ fn main() {
     md.push_str("Les deux moteurs traitent **exactement les mêmes données**, et le test de parité ");
     md.push_str("(`crates/obs-bench/tests/parity.rs`) vérifie qu'ils produisent les mêmes octets. Côté C, ");
     md.push_str("ce sont les fichiers d'origine de ce dépôt (`libobs/obs-data.c`, `libobs/util/config-file.c`, ");
-    md.push_str("`libobs/callback/*.c`, `libobs/obs-properties.c`…), ");
+    md.push_str("`libobs/callback/*.c`, `libobs/obs-properties.c`, `libobs/obs-hotkey.c`…), ");
     md.push_str("non modifiés, avec jansson 2.14.1 et uthash 2.3.0 aux commits utilisés par obs-deps, et la couche ");
     md.push_str("pthreads de Windows d'OBS (`deps/w32-pthreads`).\n\n");
     md.push_str("| Opération | C (libobs) | Rust | Accélération |\n|---|---:|---:|---:|\n");

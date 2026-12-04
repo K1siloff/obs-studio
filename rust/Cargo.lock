@@ -337,6 +337,7 @@ dependencies = [
  "obs-callback",
  "obs-config",
  "obs-data",
+ "obs-hotkey",
  "obs-properties",
  "obs-util",
  "serde_json",
@@ -385,6 +386,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "obs-hotkey"
+version = "0.1.0"
+dependencies = [
+ "compact_str",
+ "foldhash",
+ "log",
+ "obs-callback",
+ "obs-data",
+ "smallvec",
+]
+
+[[package]]
+name = "obs-platform"
+version = "0.1.0"
+dependencies = [
+ "obs-hotkey",
+]
+
+[[package]]
 name = "obs-properties"
 version = "0.1.0"
 dependencies = [
@@ -413,6 +433,7 @@ dependencies = [
  "log",
  "obs-callback",
  "obs-data",
+ "obs-hotkey",
  "obs-properties",
  "obs-scene",
  "uuid",

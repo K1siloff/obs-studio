@@ -1,17 +1,21 @@
 //! Le cœur : registre, sources publiques, signaux globaux, chargement et
 //! enregistrement (`obs.c`).
 
+use crate::hotkeys::{AudioHotkeys, SourceHotkeys, init_audio_hotkeys};
 use crate::registry::{RegisterError, Registry};
 use crate::scene::{GroupType, SceneType};
 use crate::source::{Source, SourceInner, State};
 use crate::{LoadContext, OBS_SIGNALS, SOURCE_SIGNALS, SaveContext, SourceKind, SourceType};
 use obs_callback::{Calldata, ProcHandler, SignalHandler};
 use obs_data::{Data, DataArray};
+use obs_hotkey::Hotkeys;
 use obs_scene::{Canvas, SceneCollection, semantic_version};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard};
 
 pub(crate) struct CoreShared {
-    pub(crate) signals: SignalHandler,
+    pub(crate) signals: Arc<SignalHandler>,
+    pub(crate) hotkeys: Arc<Hotkeys>,
     pub(crate) registry: RwLock<Registry>,
     /// Sources publiques, dans l'ordre de création.
     pub(crate) sources: RwLock<Vec<Source>>,
@@ -49,10 +53,11 @@ impl Obs {
     /// Comme [`Obs::new`], en écrivant `api_version` dans `prev_ver` à
     /// l'enregistrement (libobs y met toujours sa propre version).
     pub fn with_api_version(api_version: u32) -> Self {
-        let signals = SignalHandler::new();
+        let signals = Arc::new(SignalHandler::new());
         signals.add_all(OBS_SIGNALS);
         let obs = Self {
             shared: Arc::new(CoreShared {
+                hotkeys: Arc::new(Hotkeys::new(Some(signals.clone()))),
                 signals,
                 registry: RwLock::new(Registry::new()),
                 sources: RwLock::new(Vec::new()),
@@ -72,6 +77,12 @@ impl Obs {
     /// Signaux globaux (`obs_get_signal_handler`).
     pub fn signals(&self) -> &SignalHandler {
         &self.shared.signals
+    }
+
+    /// Raccourcis clavier (`obs->hotkeys`) ; leurs signaux passent par
+    /// [`Obs::signals`].
+    pub fn hotkeys(&self) -> &Arc<Hotkeys> {
+        &self.shared.hotkeys
     }
 
     pub fn base_canvas(&self) -> Canvas {
@@ -143,25 +154,41 @@ impl Obs {
         if let Some(r) = &reg {
             r.info.defaults(&mut model.settings);
         }
-        let instance = reg.as_ref().and_then(|r| {
-            let i = r.info.create(&model.settings);
+        let settings = model.settings.clone();
+        let hotkeys = self.shared.hotkeys.clone();
+        let ctx = hotkeys.create_context(std::mem::take(&mut model.hotkeys));
+
+        let signals = SignalHandler::new();
+        signals.add_all(SOURCE_SIGNALS);
+        let source = Source(Arc::new_cyclic(|weak| SourceInner {
+            uuid: uuid.to_owned(),
+            reg: reg.clone(),
+            private,
+            signals,
+            procs: ProcHandler::new(),
+            state: Mutex::new(State { model, filters: Vec::new(), instance: None, saved }),
+            core: Arc::downgrade(&self.shared),
+            hotkeys: SourceHotkeys { hotkeys, ctx, source: weak.clone(), private },
+            audio_hotkeys: Mutex::new(AudioHotkeys::default()),
+            user_push_to_mute_pressed: AtomicBool::new(false),
+            user_push_to_talk_pressed: AtomicBool::new(false),
+        }));
+
+        // Comme obs_source_create_internal : raccourcis audio, puis création
+        // de l'instance (qui peut enregistrer les siens).
+        let audio = init_audio_hotkeys(&source, source.hotkeys());
+        *source.0.audio_hotkeys.lock().unwrap_or_else(|e| e.into_inner()) = audio;
+        let mut instance = reg.as_ref().and_then(|r| {
+            let i = r.info.create(&settings);
             if i.is_none() {
                 log::error!("Failed to create source '{name}'!");
             }
             i
         });
-
-        let signals = SignalHandler::new();
-        signals.add_all(SOURCE_SIGNALS);
-        let source = Source(Arc::new(SourceInner {
-            uuid: uuid.to_owned(),
-            reg,
-            private,
-            signals,
-            procs: ProcHandler::new(),
-            state: Mutex::new(State { model, filters: Vec::new(), instance, saved }),
-            core: Arc::downgrade(&self.shared),
-        }));
+        if let Some(i) = instance.as_mut() {
+            i.init_hotkeys(source.hotkeys());
+        }
+        source.lock().instance = instance;
 
         if !private {
             self.shared.sources.write().unwrap_or_else(|e| e.into_inner()).push(source.clone());
@@ -237,7 +264,7 @@ impl Obs {
                 .find(|(u, n, _, _)| if uuid.is_empty() { n == name } else { u == uuid })
                 .map(|(_, _, scene, group)| (*scene, *group))
         };
-        let ctx = LoadContext { base_canvas: self.base_canvas(), kinds: &find };
+        let ctx = LoadContext { base_canvas: self.base_canvas(), kinds: &find, hotkeys: None };
         for s in &created {
             s.load(&ctx);
         }

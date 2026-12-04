@@ -9,18 +9,24 @@
 //!   (identifiants versionnés, drapeaux imposés, combinaisons interdites) ;
 //! - [`Source`] est une source vivante : réglages, état audio, filtres et
 //!   les 40 signaux de `obs-source.c` ;
-//! - [`Obs`] tient le registre, les sources publiques et les signaux
-//!   globaux, et charge ou enregistre une collection comme libobs.
+//! - [`Obs`] tient le registre, les sources publiques, les signaux
+//!   globaux et les raccourcis, et charge ou enregistre une collection
+//!   comme libobs ;
+//! - [`SourceHotkeys`] : les raccourcis d'une source (muet, écoute,
+//!   push-to-talk, afficher/masquer les éléments d'une scène), chargés
+//!   depuis le fichier et réécrits à l'enregistrement.
 //!
 //! Une source dont le type n'est pas enregistré est gardée telle quelle,
 //! comme dans libobs : ses réglages survivent à l'enregistrement.
 
 mod core;
+pub mod hotkeys;
 mod registry;
 pub mod scene;
 mod source;
 
 pub use crate::core::{LIBOBS_API_VER, Obs};
+pub use hotkeys::{AudioHotkeys, SourceHotkeys};
 pub use registry::{RegisterError, RegisteredType, Registry};
 pub use scene::{GroupType, SceneType};
 pub use source::{Source, source_param};
@@ -79,9 +85,15 @@ pub(crate) type KindLookup<'a> = &'a dyn Fn(&str, &str) -> Option<(bool, bool)>;
 pub struct LoadContext<'a> {
     pub base_canvas: Canvas,
     pub(crate) kinds: KindLookup<'a>,
+    pub(crate) hotkeys: Option<SourceHotkeys>,
 }
 
 impl LoadContext<'_> {
+    /// Raccourcis de la source chargée.
+    pub fn hotkeys(&self) -> Option<&SourceHotkeys> {
+        self.hotkeys.as_ref()
+    }
+
     /// Nature de la source d'UUID `uuid` (ou de nom `name` si l'UUID est vide).
     pub fn source_kind(&self, uuid: &str, name: &str) -> Option<(bool, bool)> {
         (self.kinds)(uuid, name)
@@ -152,6 +164,12 @@ pub trait SourceImpl: Send {
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         None
     }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        None
+    }
+    /// Appelé juste après `create` : la source peut enregistrer ses
+    /// raccourcis (`obs_hotkey_register_source` dans `create` en C).
+    fn init_hotkeys(&mut self, _hotkeys: &SourceHotkeys) {}
 }
 
 /// Signaux d'une source (`source_signals` de `obs-source.c`).

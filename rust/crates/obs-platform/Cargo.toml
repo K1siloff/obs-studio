@@ -1,0 +1,19 @@
+[package]
+name = "obs-platform"
+description = "Couche système du moteur (obs-windows.c) : état du clavier et noms des touches"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+obs-hotkey.workspace = true
+
+# Appels à l'API Windows : le seul crate du moteur qui a besoin de `unsafe`,
+# limité aux trois fonctions de user32 ci-dessous.
+[lints.rust]
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
