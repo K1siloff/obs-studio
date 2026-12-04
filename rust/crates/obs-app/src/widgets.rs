@@ -1,0 +1,414 @@
+//! Éléments d'interface : lignes de liste, en-têtes de blocs, boutons-icônes,
+//! vumètres et curseurs de volume.
+//!
+//! Le vumètre mélange les deux références : la disposition et les repères
+//! d'OBS (`VolumeMeter::paintEvent` : graduations tous les 6 dB, crête
+//! maintenue, repère de la moyenne, témoin d'entrée, écrêtage d'une seconde,
+//! couleurs grises en sourdine) avec les barres fines et les couleurs d'un
+//! éditeur de diffusion moderne.
+
+use crate::audio::{Display, ERROR_LEVEL, MINIMUM_INPUT_LEVEL, MINIMUM_LEVEL, WARNING_LEVEL};
+use crate::theme::*;
+use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+
+/// Une ligne de liste : icône, texte, indicateurs à droite. `caret` :
+/// `Some(ouvert)` pour un groupe qu'on peut replier. Renvoie la réponse et
+/// vrai si le triangle du groupe a été cliqué.
+#[allow(clippy::too_many_arguments)]
+pub fn row_ex(
+    ui: &mut egui::Ui,
+    selected: bool,
+    indent: f32,
+    caret: Option<bool>,
+    glyph: &str,
+    text: &str,
+    right: &[(&str, Color32, &str)],
+    dim: bool,
+) -> (egui::Response, bool) {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::click());
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(rect, 4.0, BORDER);
+    } else if resp.hovered() {
+        p.rect_filled(rect, 4.0, HOVER);
+    }
+    let text_color = if dim {
+        ICON
+    } else if selected {
+        TITLE
+    } else {
+        PARAGRAPH
+    };
+    let mut left = rect.left() + 12.0 + indent;
+    let mut caret_clicked = false;
+    if let Some(open) = caret {
+        let r = Rect::from_center_size(Pos2::new(left + 6.0, rect.center().y), egui::vec2(16.0, 24.0));
+        let g = if open { egui_phosphor::regular::CARET_DOWN } else { egui_phosphor::regular::CARET_RIGHT };
+        let hovered = ui.rect_contains_pointer(r);
+        p.text(r.center(), Align2::CENTER_CENTER, g, FontId::proportional(12.0), if hovered { TITLE } else { ICON });
+        caret_clicked = resp.clicked() && resp.interact_pointer_pos().is_some_and(|pos| r.contains(pos));
+        left += 18.0;
+    }
+    p.text(
+        Pos2::new(left, rect.center().y),
+        Align2::LEFT_CENTER,
+        glyph,
+        FontId::proportional(15.0),
+        if selected { TEAL } else { ICON },
+    );
+    let mut x = rect.right() - 10.0;
+    let mut hover_tip = None;
+    for (g, c, tip) in right.iter().rev() {
+        let r = Rect::from_center_size(Pos2::new(x - 7.0, rect.center().y), egui::vec2(18.0, 18.0));
+        p.text(r.center(), Align2::CENTER_CENTER, *g, FontId::proportional(14.0), *c);
+        if ui.rect_contains_pointer(r) && !tip.is_empty() {
+            hover_tip = Some(*tip);
+        }
+        x -= 22.0;
+    }
+    let galley = p.layout_no_wrap(text.to_owned(), FontId::proportional(14.0), text_color);
+    let start = left + 24.0;
+    let clip = Rect::from_min_max(Pos2::new(start, rect.top()), Pos2::new(x - 4.0, rect.bottom()));
+    p.with_clip_rect(clip).galley(Pos2::new(start, rect.center().y - galley.size().y / 2.0), galley, text_color);
+    let resp = match hover_tip {
+        Some(t) => resp.on_hover_text(t),
+        None => resp,
+    };
+    (resp, caret_clicked)
+}
+
+pub fn row(
+    ui: &mut egui::Ui,
+    selected: bool,
+    indent: f32,
+    glyph: &str,
+    text: &str,
+    right: &[(&str, Color32, &str)],
+    dim: bool,
+) -> egui::Response {
+    row_ex(ui, selected, indent, None, glyph, text, right, dim).0
+}
+
+/// En-tête d'un bloc : titre de 16 px, contenu à droite.
+pub fn header(ui: &mut egui::Ui, title: &str, right: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_height(32.0);
+        ui.label(RichText::new(title).font(medium(16.0)).color(TITLE));
+        ui.with_layout(Layout::right_to_left(Align::Center), right);
+    });
+    ui.add_space(4.0);
+}
+
+/// Le cadre sombre d'un bloc, sur toute la hauteur restante, avec un
+/// défilement vertical (ou horizontal).
+pub fn section_box<R>(ui: &mut egui::Ui, id: &str, horizontal: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let rect = ui.available_rect_before_wrap();
+    ui.painter().rect_filled(rect, 4.0, SECTION);
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect.shrink2(egui::vec2(4.0, 4.0))));
+    let area = if horizontal { egui::ScrollArea::horizontal() } else { egui::ScrollArea::vertical() };
+    let r = area.id_salt(id).auto_shrink(false).show(&mut child, add).inner;
+    ui.allocate_rect(rect, Sense::hover());
+    r
+}
+
+/// Bouton-icône carré, comme ceux des en-têtes et du mixeur.
+pub fn icon_button(ui: &mut egui::Ui, glyph: &str, color: Color32, tip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 4.0, BORDER);
+    }
+    let c = if resp.hovered() { TITLE } else { color };
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(17.0), c);
+    resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+pub fn db_text(db: f32) -> String {
+    if db == f32::NEG_INFINITY { "-∞ dB".into() } else { format!("{db:.1} dB").replace('.', ",") }
+}
+
+// ------------------------------------------------------------------ vumètre
+
+/// Épaisseur d'un canal, écart entre deux canaux, témoin d'entrée.
+const THICKNESS: f32 = 3.0;
+const GAP: f32 = 2.0;
+const INDICATOR: f32 = 3.0;
+/// Place prise par les graduations (sous le vumètre, ou à sa droite).
+pub const TICKS_H: f32 = 14.0;
+pub const TICKS_V: f32 = 24.0;
+
+/// Largeur (ou hauteur) occupée par `n` canaux.
+pub fn meter_extent(n: usize) -> f32 {
+    n.max(1) as f32 * (THICKNESS + GAP) - GAP
+}
+
+struct MeterColors {
+    fg: [Color32; 3],
+    bg: [Color32; 3],
+    magnitude: Color32,
+    clip: Color32,
+}
+
+fn meter_colors(muted: bool) -> MeterColors {
+    if muted {
+        // Gris de la sourdine, comme les couleurs « désactivées » d'OBS.
+        let g = |v: u8| Color32::from_rgb(v, v, v);
+        MeterColors {
+            fg: [g(163), g(217), g(113)],
+            bg: [g(90).linear_multiply(0.35), g(117).linear_multiply(0.35), g(65).linear_multiply(0.35)],
+            magnitude: WRAPPER,
+            clip: Color32::WHITE,
+        }
+    } else {
+        MeterColors {
+            fg: [METER_GREEN, METER_YELLOW, METER_RED],
+            bg: [METER_GREEN.linear_multiply(0.2), METER_YELLOW.linear_multiply(0.2), METER_RED.linear_multiply(0.2)],
+            magnitude: WRAPPER,
+            clip: Color32::WHITE,
+        }
+    }
+}
+
+/// Position d'un niveau sur une échelle de `len` pixels (-60 dB à 0),
+/// arrondie vers zéro comme `VolumeMeter::convertToInt`.
+fn level_pos(len: f32, db: f32) -> f32 {
+    if db.is_nan() || db == f32::NEG_INFINITY {
+        return f32::NEG_INFINITY;
+    }
+    (len - (db * len / MINIMUM_LEVEL).trunc()).min(len)
+}
+
+/// Dessine un vumètre de `n` canaux dans `rect` (graduations comprises si
+/// `ticks`) : horizontal de gauche à droite, ou vertical de bas en haut.
+pub fn meter(p: &egui::Painter, rect: Rect, d: &Display, n: usize, muted: bool, vertical: bool, ticks: bool) {
+    let n = n.max(1);
+    let c = meter_colors(muted);
+    let extent = meter_extent(n);
+    let len = if vertical { rect.height() - INDICATOR - 2.0 } else { rect.width() - INDICATOR - 2.0 }.floor();
+    if len <= 4.0 {
+        return;
+    }
+    let origin = if vertical { rect.top() + len } else { rect.left() + INDICATOR + 2.0 };
+    let seg = |ch: usize, a: f32, b: f32| -> Rect {
+        let off = ch as f32 * (THICKNESS + GAP);
+        if vertical {
+            let x = rect.left() + off;
+            Rect::from_min_max(Pos2::new(x, origin - b), Pos2::new(x + THICKNESS, origin - a))
+        } else {
+            let y = rect.top() + off;
+            Rect::from_min_max(Pos2::new(origin + a, y), Pos2::new(origin + b, y + THICKNESS))
+        }
+    };
+    let nominal = level_pos(len, WARNING_LEVEL);
+    let warning = level_pos(len, ERROR_LEVEL);
+
+    for ch in 0..n {
+        // Fond : zones verte, jaune, rouge.
+        p.rect_filled(seg(ch, 0.0, nominal), 0.0, c.bg[0]);
+        p.rect_filled(seg(ch, nominal, warning), 0.0, c.bg[1]);
+        p.rect_filled(seg(ch, warning, len), 0.0, c.bg[2]);
+
+        // Crête (toute la barre en rouge pendant l'écrêtage).
+        if d.clipping() {
+            p.rect_filled(seg(ch, 0.0, len), 0.0, c.fg[2]);
+        } else {
+            let pp = level_pos(len, d.peak[ch]);
+            if pp > 0.0 {
+                p.rect_filled(seg(ch, 0.0, pp.min(nominal)), 0.0, c.fg[0]);
+            }
+            if pp > nominal {
+                p.rect_filled(seg(ch, nominal, pp.min(warning)), 0.0, c.fg[1]);
+            }
+            if pp > warning {
+                p.rect_filled(seg(ch, warning, pp.min(len)), 0.0, c.fg[2]);
+            }
+        }
+
+        // Crête maintenue : un repère de 3 px de la couleur de sa zone.
+        let hp = level_pos(len, d.peak_hold[ch]);
+        if hp - 3.0 > 0.0 {
+            let col = if hp >= warning {
+                c.fg[2]
+            } else if hp >= nominal {
+                c.fg[1]
+            } else {
+                c.fg[0]
+            };
+            p.rect_filled(seg(ch, hp - 3.0, hp), 0.0, col);
+        }
+
+        // Moyenne (intégrée sur 300 ms) : un repère sombre.
+        let mp = level_pos(len, d.magnitude[ch]);
+        if mp - 3.0 >= 0.0 {
+            p.rect_filled(seg(ch, mp - 3.0, mp), 0.0, c.magnitude);
+        }
+
+        // Témoin d'entrée : s'allume dès qu'un son arrive, même coupé.
+        if !d.idle {
+            let ip = d.input_hold[ch];
+            let col = if ip.is_nan() || ip < MINIMUM_INPUT_LEVEL {
+                c.bg[0]
+            } else if ip < WARNING_LEVEL {
+                c.fg[0]
+            } else if ip < ERROR_LEVEL {
+                c.fg[1]
+            } else if ip < 0.0 {
+                c.fg[2]
+            } else {
+                c.clip
+            };
+            let off = ch as f32 * (THICKNESS + GAP);
+            let r = if vertical {
+                Rect::from_min_size(
+                    Pos2::new(rect.left() + off, rect.bottom() - INDICATOR),
+                    egui::vec2(THICKNESS, INDICATOR),
+                )
+            } else {
+                Rect::from_min_size(Pos2::new(rect.left(), rect.top() + off), egui::vec2(INDICATOR, THICKNESS))
+            };
+            p.rect_filled(r, 0.0, col);
+        }
+    }
+
+    if ticks {
+        // Graduations tous les 6 dB, ou tous les 12 si la place manque.
+        let font = FontId::proportional(9.5);
+        let step = if len / 10.0 >= if vertical { 13.0 } else { 26.0 } { 6 } else { 12 };
+        let mut db = 0;
+        while db >= MINIMUM_LEVEL as i32 {
+            let pos = level_pos(len, db as f32);
+            let text = db.to_string();
+            if vertical {
+                let x = rect.left() + extent + 2.0;
+                let y = (origin - pos).round() + 0.5;
+                p.line_segment([Pos2::new(x, y), Pos2::new(x + 3.0, y)], Stroke::new(1.0, BUTTON));
+                p.text(Pos2::new(x + 6.0, y), Align2::LEFT_CENTER, text, font.clone(), ICON);
+            } else {
+                let x = (origin + pos).round() - 0.5;
+                let y = rect.top() + extent + 1.0;
+                p.line_segment([Pos2::new(x, y), Pos2::new(x, y + 3.0)], Stroke::new(1.0, BUTTON));
+                let align = if db == 0 {
+                    Align2::RIGHT_TOP
+                } else if db == MINIMUM_LEVEL as i32 {
+                    Align2::LEFT_TOP
+                } else {
+                    Align2::CENTER_TOP
+                };
+                p.text(Pos2::new(x + if db == 0 { 1.0 } else { 0.0 }, y + 3.0), align, text, font.clone(), ICON);
+            }
+            db -= step;
+        }
+    }
+}
+
+// ------------------------------------------------------------------ curseur
+
+/// Pas d'un cran de molette sur un curseur de volume.
+const WHEEL_STEP: f32 = 0.02;
+
+fn wheel(ui: &egui::Ui, resp: &egui::Response) -> f32 {
+    if !resp.hovered() {
+        return 0.0;
+    }
+    let notches: f32 = ui.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::MouseWheel { delta, .. } if delta.y != 0.0 => Some(delta.y.signum()),
+                _ => None,
+            })
+            .sum()
+    });
+    // La molette règle le volume au lieu de faire défiler le bloc.
+    ui.ctx().input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
+    notches * WHEEL_STEP
+}
+
+/// Curseur de volume ; renvoie la nouvelle déflexion si elle a changé.
+/// Glisser, cliquer ou tourner la molette (comme dans OBS).
+pub fn fader(ui: &mut egui::Ui, def: f32, size: Vec2, muted: bool, vertical: bool, tip: &str) -> Option<f32> {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    let p = ui.painter();
+    let a = if muted { 0.4 } else { 1.0 };
+    let d = def.clamp(0.0, 1.0);
+    let (track, knob) = if vertical {
+        let track = Rect::from_center_size(rect.center(), egui::vec2(4.0, rect.height() - 12.0));
+        let y = track.bottom() - track.height() * d;
+        p.rect_filled(track, 2.0, BUTTON.linear_multiply(a));
+        p.rect_filled(Rect::from_x_y_ranges(track.x_range(), y..=track.bottom()), 2.0, TEAL.linear_multiply(a));
+        (track, Pos2::new(rect.center().x, y))
+    } else {
+        let track = Rect::from_center_size(rect.center(), egui::vec2(rect.width() - 12.0, 4.0));
+        let x = track.left() + track.width() * d;
+        p.rect_filled(track, 2.0, BUTTON.linear_multiply(a));
+        p.rect_filled(Rect::from_x_y_ranges(track.left()..=x, track.y_range()), 2.0, TEAL.linear_multiply(a));
+        (track, Pos2::new(x, rect.center().y))
+    };
+    let r = if resp.hovered() || resp.dragged() { 7.0 } else { 6.0 };
+    p.circle(knob, r, Color32::WHITE.linear_multiply(a), Stroke::new(2.0, TEAL.linear_multiply(a)));
+    let mut out = match resp.interact_pointer_pos() {
+        Some(pos) if resp.dragged() || resp.clicked() => Some(if vertical {
+            ((track.bottom() - pos.y) / track.height()).clamp(0.0, 1.0)
+        } else {
+            ((pos.x - track.left()) / track.width()).clamp(0.0, 1.0)
+        }),
+        _ => None,
+    };
+    let w = wheel(ui, &resp);
+    if w != 0.0 {
+        out = Some((d + w).clamp(0.0, 1.0));
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
+    out
+}
+
+// --------------------------------------------------------------- navigation
+
+/// Une entrée de la barre latérale : l'icône dans la colonne de 50 px, le
+/// libellé à droite quand la barre est ouverte (`open` de 0 à 1).
+pub fn nav_item(ui: &mut egui::Ui, open: f32, glyph: &str, label: &str, active: bool, tip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 42.0), Sense::click());
+    let p = ui.painter();
+    let color = if active {
+        TEAL
+    } else if resp.hovered() {
+        TITLE
+    } else {
+        PARAGRAPH
+    };
+    if active {
+        p.rect_filled(Rect::from_min_size(rect.left_top() + egui::vec2(0.0, 8.0), egui::vec2(3.0, 26.0)), 1.5, TEAL);
+    }
+    let size = if resp.hovered() && open < 0.5 { 21.0 } else { 18.0 };
+    let icon_center = Pos2::new(rect.left() + 25.0, rect.center().y);
+    p.text(icon_center, Align2::CENTER_CENTER, glyph, FontId::proportional(size), color);
+    if open > 0.05 {
+        let c = color.linear_multiply(open);
+        let clip = Rect::from_min_max(Pos2::new(rect.left() + 46.0, rect.top()), rect.right_bottom());
+        p.with_clip_rect(clip).text(
+            Pos2::new(rect.left() + 50.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(14.0),
+            c,
+        );
+    }
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if open < 0.5 { resp.on_hover_text(tip) } else { resp }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::level_pos;
+
+    #[test]
+    fn echelle_du_vumetre() {
+        // -60 dB au début, 0 dB au bout, -20 dB aux deux tiers.
+        assert_eq!(level_pos(300.0, -60.0), 0.0);
+        assert_eq!(level_pos(300.0, 0.0), 300.0);
+        assert_eq!(level_pos(300.0, -20.0), 200.0);
+        // Au-delà de 0 dB on reste au bout ; le silence n'a pas de position.
+        assert_eq!(level_pos(300.0, 6.0), 300.0);
+        assert_eq!(level_pos(300.0, f32::NEG_INFINITY), f32::NEG_INFINITY);
+        assert_eq!(level_pos(300.0, f32::NAN), f32::NEG_INFINITY);
+    }
+}

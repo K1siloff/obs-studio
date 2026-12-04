@@ -8,10 +8,10 @@
 //! moteur : leur tranche le dit.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use obs_audio::{Fader, FaderType, Levels, MAX_AUDIO_CHANNELS, Volmeter};
+use obs_audio::{Fader, FaderType, Levels, MAX_AUDIO_CHANNELS, PeakMeterType, Volmeter};
 use obs_scene::Source;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// État de la mesure d'une tranche.
 #[derive(Clone, Debug)]
@@ -30,7 +30,21 @@ pub struct Meter {
     /// Niveaux les plus forts reçus depuis le dernier affichage.
     pub pending: Option<Levels>,
     pub last_update: Option<Instant>,
+    /// Sourdine : le vumètre reçoit le son comme « coupé » (crête et
+    /// moyenne à -∞ dB, crête d'entrée toujours mesurée), comme dans OBS.
+    pub muted: bool,
 }
+
+pub const MINIMUM_LEVEL: f32 = -60.0;
+pub const WARNING_LEVEL: f32 = -20.0;
+pub const ERROR_LEVEL: f32 = -9.0;
+pub const MINIMUM_INPUT_LEVEL: f32 = -50.0;
+/// Décroissance « rapide », réglage par défaut d'OBS (`MeterDecayRate`).
+pub const DECAY_FAST: f32 = 23.53;
+const MAGNITUDE_INTEGRATION: f32 = 0.3;
+const PEAK_HOLD_SECONDS: f32 = 20.0;
+const INPUT_PEAK_HOLD_SECONDS: f32 = 1.0;
+const CLIP_FLASH: Duration = Duration::from_millis(1000);
 
 /// Niveaux affichés, avec l'inertie du vumètre d'OBS
 /// (`VolumeMeter::calculateBallisticsForChannel`).
@@ -38,17 +52,17 @@ pub struct Meter {
 pub struct Display {
     pub peak: [f32; MAX_AUDIO_CHANNELS],
     pub peak_hold: [f32; MAX_AUDIO_CHANNELS],
-    pub hold_since: [Option<Instant>; MAX_AUDIO_CHANNELS],
+    hold_since: [Option<Instant>; MAX_AUDIO_CHANNELS],
     pub magnitude: [f32; MAX_AUDIO_CHANNELS],
+    /// Crête d'entrée maintenue une seconde (témoin d'entrée d'OBS).
+    pub input_hold: [f32; MAX_AUDIO_CHANNELS],
+    input_since: [Option<Instant>; MAX_AUDIO_CHANNELS],
+    /// Écrêtage : les barres restent rouges une seconde.
+    pub clip_until: Option<Instant>,
+    /// Aucun relevé depuis une demi-seconde.
+    pub idle: bool,
     current: Levels,
 }
-
-pub const MINIMUM_LEVEL: f32 = -60.0;
-pub const WARNING_LEVEL: f32 = -20.0;
-pub const ERROR_LEVEL: f32 = -9.0;
-const PEAK_DECAY_RATE: f32 = 11.76; // 20 dB en 1,7 s
-const MAGNITUDE_INTEGRATION: f32 = 0.3;
-const PEAK_HOLD_SECONDS: f32 = 20.0;
 
 fn silent_levels() -> Levels {
     let n = [f32::NEG_INFINITY; MAX_AUDIO_CHANNELS];
@@ -58,33 +72,61 @@ fn silent_levels() -> Levels {
 impl Default for Display {
     fn default() -> Self {
         let n = [f32::NEG_INFINITY; MAX_AUDIO_CHANNELS];
-        Self { peak: n, peak_hold: n, hold_since: [None; MAX_AUDIO_CHANNELS], magnitude: n, current: silent_levels() }
+        Self {
+            peak: n,
+            peak_hold: n,
+            hold_since: [None; MAX_AUDIO_CHANNELS],
+            magnitude: n,
+            input_hold: n,
+            input_since: [None; MAX_AUDIO_CHANNELS],
+            clip_until: None,
+            idle: true,
+            current: silent_levels(),
+        }
     }
 }
 
 impl Display {
-    /// Un pas d'affichage, `dt` secondes après le précédent.
-    pub fn step(&mut self, now: Instant, dt: f32, fresh: Option<Levels>, idle: bool) {
+    /// Un pas d'affichage, `dt` secondes après le précédent ; `decay` :
+    /// décroissance de la crête en dB par seconde.
+    pub fn step(&mut self, now: Instant, dt: f32, fresh: Option<Levels>, idle: bool, decay: f32) {
         if let Some(l) = fresh {
             self.current = l;
         }
+        if self.clip_until.is_some_and(|t| now >= t) {
+            self.clip_until = None;
+        }
         if idle {
             // Plus rien depuis une demi-seconde (`detectIdle`).
+            let clip = self.clip_until;
             *self = Display::default();
+            self.clip_until = clip;
             return;
         }
+        self.idle = false;
         for ch in 0..MAX_AUDIO_CHANNELS {
             let cur = self.current.peak[ch];
             if cur >= self.peak[ch] || self.peak[ch].is_nan() {
                 self.peak[ch] = cur;
             } else {
-                self.peak[ch] = (self.peak[ch] - PEAK_DECAY_RATE * dt).clamp(cur.min(0.0), 0.0);
+                self.peak[ch] = (self.peak[ch] - decay * dt).clamp(cur.min(0.0), 0.0);
+            }
+            // Une crête à 0 dB ou plus allume l'écrêtage pour une seconde.
+            if self.peak[ch] >= 0.0 && self.clip_until.is_none() {
+                self.clip_until = Some(now + CLIP_FLASH);
             }
             let held_too_long =
                 self.hold_since[ch].is_some_and(|t| now.duration_since(t).as_secs_f32() > PEAK_HOLD_SECONDS);
             if cur >= self.peak_hold[ch] || !self.peak_hold[ch].is_finite() || held_too_long {
                 self.peak_hold[ch] = cur;
                 self.hold_since[ch] = Some(now);
+            }
+            let input = self.current.input_peak[ch];
+            let input_too_long =
+                self.input_since[ch].is_some_and(|t| now.duration_since(t).as_secs_f32() > INPUT_PEAK_HOLD_SECONDS);
+            if input >= self.input_hold[ch] || !self.input_hold[ch].is_finite() || input_too_long {
+                self.input_hold[ch] = input;
+                self.input_since[ch] = Some(now);
             }
             let mag = self.current.magnitude[ch];
             if !self.magnitude[ch].is_finite() {
@@ -94,6 +136,10 @@ impl Display {
                 self.magnitude[ch] = (self.magnitude[ch] + attack).clamp(MINIMUM_LEVEL, 0.0);
             }
         }
+    }
+
+    pub fn clipping(&self) -> bool {
+        self.clip_until.is_some()
     }
 }
 
@@ -114,13 +160,14 @@ pub struct Strip {
 impl Strip {
     /// Crée la tranche d'une source, avec son volume et sa sourdine
     /// enregistrés, et ouvre son périphérique si c'en est un.
-    pub fn new(source: &Source, global: bool, output_channels: usize) -> Self {
+    pub fn new(source: &Source, global: bool, output_channels: usize, true_peak: bool) -> Self {
         // Le mixeur d'OBS utilise la courbe logarithmique.
         let mut fader = Fader::new(FaderType::Log);
         fader.source_volume_changed(source.volume);
         let mut volmeter = Volmeter::new(FaderType::Log);
         volmeter.set_volume(source.volume);
-        let meter = Arc::new(Mutex::new(Meter { volmeter, pending: None, last_update: None }));
+        volmeter.set_peak_meter_type(if true_peak { PeakMeterType::True } else { PeakMeterType::Sample });
+        let meter = Arc::new(Mutex::new(Meter { volmeter, pending: None, last_update: None, muted: source.muted }));
 
         let (stream, capture, channels) = match source.id.as_str() {
             "wasapi_input_capture" => open(source, false, &meter, output_channels),
@@ -151,14 +198,28 @@ impl Strip {
         self.meter.lock().unwrap_or_else(|e| e.into_inner()).volmeter.set_volume(mul);
     }
 
+    /// Coupe ou rétablit le son (le vumètre suit, comme dans OBS).
+    pub fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
+        self.meter.lock().unwrap_or_else(|e| e.into_inner()).muted = muted;
+    }
+
+    /// Crête d'entrée maintenue, canal le plus fort.
+    pub fn loudest_input(&self) -> f32 {
+        self.display.input_hold[..self.channels.clamp(1, MAX_AUDIO_CHANNELS)]
+            .iter()
+            .copied()
+            .fold(f32::NEG_INFINITY, f32::max)
+    }
+
     /// Avance l'affichage du vumètre.
-    pub fn tick(&mut self, now: Instant, dt: f32) {
+    pub fn tick(&mut self, now: Instant, dt: f32, decay: f32) {
         let (fresh, idle) = {
             let mut m = self.meter.lock().unwrap_or_else(|e| e.into_inner());
             let idle = m.last_update.is_none_or(|t| now.duration_since(t).as_secs_f32() > 0.5);
             (m.pending.take(), idle)
         };
-        self.display.step(now, dt, fresh, idle);
+        self.display.step(now, dt, fresh, idle, decay);
     }
 
     pub fn is_live(&self) -> bool {
@@ -220,7 +281,8 @@ fn open(
             }
             let refs: Vec<&[f32]> = planes.iter().map(Vec::as_slice).collect();
             let mut m = meter.lock().unwrap_or_else(|e| e.into_inner());
-            let levels = m.volmeter.process(&refs, frames as u32, false);
+            let silenced = m.muted;
+            let levels = m.volmeter.process(&refs, frames as u32, silenced);
             m.pending = Some(match m.pending {
                 Some(prev) => merge(prev, levels),
                 None => levels,
@@ -236,5 +298,44 @@ fn open(
             Err(e) => fail(format!("lecture impossible : {e}")),
         },
         Err(e) => fail(format!("ouverture impossible : {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn levels(peak: f32, input: f32) -> Levels {
+        Levels { magnitude: [peak - 3.0; 8], peak: [peak; 8], input_peak: [input; 8] }
+    }
+
+    #[test]
+    fn ecretage_puis_retour() {
+        let t0 = Instant::now();
+        let mut d = Display::default();
+        d.step(t0, 0.016, Some(levels(0.5, 0.5)), false, DECAY_FAST);
+        assert!(d.clipping(), "une crête au-dessus de 0 dB allume l'écrêtage");
+        d.step(t0 + Duration::from_millis(500), 0.016, Some(levels(-30.0, -30.0)), false, DECAY_FAST);
+        assert!(d.clipping(), "l'écrêtage dure une seconde");
+        d.step(t0 + Duration::from_millis(1100), 0.016, Some(levels(-30.0, -30.0)), false, DECAY_FAST);
+        assert!(!d.clipping());
+    }
+
+    #[test]
+    fn decroissance_et_maintien() {
+        let t0 = Instant::now();
+        let mut d = Display::default();
+        d.step(t0, 0.016, Some(levels(-10.0, -10.0)), false, DECAY_FAST);
+        // Le son tombe : la crête descend de 23,53 dB/s, le maintien reste.
+        d.step(t0 + Duration::from_millis(100), 0.1, Some(levels(-50.0, -50.0)), false, DECAY_FAST);
+        assert!((d.peak[0] - (-10.0 - 2.353)).abs() < 1e-3, "{}", d.peak[0]);
+        assert_eq!(d.peak_hold[0], -10.0);
+        // La crête d'entrée maintenue retombe après une seconde.
+        assert_eq!(d.input_hold[0], -10.0);
+        d.step(t0 + Duration::from_millis(1200), 0.016, None, false, DECAY_FAST);
+        assert_eq!(d.input_hold[0], -50.0);
+        // Plus rien depuis une demi-seconde : tout est remis à zéro.
+        d.step(t0 + Duration::from_millis(1800), 0.016, None, true, DECAY_FAST);
+        assert!(d.idle && d.peak[0] == f32::NEG_INFINITY);
     }
 }

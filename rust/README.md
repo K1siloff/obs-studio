@@ -134,23 +134,41 @@ cargo run --release -p obs-app      # ou target/release/obs-rs-studio.exe
 ```
 
 `obs-rs-studio` ouvre la collection et le profil en cours d'OBS
-(`%APPDATA%\obs-studio`), en lecture seule. Disposition : un grand aperçu,
-puis les blocs Scènes (avec le choix de la collection), Sources (avec les
-filtres de la source choisie) et Mixeur audio, et un pied de page avec les
-mesures (processeur, images par seconde, temps de lecture de la collection,
-canevas).
+(`%APPDATA%\obs-studio`) sans rien y écrire.
 
-- L'aperçu place chaque élément avec le calcul de transformation d'OBS. Les
-  images, les couleurs et les scènes imbriquées sont dessinées ; les
-  captures montrent leur cadre (taille enregistrée des caméras, taille des
-  pages web) ou leur point d'ancrage, en attendant le moteur vidéo.
-- Le mixeur mesure pour de vrai les entrées et sorties audio de Windows
-  (WASAPI, la sortie en boucle comme OBS) avec le vumètre porté au bit près,
-  et règle le volume avec le fader d'OBS. Rien n'est enregistré ni envoyé.
+- **Barre latérale** repliable (50 ou 200 px, bouton sur toute la hauteur) :
+  Éditeur, Mode studio, Statistiques ; en bas Réglages, dossier d'OBS, code
+  source.
+- **Aperçu** : chaque élément est placé avec le calcul de transformation
+  d'OBS. Images, couleurs, scènes imbriquées et groupes sont dessinés ; les
+  captures montrent leur cadre ou leur point d'ancrage en attendant le
+  moteur vidéo. Un clic choisit l'élément du dessus, le survol le souligne,
+  et une barre sous l'aperçu donne sa position, sa taille, sa rotation et
+  son rognage.
+- **Mode studio** : aperçu et programme côte à côte, bouton de transition
+  (et double-clic sur une scène). La transition enregistrée est indiquée ;
+  le passage est immédiat tant que le moteur vidéo ne dessine pas les
+  transitions.
+- **Sources** : groupes repliables avec leur contenu, filtres de la source
+  choisie, visibilité et verrou.
+- **Mixeur** : disposition horizontale ou verticale comme dans OBS. Le
+  vumètre reprend les repères d'OBS (graduations tous les 6 dB, crête
+  maintenue 20 s, repère de la moyenne, témoin d'entrée maintenu 1 s,
+  écrêtage d'une seconde, gris en sourdine) avec des barres fines ; il suit
+  la décroissance et le type de crête réglés dans le profil. Les entrées et
+  sorties de Windows sont mesurées pour de vrai (WASAPI, sortie en boucle)
+  avec le vumètre porté au bit près ; le curseur (glisser ou molette) passe
+  par le fader d'OBS ; la sourdine coupe le vumètre comme dans OBS.
+- **Statistiques** : processeur, mémoire, images par seconde et temps de
+  construction d'une image de l'interface, espace libre du disque
+  d'enregistrement, chiffres de la collection, état de chaque source audio.
+- **Réglages** : vidéo, audio et sortie du profil, en lecture seule. Seule
+  une liste fermée de clés est lue : les jetons de compte que `basic.ini`
+  contient aussi et la clé de diffusion ne sont jamais lus ni affichés,
+  pas plus que les réglages des sources (une adresse de page web peut
+  contenir un jeton).
 - Les commandes d'enregistrement et de diffusion sont visibles mais
   désactivées jusqu'aux sorties (phase 5).
-- Aucune valeur de réglage d'une source n'est affichée (une adresse de page
-  web peut contenir un jeton).
 
 ## Utilisation
 

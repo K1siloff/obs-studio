@@ -69,6 +69,29 @@ pub struct Painter<'a> {
     pub accent: Color32,
     /// Étiquettes déjà posées, pour ne pas les superposer.
     pub labels: Vec<Rect>,
+    /// Zones cliquables des éléments du premier niveau, dans l'ordre de
+    /// dessin (le dernier est au-dessus) : identifiant de la source et
+    /// quadrilatère à l'écran.
+    pub hits: Vec<(String, [Pos2; 4])>,
+    /// Cadre de l'élément choisi, dans le canevas principal.
+    pub selected_frame: Option<Affine2>,
+}
+
+/// Le point est-il dans le quadrilatère convexe (sens quelconque) ?
+pub fn quad_contains(q: &[Pos2; 4], p: Pos2) -> bool {
+    let mut sign = 0.0f32;
+    for i in 0..4 {
+        let (a, b) = (q[i], q[(i + 1) % 4]);
+        let cross = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+        if cross != 0.0 {
+            if sign == 0.0 {
+                sign = cross.signum();
+            } else if cross.signum() != sign {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 impl Painter<'_> {
@@ -81,8 +104,8 @@ impl Painter<'_> {
     fn look(&mut self, src: &Source) -> Option<((u32, u32), Look)> {
         let s = &src.settings;
         match src.id.as_str() {
-            "scene" => {
-                let (_, scene) = self.loaded.scene(&src.name)?;
+            "scene" | "group" => {
+                let (_, scene) = self.loaded.scene_or_group(&src.name)?;
                 let c = scene.canvas(self.loaded.base);
                 Some(((c.width, c.height), Look::Scene(src.name.clone())))
             }
@@ -123,7 +146,9 @@ impl Painter<'_> {
     }
 
     /// Dessine une scène, `parent` menant de son canevas au canevas principal.
-    pub fn scene(&mut self, scene: &Scene, canvas: Canvas, parent: Affine2, depth: usize) {
+    /// `selectable` : ses éléments peuvent porter la sélection (premier
+    /// niveau, ou contenu d'un groupe).
+    pub fn scene(&mut self, scene: &Scene, canvas: Canvas, parent: Affine2, depth: usize, selectable: bool) {
         for item in &scene.items {
             if !item.visible {
                 continue;
@@ -137,12 +162,26 @@ impl Painter<'_> {
                 continue;
             }
             let src = src.clone();
-            self.item(item, &src, canvas, parent, depth);
+            self.item(item, &src, canvas, parent, depth, selectable);
         }
     }
 
-    fn item(&mut self, item: &SceneItem, src: &Source, canvas: Canvas, parent: Affine2, depth: usize) {
-        let selected = depth == 0 && self.selected == Some(src.uuid.as_str());
+    fn hit(&mut self, depth: usize, uuid: &str, quad: [Pos2; 4]) {
+        if depth == 0 {
+            self.hits.push((uuid.to_owned(), quad));
+        }
+    }
+
+    fn item(
+        &mut self,
+        item: &SceneItem,
+        src: &Source,
+        canvas: Canvas,
+        parent: Affine2,
+        depth: usize,
+        selectable: bool,
+    ) {
+        let selected = selectable && self.selected == Some(src.uuid.as_str());
         match self.look(src) {
             Some(((w, h), look)) if w > 0 && h > 0 => {
                 let t = item.transform(canvas, w, h);
@@ -172,11 +211,11 @@ impl Painter<'_> {
                     }
                     Look::Scene(name) => {
                         if depth < 8
-                            && let Some((_, inner)) = self.loaded.scene(&name)
+                            && let Some((_, inner)) = self.loaded.scene_or_group(&name)
                         {
                             let inner = inner.clone();
                             let c = inner.canvas(self.loaded.base);
-                            self.scene(&inner, c, draw, depth + 1);
+                            self.scene(&inner, c, draw, depth + 1, selectable && src.is_group());
                         }
                     }
                     Look::Frame(glyph) => {
@@ -189,8 +228,12 @@ impl Painter<'_> {
                         self.label(quad, glyph, &item.name);
                     }
                 }
+                let frame = t.frame.then(&parent);
+                let hit = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(x, y)| self.to_screen(&frame, x, y));
+                self.hit(depth, &src.uuid, hit);
                 if selected {
-                    self.selection(&t.frame.then(&parent));
+                    self.selection(&frame);
+                    self.selected_frame = Some(frame);
                 }
             }
             _ => {
@@ -216,8 +259,10 @@ impl Painter<'_> {
                         Stroke::new(1.0, c),
                     ));
                     self.label(quad, icon_for, &item.name);
+                    self.hit(depth, &src.uuid, quad);
                     if selected {
                         self.selection(&frame);
+                        self.selected_frame = Some(frame);
                     }
                 } else {
                     let p = self.to_screen(&parent, item.absolute_pos(canvas).x, item.absolute_pos(canvas).y);
@@ -236,6 +281,13 @@ impl Painter<'_> {
                     self.labels.push(r);
                     self.painter.rect_filled(r, 3.0, Color32::from_rgba_unmultiplied(9, 22, 29, 220));
                     self.painter.galley(r.min + egui::vec2(5.0, 2.0), galley, c);
+                    // Cible : le repère et son étiquette.
+                    let zone = r.union(Rect::from_center_size(p, egui::vec2(20.0, 20.0)));
+                    self.hit(
+                        depth,
+                        &src.uuid,
+                        [zone.left_top(), zone.right_top(), zone.right_bottom(), zone.left_bottom()],
+                    );
                 }
             }
         }
@@ -269,5 +321,26 @@ impl Painter<'_> {
         for p in pts {
             self.painter.rect_filled(Rect::from_center_size(p, egui::vec2(7.0, 7.0)), 1.0, self.accent);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quad_contains;
+    use eframe::egui::Pos2;
+
+    #[test]
+    fn point_dans_un_quadrilatere() {
+        let carre = [Pos2::new(0.0, 0.0), Pos2::new(10.0, 0.0), Pos2::new(10.0, 10.0), Pos2::new(0.0, 10.0)];
+        assert!(quad_contains(&carre, Pos2::new(5.0, 5.0)));
+        assert!(!quad_contains(&carre, Pos2::new(11.0, 5.0)));
+        // Losange (carré tourné de 45°) : le coin du carré englobant est dehors.
+        let losange = [Pos2::new(5.0, 0.0), Pos2::new(10.0, 5.0), Pos2::new(5.0, 10.0), Pos2::new(0.0, 5.0)];
+        assert!(quad_contains(&losange, Pos2::new(5.0, 5.0)));
+        assert!(!quad_contains(&losange, Pos2::new(1.0, 1.0)));
+        // Sens inverse : même résultat.
+        let mut inverse = losange;
+        inverse.reverse();
+        assert!(quad_contains(&inverse, Pos2::new(5.0, 5.0)));
     }
 }

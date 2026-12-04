@@ -72,6 +72,74 @@ pub struct Profile {
     pub fps: String,
     pub sample_rate: u32,
     pub channels: String,
+    /// Décroissance des vumètres en dB/s (`MeterDecayRate`, rapide par défaut).
+    pub meter_decay: f32,
+    /// Vumètres en crête vraie (`PeakMeterType` = 1).
+    pub true_peak: bool,
+    /// Dossier d'enregistrement du mode de sortie choisi.
+    pub rec_path: Option<PathBuf>,
+    /// Réglages montrés en lecture seule, par groupe : une liste fermée de
+    /// clés sans secret. Les jetons de compte que `basic.ini` contient
+    /// aussi (`[Twitch]`, `[Auth]`…) ne sont jamais lus ici.
+    pub rows: Vec<(&'static str, &'static str, String)>,
+}
+
+fn scale_label(v: &str) -> String {
+    match v {
+        "bilinear" => "Bilinéaire".into(),
+        "bicubic" => "Bicubique".into(),
+        "lanczos" => "Lanczos".into(),
+        "area" => "Zone".into(),
+        other => other.into(),
+    }
+}
+
+/// Nom lisible d'un encodeur (identifiants d'OBS, modes simple et avancé).
+fn encoder_label(id: &str) -> String {
+    match id {
+        "obs_x264" | "x264" => "x264 (logiciel)",
+        "obs_nvenc_h264_tex" | "jim_nvenc" | "ffmpeg_nvenc" | "nvenc" => "NVIDIA NVENC H.264",
+        "obs_nvenc_hevc_tex" | "jim_hevc_nvenc" | "ffmpeg_hevc_nvenc" | "nvenc_hevc" => "NVIDIA NVENC HEVC",
+        "obs_nvenc_av1_tex" | "jim_av1_nvenc" | "nvenc_av1" => "NVIDIA NVENC AV1",
+        "h264_texture_amf" | "amd" => "AMD HW H.264",
+        "h265_texture_amf" | "amd_hevc" => "AMD HW HEVC",
+        "av1_texture_amf" | "amd_av1" => "AMD HW AV1",
+        "obs_qsv11" | "obs_qsv11_v2" | "qsv" => "Intel Quick Sync H.264",
+        "obs_qsv11_hevc" | "qsv_hevc" => "Intel Quick Sync HEVC",
+        "obs_qsv11_av1" | "qsv_av1" => "Intel Quick Sync AV1",
+        "ffmpeg_aac" | "CoreAudio_AAC" => "AAC",
+        "ffmpeg_opus" => "Opus",
+        other => return other.to_owned(),
+    }
+    .to_owned()
+}
+
+/// Nom lisible d'un format d'enregistrement.
+fn format_label(id: &str) -> String {
+    match id {
+        "hybrid_mp4" => "MP4 hybride",
+        "hybrid_mov" => "MOV hybride",
+        "fragmented_mp4" => "MP4 fragmenté",
+        "fragmented_mov" => "MOV fragmenté",
+        "mkv" => "Matroska (MKV)",
+        "mp4" => "MP4",
+        "mov" => "MOV",
+        "flv" => "FLV",
+        "ts" | "mpegts" => "MPEG-TS",
+        "m3u8" => "HLS (m3u8)",
+        other => return other.to_owned(),
+    }
+    .to_owned()
+}
+
+fn decay_label(v: f64) -> &'static str {
+    if (v - 11.76).abs() < 1e-6 {
+        "Moyenne (type I PPM)"
+    } else if (v - 8.57).abs() < 1e-6 {
+        "Lente (type II PPM)"
+    } else {
+        "Rapide"
+    }
 }
 
 pub fn profile(dir: &Path, profile_dir: &str) -> Option<Profile> {
@@ -85,13 +153,85 @@ pub fn profile(dir: &Path, profile_dir: &str) -> Option<Profile> {
         }
         _ => format!("{} i/s", c.get_string("Video", "FPSCommon").unwrap_or("30")),
     };
+    let base = (int("Video", "BaseCX", 1920) as u32, int("Video", "BaseCY", 1080) as u32);
+    let output = (int("Video", "OutputCX", 1920) as u32, int("Video", "OutputCY", 1080) as u32);
+    let sample_rate = int("Audio", "SampleRate", 48000) as u32;
+    let channels = c.get_string("Audio", "ChannelSetup").unwrap_or("Stereo").to_owned();
+    let decay =
+        if c.get_string("Audio", "MeterDecayRate").is_some() { c.get_double("Audio", "MeterDecayRate") } else { 23.53 };
+    let true_peak = int("Audio", "PeakMeterType", 0) == 1;
+    let text = |s: &str, k: &str, d: &str| c.get_string(s, k).filter(|v| !v.is_empty()).unwrap_or(d).to_owned();
+
+    let advanced = c.get_string("Output", "Mode") == Some("Advanced");
+    let rec_path = if advanced {
+        if c.get_string("AdvOut", "RecType") == Some("FFmpeg") {
+            c.get_string("AdvOut", "FFFilePath")
+        } else {
+            c.get_string("AdvOut", "RecFilePath")
+        }
+    } else {
+        c.get_string("SimpleOutput", "FilePath")
+    }
+    .filter(|p| !p.is_empty())
+    .map(PathBuf::from);
+
+    let mut rows: Vec<(&'static str, &'static str, String)> = vec![
+        ("Vidéo", "Résolution de base (canevas)", format!("{}×{}", base.0, base.1)),
+        ("Vidéo", "Résolution de sortie", format!("{}×{}", output.0, output.1)),
+        ("Vidéo", "Images par seconde", fps.clone()),
+        ("Vidéo", "Filtre de mise à l'échelle", scale_label(&text("Video", "ScaleType", "bicubic"))),
+        ("Vidéo", "Format des couleurs", text("Video", "ColorFormat", "NV12")),
+        ("Vidéo", "Espace colorimétrique", text("Video", "ColorSpace", "709")),
+        (
+            "Vidéo",
+            "Plage de couleurs",
+            if text("Video", "ColorRange", "Partial") == "Full" { "Complète".into() } else { "Limitée".into() },
+        ),
+        ("Audio", "Fréquence d'échantillonnage", format!("{} kHz", sample_rate as f32 / 1000.0).replace('.', ",")),
+        ("Audio", "Canaux", channels.clone()),
+        ("Audio", "Décroissance des vumètres", decay_label(decay).into()),
+        (
+            "Audio",
+            "Type de crête",
+            if true_peak { "Crête vraie (suréchantillonnée)".into() } else { "Crête échantillon".into() },
+        ),
+        ("Sortie", "Mode", if advanced { "Avancé".into() } else { "Simple".into() }),
+    ];
+    if advanced {
+        rows.push(("Sortie", "Encodeur de diffusion", encoder_label(&text("AdvOut", "Encoder", "obs_x264"))));
+        rows.push(("Sortie", "Type d'enregistrement", text("AdvOut", "RecType", "Standard")));
+        let rec = text("AdvOut", "RecEncoder", "none");
+        let rec = if rec == "none" { "le même que la diffusion".into() } else { encoder_label(&rec) };
+        rows.push(("Sortie", "Encodeur d'enregistrement", rec));
+        rows.push(("Sortie", "Format d'enregistrement", format_label(&text("AdvOut", "RecFormat2", "hybrid_mp4"))));
+    } else {
+        rows.push(("Sortie", "Encodeur de diffusion", encoder_label(&text("SimpleOutput", "StreamEncoder", "x264"))));
+        rows.push(("Sortie", "Débit vidéo", format!("{} kb/s", int("SimpleOutput", "VBitrate", 2500))));
+        rows.push(("Sortie", "Débit audio", format!("{} kb/s", int("SimpleOutput", "ABitrate", 160))));
+        rows.push(("Sortie", "Qualité d'enregistrement", text("SimpleOutput", "RecQuality", "Stream")));
+        rows.push((
+            "Sortie",
+            "Format d'enregistrement",
+            format_label(&text("SimpleOutput", "RecFormat2", "hybrid_mp4")),
+        ));
+    }
+    rows.push((
+        "Sortie",
+        "Dossier d'enregistrement",
+        rec_path.as_ref().map_or("non réglé".into(), |p| p.display().to_string()),
+    ));
+
     Some(Profile {
         name: c.get_string("General", "Name").unwrap_or(profile_dir).to_owned(),
-        base: (int("Video", "BaseCX", 1920) as u32, int("Video", "BaseCY", 1080) as u32),
-        output: (int("Video", "OutputCX", 1920) as u32, int("Video", "OutputCY", 1080) as u32),
+        base,
+        output,
         fps,
-        sample_rate: int("Audio", "SampleRate", 48000) as u32,
-        channels: c.get_string("Audio", "ChannelSetup").unwrap_or("Stereo").to_owned(),
+        sample_rate,
+        channels,
+        meter_decay: decay as f32,
+        true_peak,
+        rec_path,
+        rows,
     })
 }
 
@@ -104,6 +244,9 @@ pub struct Loaded {
     pub order: Vec<String>,
     pub current_scene: String,
     pub globals: Vec<(String, Source)>,
+    /// Transition enregistrée et sa durée (ms).
+    pub transition: String,
+    pub transition_ms: i64,
 }
 
 impl Loaded {
@@ -121,11 +264,17 @@ impl Loaded {
                 order.push(s.name.clone());
             }
         }
+        // Les groupes sont rangés à part dans le fichier, mais leurs éléments
+        // pointent vers eux comme vers une source.
+        let mut sources = c.sources();
+        sources.extend(c.groups());
         Ok(Self {
             name: c.name().to_owned(),
             base: c.base_canvas(),
-            sources: c.sources(),
+            sources,
             current_scene: c.current_program_scene().to_owned(),
+            transition: c.current_transition().to_owned(),
+            transition_ms: c.transition_duration(),
             scenes,
             order,
             globals,
@@ -134,6 +283,16 @@ impl Loaded {
 
     pub fn scene(&self, name: &str) -> Option<&(Source, Scene)> {
         self.scenes.iter().find(|(s, _)| s.name == name && s.is_scene())
+    }
+
+    /// Scène ou groupe de ce nom.
+    pub fn scene_or_group(&self, name: &str) -> Option<&(Source, Scene)> {
+        self.scenes.iter().find(|(s, _)| s.name == name)
+    }
+
+    /// Nombre de filtres de toute la collection.
+    pub fn filter_count(&self) -> usize {
+        self.sources.iter().map(|s| s.filters.len()).sum()
     }
 
     pub fn source(&self, uuid: &str) -> Option<&Source> {
