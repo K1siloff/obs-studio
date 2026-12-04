@@ -1,0 +1,16 @@
+[package]
+name = "obs-module"
+description = "Modules d'OBS (obs-module.c) : découverte sur le disque, listes sûre et désactivée, métadonnées, traductions, chargement des modules Rust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+obs-util.workspace = true
+obs-data.workspace = true
+obs-source.workspace = true
+log.workspace = true
+
+[lints]
+workspace = true

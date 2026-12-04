@@ -5,6 +5,7 @@
 //! obs-rs ini <fichier.ini> [section]   sections et clés d'un fichier .ini
 //! obs-rs verify <fichier>...           relecture + réécriture identiques ?
 //! obs-rs diff <a.json> <b.json>        différences entre deux documents
+//! obs-rs modules [dossier d'OBS]       modules trouvés sur le disque
 //! ```
 //!
 //! `verify` et `diff` n'affichent jamais les valeurs, seulement les chemins :
@@ -23,7 +24,8 @@ utilisation :
   obs-rs scenes <collection.json>      arbre des scènes et de leurs éléments
   obs-rs ini <fichier.ini> [section]   sections et clés d'un fichier .ini
   obs-rs verify <fichier>...           vérifie que relire puis réécrire donne le même fichier
-  obs-rs diff <a.json> <b.json>        chemins qui diffèrent entre deux documents";
+  obs-rs diff <a.json> <b.json>        chemins qui diffèrent entre deux documents
+  obs-rs modules [dossier d'OBS]       modules trouvés comme le ferait OBS (plugins, données, traductions)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -32,6 +34,7 @@ fn main() -> ExitCode {
         Some("ini") if (2..=3).contains(&args.len()) => cmd_ini(&args[1], args.get(2).map(String::as_str)),
         Some("verify") if args.len() >= 2 => cmd_verify(&args[1..]),
         Some("diff") if args.len() == 3 => cmd_diff(&args[1], &args[2]),
+        Some("modules") if args.len() <= 2 => cmd_modules(args.get(1).map(String::as_str)),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -48,6 +51,57 @@ fn main() -> ExitCode {
 }
 
 type Res = Result<bool, Box<dyn std::error::Error>>;
+
+// ------------------------------------------------------------------ modules
+
+/// Les chemins que l'interface d'OBS ajoute sous Windows : l'ancien dossier
+/// `obs-plugins/64bit` de l'installation, puis `%ProgramData%`.
+fn module_paths(install: &str) -> Vec<obs_module::ModulePath> {
+    use obs_module::{ModulePath, ModuleType};
+    let install = install.replace('\\', "/").trim_end_matches('/').to_owned();
+    let mut paths = vec![ModulePath {
+        bin: format!("{install}/obs-plugins/64bit"),
+        data: format!("{install}/data/obs-plugins/%module%"),
+        kind: ModuleType::LegacyPlugin,
+    }];
+    if let Ok(pd) = std::env::var("ProgramData") {
+        let pd = pd.replace('\\', "/");
+        paths.push(ModulePath {
+            bin: format!("{pd}/obs-studio/plugins/%module%/bin/64bit"),
+            data: format!("{pd}/obs-studio/plugins/%module%/data"),
+            kind: ModuleType::Plugin,
+        });
+    }
+    paths
+}
+
+fn cmd_modules(install: Option<&str>) -> Res {
+    use obs_module::{ModuleMetadata, ModuleType, find_modules_in_path, is_obs_plugin};
+    let install = install.unwrap_or("C:/Program Files/obs-studio");
+    let mut total = 0;
+    for path in module_paths(install) {
+        let found = find_modules_in_path(&path);
+        let kind = match path.kind {
+            ModuleType::LegacyPlugin => "ancien emplacement",
+            ModuleType::Plugin => "plugins tiers",
+            ModuleType::Core => "modules de base",
+            ModuleType::Undefined => "autre",
+        };
+        println!("{} — {kind} : {} module(s)", path.bin, found.len());
+        for m in &found {
+            let plugin = if is_obs_plugin(&m.bin_path) { "plugin" } else { "pas un plugin" };
+            let locales = std::fs::read_dir(format!("{}/locale", m.data_path)).map_or(0, |rd| rd.count());
+            let manifest = ModuleMetadata::load(&m.data_path)
+                .map(|md| format!(", manifeste « {} »", md.display_name))
+                .unwrap_or_default();
+            let data = if Path::new(&m.data_path).is_dir() { "données" } else { "sans données" };
+            println!("  {:<32} {plugin}, {data}, {locales} langue(s){manifest}", m.name);
+        }
+        total += found.len();
+    }
+    println!("{total} module(s) au total. Les plugins natifs (C/C++) ne sont pas exécutés par le moteur Rust.");
+    Ok(true)
+}
 
 // ------------------------------------------------------------------ scenes
 

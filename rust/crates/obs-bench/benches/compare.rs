@@ -5,6 +5,7 @@
 
 use criterion::{BenchmarkId, Criterion, Throughput, black_box, criterion_group, criterion_main};
 use obs_bench::{c, fixtures};
+use std::path::Path;
 use std::time::Duration;
 
 const C_NAME: &str = "C (libobs)";
@@ -375,6 +376,66 @@ fn hotkeys(cr: &mut Criterion) {
     g.finish();
 }
 
+fn modules(cr: &mut Criterion) {
+    use obs_module::{ModulePath, ModuleType, find_modules_in_path};
+    use std::ffi::CString;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let locale = root.join("frontend/data/locale/fr-FR.ini");
+    let locale_c = CString::new(locale.to_str().unwrap()).unwrap();
+    let mut g = cr.benchmark_group("modules/lire les traductions de l'interface (fr-FR, 103 Kio)");
+    g.bench_function(BenchmarkId::from_parameter(C_NAME), |b| b.iter(|| assert!(c::text_lookup_load(&locale_c))));
+    g.bench_function(BenchmarkId::from_parameter(RUST_NAME), |b| {
+        b.iter(|| obs_util::text_lookup::TextLookup::from_file(&locale).unwrap())
+    });
+    g.finish();
+
+    // 40 modules avec leurs données, et 10 fichiers qui n'en sont pas.
+    let tmp = std::env::temp_dir().join(format!("obs-bench-modules-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    for i in 0..40 {
+        let name = format!("module-{i:02}");
+        std::fs::create_dir_all(tmp.join("data").join(&name)).unwrap();
+        std::fs::create_dir_all(tmp.join("bin")).unwrap();
+        std::fs::write(tmp.join("bin").join(format!("{name}.dll")), b"x").unwrap();
+    }
+    for i in 0..10 {
+        std::fs::write(tmp.join("bin").join(format!("autre-{i}.txt")), b"x").unwrap();
+    }
+    let slash = tmp.to_string_lossy().replace('\\', "/");
+    let omp = ModulePath {
+        bin: format!("{slash}/bin"),
+        data: format!("{slash}/data/%module%"),
+        kind: ModuleType::LegacyPlugin,
+    };
+    let (bin_c, data_c) = (CString::new(omp.bin.clone()).unwrap(), CString::new(omp.data.clone()).unwrap());
+    let mut g = cr.benchmark_group("modules/chercher 40 modules sur le disque");
+    g.bench_function(BenchmarkId::from_parameter(C_NAME), |b| {
+        b.iter(|| assert_eq!(c::count_modules(&bin_c, &data_c, 3), 40))
+    });
+    g.bench_function(BenchmarkId::from_parameter(RUST_NAME), |b| {
+        b.iter(|| assert_eq!(find_modules_in_path(&omp).len(), 40))
+    });
+    g.finish();
+
+    #[cfg(windows)]
+    {
+        let mut names: Vec<String> = (0..499).map(|i| format!("obs_export_{i:03}")).collect();
+        names.push("obs_module_load".into());
+        let dll = tmp.join("plugin.dll");
+        std::fs::write(&dll, fixtures::pe_with_exports(&names)).unwrap();
+        let dll_s = dll.to_string_lossy().replace('\\', "/");
+        let dll_c = CString::new(dll_s.clone()).unwrap();
+        let mut g = cr.benchmark_group("modules/reconnaître un plugin (500 exports)");
+        g.bench_function(BenchmarkId::from_parameter(C_NAME), |b| b.iter(|| assert!(c::plugin_info_c(&dll_c))));
+        g.bench_function(BenchmarkId::from_parameter(RUST_NAME), |b| {
+            b.iter(|| assert!(obs_module::is_obs_plugin(&dll_s)))
+        });
+        g.finish();
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 fn config() -> Criterion {
     c::init();
     Criterion::default().measurement_time(Duration::from_secs(4)).warm_up_time(Duration::from_secs(1))
@@ -383,6 +444,6 @@ fn config() -> Criterion {
 criterion_group! {
     name = benches;
     config = config();
-    targets = json_parse, json_write, settings_set_get, settings_apply, ini, callbacks, properties, hotkeys
+    targets = json_parse, json_write, settings_set_get, settings_apply, ini, callbacks, properties, hotkeys, modules
 }
 criterion_main!(benches);

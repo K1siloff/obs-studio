@@ -54,6 +54,7 @@ fn main() {
         "callback/proc.c",
         "obs-properties.c",
         "obs-hotkey-name-map.c",
+        "util/text-lookup.c",
     ];
     if cfg!(windows) {
         libobs_srcs.extend(["util/platform-windows.c", "util/threading-windows.c"]);
@@ -78,7 +79,8 @@ fn main() {
         .files(libobs_srcs.iter().map(|f| libobs.join(f)))
         .file(manifest.join("c/shim.c"))
         .file(manifest.join("c/props_fixture.c"))
-        .file(manifest.join("c/hotkey_shim.c"));
+        .file(manifest.join("c/hotkey_shim.c"))
+        .file(manifest.join("c/module_shim.c"));
 
     if cfg!(windows) {
         // Table touche -> code virtuel Windows : la fonction get_virtual_key

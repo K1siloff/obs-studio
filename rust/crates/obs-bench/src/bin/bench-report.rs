@@ -124,6 +124,11 @@ fn label(group: &str) -> String {
             format!("Injecter une touche {}", &g["raccourcis/injecter une touche ".len()..])
         }
         "raccourcis/enregistrer puis retirer 100 raccourcis" => "Enregistrer puis retirer 100 raccourcis".into(),
+        "modules/lire les traductions de l'interface (fr-FR, 103 Kio)" => {
+            "Lire les traductions de l'interface (fr-FR)".into()
+        }
+        "modules/chercher 40 modules sur le disque" => "Chercher 40 modules sur le disque".into(),
+        "modules/reconnaître un plugin (500 exports)" => "Reconnaître un plugin (DLL, 500 exports)".into(),
         g if g.starts_with("signaux/analyser ") => format!("Analyser les {}", &g["signaux/analyser ".len()..]),
         g if g.starts_with("signaux/émettre ") => format!("Émettre un signal {}", &g["signaux/émettre ".len()..]),
         g => g.into(),
@@ -230,6 +235,9 @@ fn main() {
         "raccourcis/passage du fil ",
         "raccourcis/injecter une touche ",
         "raccourcis/enregistrer puis retirer 100 raccourcis",
+        "modules/lire les traductions de l'interface (fr-FR, 103 Kio)",
+        "modules/chercher 40 modules sur le disque",
+        "modules/reconnaître un plugin (500 exports)",
     ];
     // Une entrée terminée par une espace désigne un préfixe (nombre variable).
     let matches = |w: &str, g: &str| if w.ends_with(' ') { g.starts_with(w) } else { g == w };

@@ -16,6 +16,7 @@ obs-data.workspace = true
 obs-config.workspace = true
 obs-scene.workspace = true
 obs-source.workspace = true
+obs-module.workspace = true
 
 [lints]
 workspace = true

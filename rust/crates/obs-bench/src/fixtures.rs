@@ -551,3 +551,57 @@ pub fn declaration_variants(real: &[String], count: usize) -> Vec<String> {
     }
     out
 }
+
+/// Une DLL PE32+ minimale : `.text`, `.edata` qui exporte `names` dans cet
+/// ordre, puis `.reloc` (sans section après les exports, `get_plugin_info`
+/// lit un en-tête de section vide et rejette le fichier).
+pub fn pe_with_exports(names: &[String]) -> Vec<u8> {
+    const NT: usize = 0x80;
+    const OPT: usize = 240;
+    const ALIGN: usize = 0x200;
+    let table = NT + 24 + OPT;
+    let mut out = vec![0u8; (table + 3 * 40).div_ceil(ALIGN) * ALIGN];
+    let put16 = |o: &mut Vec<u8>, at: usize, v: u16| o[at..at + 2].copy_from_slice(&v.to_le_bytes());
+    let put32 = |o: &mut Vec<u8>, at: usize, v: u32| o[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    out[..2].copy_from_slice(b"MZ");
+    put32(&mut out, 0x3C, NT as u32);
+    out[NT..NT + 4].copy_from_slice(b"PE\0\0");
+    put16(&mut out, NT + 4, 0x8664);
+    put16(&mut out, NT + 6, 3);
+    put16(&mut out, NT + 20, OPT as u16);
+    put16(&mut out, NT + 24, 0x20B);
+
+    // .text : du remplissage.
+    let text_raw = out.len();
+    out.resize(text_raw + ALIGN, 0xCC);
+    // .edata : répertoire, table des noms, chaînes.
+    let (va, raw) = (0x2000u32, out.len());
+    let mut edata = vec![0u8; 40 + names.len() * 4];
+    put32(&mut edata, 24, names.len() as u32);
+    put32(&mut edata, 32, va + 40);
+    for (j, n) in names.iter().enumerate() {
+        let off = edata.len() as u32;
+        put32(&mut edata, 40 + j * 4, va + off);
+        edata.extend_from_slice(n.as_bytes());
+        edata.push(0);
+    }
+    let size = edata.len();
+    out.extend_from_slice(&edata);
+    out.resize(out.len().div_ceil(ALIGN) * ALIGN, 0);
+    let reloc_va = va + (size.div_ceil(0x1000) * 0x1000) as u32;
+    let reloc_raw = out.len();
+    out.resize(reloc_raw + ALIGN, 0);
+    let sections =
+        [(b".text\0", 0x1000u32, text_raw, ALIGN), (b".edata", va, raw, size), (b".reloc", reloc_va, reloc_raw, ALIGN)];
+    for (i, (name, va, raw, len)) in sections.into_iter().enumerate() {
+        let h = table + i * 40;
+        out[h..h + 6].copy_from_slice(name);
+        put32(&mut out, h + 8, len as u32);
+        put32(&mut out, h + 12, va);
+        put32(&mut out, h + 16, len.div_ceil(ALIGN) as u32 * ALIGN as u32);
+        put32(&mut out, h + 20, raw as u32);
+    }
+    put32(&mut out, NT + 24 + 112, va);
+    put32(&mut out, NT + 24 + 116, size as u32);
+    out
+}

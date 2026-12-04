@@ -338,6 +338,7 @@ dependencies = [
  "obs-config",
  "obs-data",
  "obs-hotkey",
+ "obs-module",
  "obs-properties",
  "obs-util",
  "serde_json",
@@ -359,6 +360,7 @@ version = "0.1.0"
 dependencies = [
  "obs-config",
  "obs-data",
+ "obs-module",
  "obs-scene",
  "obs-source",
  "obs-util",
@@ -395,6 +397,16 @@ dependencies = [
  "obs-callback",
  "obs-data",
  "smallvec",
+]
+
+[[package]]
+name = "obs-module"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "obs-data",
+ "obs-source",
+ "obs-util",
 ]
 
 [[package]]
@@ -442,6 +454,10 @@ dependencies = [
 [[package]]
 name = "obs-util"
 version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "hashbrown",
+]
 
 [[package]]
 name = "once_cell"

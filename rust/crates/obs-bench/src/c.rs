@@ -744,3 +744,85 @@ unsafe extern "C" {
 pub fn virtual_key(key: u32) -> i32 {
     unsafe { hk_c_virtual_key(key as i32) }
 }
+
+// ------------------------------------------------------------------ modules
+
+unsafe extern "C" {
+    fn tl_c_dump(path: *const c_char) -> *mut c_char;
+    fn mod_c_find(bin: *const c_char, data: *const c_char, kind: i32) -> *mut c_char;
+    fn mod_c_data_dir(name: *const c_char, data: *const c_char) -> *mut c_char;
+    fn mod_c_count(bin: *const c_char, data: *const c_char, kind: i32) -> usize;
+    fn tl_c_load(path: *const c_char) -> i32;
+}
+
+/// `find_modules_in_path` : nombre de modules (pour les bancs d'essai).
+pub fn count_modules(bin: &CStr, data: &CStr, kind: i32) -> usize {
+    unsafe { mod_c_count(bin.as_ptr(), data.as_ptr(), kind) }
+}
+
+/// `text_lookup_create` puis `text_lookup_destroy`.
+pub fn text_lookup_load(path: &CStr) -> bool {
+    unsafe { tl_c_load(path.as_ptr()) != 0 }
+}
+
+/// `get_plugin_info` sans conversion du chemin (pour les bancs d'essai).
+#[cfg(windows)]
+pub fn plugin_info_c(path: &CStr) -> bool {
+    let mut out = false;
+    unsafe { get_plugin_info(path.as_ptr(), &mut out) };
+    out
+}
+
+/// `text_lookup_create` puis toutes ses entrées, triées :
+/// `(clé, valeur)` ; `None` si le C refuse le fichier.
+pub fn text_lookup_entries(path: &str) -> Option<Vec<(String, String)>> {
+    let p = CString::new(path).unwrap();
+    let s = hk_take(unsafe { tl_c_dump(p.as_ptr()) })?;
+    let mut out = Vec::new();
+    let mut rest = s.strip_prefix("ok\n").expect("marqueur");
+    // "len:clé len:valeur\n" (les longueurs sont en octets).
+    let take = |rest: &mut &str| -> String {
+        let (n, tail) = rest.split_once(':').unwrap();
+        let n: usize = n.parse().unwrap();
+        let v = tail[..n].to_owned();
+        *rest = &tail[n..];
+        v
+    };
+    while !rest.is_empty() {
+        let k = take(&mut rest);
+        rest = &rest[1..];
+        let v = take(&mut rest);
+        rest = &rest[1..];
+        out.push((k, v));
+    }
+    out.sort();
+    Some(out)
+}
+
+/// `find_modules_in_path` : une ligne `nom|binaire|données|type` par module.
+pub fn find_modules(bin: &str, data: &str, kind: i32) -> String {
+    let (b, d) = (CString::new(bin).unwrap(), CString::new(data).unwrap());
+    let s = hk_take(unsafe { mod_c_find(b.as_ptr(), d.as_ptr(), kind) }).unwrap_or_default();
+    s.strip_prefix("ok\n").expect("marqueur").to_owned()
+}
+
+#[cfg(windows)]
+unsafe extern "C" {
+    fn get_plugin_info(path: *const c_char, is_obs_plugin: *mut bool);
+}
+
+/// `get_plugin_info` (`util/platform-windows.c`) : le fichier exporte-t-il
+/// `obs_module_load` ?
+#[cfg(windows)]
+pub fn plugin_info(path: &str) -> bool {
+    let p = CString::new(path).unwrap();
+    let mut out = false;
+    unsafe { get_plugin_info(p.as_ptr(), &mut out) };
+    out
+}
+
+/// `make_data_directory`
+pub fn module_data_dir(name: &str, data: &str) -> String {
+    let (n, d) = (CString::new(name).unwrap(), CString::new(data).unwrap());
+    hk_take(unsafe { mod_c_data_dir(n.as_ptr(), d.as_ptr()) }).unwrap_or_default()
+}

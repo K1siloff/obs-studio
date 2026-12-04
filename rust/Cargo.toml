@@ -19,8 +19,10 @@ obs-properties = { path = "crates/obs-properties" }
 obs-source = { path = "crates/obs-source" }
 obs-hotkey = { path = "crates/obs-hotkey" }
 obs-platform = { path = "crates/obs-platform" }
+obs-module = { path = "crates/obs-module" }
 indexmap = "2"
 foldhash = "0.2"
+hashbrown = { version = "0.17", default-features = false }
 serde = "1"
 serde_json = { version = "1", features = ["float_roundtrip"] }
 log = "0.4"
