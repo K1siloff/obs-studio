@@ -297,7 +297,11 @@ fn main() {
          - collection de scènes : 48 sources de 8 types (dont 16 avec 3 filtres) et 10 scènes de 14 éléments ;\n\
          - petit réglage : réglages d'encodeur ;\n- `basic.ini` : profil complet (8 sections, 70 clés) ;\n\
          - signaux : toutes les déclarations écrites en dur dans le code d'OBS (libobs, plugins, interface), \
-         les 40 signaux d'une source (`obs-source.c`) avec 4 abonnés sur « volume », et 12 procédures.\n\n\
+         les 40 signaux d'une source (`obs-source.c`) avec 4 abonnés sur « volume », et 12 procédures ;\n\
+         - raccourcis : 200 raccourcis de l'interface avec leurs combinaisons, une touche enfoncée ;\n\
+         - modules : le fichier de langue français de l'interface d'OBS (`frontend/data/locale/fr-FR.ini`), \
+         un dossier de 40 modules avec leurs données (et 10 fichiers à ignorer), une DLL de 500 exports \
+         dont `obs_module_load` en dernier.\n\n\
          ## Reproduire\n\n```sh\ncd rust\ncargo test -p obs-bench --release   # parité octet pour octet avec le C\n\
          cargo bench -p obs-bench\ncargo run -p obs-bench --bin bench-report\n```\n\n\
          Les mesures dépendent de la machine et de sa charge : seul l'ordre de grandeur est comparable \
@@ -314,7 +318,14 @@ fn main() {
          - Paramètres de signal : le C les range dans une pile fixe de 128 octets, sans contrôle de type ; \
          le Rust les garde typés et en ligne (4 sans allocation). Un paramètre `ptr` y est un pointeur \
          partagé compté (`Arc`) : la source ne peut pas disparaître pendant le rappel. Ce comptage coûte \
-         quelques nanosecondes, d'où l'égalité sur « volume ».\n",
+         quelques nanosecondes, d'où l'égalité sur « volume ».\n\
+         - Raccourcis : enregistrer un raccourci crée ses données partagées (nom, description) et un rappel \
+         compté ; le C ne copie que deux chaînes. Le Rust reste quelques pour cent derrière sur ce cas, \
+         rare en pratique (au démarrage), et devant sur ce qui tourne en continu (le fil qui lit le clavier \
+         toutes les 25 ms).\n\
+         - Reconnaître un plugin : le temps est presque entièrement celui du système (ouvrir et lire le \
+         fichier) ; l'analyse elle-même prend environ 1,5 µs en Rust. Les deux côtés sont à égalité, aux \
+         variations de la machine près.\n",
         cpu_name(),
         std::env::consts::OS,
         std::env::consts::ARCH,

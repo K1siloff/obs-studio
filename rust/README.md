@@ -5,9 +5,9 @@ une compatibilité stricte avec les fichiers d'OBS : une collection de scènes,
 un profil ou un `.ini` lus puis réenregistrés par le moteur Rust ressortent
 **identiques à l'octet près**.
 
-> État : phase 1 terminée (fondations de libobs), phase 2 en cours (signaux,
-> propriétés et moteur de sources faits ; raccourcis et modules à venir). Pas
-> encore d'interface ni de rendu : voir la [feuille de route](#feuille-de-route).
+> État : phases 1 et 2 terminées (fondations de libobs ; signaux, propriétés,
+> moteur de sources, raccourcis clavier et modules). Pas encore d'audio,
+> d'interface ni de rendu : voir la [feuille de route](#feuille-de-route).
 
 ## Performances
 
@@ -21,13 +21,16 @@ données. Détails, conditions et méthode : [BENCHMARKS.md](BENCHMARKS.md).
 
 | Crate | Remplace | Contenu |
 |---|---|---|
-| `obs-util` | `util/platform.c`, `util/dstr.c` (en partie) | nombres formatés et lus comme le C (`%.17g`, `%g`, `strtoll`, `strtod`, dtoa de jansson), écriture « sûre » des fichiers (`.tmp`, puis `.bak`) |
+| `obs-util` | `util/platform.c`, `util/dstr.c` (en partie), `util/text-lookup.c` | nombres formatés et lus comme le C (`%.17g`, `%g`, `strtoll`, `strtod`, dtoa de jansson), écriture « sûre » des fichiers (`.tmp`, puis `.bak`), traductions `locale/*.ini` lues comme le lexer de libobs |
 | `obs-data` | `obs-data.c` | réglages `obs_data` : valeurs utilisateur, par défaut et autoselect, `apply`, `get_defaults`, vecteurs, fréquences d'images, JSON compatible jansson (clés en double refusées, mêmes échappements, mêmes réels) |
 | `obs-config` | `util/config-file.c` | fichiers `.ini` : même analyse ligne par ligne (espaces non retirés, `#`, échappements `\n` `\r` `\\`), valeurs par défaut, BOM sous Windows |
 | `obs-scene` | `obs.c` (chargement et sauvegarde des sources), `obs-scene.c` (éléments) | modèle typé des collections : sources, filtres, scènes, groupes, éléments avec transformations et coordonnées relatives d'OBS 31 (calculs `f32` dans le même ordre que le C), migration `monitoring_enabled` d'OBS 33 |
 | `obs-callback` | `callback/decl.c`, `calldata.c`, `signal.c`, `proc.c` | déclarations analysées comme le lexer et le parseur de libobs (mêmes acceptations, mêmes refus), `calldata` typé, signaux sans verrou pendant les rappels (déconnexion depuis un rappel comprise), procédures |
 | `obs-properties` | `obs-properties.c` | propriétés des sources : tous les types (nombres, textes, chemins, listes, couleurs, polices, boutons, groupes, fréquences d'images…), noms uniques dans tout l'arbre, recherche dans les groupes, rappels `modified` appelés dans le même ordre que le C |
 | `obs-source` | `obs-source.c`, `obs.c` (registre et sources) | registre des types (mêmes règles d'enregistrement et identifiants versionnés `id_vN`), sources avec leurs 40 signaux, filtres, réglages relus par les signaux, chargement en deux temps (création puis chargement, pour que les scènes retrouvent leurs éléments), enregistrement ; scènes et groupes intégrés ; un type inconnu garde ses réglages tels quels |
+| `obs-hotkey` | `obs-hotkey.c`, `obs-hotkey-name-map.c` | raccourcis : enregistrement (interface, sources, sorties, encodeurs, services), paires, combinaisons chargées et enregistrées dans les mêmes tableaux JSON, modificateurs stricts, rappels et signaux appelés hors verrou, fil de lecture du clavier, noms des 636 touches et table des codes virtuels Windows |
+| `obs-platform` | `obs-windows.c` (clavier) | lecture de l'état des touches et noms localisés des touches sous Windows ; la seule autre crate qui appelle le système (`unsafe` limité aux appels Win32) |
+| `obs-module` | `obs-module.c`, `get_plugin_info` | découverte des modules sur le disque (dossiers `%module%`, préfixe `lib`, dossier de données), reconnaissance des plugins par leur export `obs_module_load` (lecture du PE en Rust, sans charger la DLL), `manifest.json`, traductions des modules, listes sûre, désactivée et de base, décisions de chargement dans l'ordre du C ; les modules sont des types Rust, les plugins natifs sont recensés mais jamais exécutés |
 | `obs-cli` | — | outil `obs-rs` (ci-dessous) |
 | `obs-bench` | — | bancs d'essai et tests de parité contre le C d'OBS |
 
@@ -49,8 +52,21 @@ données. Détails, conditions et méthode : [BENCHMARKS.md](BENCHMARKS.md).
   analyse que libobs (`PARITY_DECLS`) ; 5 000 scénarios aléatoires de
   propriétés (400 000 opérations, groupes imbriqués, rappels) donnent le même
   arbre que `obs-properties.c` après chaque opération (`PARITY_PROPS`).
-- Aucun `unsafe` dans le moteur (interdit dans le workspace) ; seul le banc
-  d'essai en utilise, pour appeler le C.
+- **Parité des raccourcis** : 5 000 scénarios aléatoires (1 000 000
+  d'opérations : enregistrements, paires, chargements, touches enfoncées et
+  relâchées, sauvegardes) donnent les mêmes rappels, les mêmes signaux et les
+  mêmes JSON qu'`obs-hotkey.c` ; noms des touches et codes virtuels identiques.
+  Une vraie collection (21 raccourcis de scènes et d'éléments) ressort
+  identique après un passage par le moteur.
+- **Parité des modules et des traductions** : les 2 387 fichiers de langue du
+  dépôt (128 300 entrées) et des milliers de fichiers aléatoires donnent les
+  mêmes entrées que `text-lookup.c` ; la découverte des modules est identique
+  sur la vraie installation d'OBS et sur 300 arborescences aléatoires ; la
+  reconnaissance des plugins donne la même réponse que `get_plugin_info` sur
+  480 DLL réelles et 3 000 exécutables aléatoires (`PARITY_MODULES`,
+  `PARITY_PE`, `PARITY_LOCALE`).
+- Aucun `unsafe` dans le moteur (interdit dans le workspace) ; seuls le banc
+  d'essai (pour appeler le C) et `obs-platform` (appels Win32) en utilisent.
 
 ## Défauts du C relevés en chemin
 
@@ -65,6 +81,23 @@ défauts de libobs. Le moteur Rust ne les reproduit pas :
   le filtre d'un chemin d'enregistrement, garde des pointeurs que les rappels
   de `obs_properties_apply_settings` peuvent invalider, et écrit hors du
   tableau quand on insère dans une liste au-delà de sa fin.
+- `obs-hotkey.c` appelle le rappel de relâchement d'un raccourci qu'il vient de
+  libérer (désenregistrement pendant qu'une touche est enfoncée), et modifie le
+  nom et la description d'un raccourci sans prendre son verrou.
+- `util/text-lookup.c` écrit hors de la mémoire allouée quand un fichier de
+  langue se termine par une valeur réduite à un guillemet (`Clé="`).
+
+D'autres bizarreries sont gardées, parce que des fichiers existants en
+dépendent ou parce que le résultat visible doit rester le même :
+
+- `obs-hotkey.c` garde les combinaisons vides (sa vérification teste un
+  pointeur jamais nul) et range ses raccourcis avec un hachage faible (premier
+  octet de l'identifiant) ;
+- `text-lookup.c` prend l'espace qui suit `Clé ` comme valeur (`Clé = "x"`
+  donne une espace) ;
+- `get_plugin_info` rejette une DLL dont les exports sont dans la dernière
+  section (il relit l'en-tête de section suivant, qui n'existe pas) ;
+- `obs-module.c` prépare un essai en `.so` qu'il écrase aussitôt, sans effet.
 
 ## Utilisation
 
@@ -75,7 +108,12 @@ cargo build --release
 ./target/release/obs-rs verify  ~/AppData/Roaming/obs-studio/basic/scenes/*.json
 ./target/release/obs-rs ini     ~/AppData/Roaming/obs-studio/basic/profiles/MonProfil/basic.ini Video
 ./target/release/obs-rs diff    a.json b.json
+./target/release/obs-rs modules "C:/Program Files/obs-studio"
 ```
+
+`modules` liste les modules comme OBS les trouve (ancien dossier
+`obs-plugins/64bit` et `%ProgramData%/obs-studio/plugins`) : plugin ou non,
+dossier de données, nombre de langues, manifeste.
 
 `verify` et `diff` n'affichent que des chemins, jamais de valeurs : on peut les
 lancer sur des fichiers qui contiennent une clé de stream.
@@ -83,7 +121,7 @@ lancer sur des fichiers qui contiennent une clé de stream.
 ## Feuille de route
 
 1. **Fondations de libobs** — réglages, `.ini`, collections de scènes, outil de vérification, bancs d'essai. *Fait.*
-2. **Moteur de sources** — signaux et procédures, propriétés (`obs-properties.c`), registre des types de sources et cycle de vie : *faits*. Raccourcis (`obs-hotkey.c`) et chargement des modules : *à venir*.
+2. **Moteur de sources** — signaux et procédures, propriétés (`obs-properties.c`), registre des types de sources et cycle de vie, raccourcis clavier (`obs-hotkey.c`), modules et traductions (`obs-module.c`, `text-lookup.c`). *Fait.*
 3. **Audio** — mixage 48 kHz par blocs de 1024 échantillons (`obs-audio.c`), volumes, balance, pistes, surveillance, filtres audio de base.
 4. **Vidéo** — rendu des scènes sur GPU avec `wgpu` (transformations, rognage, cadres, modes de fusion, filtres de mise à l'échelle), plusieurs canevas (horizontal et vertical).
 5. **Sortie** — encodeurs (matériels et x264 via FFmpeg), enregistrement, streaming RTMP/SRT/WHIP, tampon de relecture.

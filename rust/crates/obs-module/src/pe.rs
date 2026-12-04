@@ -3,12 +3,12 @@
 //!
 //! Le C projette le fichier en mémoire et suit les en-têtes PE sans vérifier
 //! les bornes ; une lecture hors de la projection déclenche une exception
-//! qu'il traite comme « c'est un plugin ». Ici un petit fichier est lu d'un
-//! coup ; un gros (plus de 1 Mio) par blocs de 64 Kio, seulement ceux dont
-//! on a besoin (comme la projection, qui ne charge que les pages touchées).
-//! Chaque lecture est vérifiée : une
-//! lecture dans la dernière page (complétée de zéros par la projection)
-//! vaut zéro, une lecture au-delà donne la même réponse que l'exception du C.
+//! qu'il traite comme « c'est un plugin ». Ici un fichier de 4 Mio au plus
+//! est lu d'une seule lecture ; un plus gros par blocs de 64 Kio, seulement
+//! ceux dont on a besoin (comme la projection, qui ne charge que les pages
+//! touchées). Chaque lecture est vérifiée : une lecture
+//! dans la dernière page (complétée de zéros par la projection) vaut zéro,
+//! une lecture au-delà donne la même réponse que l'exception du C.
 //!
 //! Comme le C (compilé en 64 bits), les en-têtes sont toujours lus au format
 //! PE32+.
@@ -16,7 +16,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Seek, SeekFrom};
 
 const PAGE: usize = 4096;
 
@@ -25,15 +25,16 @@ struct Fault;
 
 /// Taille des blocs lus dans un gros fichier.
 const CHUNK: usize = 64 * 1024;
-/// En dessous, le fichier est lu d'un coup.
-const WHOLE_FILE: usize = 1024 * 1024;
+/// Jusqu'à cette taille, le fichier est lu d'une seule lecture.
+const WHOLE_FILE: usize = 4 * 1024 * 1024;
 
 /// Blocs déjà lus d'un gros fichier, par numéro.
 type Chunks = HashMap<usize, Box<[u8]>>;
 
 enum Backing<'a> {
     Bytes(&'a [u8]),
-    File(RefCell<(File, Chunks)>),
+    /// Fichier, sa taille, blocs déjà lus.
+    File(RefCell<(File, usize, Chunks)>),
 }
 
 struct View<'a> {
@@ -52,13 +53,15 @@ fn read_at(file: &File, buf: &mut [u8], at: u64) -> std::io::Result<usize> {
     std::os::unix::fs::FileExt::read_at(file, buf, at)
 }
 
-/// Un bloc, complété de zéros après la fin du fichier.
-fn read_chunk(file: &File, index: usize) -> Result<Box<[u8]>, Fault> {
+/// Un bloc, complété de zéros après la fin du fichier (`len` octets) : une
+/// seule lecture quand le système rend tout d'un coup.
+fn read_chunk(file: &File, len: usize, index: usize) -> Result<Box<[u8]>, Fault> {
     let mut chunk = vec![0u8; CHUNK].into_boxed_slice();
     let start = (index * CHUNK) as u64;
+    let want = len.saturating_sub(index * CHUNK).min(CHUNK);
     let mut filled = 0;
-    while filled < CHUNK {
-        match read_at(file, &mut chunk[filled..], start + filled as u64) {
+    while filled < want {
+        match read_at(file, &mut chunk[filled..want], start + filled as u64) {
             Ok(0) => break,
             Ok(n) => filled += n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
@@ -78,12 +81,12 @@ impl View<'_> {
             Backing::Bytes(b) => Ok(b.get(at).copied().unwrap_or(0)),
             Backing::File(cell) => {
                 let mut guard = cell.borrow_mut();
-                let (file, chunks) = &mut *guard;
+                let (file, len, chunks) = &mut *guard;
                 let index = at / CHUNK;
                 if let Some(c) = chunks.get(&index) {
                     return Ok(c[at % CHUNK]);
                 }
-                let chunk = read_chunk(file, index)?;
+                let chunk = read_chunk(file, *len, index)?;
                 let b = chunk[at % CHUNK];
                 chunks.insert(index, chunk);
                 Ok(b)
@@ -96,6 +99,11 @@ impl View<'_> {
     }
 
     fn u32(&self, at: usize) -> Result<u32, Fault> {
+        if let Backing::Bytes(b) = &self.backing
+            && let Some(w) = at.checked_add(4).and_then(|end| b.get(at..end))
+        {
+            return Ok(u32::from_le_bytes([w[0], w[1], w[2], w[3]]));
+        }
         let mut b = [0u8; 4];
         for (i, v) in b.iter_mut().enumerate() {
             *v = self.byte(at.checked_add(i).ok_or(Fault)?)?;
@@ -111,6 +119,12 @@ impl View<'_> {
 
     /// `strcmp(name, "obs_module_load") == 0`
     fn is_name(&self, at: usize, expected: &[u8]) -> Result<bool, Fault> {
+        // Tout le nom est dans le fichier : aucune lecture ne peut fauter.
+        if let Backing::Bytes(b) = &self.backing
+            && let Some(w) = at.checked_add(expected.len() + 1).and_then(|end| b.get(at..end))
+        {
+            return Ok(&w[..expected.len()] == expected && w[expected.len()] == 0);
+        }
         for (i, e) in expected.iter().chain(std::iter::once(&0)).enumerate() {
             if self.byte(at.checked_add(i).ok_or(Fault)?)? != *e {
                 return Ok(false);
@@ -204,16 +218,26 @@ pub fn is_obs_plugin(path: &str) -> bool {
     if !p.contains(".dll") {
         p.push_str(".dll");
     }
-    let Ok(mut file) = File::open(&p) else { return false };
-    let Ok(len) = file.metadata().map(|m| m.len()) else { return false };
+    let Ok(file) = File::open(&p) else { return false };
+    // La taille par un déplacement en fin de fichier : moins coûteux que les
+    // métadonnées sous Windows (les lectures suivantes donnent leur position).
+    let Ok(len) = (&file).seek(SeekFrom::End(0)) else { return false };
     let Ok(len) = usize::try_from(len) else { return false };
     if len <= WHOLE_FILE {
-        let mut bytes = Vec::with_capacity(len);
-        if file.read_to_end(&mut bytes).is_err() {
-            return true;
+        let mut bytes = vec![0u8; len];
+        let mut filled = 0;
+        while filled < len {
+            match read_at(&file, &mut bytes[filled..], filled as u64) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                // Erreur d'entrée-sortie dans la projection : exception.
+                Err(_) => return true,
+            }
         }
         return is_obs_plugin_bytes(&bytes);
     }
-    let v = View { backing: Backing::File(RefCell::new((file, HashMap::new()))), mapped: len.div_ceil(PAGE) * PAGE };
+    let v =
+        View { backing: Backing::File(RefCell::new((file, len, HashMap::new()))), mapped: len.div_ceil(PAGE) * PAGE };
     check(&v).unwrap_or(true)
 }

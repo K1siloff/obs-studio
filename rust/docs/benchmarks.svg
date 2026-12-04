@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="808" height="768" viewBox="0 0 808 768" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="808" height="1008" viewBox="0 0 808 1008" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
 <style>
   .bg { fill: #ffffff; stroke: #d1d9e0; }
   .t { fill: #1f2328; font-size: 13px; }
@@ -16,70 +16,88 @@
     .bar { fill: #ff7b47; }
   }
 </style>
-<rect class="bg" x="0.5" y="0.5" width="807" height="767" rx="8"/>
+<rect class="bg" x="0.5" y="0.5" width="807" height="1007" rx="8"/>
 <g transform="translate(24,16)">
 <text class="h" x="0" y="22">Vitesse du moteur Rust par rapport au C d'OBS (libobs)</text>
 <text class="m" x="0" y="42">facteur d'accélération, plus long = plus rapide ; la ligne pointillée marque l'égalité (1×)</text>
-<line class="g" x1="300.0" y1="56" x2="300.0" y2="706.0"/>
-<text class="m" x="300.0" y="724.0" text-anchor="middle">0×</text>
-<line class="g" x1="378.0" y1="56" x2="378.0" y2="706.0"/>
-<text class="m" x="378.0" y="724.0" text-anchor="middle">1×</text>
-<line class="g" x1="456.0" y1="56" x2="456.0" y2="706.0"/>
-<text class="m" x="456.0" y="724.0" text-anchor="middle">2×</text>
-<line class="g" x1="534.0" y1="56" x2="534.0" y2="706.0"/>
-<text class="m" x="534.0" y="724.0" text-anchor="middle">3×</text>
-<line class="g" x1="612.0" y1="56" x2="612.0" y2="706.0"/>
-<text class="m" x="612.0" y="724.0" text-anchor="middle">4×</text>
-<line class="g" x1="690.0" y1="56" x2="690.0" y2="706.0"/>
-<text class="m" x="690.0" y="724.0" text-anchor="middle">5×</text>
+<line class="g" x1="300.0" y1="56" x2="300.0" y2="946.0"/>
+<text class="m" x="300.0" y="964.0" text-anchor="middle">0×</text>
+<line class="g" x1="378.0" y1="56" x2="378.0" y2="946.0"/>
+<text class="m" x="378.0" y="964.0" text-anchor="middle">1×</text>
+<line class="g" x1="456.0" y1="56" x2="456.0" y2="946.0"/>
+<text class="m" x="456.0" y="964.0" text-anchor="middle">2×</text>
+<line class="g" x1="534.0" y1="56" x2="534.0" y2="946.0"/>
+<text class="m" x="534.0" y="964.0" text-anchor="middle">3×</text>
+<line class="g" x1="612.0" y1="56" x2="612.0" y2="946.0"/>
+<text class="m" x="612.0" y="964.0" text-anchor="middle">4×</text>
+<line class="g" x1="690.0" y1="56" x2="690.0" y2="946.0"/>
+<text class="m" x="690.0" y="964.0" text-anchor="middle">5×</text>
 <text class="t" x="288.0" y="73.0" text-anchor="end">Lire une collection de scènes (JSON)</text>
-<rect class="bar" x="300" y="56.0" width="367.3" height="26" rx="3"/>
-<text class="t" x="675.3" y="73.0">4.71×</text>
+<rect class="bar" x="300" y="56.0" width="385.1" height="26" rx="3"/>
+<text class="t" x="693.1" y="73.0">4.94×</text>
 <text class="t" x="288.0" y="113.0" text-anchor="end">Lire un petit réglage (JSON)</text>
-<rect class="bar" x="300" y="96.0" width="241.9" height="26" rx="3"/>
-<text class="t" x="549.9" y="113.0">3.10×</text>
+<rect class="bar" x="300" y="96.0" width="244.6" height="26" rx="3"/>
+<text class="t" x="552.6" y="113.0">3.14×</text>
 <text class="t" x="288.0" y="153.0" text-anchor="end">Écrire une collection (JSON indenté)</text>
-<rect class="bar" x="300" y="136.0" width="146.3" height="26" rx="3"/>
-<text class="t" x="454.3" y="153.0">1.88×</text>
+<rect class="bar" x="300" y="136.0" width="149.3" height="26" rx="3"/>
+<text class="t" x="457.3" y="153.0">1.91×</text>
 <text class="t" x="288.0" y="193.0" text-anchor="end">Écrire une collection (JSON compact)</text>
-<rect class="bar" x="300" y="176.0" width="149.3" height="26" rx="3"/>
-<text class="t" x="457.3" y="193.0">1.91×</text>
+<rect class="bar" x="300" y="176.0" width="148.4" height="26" rx="3"/>
+<text class="t" x="456.4" y="193.0">1.90×</text>
 <text class="t" x="288.0" y="233.0" text-anchor="end">Créer, écrire et lire 96 réglages</text>
-<rect class="bar" x="300" y="216.0" width="112.4" height="26" rx="3"/>
-<text class="t" x="420.4" y="233.0">1.44×</text>
+<rect class="bar" x="300" y="216.0" width="112.1" height="26" rx="3"/>
+<text class="t" x="420.1" y="233.0">1.44×</text>
 <text class="t" x="288.0" y="273.0" text-anchor="end">Copie profonde (obs_data_apply)</text>
-<rect class="bar" x="300" y="256.0" width="96.8" height="26" rx="3"/>
-<text class="t" x="404.8" y="273.0">1.24×</text>
+<rect class="bar" x="300" y="256.0" width="108.2" height="26" rx="3"/>
+<text class="t" x="416.2" y="273.0">1.39×</text>
 <text class="t" x="288.0" y="313.0" text-anchor="end">Lire basic.ini</text>
-<rect class="bar" x="300" y="296.0" width="134.6" height="26" rx="3"/>
-<text class="t" x="442.6" y="313.0">1.73×</text>
+<rect class="bar" x="300" y="296.0" width="163.3" height="26" rx="3"/>
+<text class="t" x="471.3" y="313.0">2.09×</text>
 <text class="t" x="288.0" y="353.0" text-anchor="end">12 lectures de clés .ini</text>
-<rect class="bar" x="300" y="336.0" width="175.7" height="26" rx="3"/>
-<text class="t" x="483.7" y="353.0">2.25×</text>
+<rect class="bar" x="300" y="336.0" width="151.4" height="26" rx="3"/>
+<text class="t" x="459.4" y="353.0">1.94×</text>
 <text class="t" x="288.0" y="393.0" text-anchor="end">Analyser les 125 déclarations</text>
-<rect class="bar" x="300" y="376.0" width="234.1" height="26" rx="3"/>
-<text class="t" x="542.1" y="393.0">3.00×</text>
+<rect class="bar" x="300" y="376.0" width="234.7" height="26" rx="3"/>
+<text class="t" x="542.7" y="393.0">3.01×</text>
 <text class="t" x="288.0" y="433.0" text-anchor="end">Émettre un signal (40 signaux, 4 abonnés)</text>
-<rect class="bar" x="300" y="416.0" width="104.5" height="26" rx="3"/>
-<text class="t" x="412.5" y="433.0">1.34×</text>
+<rect class="bar" x="300" y="416.0" width="98.9" height="26" rx="3"/>
+<text class="t" x="406.9" y="433.0">1.27×</text>
 <text class="t" x="288.0" y="473.0" text-anchor="end">Appeler une procédure par son nom</text>
-<rect class="bar" x="300" y="456.0" width="148.8" height="26" rx="3"/>
-<text class="t" x="456.8" y="473.0">1.91×</text>
+<rect class="bar" x="300" y="456.0" width="132.8" height="26" rx="3"/>
+<text class="t" x="440.8" y="473.0">1.70×</text>
 <text class="t" x="288.0" y="513.0" text-anchor="end">Paramètres du signal « volume »</text>
-<rect class="bar" x="300" y="496.0" width="86.0" height="26" rx="3"/>
-<text class="t" x="394.0" y="513.0">1.10×</text>
+<rect class="bar" x="300" y="496.0" width="81.1" height="26" rx="3"/>
+<text class="t" x="389.1" y="513.0">1.04×</text>
 <text class="t" x="288.0" y="553.0" text-anchor="end">Paramètres du signal « rename »</text>
-<rect class="bar" x="300" y="536.0" width="140.1" height="26" rx="3"/>
-<text class="t" x="448.1" y="553.0">1.80×</text>
+<rect class="bar" x="300" y="536.0" width="151.2" height="26" rx="3"/>
+<text class="t" x="459.2" y="553.0">1.94×</text>
 <text class="t" x="288.0" y="593.0" text-anchor="end">Créer les propriétés d'une source (30)</text>
-<rect class="bar" x="300" y="576.0" width="136.8" height="26" rx="3"/>
-<text class="t" x="444.8" y="593.0">1.75×</text>
+<rect class="bar" x="300" y="576.0" width="135.3" height="26" rx="3"/>
+<text class="t" x="443.3" y="593.0">1.74×</text>
 <text class="t" x="288.0" y="633.0" text-anchor="end">30 recherches de propriété par nom</text>
-<rect class="bar" x="300" y="616.0" width="96.3" height="26" rx="3"/>
-<text class="t" x="404.3" y="633.0">1.23×</text>
+<rect class="bar" x="300" y="616.0" width="93.1" height="26" rx="3"/>
+<text class="t" x="401.1" y="633.0">1.19×</text>
 <text class="t" x="288.0" y="673.0" text-anchor="end">Appliquer des réglages (5 rappels modified)</text>
-<rect class="bar" x="300" y="656.0" width="143.8" height="26" rx="3"/>
-<text class="t" x="451.8" y="673.0">1.84×</text>
-<line class="b" x1="378.0" y1="50" x2="378.0" y2="706.0"/>
+<rect class="bar" x="300" y="656.0" width="151.0" height="26" rx="3"/>
+<text class="t" x="459.0" y="673.0">1.94×</text>
+<text class="t" x="288.0" y="713.0" text-anchor="end">Passage du fil des raccourcis (200 raccourcis)</text>
+<rect class="bar" x="300" y="696.0" width="315.9" height="26" rx="3"/>
+<text class="t" x="623.9" y="713.0">4.05×</text>
+<text class="t" x="288.0" y="753.0" text-anchor="end">Injecter une touche (200 raccourcis)</text>
+<rect class="bar" x="300" y="736.0" width="102.5" height="26" rx="3"/>
+<text class="t" x="410.5" y="753.0">1.31×</text>
+<text class="t" x="288.0" y="793.0" text-anchor="end">Enregistrer puis retirer 100 raccourcis</text>
+<rect class="bar" x="300" y="776.0" width="74.0" height="26" rx="3"/>
+<text class="t" x="382.0" y="793.0">0.95×</text>
+<text class="t" x="288.0" y="833.0" text-anchor="end">Lire les traductions de l'interface (fr-FR)</text>
+<rect class="bar" x="300" y="816.0" width="124.4" height="26" rx="3"/>
+<text class="t" x="432.4" y="833.0">1.59×</text>
+<text class="t" x="288.0" y="873.0" text-anchor="end">Chercher 40 modules sur le disque</text>
+<rect class="bar" x="300" y="856.0" width="122.6" height="26" rx="3"/>
+<text class="t" x="430.6" y="873.0">1.57×</text>
+<text class="t" x="288.0" y="913.0" text-anchor="end">Reconnaître un plugin (DLL, 500 exports)</text>
+<rect class="bar" x="300" y="896.0" width="74.9" height="26" rx="3"/>
+<text class="t" x="382.9" y="913.0">0.96×</text>
+<line class="b" x1="378.0" y1="50" x2="378.0" y2="946.0"/>
 </g>
 </svg>
