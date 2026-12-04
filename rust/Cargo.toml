@@ -16,12 +16,14 @@ obs-config = { path = "crates/obs-config" }
 obs-scene = { path = "crates/obs-scene" }
 obs-callback = { path = "crates/obs-callback" }
 obs-properties = { path = "crates/obs-properties" }
+obs-source = { path = "crates/obs-source" }
 indexmap = "2"
 foldhash = "0.2"
 serde = "1"
 serde_json = { version = "1", features = ["float_roundtrip"] }
 log = "0.4"
 compact_str = "0.9"
+uuid = { version = "1", features = ["v4"] }
 smallvec = { version = "1.13", features = ["union", "const_generics"] }
 
 [workspace.lints.rust]

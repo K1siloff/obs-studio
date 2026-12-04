@@ -114,6 +114,9 @@ fn label(group: &str) -> String {
         "signaux/calldata volume" => "Paramètres du signal « volume »".into(),
         "signaux/calldata rename" => "Paramètres du signal « rename »".into(),
         "signaux/appel de procédure (12 déclarées)" => "Appeler une procédure par son nom".into(),
+        "propriétés/créer 30 propriétés" => "Créer les propriétés d'une source (30)".into(),
+        "propriétés/30 recherches par nom" => "30 recherches de propriété par nom".into(),
+        "propriétés/apply_settings (5 rappels)" => "Appliquer des réglages (5 rappels modified)".into(),
         g if g.starts_with("signaux/analyser ") => format!("Analyser les {}", &g["signaux/analyser ".len()..]),
         g if g.starts_with("signaux/émettre ") => format!("Émettre un signal {}", &g["signaux/émettre ".len()..]),
         g => g.into(),
@@ -209,11 +212,21 @@ fn main() {
         "settings/copie profonde (obs_data_apply)",
         "ini/lecture de basic.ini",
         "ini/12 lectures de clés",
+        "signaux/analyser ",
+        "signaux/émettre ",
+        "signaux/appel de procédure (12 déclarées)",
+        "signaux/calldata volume",
+        "signaux/calldata rename",
+        "propriétés/créer 30 propriétés",
+        "propriétés/30 recherches par nom",
+        "propriétés/apply_settings (5 rappels)",
     ];
+    // Une entrée terminée par une espace désigne un préfixe (nombre variable).
+    let matches = |w: &str, g: &str| if w.ends_with(' ') { g.starts_with(w) } else { g == w };
     let groups: Vec<&String> = wanted
         .iter()
-        .filter_map(|w| order.iter().find(|g| g == w))
-        .chain(order.iter().filter(|g| !wanted.contains(&g.as_str())))
+        .filter_map(|w| order.iter().find(|g| matches(w, g)))
+        .chain(order.iter().filter(|g| !wanted.iter().any(|w| matches(w, g))))
         .collect();
 
     let rustc = cmd("rustc", &["-V"]).unwrap_or_default();
@@ -226,7 +239,7 @@ fn main() {
     md.push_str("Les deux moteurs traitent **exactement les mêmes données**, et le test de parité ");
     md.push_str("(`crates/obs-bench/tests/parity.rs`) vérifie qu'ils produisent les mêmes octets. Côté C, ");
     md.push_str("ce sont les fichiers d'origine de ce dépôt (`libobs/obs-data.c`, `libobs/util/config-file.c`, ");
-    md.push_str("`libobs/callback/*.c`…), ");
+    md.push_str("`libobs/callback/*.c`, `libobs/obs-properties.c`…), ");
     md.push_str("non modifiés, avec jansson 2.14.1 et uthash 2.3.0 aux commits utilisés par obs-deps, et la couche ");
     md.push_str("pthreads de Windows d'OBS (`deps/w32-pthreads`).\n\n");
     md.push_str("| Opération | C (libobs) | Rust | Accélération |\n|---|---:|---:|---:|\n");

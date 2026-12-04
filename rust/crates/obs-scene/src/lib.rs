@@ -15,5 +15,5 @@ pub mod types;
 pub use collection::SceneCollection;
 pub use item::{ItemTransition, SceneItem, TransitionRef};
 pub use scene::{Canvas, Scene};
-pub use source::Source;
+pub use source::{Source, semantic_version, split_version};
 pub use types::*;

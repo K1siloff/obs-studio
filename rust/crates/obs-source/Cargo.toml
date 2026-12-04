@@ -1,0 +1,18 @@
+[package]
+name = "obs-source"
+description = "Moteur de sources d'OBS : types enregistrés, sources vivantes, signaux, chargement et enregistrement des collections"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+obs-data.workspace = true
+obs-scene.workspace = true
+obs-callback.workspace = true
+obs-properties.workspace = true
+log.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

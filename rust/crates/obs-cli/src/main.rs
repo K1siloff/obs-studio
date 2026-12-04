@@ -205,8 +205,47 @@ fn verify_json(path: &Path) -> Res {
             }
             ok = false;
         }
+        ok &= verify_runtime(&data);
     }
     Ok(ok)
+}
+
+/// Aller-retour par le moteur : chaque source est recréée (registre,
+/// signaux, filtres), chargée, puis enregistrée comme le ferait libobs.
+fn verify_runtime(data: &Data) -> bool {
+    // libobs écrit sa propre version dans prev_ver : on reprend celle du fichier.
+    let prev_ver = data
+        .get_array("sources")
+        .and_then(|a| a.get(0))
+        .map(|s| s.get_int("prev_ver") as u32)
+        .unwrap_or(obs_source::LIBOBS_API_VER);
+    let obs = obs_source::Obs::with_api_version(prev_ver);
+    let mut collection = SceneCollection::from_data(data.clone());
+    let loaded = obs.load_collection(&collection);
+    obs.save_collection(&mut collection);
+    let mut all = Vec::new();
+    diff_data(data, &collection.data, "", &mut all);
+    let (migrated, diffs): (Vec<String>, Vec<String>) =
+        all.into_iter().partition(|d| d.starts_with('+') && d.contains(".monitoring_enabled "));
+    let filters: usize = loaded.iter().map(|s| s.filters().len()).sum();
+    if diffs.is_empty() {
+        println!(
+            "  OK  moteur : {} sources chargées ({} filtres, {} types inconnus gardés tels quels) puis réenregistrées sans écart",
+            loaded.len(),
+            filters,
+            loaded.iter().filter(|s| s.is_missing_type()).count()
+        );
+        if !migrated.is_empty() {
+            println!("      + migration OBS 33 : monitoring_enabled ajouté à {} sources/filtres", migrated.len());
+        }
+        true
+    } else {
+        println!("  ÉCART moteur : {} différence(s)", diffs.len());
+        for d in diffs.iter().take(20) {
+            println!("        {d}");
+        }
+        false
+    }
 }
 
 fn verify_ini(path: &Path) -> Res {

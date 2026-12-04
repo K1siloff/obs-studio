@@ -49,6 +49,19 @@ impl Scene {
         is_group: bool,
         find: impl Fn(&str, &str) -> Option<&'a Source>,
     ) -> Self {
+        Self::from_settings_kinds(settings, base, is_group, |uuid, name| {
+            find(uuid, name).map(|s| (s.is_scene(), s.is_group()))
+        })
+    }
+
+    /// Comme [`Scene::from_settings`], avec seulement la nature de chaque
+    /// source : `kind(uuid, nom)` donne `(est une scène, est un groupe)`.
+    pub fn from_settings_kinds(
+        settings: &Data,
+        base: Canvas,
+        is_group: bool,
+        kind: impl Fn(&str, &str) -> Option<(bool, bool)>,
+    ) -> Self {
         let custom_size = settings
             .get_bool("custom_size")
             .then(|| Canvas::new(settings.get_int("cx") as u32, settings.get_int("cy") as u32));
@@ -67,14 +80,14 @@ impl Scene {
             }
             let uuid = item_data.get_string("source_uuid");
             let name = item_data.get_string("name");
-            let source = (uuid.len() == UUID_STR_LENGTH).then(|| find(uuid, "")).flatten().or_else(|| find("", name));
-            let Some(source) = source else {
+            let source = (uuid.len() == UUID_STR_LENGTH).then(|| kind(uuid, "")).flatten().or_else(|| kind("", name));
+            let Some((src_is_scene, src_is_group)) = source else {
                 log::warn!("[scene_load_item] source « {name} » introuvable, élément ignoré");
                 backups.clear();
                 continue;
             };
-            let kind = ItemKind { is_group: source.is_group(), is_scene: source.is_scene(), in_group: is_group };
-            let mut item = SceneItem::from_data(item_data, canvas, kind);
+            let item_kind = ItemKind { is_group: src_is_group, is_scene: src_is_scene, in_group: is_group };
+            let mut item = SceneItem::from_data(item_data, canvas, item_kind);
             item.group_backups = std::mem::take(&mut backups);
             scene.items.push(item);
         }
