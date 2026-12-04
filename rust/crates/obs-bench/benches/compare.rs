@@ -169,6 +169,122 @@ fn ini(cr: &mut Criterion) {
     g.finish();
 }
 
+fn callbacks(cr: &mut Criterion) {
+    use obs_callback::{Calldata, Object, ProcHandler, SignalHandler};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    // Analyse de toutes les déclarations réelles d'OBS.
+    let decls = fixtures::real_declarations();
+    let cdecls: Vec<_> = decls.iter().map(|d| c::cstring(d)).collect();
+    let mut g = cr.benchmark_group(format!("signaux/analyser {} déclarations", decls.len()));
+    g.throughput(Throughput::Elements(decls.len() as u64));
+    g.bench_function(BenchmarkId::from_parameter(C_NAME), |b| {
+        b.iter(|| cdecls.iter().filter(|d| c::decl_parse(black_box(d))).count())
+    });
+    g.bench_function(BenchmarkId::from_parameter(RUST_NAME), |b| {
+        b.iter(|| decls.iter().filter(|d| obs_callback::parse_decl(black_box(d)).is_ok()).count())
+    });
+    g.finish();
+
+    // Paramètres d'un signal « volume » : écrits puis relus par un abonné.
+    let source: Object = Arc::new(0u32);
+    let mut g = cr.benchmark_group("signaux/calldata volume");
+    g.bench_function(BenchmarkId::from_parameter(C_NAME), |b| {
+        b.iter(|| c::calldata_volume(black_box(0x1000), black_box(0.5)))
+    });
+    g.bench_function(BenchmarkId::from_parameter(RUST_NAME), |b| {
+        b.iter(|| {
+            let mut cd = Calldata::new();
+            cd.set_ptr("source", Some(black_box(&source).clone()));
+            cd.set_float("volume", black_box(0.5));
+            cd.float("volume") + if cd.get_ptr("source").flatten().is_some() { 1.0 } else { 0.0 }
+        })
+    });
+    g.finish();
+
+    // Signal « rename » : pointeur et deux chaînes.
+    let (new, prev) = ("Caméra principale (1080p)", "Capture vidéo 2");
+    let (cnew, cprev) = (c::cstring(new), c::cstring(prev));
+    let mut g = cr.benchmark_group("signaux/calldata rename");
+    g.bench_function(BenchmarkId::from_parameter(C_NAME), |b| {
+        b.iter(|| c::calldata_rename(black_box(0x1000), black_box(&cnew), black_box(&cprev)))
+    });
+    g.bench_function(BenchmarkId::from_parameter(RUST_NAME), |b| {
+        b.iter(|| {
+            let mut cd = Calldata::new();
+            cd.set_ptr("source", Some(black_box(&source).clone()));
+            cd.set_string("new_name", Some(black_box(new)));
+            cd.set_string("prev_name", Some(black_box(prev)));
+            cd.string("new_name").map_or(0, str::len)
+                + cd.string("prev_name").map_or(0, str::len)
+                + usize::from(cd.get_ptr("source").flatten().is_some())
+        })
+    });
+    g.finish();
+
+    // Émission de « volume » sur une source (40 signaux déclarés, 4 abonnés
+    // qui lisent les paramètres).
+    const SUBSCRIBERS: usize = 4;
+    let csignals: Vec<_> = fixtures::SOURCE_SIGNALS.iter().map(|d| c::cstring(d)).collect();
+    let chandler = c::Signals::new(&csignals, &c::cstring("volume"), SUBSCRIBERS);
+    let rhandler = SignalHandler::new();
+    rhandler.add_all(fixtures::SOURCE_SIGNALS);
+    let sink = Arc::new(AtomicU64::new(0));
+    for _ in 0..SUBSCRIBERS {
+        let sink = sink.clone();
+        rhandler.connect("volume", move |cd| {
+            let source = cd.get_ptr("source").flatten();
+            let v = f64::from_bits(sink.load(Ordering::Relaxed))
+                + cd.float("volume")
+                + if source.is_some() { 1.0 } else { 0.0 };
+            sink.store(v.to_bits(), Ordering::Relaxed);
+        });
+    }
+    let mut g = cr.benchmark_group(format!("signaux/émettre (40 signaux, {SUBSCRIBERS} abonnés)"));
+    g.bench_function(BenchmarkId::from_parameter(C_NAME), |b| {
+        b.iter(|| chandler.emit_volume(black_box(0x1000), black_box(0.5)))
+    });
+    g.bench_function(BenchmarkId::from_parameter(RUST_NAME), |b| {
+        b.iter(|| {
+            let mut cd = Calldata::new();
+            cd.set_ptr("source", Some(black_box(&source).clone()));
+            cd.set_float("volume", black_box(0.5));
+            rhandler.signal(black_box("volume"), &mut cd);
+        })
+    });
+    g.finish();
+    black_box((c::sink(), sink.load(Ordering::Relaxed)));
+
+    // Appel d'une procédure par son nom parmi 12.
+    let proc_decls: Vec<String> = (0..12).map(|i| format!("int proc_{i}(int a, int b)")).collect();
+    let cprocs = c::Procs::new(&proc_decls.iter().map(|d| c::cstring(d)).collect::<Vec<_>>());
+    let rprocs = ProcHandler::new();
+    for d in &proc_decls {
+        rprocs
+            .add(d, |cd| {
+                let r = cd.int("a") + cd.int("b");
+                cd.set_int("return", r);
+            })
+            .unwrap();
+    }
+    let cname = c::cstring("proc_11");
+    let mut g = cr.benchmark_group("signaux/appel de procédure (12 déclarées)");
+    g.bench_function(BenchmarkId::from_parameter(C_NAME), |b| {
+        b.iter(|| cprocs.call(black_box(&cname), black_box(2), black_box(40)))
+    });
+    g.bench_function(BenchmarkId::from_parameter(RUST_NAME), |b| {
+        b.iter(|| {
+            let mut cd = Calldata::new();
+            cd.set_int("a", black_box(2));
+            cd.set_int("b", black_box(40));
+            rprocs.call(black_box("proc_11"), &mut cd);
+            cd.int("return")
+        })
+    });
+    g.finish();
+}
+
 fn config() -> Criterion {
     c::init();
     Criterion::default().measurement_time(Duration::from_secs(4)).warm_up_time(Duration::from_secs(1))
@@ -177,6 +293,6 @@ fn config() -> Criterion {
 criterion_group! {
     name = benches;
     config = config();
-    targets = json_parse, json_write, settings_set_get, settings_apply, ini
+    targets = json_parse, json_write, settings_set_get, settings_apply, ini, callbacks
 }
 criterion_main!(benches);

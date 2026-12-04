@@ -1,5 +1,5 @@
 //! Compile le vrai code C d'OBS (fichiers de `libobs/` du dépôt, non
-//! modifiés) et jansson 2.14.1 (la version d'obs-deps), pour les comparer
+//! modifiés : obs-data, config-file, callback/…) et jansson 2.14.1 (la version d'obs-deps), pour les comparer
 //! au moteur Rust.
 
 use std::path::PathBuf;
@@ -46,6 +46,12 @@ fn main() {
         "util/utf8.c",
         "util/config-file.c",
         "util/platform.c",
+        "util/cf-lexer.c",
+        "util/cf-parser.c",
+        "callback/calldata.c",
+        "callback/decl.c",
+        "callback/signal.c",
+        "callback/proc.c",
     ];
     if cfg!(windows) {
         libobs_srcs.extend(["util/platform-windows.c", "util/threading-windows.c"]);

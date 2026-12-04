@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 obs-data.workspace = true
 obs-config.workspace = true
+obs-callback.workspace = true
 serde_json.workspace = true
 
 [build-dependencies]

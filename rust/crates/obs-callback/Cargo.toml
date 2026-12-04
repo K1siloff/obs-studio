@@ -1,0 +1,16 @@
+[package]
+name = "obs-callback"
+description = "Signaux, procédures et paramètres d'appel d'OBS (callback/ de libobs) : déclarations, calldata, émission"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+log.workspace = true
+compact_str.workspace = true
+smallvec.workspace = true
+foldhash.workspace = true
+
+[lints]
+workspace = true

@@ -426,3 +426,128 @@ pub const INI_LOOKUPS: [(&str, &str); 12] = [
     ("Output", "Absent"),
     ("Inconnue", "Clé"),
 ];
+
+// ------------------------------------------------------------ callback/
+
+/// Signaux d'une source (`source_signals` dans `libobs/obs-source.c`).
+pub const SOURCE_SIGNALS: [&str; 40] = [
+    "void destroy(ptr source)",
+    "void remove(ptr source)",
+    "void update(ptr source)",
+    "void save(ptr source)",
+    "void load(ptr source)",
+    "void activate(ptr source)",
+    "void deactivate(ptr source)",
+    "void show(ptr source)",
+    "void hide(ptr source)",
+    "void mute(ptr source, bool muted)",
+    "void push_to_mute_changed(ptr source, bool enabled)",
+    "void push_to_mute_delay(ptr source, int delay)",
+    "void push_to_talk_changed(ptr source, bool enabled)",
+    "void push_to_talk_delay(ptr source, int delay)",
+    "void enable(ptr source, bool enabled)",
+    "void rename(ptr source, string new_name, string prev_name)",
+    "void volume(ptr source, in out float volume)",
+    "void update_properties(ptr source)",
+    "void update_flags(ptr source, int flags)",
+    "void audio_sync(ptr source, int out int offset)",
+    "void audio_balance(ptr source, in out float balance)",
+    "void audio_mixers(ptr source, in out int mixers)",
+    "void audio_monitoring(ptr source, int type)",
+    "void monitor(ptr source, bool monitor)",
+    "void audio_activate(ptr source)",
+    "void audio_deactivate(ptr source)",
+    "void filter_add(ptr source, ptr filter)",
+    "void filter_remove(ptr source, ptr filter)",
+    "void reorder_filters(ptr source)",
+    "void transition_start(ptr source)",
+    "void transition_video_stop(ptr source)",
+    "void transition_stop(ptr source)",
+    "void media_play(ptr source)",
+    "void media_pause(ptr source)",
+    "void media_restart(ptr source)",
+    "void media_stopped(ptr source)",
+    "void media_next(ptr source)",
+    "void media_previous(ptr source)",
+    "void media_started(ptr source)",
+    "void media_ended(ptr source)",
+];
+
+/// Toutes les déclarations de signaux et de procédures écrites en dur dans
+/// le code d'OBS (libobs, plugins, interface), triées et sans doublon.
+pub fn real_declarations() -> Vec<String> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let mut out = std::collections::BTreeSet::new();
+    for dir in ["libobs", "plugins", "frontend", "shared", "UI", "deps"] {
+        scan_dir(&root.join(dir), &mut out);
+    }
+    out.into_iter().collect()
+}
+
+fn scan_dir(dir: &std::path::Path, out: &mut std::collections::BTreeSet<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let path = e.path();
+        if path.is_dir() {
+            scan_dir(&path, out);
+        } else if matches!(path.extension().and_then(|x| x.to_str()), Some("c" | "h" | "cpp" | "hpp"))
+            && let Ok(text) = std::fs::read(&path)
+        {
+            for line in String::from_utf8_lossy(&text).lines() {
+                let mut rest = line;
+                while let Some(start) = rest.find('"') {
+                    let after = &rest[start + 1..];
+                    let Some(end) = after.find('"') else { break };
+                    let lit = &after[..end];
+                    if looks_like_decl(lit) {
+                        out.insert(lit.to_owned());
+                    }
+                    rest = &after[end + 1..];
+                }
+            }
+        }
+    }
+}
+
+fn looks_like_decl(s: &str) -> bool {
+    let Some((ty, rest)) = s.split_once(' ') else { return false };
+    matches!(ty, "void" | "int" | "bool" | "float" | "ptr" | "string")
+        && rest.ends_with(')')
+        && rest.find('(').is_some_and(|i| i > 0 && rest[..i].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+}
+
+/// Variantes abîmées des déclarations réelles (suppressions, insertions,
+/// coupures) pour comparer les refus et les cas limites des deux parseurs.
+pub fn declaration_variants(real: &[String], count: usize) -> Vec<String> {
+    const PIECES: [&str; 26] = [
+        ",", "(", ")", " ", "\n", "\t", "in ", "out ", "{", "}", "/*", "*/", "//", "\\\n", "\"", "'", "1", ".", "_",
+        "x", "int ", "void", "return", ", ,", "\r\n", "ptr",
+    ];
+    let mut rng = Lcg(0x5EED_CA11);
+    let mut out = Vec::with_capacity(count);
+    while out.len() < count {
+        let base = &real[rng.range(real.len() as u64) as usize];
+        let mut s: Vec<char> = base.chars().collect();
+        for _ in 0..=rng.range(3) {
+            let at = rng.range(s.len() as u64 + 1) as usize;
+            match rng.range(4) {
+                0 if !s.is_empty() => {
+                    s.remove(at.min(s.len() - 1));
+                }
+                1 => s.truncate(at),
+                _ => {
+                    let piece = PIECES[rng.range(PIECES.len() as u64) as usize];
+                    s.splice(at..at, piece.chars());
+                }
+            }
+        }
+        let v: String = s.into_iter().collect();
+        // Une coupure de ligne en toute fin fait lire le C au-delà de la
+        // chaîne (comportement indéfini) : on l'évite.
+        if v.ends_with("\\\n") || v.ends_with("\\\r\n") || v.ends_with('\\') {
+            continue;
+        }
+        out.push(v);
+    }
+    out
+}

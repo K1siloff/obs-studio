@@ -111,6 +111,11 @@ fn label(group: &str) -> String {
         "settings/copie profonde (obs_data_apply)" => "Copie profonde (obs_data_apply)".into(),
         "ini/lecture de basic.ini" => "Lire basic.ini".into(),
         "ini/12 lectures de clés" => "12 lectures de clés .ini".into(),
+        "signaux/calldata volume" => "Paramètres du signal « volume »".into(),
+        "signaux/calldata rename" => "Paramètres du signal « rename »".into(),
+        "signaux/appel de procédure (12 déclarées)" => "Appeler une procédure par son nom".into(),
+        g if g.starts_with("signaux/analyser ") => format!("Analyser les {}", &g["signaux/analyser ".len()..]),
+        g if g.starts_with("signaux/émettre ") => format!("Émettre un signal {}", &g["signaux/émettre ".len()..]),
         g => g.into(),
     }
 }
@@ -220,7 +225,8 @@ fn main() {
     md.push_str("![Facteur d'accélération par opération](docs/benchmarks.svg)\n\n");
     md.push_str("Les deux moteurs traitent **exactement les mêmes données**, et le test de parité ");
     md.push_str("(`crates/obs-bench/tests/parity.rs`) vérifie qu'ils produisent les mêmes octets. Côté C, ");
-    md.push_str("ce sont les fichiers d'origine de ce dépôt (`libobs/obs-data.c`, `libobs/util/config-file.c`…), ");
+    md.push_str("ce sont les fichiers d'origine de ce dépôt (`libobs/obs-data.c`, `libobs/util/config-file.c`, ");
+    md.push_str("`libobs/callback/*.c`…), ");
     md.push_str("non modifiés, avec jansson 2.14.1 et uthash 2.3.0 aux commits utilisés par obs-deps, et la couche ");
     md.push_str("pthreads de Windows d'OBS (`deps/w32-pthreads`).\n\n");
     md.push_str("| Opération | C (libobs) | Rust | Accélération |\n|---|---:|---:|---:|\n");
@@ -258,7 +264,9 @@ fn main() {
          Générées de façon déterministe par `crates/obs-bench/src/fixtures.rs` sur le modèle de vrais fichiers \
          d'OBS (aucune donnée personnelle) :\n\n\
          - collection de scènes : 48 sources de 8 types (dont 16 avec 3 filtres) et 10 scènes de 14 éléments ;\n\
-         - petit réglage : réglages d'encodeur ;\n- `basic.ini` : profil complet (8 sections, 70 clés).\n\n\
+         - petit réglage : réglages d'encodeur ;\n- `basic.ini` : profil complet (8 sections, 70 clés) ;\n\
+         - signaux : toutes les déclarations écrites en dur dans le code d'OBS (libobs, plugins, interface), \
+         les 40 signaux d'une source (`obs-source.c`) avec 4 abonnés sur « volume », et 12 procédures.\n\n\
          ## Reproduire\n\n```sh\ncd rust\ncargo test -p obs-bench --release   # parité octet pour octet avec le C\n\
          cargo bench -p obs-bench\ncargo run -p obs-bench --bin bench-report\n```\n\n\
          Les mesures dépendent de la machine et de sa charge : seul l'ordre de grandeur est comparable \
@@ -271,7 +279,11 @@ fn main() {
          - Le moteur Rust écrit les réels comme le dtoa de jansson (forme la plus courte). Sur environ \
          1 valeur sur 200 000, une égalité parfaite entre deux écritures est tranchée autrement par la branche \
          approchée « BF96 » de dtoa ; les deux textes relisent exactement le même nombre. Porter cette branche \
-         au bit près est prévu.\n",
+         au bit près est prévu.\n\
+         - Paramètres de signal : le C les range dans une pile fixe de 128 octets, sans contrôle de type ; \
+         le Rust les garde typés et en ligne (4 sans allocation). Un paramètre `ptr` y est un pointeur \
+         partagé compté (`Arc`) : la source ne peut pas disparaître pendant le rappel. Ce comptage coûte \
+         quelques nanosecondes, d'où l'égalité sur « volume ».\n",
         cpu_name(),
         std::env::consts::OS,
         std::env::consts::ARCH,

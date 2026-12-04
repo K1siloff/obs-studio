@@ -164,3 +164,125 @@ fn ini_memes_valeurs_que_le_c() {
         }
     }
 }
+
+// ------------------------------------------------------------ callback/
+
+fn rust_decl(s: &str) -> Option<String> {
+    obs_callback::parse_decl(s).ok().map(|d| d.to_string())
+}
+
+#[test]
+fn declarations_reelles_comme_le_c() {
+    c::init();
+    let real = fixtures::real_declarations();
+    assert!(real.len() > 100, "seulement {} déclarations trouvées", real.len());
+    for d in &real {
+        let c = c::decl_canon(&c::cstring(d));
+        assert!(c.is_some(), "le C refuse une déclaration réelle : {d}");
+        assert_eq!(rust_decl(d), c, "{d:?}");
+    }
+}
+
+#[test]
+fn declarations_abimees_comme_le_c() {
+    c::init();
+    let real = fixtures::real_declarations();
+    let n: usize = std::env::var("PARITY_DECLS").ok().and_then(|v| v.parse().ok()).unwrap_or(50_000);
+    let variants = fixtures::declaration_variants(&real, n);
+    let (mut accepted, mut refused, mut skipped) = (0, 0, 0);
+    let trace = std::env::var_os("PARITY_TRACE").is_some();
+    for v in &variants {
+        if trace {
+            eprintln!("{v:?}");
+        }
+        // Le C lit de la mémoire non initialisée ou un pointeur nul sur
+        // ces chaînes ; le Rust les refuse.
+        if obs_callback::decl::crashes_libobs(v) {
+            assert_eq!(rust_decl(v), None, "{v:?}");
+            skipped += 1;
+            continue;
+        }
+        let c = c::decl_canon(&c::cstring(v));
+        assert_eq!(rust_decl(v), c, "{v:?}");
+        if c.is_some() { accepted += 1 } else { refused += 1 }
+    }
+    // Le jeu doit exercer les deux issues.
+    assert!(accepted > n / 10 && refused > n / 10, "{accepted} acceptées, {refused} refusées");
+    assert!(skipped < n / 10, "{skipped} chaînes évitées");
+    eprintln!("{accepted} acceptées, {refused} refusées à l'identique ; {skipped} évitées (défaut du C)");
+}
+
+#[test]
+fn ajout_de_signaux_comme_le_c() {
+    c::init();
+    // Toutes les déclarations réelles dans un seul gestionnaire : les noms
+    // en double (« activate », « destroy »…) doivent être refusés pareil.
+    let mut decls = fixtures::real_declarations();
+    decls.extend(fixtures::declaration_variants(&decls.clone(), 2000));
+    let mut ch = c::Signals::new(&[], &c::cstring("volume"), 0);
+    let rh = obs_callback::SignalHandler::new();
+    for d in decls.iter().filter(|d| !obs_callback::decl::crashes_libobs(d)) {
+        assert_eq!(rh.add(d).is_ok(), ch.add(&c::cstring(d)), "{d:?}");
+    }
+}
+
+#[test]
+fn calldata_memes_valeurs_que_le_c() {
+    c::init();
+    // Chaque nom garde un type (le C relit sans contrôle de type).
+    const NAMES: [(&str, u8); 8] = [
+        ("source", 0),
+        ("volume", 1),
+        ("muted", 2),
+        ("new_name", 3),
+        ("prev_name", 3),
+        ("flags", 0),
+        ("balance", 1),
+        ("x", 3),
+    ];
+    let mut seed = 0x1234_5678_u64;
+    let mut rnd = |n: u64| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) % n
+    };
+    for _round in 0..200 {
+        let mut cd = c::Calldata::default();
+        let mut rd = obs_callback::Calldata::new();
+        for _ in 0..rnd(40) {
+            let (name, ty) = NAMES[rnd(NAMES.len() as u64) as usize];
+            let cn = c::cstring(name);
+            match ty {
+                0 => {
+                    let v = rnd(u64::MAX) as i64 - (1 << 40);
+                    cd.set_int(&cn, v);
+                    rd.set_int(name, v);
+                }
+                1 => {
+                    let v = rnd(1_000_000) as f64 / 7.0;
+                    cd.set_float(&cn, v);
+                    rd.set_float(name, v);
+                }
+                2 => {
+                    let v = rnd(2) == 1;
+                    cd.set_bool(&cn, v);
+                    rd.set_bool(name, v);
+                }
+                _ => {
+                    // Longueurs variées : agrandit et rétrécit la pile du C.
+                    let v = (rnd(5) != 0).then(|| "é".repeat(rnd(60) as usize));
+                    cd.set_string(&cn, v.as_deref().map(c::cstring).as_deref());
+                    rd.set_string(name, v.as_deref());
+                }
+            }
+            for (name, ty) in NAMES {
+                let cn = c::cstring(name);
+                match ty {
+                    0 => assert_eq!(rd.get_int(name), cd.get_int(&cn), "{name}"),
+                    1 => assert_eq!(rd.get_float(name).map(f64::to_bits), cd.get_float(&cn).map(f64::to_bits)),
+                    2 => assert_eq!(rd.get_bool(name), cd.get_bool(&cn), "{name}"),
+                    _ => assert_eq!(rd.get_string(name).map(|s| s.map(str::to_owned)), cd.get_string(&cn), "{name}"),
+                }
+            }
+        }
+    }
+}
