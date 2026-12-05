@@ -500,6 +500,17 @@ impl App {
     pub(crate) fn sync_audio(&mut self) {
         let Some(doc) = self.doc.as_mut() else { return };
         for s in &mut self.strips {
+            // Raccourci (couper / restaurer, surveillance) : écrit sans étape
+            // d'annulation, comme OBS.
+            if let Some((muted, monitoring)) = s.take_hotkey_change() {
+                s.muted = muted;
+                s.saved.1 = muted;
+                s.props.monitoring = monitoring;
+                doc.edit_source_quiet(&s.uuid, |src| {
+                    src.muted = muted;
+                    src.monitoring_enabled = monitoring;
+                });
+            }
             let now = (s.fader.mul(), s.muted);
             if now == s.saved {
                 continue;

@@ -127,7 +127,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Rééchantillonnage (hors 48 kHz) | Absent | |
 | Propriétés audio avancées | Fait | tout modifiable et enregistré avec les libellés d'annulation d'OBS ; balance (loi du sinus) et mono forcé appliqués au son capté comme libobs ; décalage, écoute et pistes agiront avec les sorties (lignes dédiées) |
 | Écoute (monitoring) vers un casque | Absent | |
-| Appuyer pour parler / pour couper | Partiel | moteur porté ; activation et délais réglables par source (Paramètres > Audio) ; touches pas encore branchées |
+| Appuyer pour parler / pour couper | Partiel | `source_muted` porté (délais compris) et appliqué au son capté ; raccourcis audio de libobs (couper/restaurer, surveillance, appuyer pour couper/parler) chargés depuis la collection et lus par le fil clavier toutes les 25 ms ; activation et délais dans Paramètres > Audio ; attribuer une touche demande encore la page Raccourcis |
 | Pistes 1 à 6 vers les sorties | Absent | pas de sortie |
 | Mixeur par scène avec fondu (demandé) | Absent | |
 | Volumes et sourdines enregistrés dans la collection | Fait | annulables |

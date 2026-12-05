@@ -2919,6 +2919,7 @@ dependencies = [
  "obs-chat",
  "obs-config",
  "obs-data",
+ "obs-hotkey",
  "obs-platform",
  "obs-properties",
  "obs-scene",

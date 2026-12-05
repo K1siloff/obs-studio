@@ -22,6 +22,7 @@ ureq = "3"
 rfd = "0.15"
 obs-properties.workspace = true
 obs-platform.workspace = true
+obs-hotkey.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 eframe = "0.38"
 egui-phosphor = "0.15"

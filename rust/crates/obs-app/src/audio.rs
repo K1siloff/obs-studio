@@ -11,6 +11,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use obs_audio::filters::{self, AudioFilter, AudioInfo, AudioPacket, FILTER_IDS};
 use obs_audio::{Fader, FaderType, Levels, MAX_AUDIO_CHANNELS, PeakMeterType, Volmeter};
 use obs_data::Data;
+use obs_hotkey::{ContextId, Hotkeys, PairFn, RegistererType};
 use obs_scene::Source;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -38,6 +39,128 @@ pub struct Meter {
     /// Balance (0 gauche, 1 droite) et mono forcé, lus par la capture.
     pub balance: f32,
     pub mono: bool,
+    /// Appuyer pour couper / parler (raccourcis et réglages de la source).
+    pub push: Push,
+    /// Écoute (monitoring), que le raccourci « surveillance » change.
+    pub monitoring: bool,
+    /// Sourdine ou écoute changée par un raccourci : l'interface l'écrit
+    /// dans la collection.
+    pub hotkey_changed: bool,
+}
+
+/// État « appuyer pour couper / parler » d'une source (champs de
+/// `obs_source` lus par `source_muted`). Délais en millisecondes, heures
+/// d'arrêt en nanosecondes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Push {
+    pub ptm_enabled: bool,
+    pub ptm_pressed: bool,
+    pub ptm_delay: u64,
+    ptm_stop: u64,
+    pub ptt_enabled: bool,
+    pub ptt_pressed: bool,
+    pub ptt_delay: u64,
+    ptt_stop: u64,
+}
+
+impl Push {
+    /// `source_muted` : la touche relâchée garde son effet pendant le délai.
+    pub fn muted(&mut self, now: u64, user_muted: bool) -> bool {
+        if self.ptm_enabled && self.ptm_pressed {
+            self.ptm_stop = now + self.ptm_delay * 1_000_000;
+        }
+        if self.ptt_enabled && self.ptt_pressed {
+            self.ptt_stop = now + self.ptt_delay * 1_000_000;
+        }
+        let ptm_active = self.ptm_pressed || now < self.ptm_stop;
+        let ptt_active = self.ptt_pressed || now < self.ptt_stop;
+        user_muted || (self.ptm_enabled && ptm_active) || (self.ptt_enabled && !ptt_active)
+    }
+}
+
+/// Horloge monotone en nanosecondes (`os_gettime_ns`).
+pub fn now_ns() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_nanos() as u64
+}
+
+/// Raccourcis audio d'une source (`obs_source_init_audio_hotkeys`) : leurs
+/// touches viennent de « hotkeys » dans la collection ; ils sont retirés
+/// quand la tranche disparaît.
+pub struct StripHotkeys {
+    hotkeys: Arc<Hotkeys>,
+    ctx: ContextId,
+}
+
+impl Drop for StripHotkeys {
+    fn drop(&mut self) {
+        self.hotkeys.release_context(self.ctx);
+    }
+}
+
+fn lock(m: &Mutex<Meter>) -> std::sync::MutexGuard<'_, Meter> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Enregistre, dans l'ordre de libobs, couper / restaurer, surveillance,
+/// appuyer pour couper et appuyer pour parler.
+pub fn register_hotkeys(hk: &Arc<Hotkeys>, source: &Source, meter: &Arc<Mutex<Meter>>) -> StripHotkeys {
+    let ctx = hk.create_context(source.hotkeys.clone());
+    let pair = |set: fn(&mut Meter, bool) -> bool, on: bool| -> PairFn {
+        let m = meter.clone();
+        Arc::new(move |_, _, pressed| pressed && set(&mut lock(&m), on))
+    };
+    let mute: fn(&mut Meter, bool) -> bool = |m, on| {
+        if m.muted == on {
+            return false;
+        }
+        m.muted = on;
+        m.hotkey_changed = true;
+        true
+    };
+    let monitor: fn(&mut Meter, bool) -> bool = |m, on| {
+        if m.monitoring == on {
+            return false;
+        }
+        m.monitoring = on;
+        m.hotkey_changed = true;
+        true
+    };
+    hk.register_pair(
+        Some(ctx),
+        RegistererType::Source,
+        None,
+        ["libobs.mute", "libobs.unmute"],
+        ["Couper l'Audio", "Restaurer l'Audio"],
+        [pair(mute, true), pair(mute, false)],
+    );
+    hk.register_pair(
+        Some(ctx),
+        RegistererType::Source,
+        None,
+        ["libobs.monitor-on", "libobs.monitor-off"],
+        ["Activer la surveillance", "Désactiver la surveillance"],
+        [pair(monitor, true), pair(monitor, false)],
+    );
+    let m = meter.clone();
+    hk.register(
+        Some(ctx),
+        RegistererType::Source,
+        None,
+        "libobs.push-to-mute",
+        "Push-to-mute",
+        Arc::new(move |_, _, pressed| lock(&m).push.ptm_pressed = pressed),
+    );
+    let m = meter.clone();
+    hk.register(
+        Some(ctx),
+        RegistererType::Source,
+        None,
+        "libobs.push-to-talk",
+        "Appuyer-pour-parler",
+        Arc::new(move |_, _, pressed| lock(&m).push.ptt_pressed = pressed),
+    );
+    StripHotkeys { hotkeys: hk.clone(), ctx }
 }
 
 /// Balance (loi du sinus) puis mono forcé, appliqués au son de la source
@@ -392,6 +515,17 @@ impl AudioProps {
     }
 }
 
+/// Réglages « appuyer pour couper / parler » enregistrés pour la source.
+fn push_of(source: &Source) -> Push {
+    Push {
+        ptm_enabled: source.push_to_mute,
+        ptm_delay: source.push_to_mute_delay,
+        ptt_enabled: source.push_to_talk,
+        ptt_delay: source.push_to_talk_delay,
+        ..Push::default()
+    }
+}
+
 /// Une tranche du mixeur.
 pub struct Strip {
     pub name: String,
@@ -411,13 +545,20 @@ pub struct Strip {
     pub saved: (f32, bool),
     /// Périphérique ouvert (`device_id`) : s'il change, la capture rouvre.
     pub device: String,
+    _hotkeys: Option<StripHotkeys>,
     _stream: Option<cpal::Stream>,
 }
 
 impl Strip {
     /// Crée la tranche d'une source, avec son volume et sa sourdine
     /// enregistrés, et ouvre son périphérique si c'en est un.
-    pub fn new(source: &Source, global: bool, output_channels: usize, true_peak: bool) -> Self {
+    pub fn new(
+        source: &Source,
+        global: bool,
+        output_channels: usize,
+        true_peak: bool,
+        hotkeys: Option<&Arc<Hotkeys>>,
+    ) -> Self {
         // Le mixeur d'OBS utilise la courbe logarithmique.
         let mut fader = Fader::new(FaderType::Log);
         fader.source_volume_changed(source.volume);
@@ -431,6 +572,9 @@ impl Strip {
             muted: source.muted,
             balance: source.balance,
             mono: source.flags & (1 << 1) != 0,
+            push: push_of(source),
+            monitoring: source.monitoring_enabled,
+            hotkey_changed: false,
         }));
 
         let chain = Arc::new(Mutex::new(Chain::from_source(source)));
@@ -442,6 +586,7 @@ impl Strip {
             "browser_source" => (None, Capture::NotPorted("navigateur"), output_channels),
             _ => (None, Capture::NotPorted("capture vidéo"), output_channels),
         };
+        let strip_hotkeys = hotkeys.map(|hk| register_hotkeys(hk, source, &meter));
         Self {
             name: source.name.clone(),
             uuid: source.uuid.clone(),
@@ -456,6 +601,7 @@ impl Strip {
             props: AudioProps::of(source),
             saved: (source.volume, source.muted),
             device: source.settings.get_string("device_id").to_owned(),
+            _hotkeys: strip_hotkeys,
             _stream: stream,
         }
     }
@@ -499,6 +645,27 @@ impl Strip {
         let mut m = self.meter.lock().unwrap_or_else(|e| e.into_inner());
         m.balance = p.balance;
         m.mono = p.mono;
+    }
+
+    /// Reprend les réglages « appuyer pour couper / parler » de la source
+    /// (page Audio des paramètres) sans toucher aux touches enfoncées.
+    pub fn apply_push(&mut self, source: &Source) {
+        let mut m = lock(&self.meter);
+        let p = push_of(source);
+        m.push.ptm_enabled = p.ptm_enabled;
+        m.push.ptm_delay = p.ptm_delay;
+        m.push.ptt_enabled = p.ptt_enabled;
+        m.push.ptt_delay = p.ptt_delay;
+    }
+
+    /// Sourdine et écoute changées par un raccourci depuis le dernier appel.
+    pub fn take_hotkey_change(&mut self) -> Option<(bool, bool)> {
+        let mut m = lock(&self.meter);
+        if !m.hotkey_changed {
+            return None;
+        }
+        m.hotkey_changed = false;
+        Some((m.muted, m.monitoring))
     }
 
     /// Règle le volume depuis le curseur (déflexion de 0 à 1).
@@ -628,7 +795,9 @@ fn open(
             }
             let refs: Vec<&[f32]> = planes.iter().map(Vec::as_slice).collect();
             let mut m = meter.lock().unwrap_or_else(|e| e.into_inner());
-            let silenced = m.muted;
+            // `source_muted` : sourdine, ou appuyer pour couper / parler.
+            let user_muted = m.muted;
+            let silenced = m.push.muted(now_ns(), user_muted);
             let levels = m.volmeter.process(&refs, packet.frames as u32, silenced);
             m.pending = Some(match m.pending {
                 Some(prev) => merge(prev, levels),
@@ -651,6 +820,77 @@ fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `source_muted` : appuyer pour parler coupe tant que la touche n'est
+    /// pas enfoncée, et le délai prolonge l'effet après le relâchement.
+    #[test]
+    fn appuyer_pour_parler_et_delai() {
+        let mut p = Push { ptt_enabled: true, ptt_delay: 200, ..Push::default() };
+        assert!(p.muted(1_000_000_000, false));
+        p.ptt_pressed = true;
+        assert!(!p.muted(1_000_000_000, false));
+        p.ptt_pressed = false;
+        // 199 ms après : encore ouvert ; 200 ms après : coupé.
+        assert!(!p.muted(1_199_000_000, false));
+        assert!(p.muted(1_200_000_000, false));
+        // Appuyer pour couper : coupe pendant l'appui et le délai.
+        let mut q = Push { ptm_enabled: true, ptm_delay: 100, ..Push::default() };
+        assert!(!q.muted(10, false));
+        q.ptm_pressed = true;
+        assert!(q.muted(10, false));
+        q.ptm_pressed = false;
+        assert!(q.muted(10 + 99_000_000, false));
+        assert!(!q.muted(10 + 100_000_000, false));
+        // Désactivé : la touche ne change rien ; la sourdine reste.
+        let mut r = Push { ptt_pressed: true, ..Push::default() };
+        assert!(!r.muted(5, false));
+        assert!(r.muted(5, true));
+    }
+
+    /// Touches lues dans « hotkeys » de la source, puis déclenchées.
+    #[test]
+    fn raccourcis_audio_de_la_source() {
+        use obs_hotkey::{Key, KeyCombination};
+        let json = r#"{"name": "Micro", "uuid": "u", "id": "wasapi_input_capture", "settings": {},
+            "push-to-talk": true,
+            "hotkeys": {"libobs.push-to-talk": [{"key": "OBS_KEY_V"}], "libobs.mute": [{"key": "OBS_KEY_M"}],
+                        "libobs.unmute": [{"key": "OBS_KEY_U"}]}}"#;
+        let src = Source::from_data(&Data::from_json(json).unwrap());
+        let hk = Arc::new(Hotkeys::new(None));
+        let meter = Arc::new(Mutex::new(Meter {
+            volmeter: Volmeter::new(FaderType::Log),
+            pending: None,
+            last_update: None,
+            muted: false,
+            balance: 0.5,
+            mono: false,
+            push: push_of(&src),
+            monitoring: false,
+            hotkey_changed: false,
+        }));
+        let reg = register_hotkeys(&hk, &src, &meter);
+        // Comme le fil des raccourcis : `query` lit les touches enfoncées.
+        // Modificateurs stricts (défaut de libobs) : un premier passage arme
+        // les combinaisons.
+        hk.query(|_| false);
+        let (v, m, u) = (Key::from_name("OBS_KEY_V"), Key::from_name("OBS_KEY_M"), Key::from_name("OBS_KEY_U"));
+        hk.query(|k| k == v);
+        assert!(meter.lock().unwrap().push.ptt_pressed);
+        assert!(!meter.lock().unwrap().push.muted(1, false));
+        hk.query(|_| false);
+        assert!(!meter.lock().unwrap().push.ptt_pressed);
+        hk.query(|k| k == m);
+        assert!(meter.lock().unwrap().muted && meter.lock().unwrap().hotkey_changed);
+        hk.query(|_| false);
+        hk.query(|k| k == u);
+        assert!(!meter.lock().unwrap().muted);
+        hk.query(|_| false);
+        // Tranche retirée : ses raccourcis aussi.
+        drop(reg);
+        hk.query(|k| k == v);
+        assert!(!meter.lock().unwrap().push.ptt_pressed);
+        let _ = KeyCombination::new(0, v);
+    }
 
     /// Balance et mono comparés aux formules de `process_audio` (libobs).
     #[test]

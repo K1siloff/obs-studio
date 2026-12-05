@@ -243,6 +243,9 @@ struct App {
     obs_sys: sysinfo::System,
     /// Tests d'interface : pas de copie de sauvegarde dans `%APPDATA%`.
     test: bool,
+    /// Raccourcis clavier (`obs->hotkeys`) et fil qui lit le clavier.
+    hotkeys: std::sync::Arc<obs_hotkey::Hotkeys>,
+    hotkey_thread: Option<obs_hotkey::HotkeyThread>,
     /// Aperçu : ce que la souris tient (déplacer, étirer, rogner, tourner).
     pdrag: Option<xform::PreviewDrag>,
     /// Guides de magnétisme à dessiner, dans le canevas principal.
@@ -401,6 +404,8 @@ impl App {
             obs_check: None,
             obs_sys: sysinfo::System::new(),
             test,
+            hotkeys: std::sync::Arc::new(obs_hotkey::Hotkeys::new(None)),
+            hotkey_thread: None,
             pdrag: None,
             guides: Vec::new(),
             sizes: std::collections::HashMap::new(),
@@ -414,6 +419,11 @@ impl App {
             props_auto: env("OBS_RS_PROPS").is_some(),
         };
         app.snapping = xform::snapping(app.dir.as_deref());
+        // Le clavier est lu toutes les 25 ms (pas pendant une capture ni un
+        // test : les touches de la machine ne doivent pas s'en mêler).
+        if !app.test && app.shot.is_none() {
+            app.hotkey_thread = Some(obs_hotkey::HotkeyThread::spawn(app.hotkeys.clone(), obs_platform::is_pressed));
+        }
         if let Some(p) = collection {
             app.open(p);
         }
@@ -489,6 +499,7 @@ impl App {
             let src = l.source(&s.uuid).or_else(|| l.globals.iter().map(|(_, g)| g).find(|g| g.uuid == s.uuid));
             if let Some(src) = src {
                 s.apply_saved(src.volume, src.muted);
+                s.apply_push(src);
                 let props = audio::AudioProps::of(src);
                 if props != s.props {
                     s.apply_props(props);
@@ -528,7 +539,9 @@ impl App {
             }
             match old.iter().position(|s| s.uuid == src.uuid) {
                 Some(i) => self.strips.push(old.swap_remove(i)),
-                None => self.strips.push(Strip::new(src, global, self.output_channels, true_peak)),
+                None => {
+                    self.strips.push(Strip::new(src, global, self.output_channels, true_peak, Some(&self.hotkeys)))
+                }
             }
         }
     }
