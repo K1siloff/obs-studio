@@ -40,6 +40,7 @@ mod props;
 mod settings;
 mod settings_audio;
 mod settings_hotkeys;
+mod scene_hotkeys;
 mod xform;
 
 use audio::{DECAY_FAST, Strip};
@@ -250,6 +251,9 @@ struct App {
     /// Contrôle audio (état partagé et raccourcis) de chaque source audio
     /// de la collection.
     audio_ctl: Vec<audio::AudioCtl>,
+    /// Raccourcis de chaque scène et groupe, et ce qu'ils demandent.
+    scene_hk: Vec<scene_hotkeys::SceneHotkeys>,
+    hk_queue: scene_hotkeys::Queue,
     /// Aperçu : ce que la souris tient (déplacer, étirer, rogner, tourner).
     pdrag: Option<xform::PreviewDrag>,
     /// Guides de magnétisme à dessiner, dans le canevas principal.
@@ -411,6 +415,8 @@ impl App {
             hotkeys: std::sync::Arc::new(obs_hotkey::Hotkeys::new(None)),
             hotkey_thread: None,
             audio_ctl: Vec::new(),
+            scene_hk: Vec::new(),
+            hk_queue: Default::default(),
             pdrag: None,
             guides: Vec::new(),
             sizes: std::collections::HashMap::new(),
@@ -475,6 +481,9 @@ impl App {
         self.selected = None;
         self.group_toggled.clear();
         self.strips.clear();
+        // Nouvelle collection : raccourcis relus depuis ses sources.
+        self.audio_ctl.clear();
+        self.scene_hk.clear();
         self.scene = match &self.loaded {
             Ok(l) if l.scene(&l.current_scene).is_some() => l.current_scene.clone(),
             Ok(l) => l.order.first().cloned().unwrap_or_default(),
@@ -482,6 +491,7 @@ impl App {
         };
         self.program = self.scene.clone();
         self.rebuild_strips();
+        self.sync_scene_hotkeys();
     }
 
     /// Canevas vidéo : résolution de base du profil.
@@ -524,6 +534,24 @@ impl App {
             d.set_current(&self.scene, &self.program);
         }
         self.rebuild_strips();
+        self.sync_scene_hotkeys();
+    }
+
+    /// Raccourcis de chaque scène et groupe de la collection, comme libobs
+    /// et l'interface d'OBS les enregistrent.
+    fn sync_scene_hotkeys(&mut self) {
+        let Ok(l) = &self.loaded else { return };
+        self.scene_hk.retain(|h| l.scenes.iter().any(|(s, _)| s.uuid == h.uuid));
+        let names = |u: &str| l.source(u).map(|s| s.name.clone());
+        for (src, scene) in &l.scenes {
+            match self.scene_hk.iter_mut().find(|h| h.uuid == src.uuid) {
+                Some(h) => h.sync(src, scene, names),
+                None => {
+                    let h = scene_hotkeys::SceneHotkeys::new(&self.hotkeys, &self.hk_queue, src, scene, names);
+                    self.scene_hk.push(h);
+                }
+            }
+        }
     }
 
     fn true_peak(&self) -> bool {
@@ -838,6 +866,7 @@ impl eframe::App for App {
         self.transform_window(&ctx);
         self.props_window(&ctx);
         self.sync_audio();
+        self.run_hotkey_actions();
         if let Some(d) = self.doc.as_mut() {
             d.save_if_due();
         }

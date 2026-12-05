@@ -66,7 +66,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Filtres de scène | Absent | |
 | Transition propre à une scène, durée | Absent | |
 | Afficher dans la multivue | Absent | |
-| Raccourcis de scène | Absent | |
+| Raccourcis de scène | Fait | « Passer à la scène » pour chaque scène (programme hors mode studio, aperçu en mode studio) et paire « Afficher / Cacher » pour chaque élément (`libobs.show_scene_item.<id>`), touches lues dans « hotkeys » de la scène ou du groupe, libellés suivis au renommage ; un appui ne crée pas d'étape d'annulation, comme OBS |
 | Double-clic : transition en mode studio | Fait | |
 | Mode grille | Absent | |
 
@@ -171,7 +171,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Sortie (simple / avancé, encodeurs, enregistrement, relecture) | Partiel | quelques valeurs lues |
 | Audio (fréquence, canaux, périphériques globaux, vumètres) | Fait | page portée d'OBS : fréquence et canaux (message de redémarrage, confirmation du multicanal), tampon faible latence (user.ini), vumètres appliqués aux tranches ouvertes, six périphériques globaux (`ResetAudioDevice` : création « Mic/Aux (2) », changement, retrait), appuyer-pour-couper/parler et délais par source |
 | Vidéo (résolutions, filtre de réduction, images/s) | Fait | page portée d'OBS : écrans réels, réductions proposées et sortie la plus proche, format d'image, filtre indisponible à résolution égale, trois modes d'images/s ; seules les valeurs touchées sont écrites dans basic.ini ; le canevas suit la base comme libobs |
-| Raccourcis | Partiel | raccourcis audio de chaque source (paires marquées « * » avec leur infobulle), saisie au clavier avec modificateurs, plusieurs combinaisons par action (+ / − / effacer), filtre par nom et par touche, doublons signalés sauf entre membres d'une paire ; Appliquer écrit « hotkeys » dans la collection et recharge le gestionnaire ; manquent les raccourcis de l'interface (diffusion, enregistrement, transitions), des scènes et des éléments, et les boutons de souris |
+| Raccourcis | Partiel | raccourcis des scènes (passer à la scène, afficher / cacher chaque élément) puis audio de chaque source, dans l'ordre d'OBS (paires marquées « * » avec leur infobulle), saisie au clavier avec modificateurs, plusieurs combinaisons par action (+ / − / effacer), filtre par nom et par touche, doublons signalés sauf entre membres d'une paire ; Appliquer écrit « hotkeys » dans la collection et recharge le gestionnaire ; manquent les raccourcis de l'interface (diffusion, enregistrement, transitions, mode studio) et les boutons de souris |
 | Accessibilité | Absent | |
 | Avancé (priorité, rendu, couleurs, cache, réseau, remux auto) | Absent | |
 | Enregistrer un réglage | Partiel | pages Vidéo, Audio et Raccourcis (Appliquer / Annuler, refusé tant qu'OBS est ouvert) ; Général, Apparence, Diffusion, Sortie, Accessibilité et Avancé restent en lecture seule |
@@ -307,7 +307,7 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | Domaine | Fait | Partiel | Absent | Total |
 |---|---|---|---|---|
 | 1. Fenêtre principale et menus | 11 | 4 | 16 | 31 |
-| 2. Bloc Scènes | 5 | 0 | 5 | 10 |
+| 2. Bloc Scènes | 6 | 0 | 4 | 10 |
 | 3. Bloc Sources | 9 | 1 | 7 | 17 |
 | 4. Aperçu et éditeur | 6 | 1 | 6 | 13 |
 | 5. Audio | 8 | 0 | 9 | 17 |
@@ -320,9 +320,9 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 6 | 3 | 9 | 18 |
-| **Ensemble** | **58** | **29** | **115** | **202** |
+| **Ensemble** | **59** | **29** | **114** | **202** |
 
-Sur 202 fonctions : 58 faites (29 %), 29 partielles (14 %), 115 absentes (57 %).
+Sur 202 fonctions : 59 faites (29 %), 29 partielles (14 %), 114 absentes (56 %).
 
 ## Ordre de travail
 

@@ -496,6 +496,37 @@ impl App {
         }
     }
 
+    /// Scène choisie ou élément affiché / caché par un raccourci : appliqué
+    /// sans étape d'annulation, comme `obs_sceneitem_set_visible`.
+    pub(crate) fn run_hotkey_actions(&mut self) {
+        let actions = std::mem::take(&mut *self.hk_queue.lock().unwrap_or_else(|e| e.into_inner()));
+        if actions.is_empty() {
+            return;
+        }
+        let name_of = |l: &crate::model::Loaded, uuid: &str| {
+            l.scenes.iter().find(|(s, _)| s.uuid == uuid).map(|(s, _)| s.name.clone())
+        };
+        let mut changed = false;
+        for a in actions {
+            let Ok(l) = &self.loaded else { return };
+            match a {
+                crate::scene_hotkeys::Action::Select(uuid) => {
+                    if let Some(name) = name_of(l, &uuid) {
+                        self.pick_scene(name);
+                    }
+                }
+                crate::scene_hotkeys::Action::Visible { scene, id, visible } => {
+                    if let (Some(name), Some(doc)) = (name_of(l, &scene), self.doc.as_mut()) {
+                        changed |= doc.set_visible_quiet(&name, id, visible);
+                    }
+                }
+            }
+        }
+        if changed {
+            self.refresh();
+        }
+    }
+
     /// Volume et sourdine changés dans le mixeur : écrits dans la source.
     pub(crate) fn sync_audio(&mut self) {
         let Some(doc) = self.doc.as_mut() else { return };

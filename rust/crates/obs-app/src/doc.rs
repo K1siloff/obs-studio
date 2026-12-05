@@ -389,6 +389,11 @@ impl Doc {
 
     /// Modifie une scène ou un groupe par son modèle typé.
     pub fn edit_scene(&mut self, label: &str, name: &str, f: impl FnOnce(&mut Scene, Canvas)) -> bool {
+        self.edit_scene_with(Some(label), name, f)
+    }
+
+    /// `label` : étape d'annulation ; `None` écrit sans étape.
+    fn edit_scene_with(&mut self, label: Option<&str>, name: &str, f: impl FnOnce(&mut Scene, Canvas)) -> bool {
         let Some((_, mut scene)) = self.read_scene(name) else { return false };
         let before = scene.clone();
         let base = self.base();
@@ -397,7 +402,10 @@ impl Doc {
         if scene == before {
             return false;
         }
-        self.begin(label);
+        match label {
+            Some(label) => self.begin(label),
+            None => self.touch(),
+        }
         let Some(d) = self.scene_data_mut(name) else { return false };
         let mut settings = d.get_obj("settings").cloned().unwrap_or_default();
         scene.save_into(&mut settings, base);
@@ -673,6 +681,15 @@ impl Doc {
     pub fn set_visible(&mut self, scene: &str, id: i64, visible: bool) -> bool {
         let label = if visible { "Afficher" } else { "Masquer" };
         self.edit_item(label, scene, id, |i, _| i.visible = visible)
+    }
+
+    /// Visibilité changée par un raccourci : pas d'étape d'annulation.
+    pub fn set_visible_quiet(&mut self, scene: &str, id: i64, visible: bool) -> bool {
+        self.edit_scene_with(None, scene, |s, _| {
+            if let Some(item) = s.items.iter_mut().find(|i| i.id == id) {
+                item.visible = visible;
+            }
+        })
     }
 
     pub fn set_locked(&mut self, scene: &str, id: i64, locked: bool) -> bool {

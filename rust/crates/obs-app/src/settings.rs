@@ -702,7 +702,16 @@ impl App {
     fn load_settings(&self, tab: Tab) -> Result<SettingsState, String> {
         let path = self.profile_ini().ok_or("aucun profil")?;
         let user = self.dir.as_ref().ok_or("aucun dossier")?.join("user.ini");
-        let hotkeys = HotkeysForm::load(&self.hotkeys, &self.audio_ctl);
+        let mut groups: Vec<crate::settings_hotkeys::Group> = self
+            .scene_hk
+            .iter()
+            .map(|h| crate::settings_hotkeys::Group { uuid: h.uuid.clone(), name: h.name.clone(), scene: h.is_scene, ids: h.ids() })
+            .collect();
+        groups.extend(self.audio_ctl.iter().filter_map(|c| {
+            let h = c.hotkeys.as_ref()?;
+            Some(crate::settings_hotkeys::Group { uuid: c.uuid.clone(), name: c.name.clone(), scene: false, ids: h.ids.clone() })
+        }));
+        let hotkeys = HotkeysForm::load(&self.hotkeys, groups);
         SettingsState::load(&path, &user, tab, self.loaded.as_ref().ok(), hotkeys)
     }
 
@@ -777,11 +786,18 @@ impl App {
             self.hotkeys.load_bindings(*id, combos);
         }
         if let Some(doc) = self.doc.as_mut() {
+            let touched = |uuid: &str| changes.iter().any(|(_, _, u)| u.as_deref() == Some(uuid));
             for c in &self.audio_ctl {
                 let Some(h) = &c.hotkeys else { continue };
-                if changes.iter().any(|(_, _, u)| u.as_deref() == Some(c.uuid.as_str())) {
+                if touched(&c.uuid) {
                     let data = h.data();
                     doc.edit_source_quiet(&c.uuid, |src| src.hotkeys = data);
+                }
+            }
+            for h in &self.scene_hk {
+                if touched(&h.uuid) {
+                    let data = h.data();
+                    doc.edit_source_quiet(&h.uuid, |src| src.hotkeys = data);
                 }
             }
         }

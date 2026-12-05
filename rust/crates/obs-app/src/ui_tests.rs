@@ -585,9 +585,25 @@ ProfileDir=Essai
     h.run_steps(4);
     h.get_by_label("Raccourcis clavier").click();
     h.run_steps(30);
-    // La touche lue dans la collection est affichée.
+    // Scènes d'abord (triées), puis sources ; la touche lue dans la
+    // collection est affichée.
+    let rows = &h.state().settings.as_ref().unwrap().hotkeys.rows;
+    let order: Vec<(&str, &str)> =
+        rows.iter().map(|r| (r.source.as_ref().unwrap().1.as_str(), r.full_name.as_str())).take(6).collect();
+    assert_eq!(
+        order,
+        [
+            ("A", "Passer à la scène"),
+            ("A", "Afficher 'Fond'"),
+            ("A", "Cacher 'Fond'"),
+            ("A", "Afficher 'Titre'"),
+            ("A", "Cacher 'Titre'"),
+            ("A", "Afficher 'Musique'")
+        ]
+    );
+    assert!(rows.iter().position(|r| r.full_name == "Couper l'Audio").unwrap() > rows.iter().rposition(|r| r.full_name == "Passer à la scène").unwrap());
     assert!(h.state().settings.as_ref().unwrap().hotkeys.rows.iter().any(|r| r.full_name == "Couper l'Audio" && !r.original.is_empty()));
-    h.get_by_label("Touches de « Appuyer-pour-parler »").click();
+    h.get_by_label("Touches de « Appuyer-pour-parler » (Musique)").click();
     h.run_steps(2);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     h.run_steps(2);
@@ -608,4 +624,50 @@ ProfileDir=Essai
     assert_eq!(mute.iter().next().unwrap().get_string("key"), "OBS_KEY_M");
     assert!(mute.iter().next().unwrap().get_bool("control"));
     assert!(h.state().hotkeys.bindings().iter().any(|b| b.key.key == obs_hotkey::Key::from_name("OBS_KEY_V")));
+}
+
+/// Raccourcis d'OBS lus dans la collection : F2 passe à la scène B, H cache
+/// « Titre » de la scène A ; ni l'un ni l'autre ne crée d'étape d'annulation.
+#[test]
+fn raccourcis_de_scene() {
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let json = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace(
+            r#""settings": {"id_counter": 0, "custom_size": false, "items": []}},
+        {"name": "C""#,
+            r#""settings": {"id_counter": 0, "custom_size": false, "items": []},
+         "hotkeys": {"OBSBasic.SelectScene": [{"key": "OBS_KEY_F2"}]}},
+        {"name": "C""#,
+        )
+        .replace(
+            r#""visible": true, "locked": false}]}},
+        {"name": "B""#,
+            r#""visible": true, "locked": false}]},
+         "hotkeys": {"libobs.hide_scene_item.2": [{"key": "OBS_KEY_H"}]}},
+        {"name": "B""#,
+        );
+    std::fs::write(&path, json).unwrap();
+    let mut h = harness(&dir);
+    let hk = h.state().hotkeys.clone();
+    let press = |k: obs_hotkey::Key| {
+        hk.query(|_| false);
+        hk.query(|x| x == k);
+        hk.query(|_| false);
+    };
+    press(obs_hotkey::Key::F2);
+    h.run_steps(3);
+    assert_eq!((h.state().scene.as_str(), h.state().program.as_str()), ("B", "B"));
+    press(obs_hotkey::Key::H);
+    h.run_steps(3);
+    assert_eq!(h.state().doc.as_ref().unwrap().undo_label(), None);
+    let c = saved(&mut h, &dir);
+    let (_, a) = c.scenes().into_iter().find(|(s, _)| s.name == "A").unwrap();
+    assert_eq!(a.items.iter().map(|i| i.visible).collect::<Vec<_>>(), [true, false]);
+    assert_eq!(c.current_program_scene(), "B");
+    // Déjà caché : la touche ne fait plus rien.
+    press(obs_hotkey::Key::H);
+    h.run_steps(3);
+    assert!(h.state().hk_queue.lock().unwrap().is_empty());
 }

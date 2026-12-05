@@ -4,7 +4,6 @@
 //! combinaisons ; une combinaison se saisit au clavier, s'ajoute, se retire
 //! ou s'efface ; les doublons sont signalés ; filtre par nom ou par touche.
 
-use crate::audio::AudioCtl;
 use crate::theme::*;
 use eframe::egui::{self, RichText, Stroke};
 use egui_phosphor::regular as icon;
@@ -48,6 +47,16 @@ pub(crate) enum Listen {
     Filter,
 }
 
+/// Raccourcis d'un objet (scène, groupe ou source), dans l'ordre où ils
+/// ont été enregistrés.
+pub(crate) struct Group {
+    pub uuid: String,
+    pub name: String,
+    /// Les scènes passent avant les autres sources (`AddHotkeys`).
+    pub scene: bool,
+    pub ids: Vec<HotkeyId>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct HotkeysForm {
     pub rows: Vec<HotkeyRow>,
@@ -61,16 +70,15 @@ pub(crate) struct HotkeysForm {
 }
 
 impl HotkeysForm {
-    /// Raccourcis des sources, triées par nom (`AddHotkeys`), chacune dans
-    /// l'ordre où ses raccourcis ont été enregistrés.
-    pub fn load(hk: &Hotkeys, ctls: &[AudioCtl]) -> Self {
+    /// Scènes puis sources, chacune triée par nom (`AddHotkeys`), avec ses
+    /// raccourcis dans l'ordre où ils ont été enregistrés.
+    pub fn load(hk: &Hotkeys, mut groups: Vec<Group>) -> Self {
         let bindings = hk.bindings();
-        let mut groups: Vec<&AudioCtl> = ctls.iter().filter(|c| c.hotkeys.is_some()).collect();
         // `stable_sort` sur `std::string` : ordre des octets.
-        groups.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
+        groups.sort_by(|a, b| b.scene.cmp(&a.scene).then_with(|| a.name.as_bytes().cmp(b.name.as_bytes())));
         let mut rows: Vec<HotkeyRow> = Vec::new();
         for c in groups {
-            for &id in &c.hotkeys.as_ref().expect("filtré juste avant").ids {
+            for &id in &c.ids {
                 let Some(info) = hk.info(id) else { continue };
                 let keys: Vec<KeyCombination> =
                     bindings.iter().filter(|b| b.hotkey_id == id).map(|b| b.key).collect();
@@ -329,12 +337,12 @@ pub(crate) fn hotkeys_page(ui: &mut egui::Ui, f: &mut HotkeysForm, hk: &Hotkeys)
             if let Some((_, name)) = &r.source
                 && prev_source != Some(name.as_str())
             {
-                if prev_source.is_some() {
-                    ui.allocate_space(egui::vec2(0.0, 10.0));
-                    ui.end_row();
-                }
                 prev_source = Some(name.as_str());
-                ui.label(RichText::new(name).font(medium(14.0)).color(TITLE));
+                // En-tête un peu détaché des lignes du groupe précédent.
+                ui.allocate_ui_with_layout(egui::vec2(0.0, 34.0), egui::Layout::left_to_right(egui::Align::BOTTOM), |ui| {
+                    ui.set_min_height(34.0);
+                    ui.label(RichText::new(name).font(medium(14.0)).color(TITLE));
+                });
                 ui.end_row();
             }
             ui.allocate_ui_with_layout(egui::vec2(340.0, 24.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -348,7 +356,7 @@ pub(crate) fn hotkeys_page(ui: &mut egui::Ui, f: &mut HotkeysForm, hk: &Hotkeys)
                 for (e, k) in r.keys.iter().enumerate() {
                     ui.horizontal(|ui| {
                         let listening = f.listening == Some(Listen::Edit(i, e));
-                        let resp = key_field(ui, hk, *k, listening, &format!("Touches de « {} »", r.full_name));
+                        let resp = key_field(ui, hk, *k, listening, &format!("Touches de « {} » ({})", r.full_name, r.source.as_ref().map_or("", |(_, n)| n.as_str())));
                         if resp.clicked() {
                             listen = Some(Listen::Edit(i, e));
                         }
