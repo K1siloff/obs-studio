@@ -144,6 +144,26 @@ const SIMPLE_HW: [(&str, &str, &str); 8] = [
     ("amd_av1", "av1_texture_amf", "Matériel (AMD, AV1)"),
 ];
 
+/// `get_simple_fallback`.
+fn simple_fallback(enc: &str) -> &'static str {
+    match enc {
+        "nvenc_hevc" | "nvenc_av1" => "nvenc",
+        "amd_hevc" | "amd_av1" => "amd",
+        "qsv_av1" => "qsv",
+        _ => "x264",
+    }
+}
+
+/// `get_adv_fallback`.
+fn adv_fallback(enc: &str) -> &'static str {
+    match enc {
+        "obs_nvenc_hevc_tex" | "obs_nvenc_av1_tex" | "jim_hevc_nvenc" | "jim_av1_nvenc" => "obs_nvenc_h264_tex",
+        "h265_texture_amf" | "av1_texture_amf" => "h264_texture_amf",
+        "obs_qsv11_av1" => "obs_qsv11",
+        _ => "obs_x264",
+    }
+}
+
 fn simple_label(id: &str) -> &'static str {
     match id {
         "x264" => "Logiciel (x264)",
@@ -820,6 +840,88 @@ impl OutputForm {
             .collect();
         out.sort_by(|a, b| a.1.cmp(&b.1));
         out
+    }
+
+    /// `get_adv_audio_fallback`.
+    fn adv_audio_fallback(&self, enc: &str) -> &'static str {
+        if codec_of(enc) == Some("aac") {
+            "ffmpeg_opus"
+        } else if self.encoders.available("CoreAudio_AAC") {
+            "CoreAudio_AAC"
+        } else if self.encoders.available("libfdk_aac") {
+            "libfdk_aac"
+        } else {
+            "ffmpeg_aac"
+        }
+    }
+
+    /// `ServiceAndVCodecCompatible` et `ServiceAndACodecCompatible` : les
+    /// encodeurs de diffusion du mode affiché conviennent-ils au service ?
+    /// Un encodeur au codec inconnu passe, comme dans les listes.
+    pub(crate) fn codecs_ok(&self, vcodecs: &[&str], acodecs: &[&str]) -> (bool, bool) {
+        let has = |list: &[&str], c: Option<&str>| c.is_none_or(|c| list.contains(&c));
+        if self.now.advanced {
+            let s = &self.now.stream;
+            (has(vcodecs, codec_of(&s.encoder)), has(acodecs, codec_of(&s.aencoder)))
+        } else {
+            let s = &self.now.simple;
+            (
+                has(vcodecs, codec_of(simple_encoder_id(&s.stream_enc, &self.encoders))),
+                acodecs.contains(&s.stream_aenc.as_str()),
+            )
+        }
+    }
+
+    /// Noms de `ServiceSupportsCodecCheck` : encodeur vidéo actuel et son
+    /// repli, encodeur audio actuel et son repli. En mode simple, le nom
+    /// vient des listes affichées (`listed` : codecs du dernier
+    /// `ResetEncoders`), vide s'il n'y figure pas.
+    pub(crate) fn codec_names(&self, listed: (&[&str], &[&str])) -> [String; 4] {
+        if self.now.advanced {
+            let name =
+                |id: &str| self.encoders.list.iter().find(|e| e.id == id).map_or(String::new(), |e| e.name.clone());
+            let s = &self.now.stream;
+            [
+                name(&s.encoder),
+                name(adv_fallback(&s.encoder)),
+                name(&s.aencoder),
+                name(self.adv_audio_fallback(&s.aencoder)),
+            ]
+        } else {
+            let s = &self.now.simple;
+            let video = self.simple_stream_encoders(listed.0);
+            let audio = self.simple_audio(Some(listed.1));
+            let v = |id: &str| if video.contains(&id) { simple_label(id) } else { "" }.to_owned();
+            let a = |id: &str| if audio.contains(&id) { simple_label(id) } else { "" }.to_owned();
+            let fb_audio = if s.stream_aenc == "opus" { "AAC" } else { "Opus" };
+            [v(&s.stream_enc), v(simple_fallback(&s.stream_enc)), a(&s.stream_aenc), fb_audio.to_owned()]
+        }
+    }
+
+    /// `ResetEncoders(true)` : listes de diffusion refaites pour les codecs
+    /// du service ; un encodeur qui n'y figure plus passe à son repli.
+    pub(crate) fn reset_encoders(&mut self, vcodecs: &[&str], acodecs: &[&str]) {
+        let video = self.adv_encoders(true, Some(vcodecs));
+        let enc = self.now.stream.encoder.clone();
+        if !enc.is_empty() && !video.iter().any(|(id, _)| *id == enc) {
+            self.now.stream.encoder = adv_fallback(&enc).to_owned();
+        }
+        let audio = self.adv_encoders(false, Some(acodecs));
+        let aenc = self.now.stream.aencoder.clone();
+        if !aenc.is_empty() && !audio.iter().any(|(id, _)| *id == aenc) {
+            self.now.stream.aencoder = self.adv_audio_fallback(&aenc).to_owned();
+        }
+        let simple = self.simple_stream_encoders(vcodecs);
+        let s = &mut self.now.simple;
+        if !s.stream_enc.is_empty() && !simple.contains(&s.stream_enc.as_str()) {
+            s.stream_enc = simple_fallback(&s.stream_enc).to_owned();
+        }
+        let simple_audio = self.simple_audio(Some(acodecs));
+        let s = &mut self.now.simple;
+        if !s.stream_aenc.is_empty() && !simple_audio.contains(&s.stream_aenc.as_str()) {
+            s.stream_aenc = if s.stream_aenc == "opus" { "aac" } else { "opus" }.to_owned();
+        }
+        self.sync_encoders();
     }
 
     /// `QueryAllowedToClose` : ce qui empêche d'appliquer.

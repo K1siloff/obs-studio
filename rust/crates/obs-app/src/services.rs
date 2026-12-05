@@ -43,6 +43,25 @@ fn str_val<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key)?.as_str()
 }
 
+/// `sscanf(s, "%dx%d", &cx, &cy)` : valeurs lues, la seconde absente si le
+/// texte s'arrête avant.
+pub(crate) fn scan_res(s: &str) -> (Option<i64>, Option<i64>) {
+    fn int(s: &str) -> Option<(i64, &str)> {
+        let t = s.trim_start();
+        let (sign, rest) = match t.as_bytes().first() {
+            Some(b'-') => (-1, &t[1..]),
+            Some(b'+') => (1, &t[1..]),
+            _ => (1, t),
+        };
+        let n = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let v: i64 = rest[..n].parse().ok()?;
+        Some((sign * v, &rest[n..]))
+    }
+    let Some((cx, rest)) = int(s) else { return (None, None) };
+    let Some(rest) = rest.strip_prefix('x') else { return (Some(cx), None) };
+    (Some(cx), int(rest).map(|(v, _)| v))
+}
+
 /// `open_json_file` : la liste des services, si la version est la bonne.
 fn open_json(text: &str) -> Option<Vec<Value>> {
     let root: Value = serde_json::from_str(text).ok()?;
@@ -276,21 +295,33 @@ impl Catalog {
         if r.video_bitrate == 0 {
             r.video_bitrate = rec.get("max video bitrate").and_then(Value::as_i64).unwrap_or(0);
         }
-        if let Some(list) = rec.get("supported resolutions").and_then(Value::as_array) {
-            r.resolution = list
-                .iter()
-                .filter_map(|v| {
-                    let (a, b) = v.as_str()?.split_once('x')?;
-                    let (cx, cy) = (a.parse::<i64>().ok()?, b.parse::<i64>().ok()?);
-                    (cx > 0 && cy > 0).then_some((cx, cy))
-                })
-                .fold(None, |best: Option<(i64, i64)>, r| match best {
-                    Some(b) if b.0 + b.1 >= r.0 + r.1 => Some(b),
-                    _ => Some(r),
-                });
-        }
-        r.fps = rec.get("max fps").and_then(Value::as_i64).unwrap_or(0);
+        let (list, max_fps) = self.limits(name);
+        r.resolution = list.into_iter().fold(None, |best: Option<(i64, i64)>, r| match best {
+            Some(b) if b.0 + b.1 >= r.0 + r.1 => Some(b),
+            _ => Some(r),
+        });
+        r.fps = max_fps;
         r
+    }
+
+    /// `rtmp_common_get_supported_resolutions` et `rtmp_common_get_max_fps` :
+    /// résolutions imposées par le service (« %dx%d », valeurs positives)
+    /// et débit d'images maximal (0 : aucun).
+    pub fn limits(&self, name: &str) -> (Vec<(i64, i64)>, i64) {
+        let Some(rec) = self.find(name).and_then(|(s, _)| s.get("recommended")) else { return (Vec::new(), 0) };
+        let res = rec
+            .get("supported resolutions")
+            .and_then(Value::as_array)
+            .map(|l| {
+                l.iter()
+                    .filter_map(|v| match scan_res(v.as_str()?) {
+                        (Some(cx), Some(cy)) if cx > 0 && cy > 0 => Some((cx, cy)),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        (res, rec.get("max fps").and_then(Value::as_i64).unwrap_or(0))
     }
 
     /// `ensure_valid_url` : pour Facebook, une adresse hors liste devient la

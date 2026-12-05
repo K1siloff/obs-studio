@@ -158,6 +158,19 @@ pub(crate) struct VideoForm {
     pub changed: Changed,
     /// `videoMsg` : résolution non valide.
     pub msg: String,
+    /// Résolutions imposées par le service de diffusion : la sortie devient
+    /// une liste fermée (`UpdateResFPSLimits`).
+    pub locked_res: Option<Vec<String>>,
+    /// Débit d'images maximal du service (0 : aucun) : débits courants
+    /// au-delà et types entier ou fraction grisés.
+    pub max_fps: i64,
+}
+
+/// `sscanf("%lf")` d'un débit courant (« 24 NTSC » vaut 24).
+pub(crate) fn fps_value(s: &str) -> f64 {
+    let t = s.trim_start();
+    let n = t.bytes().take_while(|b| b.is_ascii_digit() || *b == b'.').count();
+    t[..n].parse().unwrap_or(0.0)
 }
 
 impl VideoForm {
@@ -196,6 +209,8 @@ impl VideoForm {
             fps_den: 0,
             changed: Changed::default(),
             msg: String::new(),
+            locked_res: None,
+            max_fps: 0,
         };
         // `LoadResolutionLists` (chargement : les signaux ne marquent rien).
         let out = res_string(out_cx, out_cy);
@@ -243,8 +258,12 @@ impl VideoForm {
         }
     }
 
-    /// `ResetDownscales` (partie résolution de sortie).
+    /// `ResetDownscales` (partie résolution de sortie), sans effet sur une
+    /// liste imposée par le service.
     fn reset_downscales(&mut self, cx: u32, cy: u32, loading: bool) {
+        if self.locked_res.is_some() {
+            return;
+        }
         let (mut out_cx, mut out_cy) = (self.output_cx, self.output_cy);
         let old = if out_cx == 0 || out_cy == 0 {
             out_cx = cx;
@@ -283,6 +302,121 @@ impl VideoForm {
         if !close {
             self.changed.output = true;
         }
+    }
+
+    /// `ResFPSValid` : sortie dans la liste du service, débit courant
+    /// sous son maximum.
+    pub fn res_fps_valid(&self, res: &[(i64, i64)], max_fps: i64) -> bool {
+        if res.is_empty() && max_fps == 0 {
+            return true;
+        }
+        if !res.is_empty() {
+            let (Some(cx), Some(cy)) = crate::services::scan_res(&self.output_text) else { return false };
+            if !res.contains(&(cx, cy)) {
+                return false;
+            }
+        }
+        if max_fps > 0 && (self.fps_type != 0 || fps_value(&self.fps_common) as f32 > max_fps as f32) {
+            return false;
+        }
+        true
+    }
+
+    /// Valeurs compatibles les plus proches (`set_closest_res` et boucle de
+    /// `UpdateResFPSLimits`) : résolution et débit courant ≤ maximum.
+    pub fn closest(&self, res: &[(i64, i64)], max_fps: i64) -> ((i64, i64), Option<usize>) {
+        let (a, b) = crate::services::scan_res(&self.output_text);
+        let (mut cx, mut cy) = (a.unwrap_or(0), b.unwrap_or(0));
+        let (sx, sy) = (cx, cy);
+        let mut best = i64::from(i32::MAX);
+        for &(rx, ry) in res {
+            let d = (sx - rx).abs() + (sy - ry).abs();
+            if d < best {
+                best = d;
+                (cx, cy) = (rx, ry);
+            }
+        }
+        let mut fps = None;
+        if max_fps > 0 {
+            let cur = match self.fps_type {
+                1 => self.fps_int as f64,
+                2 => self.fps_num as f64 / self.fps_den as f64,
+                _ => fps_value(&self.fps_common),
+            };
+            let mut best = 1_000_000_000_000.0;
+            for (i, f) in FPS_COMMON.iter().enumerate() {
+                let v = fps_value(f);
+                if v > max_fps as f64 {
+                    continue;
+                }
+                let d = (v - cur).abs();
+                if d < best {
+                    best = d;
+                    fps = Some(i);
+                }
+            }
+        }
+        ((cx, cy), fps)
+    }
+
+    /// Fin de `UpdateResFPSLimits` : sortie limitée aux résolutions du
+    /// service (la plus proche choisie) ou rendue libre, débit ramené sous le
+    /// maximum. `marked` : valeurs incompatibles remplacées (`!valid`).
+    pub fn enforce(
+        &mut self,
+        res: &[(i64, i64)],
+        max_fps: i64,
+        (cx, cy): (i64, i64),
+        fps: Option<usize>,
+        marked: bool,
+    ) {
+        if !res.is_empty() {
+            self.locked_res = Some(res.iter().map(|(a, b)| format!("{a}x{b}")).collect());
+            self.output_text = if res.contains(&(cx, cy)) { format!("{cx}x{cy}") } else { String::new() };
+            if marked {
+                self.changed.output = true;
+            }
+            let t = self.output_text.clone();
+            self.recalc_output(&t);
+            // Format et filtre suivent la sortie (OBS les laisse figés avec
+            // sa liste fermée) ; rien n'est marqué modifié pour autant.
+            self.load_downscale_filters(true);
+        } else if self.locked_res.take().is_some() {
+            // `RecreateOutputResolutionWidget` puis `ResetDownscales` : la
+            // liste des réductions revient, le texte reste.
+            let text = self.output_text.clone();
+            if let Some((bcx, bcy)) = convert_res_text(&self.base_text) {
+                self.reset_downscales(bcx, bcy, true);
+            }
+            self.output_text = text;
+        }
+        self.max_fps = max_fps;
+        if max_fps > 0 {
+            if self.fps_type != 0 {
+                self.fps_type = 0;
+                self.changed.fps_type = true;
+            }
+            if let Some(i) = fps
+                && self.fps_common != FPS_COMMON[i]
+            {
+                self.fps_common = FPS_COMMON[i].into();
+                self.changed.fps_common = true;
+            }
+            if marked {
+                self.changed.fps_type = true;
+                self.changed.fps_common = true;
+            }
+        }
+    }
+
+    /// Choix dans la liste imposée (`VideoChangedResolution`).
+    pub fn output_picked(&mut self) {
+        if self.valid() {
+            self.changed.output = true;
+        }
+        let t = self.output_text.clone();
+        self.recalc_output(&t);
+        self.load_downscale_filters(true);
     }
 
     /// `ValidResolutions`
@@ -390,6 +524,8 @@ pub(crate) struct SettingsState {
     pub stream: crate::settings_stream::StreamForm,
     pub output: crate::settings_output::OutputForm,
     pub advanced: crate::settings_advanced::AdvancedForm,
+    /// Contrôles d'encodeur et de résolution liés au service de diffusion.
+    pub checks: crate::stream_checks::StreamChecks,
     /// `basic.ini` du profil.
     pub path: PathBuf,
     /// `user.ini` (réglages de l'utilisateur).
@@ -444,8 +580,10 @@ impl SettingsState {
             output,
             u.get_bool("General", "EnableCustomServerVodTrack"),
         );
+        let checks = crate::stream_checks::StreamChecks::new(&stream);
         Ok(Self {
             tab,
+            checks,
             video: VideoForm::load(&c, &list, primary),
             audio: AudioForm::load(&c, &u, l),
             hotkeys,
@@ -501,10 +639,23 @@ fn edit_combo(ui: &mut egui::Ui, id: &str, text: &mut String, items: &[String]) 
 
 /// Liste déroulante sur des libellés fixes ; renvoie l'index choisi.
 fn pick(ui: &mut egui::Ui, id: &str, items: &[&str], current: usize, width: f32) -> Option<usize> {
+    pick_with(ui, id, items, current, width, |_| true)
+}
+
+/// `pick` dont certains éléments sont grisés (`SetComboItemEnabled`).
+fn pick_with(
+    ui: &mut egui::Ui,
+    id: &str,
+    items: &[&str],
+    current: usize,
+    width: f32,
+    enabled: impl Fn(usize) -> bool,
+) -> Option<usize> {
     let mut out = None;
     let r = egui::ComboBox::from_id_salt(id).selected_text(items[current]).width(width).show_ui(ui, |ui| {
         for (i, n) in items.iter().enumerate() {
-            if ui.selectable_label(current == i, *n).clicked() && current != i {
+            let item = ui.add_enabled(enabled(i), egui::Button::selectable(current == i, *n));
+            if item.clicked() && current != i {
                 out = Some(i);
             }
         }
@@ -558,9 +709,34 @@ fn video_page(ui: &mut egui::Ui, v: &mut VideoForm) {
             ui.end_row();
             form_label(ui, "Résolution de Sortie (mise à l'échelle)");
             ui.horizontal(|ui| {
-                let list = v.output_list.clone();
-                if edit_combo(ui, "out-res", &mut v.output_text, &list) {
-                    v.output_edited();
+                if let Some(list) = v.locked_res.clone() {
+                    // Liste fermée : seules les résolutions du service.
+                    let cur = list.iter().position(|r| *r == v.output_text);
+                    let names: Vec<&str> = list.iter().map(String::as_str).collect();
+                    let shown = cur.map_or("", |i| names[i]);
+                    let mut out = None;
+                    let r = egui::ComboBox::from_id_salt("out-res-service").selected_text(shown).width(226.0).show_ui(
+                        ui,
+                        |ui| {
+                            for (i, n) in names.iter().enumerate() {
+                                if ui.selectable_label(cur == Some(i), *n).clicked() && cur != Some(i) {
+                                    out = Some(i);
+                                }
+                            }
+                        },
+                    );
+                    r.response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Résolution de Sortie (mise à l'échelle)")
+                    });
+                    if let Some(i) = out {
+                        v.output_text.clone_from(&list[i]);
+                        v.output_picked();
+                    }
+                } else {
+                    let list = v.output_list.clone();
+                    if edit_combo(ui, "out-res", &mut v.output_text, &list) {
+                        v.output_edited();
+                    }
                 }
                 ui.label(RichText::new(&v.scaled_aspect).color(ICON()));
             });
@@ -587,7 +763,8 @@ fn video_page(ui: &mut egui::Ui, v: &mut VideoForm) {
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
                     ui.set_min_size(egui::vec2(340.0, 24.0));
-                    if let Some(i) = pick(ui, "fps-type", &FPS_TYPES, v.fps_type, 300.0) {
+                    let limited = v.max_fps > 0;
+                    if let Some(i) = pick_with(ui, "fps-type", &FPS_TYPES, v.fps_type, 300.0, |i| i == 0 || !limited) {
                         v.fps_type = i;
                         v.changed.fps_type = true;
                     }
@@ -596,7 +773,9 @@ fn video_page(ui: &mut egui::Ui, v: &mut VideoForm) {
             ui.horizontal(|ui| match v.fps_type {
                 0 => {
                     let cur = FPS_COMMON.iter().position(|f| *f == v.fps_common).unwrap_or(4);
-                    if let Some(i) = pick(ui, "fps-common", &FPS_COMMON, cur, 120.0) {
+                    let max = v.max_fps;
+                    let ok = |i: usize| max == 0 || fps_value(FPS_COMMON[i]) <= max as f64;
+                    if let Some(i) = pick_with(ui, "fps-common", &FPS_COMMON, cur, 120.0, ok) {
                         v.fps_common = FPS_COMMON[i].into();
                         v.changed.fps_common = true;
                     }
@@ -1053,6 +1232,18 @@ impl App {
             }
         });
         ui.add_space(12.0);
+        // Questions d'OBS quand le service change (encodeur, résolution).
+        s.checks.step(&ctx, &mut s.stream, &mut s.output, &mut s.video);
+        // Compte déconnecté : appliqué tout de suite, comme `Auth::Save`
+        // sans compte.
+        if std::mem::take(&mut s.stream.disconnected)
+            && can_write
+            && let Ok(mut c) = Config::open(&s.path, OpenType::Existing)
+            && c.remove_value("Auth", "Type")
+            && let Err(e) = c.save_safe("tmp", None)
+        {
+            s.error = Some(format!("{e:?}"));
+        }
         match s.tab {
             Tab::Summary => return,
             Tab::General => {

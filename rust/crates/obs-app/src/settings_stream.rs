@@ -4,8 +4,12 @@
 //! `SaveStream1Settings` puis `SaveService`, et `[Stream1]` de `basic.ini`
 //! reçoit les seules valeurs touchées.
 //!
-//! La connexion d'un compte passe chez OBS par un navigateur intégré (CEF) ;
-//! sans lui, OBS montre directement la clé de stream, comme ici.
+//! Compte connecté : celui qu'OBS a lié (`[Auth] Type` de `basic.ini`) est
+//! repris quand le service le porte (`OnAuthConnected`) : clé masquée,
+//! « Déconnecter le compte », test de bande passante et extensions du chat
+//! Twitch. Lier un nouveau compte demande les identifiants d'application
+//! qu'OBS reçoit à sa compilation (`TWITCH_CLIENTID`, `YOUTUBE_CLIENTID`,
+//! `RESTREAM_CLIENTID`), absents de ses sources : cela reste fait dans OBS.
 
 use crate::services::{CUSTOM_SERVER, Catalog, Recommended};
 use crate::settings::group;
@@ -50,7 +54,28 @@ pub(crate) struct StreamValues {
     pub mt_dump: bool,
     pub mt_override_on: bool,
     pub mt_override: String,
+    /// Compte d'OBS repris par ce service (`auth`).
+    pub auth: Option<String>,
+    /// « Activer le mode Test de bande passante » (`bwtest`, Twitch connecté).
+    pub bwtest: bool,
+    /// Extensions du chat Twitch (`[Twitch] AddonChoice`).
+    pub addon: i64,
 }
+
+/// Comptes qu'OBS sait lier (`twitchDef`, `restreamDef`, `youtubeServices`).
+const AUTH_DEFS: [&str; 5] = ["Twitch", "Restream", "YouTube - RTMP", "YouTube - RTMPS", "YouTube - HLS"];
+
+/// `Auth::Create` : premier compte dont le nom figure dans le type.
+fn auth_service(t: &str) -> Option<&'static str> {
+    AUTH_DEFS.into_iter().find(|d| t.contains(d))
+}
+
+/// `IsYouTubeService`.
+fn is_youtube(s: &str) -> bool {
+    AUTH_DEFS[2..].contains(&s)
+}
+
+const ADDONS: [&str; 4] = ["Aucun", "BetterTTV", "FrankerFaceZ", "BetterTTV et FrankerFaceZ"];
 
 pub(crate) struct StreamForm {
     catalog: Catalog,
@@ -69,6 +94,13 @@ pub(crate) struct StreamForm {
     ask_ignore: bool,
     output: (u32, u32),
     fps: f64,
+    /// `main->auth` : compte lié dans OBS (`Auth::Load`).
+    main_auth: Option<String>,
+    /// `[YouTube] ChannelName`.
+    channel: Option<String>,
+    ask_disconnect: bool,
+    /// Compte déconnecté à l'instant : OBS l'applique tout de suite.
+    pub(crate) disconnected: bool,
 }
 
 /// `FindProtocol` d'une adresse personnalisée.
@@ -135,6 +167,9 @@ impl StreamForm {
                 .get_string("Stream1", "MultitrackVideoConfigOverride")
                 .map(deserialize_text)
                 .unwrap_or_default(),
+            auth: None,
+            bwtest: s.get_bool("bwtest"),
+            addon: c.get_int("Twitch", "AddonChoice"),
         };
         let mut extra_service = None;
         let mut extra_server = None;
@@ -191,7 +226,12 @@ impl StreamForm {
             ask_ignore: false,
             output,
             fps,
+            main_auth: c.get_string("Auth", "Type").and_then(auth_service).map(str::to_owned),
+            channel: c.get_string("YouTube", "ChannelName").map(str::to_owned),
+            ask_disconnect: false,
+            disconnected: false,
         };
+        form.attach_auth();
         if !form.multitrack_available() {
             form.now.multitrack = false;
         }
@@ -252,6 +292,55 @@ impl StreamForm {
         if !self.multitrack_available() {
             self.now.multitrack = false;
         }
+        self.attach_auth();
+    }
+
+    /// Fin de `ServiceChanged` : le compte d'OBS suit le service qui le
+    /// porte (`OnAuthConnected`, `OnOAuthStreamKeyConnected`).
+    fn attach_auth(&mut self) {
+        self.now.auth = None;
+        let Some(a) = self.main_auth.clone() else { return };
+        let name = self.service_text();
+        if name.contains(a.as_str()) || (is_youtube(&a) && is_youtube(&name)) {
+            if a != "Twitch" {
+                self.now.bwtest = false;
+            }
+            if is_youtube(&a) {
+                self.now.key.clear();
+            }
+            self.now.auth = Some(a);
+        }
+    }
+
+    /// `on_disconnectAccount_clicked`, après confirmation.
+    fn disconnect(&mut self) {
+        self.main_auth = None;
+        self.now.auth = None;
+        self.now.bwtest = false;
+        self.now.key.clear();
+        self.disconnected = true;
+    }
+
+    /// Choix de la liste des services (`ui->service->currentIndex()`) :
+    /// type et nom pour un service de la liste.
+    pub(crate) fn selection(&self) -> (Kind, String) {
+        let name = if self.now.kind == Kind::Common { self.now.service.clone() } else { String::new() };
+        (self.now.kind, name)
+    }
+
+    /// Remet un choix de la liste (`setCurrentIndex(lastServiceIdx)`).
+    pub(crate) fn select(&mut self, sel: &(Kind, String)) {
+        self.select_service(sel.0, &sel.1);
+    }
+
+    /// `obs_service_get_supported_resolutions` et `obs_service_get_max_fps`
+    /// tels que `UpdateResFPSLimits` les lit : rien pour « Personnalisé... »,
+    /// WHIP ou quand les recommandations sont ignorées.
+    pub(crate) fn limits(&self) -> (Vec<(i64, i64)>, i64) {
+        if self.now.kind != Kind::Common || self.now.ignore_recommended {
+            return (Vec::new(), 0);
+        }
+        self.catalog.limits(&self.now.service)
     }
 
     /// Service choisi, s'il vient de la liste (« Twitch » pour la piste de
@@ -272,8 +361,12 @@ impl StreamForm {
     /// de la liste, sinon ceux de la sortie du protocole.
     pub(crate) fn codecs(&self) -> (Vec<&'static str>, Vec<&'static str>) {
         let from_output = || crate::services::output_codecs(&self.protocol());
-        if self.now.kind != Kind::Common {
-            return from_output();
+        match self.now.kind {
+            Kind::Custom => return from_output(),
+            // Le service WHIP donne ses codecs (`whip-service.cpp`) ; le
+            // protocole d'OBS, lui, reste « RTMP » pour WHIP (`FindProtocol`).
+            Kind::Whip => return crate::services::output_codecs("WHIP"),
+            Kind::Common => {}
         }
         let (ov, oa) = from_output();
         let v = self.catalog.codecs(&self.now.service, "supported video codecs").unwrap_or(ov);
@@ -316,7 +409,12 @@ impl StreamForm {
                 if n.kind == Kind::Custom { "rtmp_custom" } else { "whip_custom" }
             }
         };
-        s.set_bool("bwtest", false);
+        if n.auth.as_deref() == Some("Twitch") {
+            c.set_int("Twitch", "AddonChoice", n.addon);
+            s.set_bool("bwtest", n.bwtest);
+        } else {
+            s.set_bool("bwtest", false);
+        }
         if n.kind == Kind::Whip {
             s.set_string("service", "WHIP");
             s.set_string("bearer_token", &n.key);
@@ -332,6 +430,13 @@ impl StreamForm {
             s.set_string("protocol", &self.catalog.protocol(&n.service));
             if let Some(url) = self.catalog.valid_server(&n.service, s.get_string("server")) {
                 s.set_string("server", &url);
+            }
+        }
+        // `main->auth = auth` puis `Auth::Save` : compte retenu, ou plus aucun.
+        match &n.auth {
+            Some(a) => c.set_string("Auth", "Type", a),
+            None => {
+                c.remove_value("Auth", "Type");
             }
         }
         let mut data = Data::new();
@@ -513,6 +618,11 @@ pub(crate) fn stream_page(ui: &mut egui::Ui, f: &mut StreamForm) {
                         text_field(ui, &mut f.now.custom_server, "Serveur");
                         ui.end_row();
                     }
+                }
+                // Compte connecté : la clé vient du compte.
+                if let Some(a) = f.now.auth.clone() {
+                    auth_rows(ui, f, &a, &o);
+                    return;
                 }
                 // `UpdateKeyLink`.
                 let key_label = if f.now.kind == Kind::Common && f.now.service == "Dacast" {
@@ -711,6 +821,47 @@ pub(crate) fn stream_page(ui: &mut egui::Ui, f: &mut StreamForm) {
         });
     }
 
+    if f.now.auth.is_none()
+        && f.now.kind == Kind::Common
+        && (auth_service(&f.now.service).is_some() || is_youtube(&f.now.service))
+    {
+        // Lier un compte demande les identifiants privés d'OBS.
+        ui.label(
+            RichText::new(
+                "Pour lier un compte, utilisez « Lier un compte (recommandé) » dans OBS : le compte lié est ensuite repris ici.",
+            )
+            .color(ICON()),
+        );
+        ui.add_space(8.0);
+    }
+
+    if f.ask_disconnect {
+        let mut answer = None;
+        egui::Modal::new(egui::Id::unique("deconnecter-compte")).show(ui.ctx(), |ui| {
+            ui.set_max_width(460.0);
+            ui.label(RichText::new("Déconnecter le compte ?").font(medium(15.0)).color(TITLE()));
+            ui.add_space(8.0);
+            ui.label(
+                "Cette modification s'appliquera immédiatement. Êtes-vous sûr de vouloir déconnecter votre compte ?",
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.button("Oui").clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Non").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        if let Some(yes) = answer {
+            f.ask_disconnect = false;
+            if yes {
+                f.disconnect();
+            }
+        }
+    }
+
     if f.ask_ignore {
         let mut answer = None;
         egui::Modal::new(egui::Id::unique("ignorer-recommandations")).show(ui.ctx(), |ui| {
@@ -735,6 +886,40 @@ pub(crate) fn stream_page(ui: &mut egui::Ui, f: &mut StreamForm) {
             f.ask_ignore = false;
             f.now.ignore_recommended = yes;
         }
+    }
+}
+
+/// Lignes du compte lié (`OnOAuthStreamKeyConnected`) à la place de la clé.
+fn auth_rows(ui: &mut egui::Ui, f: &mut StreamForm, a: &str, o: &StreamValues) {
+    if is_youtube(a) {
+        label(ui, "Compte connecté", false);
+        let name = f.channel.clone().unwrap_or_else(|| "Impossible de récupérer les informations de la chaîne.".into());
+        ui.label(RichText::new(name).color(PARAGRAPH()));
+        ui.end_row();
+    }
+    ui.label("");
+    if ui.button("Déconnecter le compte").clicked() {
+        f.ask_disconnect = true;
+    }
+    ui.end_row();
+    if a == "Twitch" {
+        ui.label("");
+        check(ui, &mut f.now.bwtest, o.bwtest, "Activer le mode Test de bande passante");
+        ui.end_row();
+        label(ui, "Extensions du chat Twitch", f.now.addon != o.addon);
+        let cur = usize::try_from(f.now.addon).ok().filter(|i| *i < ADDONS.len());
+        let r = egui::ComboBox::from_id_salt("extensions-twitch")
+            .selected_text(cur.map_or("", |i| ADDONS[i]))
+            .width(300.0)
+            .show_ui(ui, |ui| {
+                for (i, n) in ADDONS.iter().enumerate() {
+                    if ui.selectable_label(cur == Some(i), *n).clicked() {
+                        f.now.addon = i as i64;
+                    }
+                }
+            });
+        r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Extensions du chat Twitch"));
+        ui.end_row();
     }
 }
 
@@ -812,6 +997,69 @@ mod tests {
         let s = s.get_obj("settings").unwrap();
         assert_eq!((s.get_string("service"), s.get_string("bearer_token")), ("WHIP", "jeton"));
         assert_eq!(s.get_string("key"), "");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn compte_lie_dans_obs() {
+        let d = dir();
+        std::fs::write(
+            d.join("service.json"),
+            r#"{"type":"rtmp_common","settings":{"service":"Twitch","server":"auto","bwtest":true,"key":"k"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("basic.ini"),
+            "[Auth]
+Type=Twitch
+[Twitch]
+AddonChoice=2
+",
+        )
+        .unwrap();
+        let mut c = Config::open(d.join("basic.ini"), obs_config::OpenType::Always).unwrap();
+        let mut f = StreamForm::load(&d, &c, Catalog::load(None), (1920, 1080), 30.0);
+        assert_eq!((f.now.auth.as_deref(), f.now.bwtest, f.now.addon), (Some("Twitch"), true, 2));
+        assert!(!f.any());
+        // Un autre service perd le compte, Twitch le retrouve.
+        f.select_service(Kind::Common, "YouTube - RTMPS");
+        assert!(f.now.auth.is_none());
+        f.select_service(Kind::Common, "Twitch");
+        assert_eq!(f.now.auth.as_deref(), Some("Twitch"));
+        f.now.addon = 3;
+        f.save(&mut c).unwrap();
+        assert_eq!((c.get_int("Twitch", "AddonChoice"), c.get_string("Auth", "Type")), (3, Some("Twitch")));
+        let saved = Data::from_json_file(d.join("service.json")).unwrap();
+        assert!(saved.get_obj("settings").unwrap().get_bool("bwtest"));
+        // Déconnecté : plus de compte, clé vidée, test de bande passante coupé.
+        f.disconnect();
+        assert!(f.disconnected);
+        f.save(&mut c).unwrap();
+        assert!(!c.has_user_value("Auth", "Type"));
+        let saved = Data::from_json_file(d.join("service.json")).unwrap();
+        let st = saved.get_obj("settings").unwrap();
+        assert!(!st.get_bool("bwtest"));
+        assert_eq!(st.get_string("key"), "");
+        // YouTube lié : la clé est retirée dès le chargement, sans rien marquer.
+        std::fs::write(
+            d.join("service.json"),
+            r#"{"type":"rtmp_common","settings":{"service":"YouTube - RTMPS","server":"x","key":"k"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("basic.ini"),
+            "[Auth]
+Type=YouTube - RTMPS
+[YouTube]
+ChannelName=Chaîne
+",
+        )
+        .unwrap();
+        let c = Config::open(d.join("basic.ini"), obs_config::OpenType::Always).unwrap();
+        let f = StreamForm::load(&d, &c, Catalog::load(None), (1920, 1080), 30.0);
+        assert!(f.now.auth.as_deref().is_some_and(is_youtube));
+        assert_eq!((f.now.key.as_str(), f.channel.as_deref()), ("", Some("Chaîne")));
+        assert!(!f.any());
         std::fs::remove_dir_all(&d).ok();
     }
 

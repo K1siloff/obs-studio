@@ -62,6 +62,7 @@ mod settings_general;
 mod settings_hotkeys;
 mod settings_output;
 mod settings_stream;
+mod stream_checks;
 mod theme;
 mod themes;
 #[cfg(test)]

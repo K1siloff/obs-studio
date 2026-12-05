@@ -904,6 +904,150 @@ ProfileDir=Essai
     assert!(c.get_bool("Stream1", "IgnoreRecommended"));
 }
 
+/// Service qui impose sa résolution (`UpdateResFPSLimits`) : la question
+/// d'OBS, puis la page Vidéo limitée aux valeurs du service.
+#[test]
+fn service_impose_resolution() {
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(
+        prof.join("basic.ini"),
+        "[General]
+Name=Essai
+[Video]
+BaseCX=2560
+BaseCY=1440
+OutputCX=2560
+OutputCY=1440
+FPSCommon=60
+",
+    )
+    .unwrap();
+    std::fs::write(
+        prof.join("service.json"),
+        r#"{"type":"rtmp_common","settings":{"service":"Twitch","server":"auto","key":"cle-de-test"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]
+SceneCollection=Essai
+SceneCollectionFile=Essai
+Profile=Essai
+ProfileDir=Essai
+",
+    )
+    .unwrap();
+    let mut h = harness_dt(&dir, 0.05);
+    h.set_size(egui::vec2(1500.0, 1100.0));
+    h.state_mut().page = crate::Page::Settings;
+    h.run_steps(4);
+    h.get_by_label("Stream (flux)").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Résolution ou débit d'images incompatible").is_none());
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Service").click();
+    h.run_steps(3);
+    h.get_by_label("Facebook Live").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Facebook Live").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Résolution ou débit d'images incompatible").is_some());
+    assert!(
+        h.query_by_label_contains(
+            "Résolution : 1920x1080
+FPS : 60"
+        )
+        .is_some()
+    );
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Oui").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Résolution ou débit d'images incompatible").is_none());
+    h.get_by_label("Vidéo").click();
+    h.run_steps(3);
+    // Sortie : liste fermée des résolutions du service.
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Résolution de Sortie (mise à l'échelle)").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("852x480").is_some());
+    assert!(h.query_by_label("2560x1440").is_none());
+    h.get_by_label("1280x720").click();
+    h.run_steps(3);
+    // Types entier et fraction grisés.
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Valeurs courantes pour le débit d'images (FPS)").click();
+    h.run_steps(3);
+    let int = h.get_by_label("Valeurs entières pour le débit d'images (FPS)");
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&int).is_disabled());
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT2") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("Appliquer").click();
+    h.run_steps(3);
+    let c = obs_config::Config::open(prof.join("basic.ini"), obs_config::OpenType::Existing).unwrap();
+    assert_eq!((c.get_uint("Video", "OutputCX"), c.get_uint("Video", "OutputCY")), (1280, 720));
+    assert_eq!((c.get_uint("Video", "FPSType"), c.get_string("Video", "FPSCommon")), (0, Some("60")));
+    let saved = obs_data::Data::from_json_file(prof.join("service.json")).unwrap();
+    assert_eq!(saved.get_obj("settings").unwrap().get_string("service"), "Facebook Live");
+}
+
+/// Compte Twitch lié dans OBS : clé masquée, réglages du compte, et
+/// déconnexion appliquée tout de suite.
+#[test]
+fn compte_twitch_lie() {
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(
+        prof.join("basic.ini"),
+        "[General]
+Name=Essai
+[Auth]
+Type=Twitch
+",
+    )
+    .unwrap();
+    std::fs::write(
+        prof.join("service.json"),
+        r#"{"type":"rtmp_common","settings":{"service":"Twitch","server":"auto","key":"cle-de-test"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]
+SceneCollection=Essai
+SceneCollectionFile=Essai
+Profile=Essai
+ProfileDir=Essai
+",
+    )
+    .unwrap();
+    let mut h = harness_dt(&dir, 0.05);
+    h.set_size(egui::vec2(1500.0, 1100.0));
+    h.state_mut().page = crate::Page::Settings;
+    h.run_steps(4);
+    h.get_by_label("Stream (flux)").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::PasswordInput, "Clé de stream").is_none());
+    assert!(h.query_by_label("Activer le mode Test de bande passante").is_some());
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::ComboBox, "Extensions du chat Twitch").is_some());
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Déconnecter le compte").click();
+    h.run_steps(3);
+    h.get_by_label("Oui").click();
+    h.run_steps(4);
+    let c = obs_config::Config::open(prof.join("basic.ini"), obs_config::OpenType::Existing).unwrap();
+    assert!(!c.has_user_value("Auth", "Type"));
+    // La clé revient, vide, et le message pour lier un compte s'affiche.
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::PasswordInput, "Clé de stream").is_some());
+    assert!(h.query_by_label_contains("Lier un compte (recommandé)").is_some());
+}
+
 #[test]
 fn parametres_apparence_appliques() {
     use crate::theme;
