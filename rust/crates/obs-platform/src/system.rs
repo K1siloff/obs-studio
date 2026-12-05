@@ -1,0 +1,224 @@
+//! Réglages système de la page Avancé d'OBS (`platform-windows.cpp`,
+//! `net-if.c`) : priorité du processus, atténuation audio de Windows et
+//! adresses réseau proposées pour « Lier à ».
+
+/// `SetProcessPriority` : `High`, `AboveNormal`, `Normal`, `BelowNormal`
+/// ou `Idle` ; faux pour une autre valeur ou un refus du système.
+pub fn set_process_priority(priority: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{
+            ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, HIGH_PRIORITY_CLASS,
+            IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, SetPriorityClass,
+        };
+        let class = match priority {
+            "High" => HIGH_PRIORITY_CLASS,
+            "AboveNormal" => ABOVE_NORMAL_PRIORITY_CLASS,
+            "Normal" => NORMAL_PRIORITY_CLASS,
+            "BelowNormal" => BELOW_NORMAL_PRIORITY_CLASS,
+            "Idle" => IDLE_PRIORITY_CLASS,
+            _ => return false,
+        };
+        // SAFETY : pseudo-handle du processus courant, classe valide.
+        unsafe { SetPriorityClass(GetCurrentProcess(), class) != 0 }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = priority;
+        false
+    }
+}
+
+/// `DisableAudioDucking` : la session audio du processus (sortie par
+/// défaut) refuse (`true`) ou accepte l'atténuation automatique de Windows
+/// pendant les communications. Faux si Windows refuse.
+pub fn disable_audio_ducking(disable: bool) -> bool {
+    #[cfg(windows)]
+    {
+        // Fil à part : son propre appartement COM, quel que soit celui de
+        // la fenêtre.
+        std::thread::spawn(move || ducking(disable)).join().unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = disable;
+        false
+    }
+}
+
+#[cfg(windows)]
+fn ducking(disable: bool) -> bool {
+    use windows::Win32::Media::Audio::{
+        IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender,
+    };
+    use windows::Win32::System::Com::{
+        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+    };
+    use windows::core::Interface;
+    // SAFETY : COM initialisé sur ce fil puis libéré ; interfaces tenues
+    // par des pointeurs comptés.
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let r = (|| -> windows::core::Result<()> {
+            let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let dev = en.GetDefaultAudioEndpoint(eRender, eConsole)?;
+            let mgr: IAudioSessionManager2 = dev.Activate(CLSCTX_ALL, None)?;
+            let ctl = mgr.GetAudioSessionControl(None, 0)?;
+            let ctl2: IAudioSessionControl2 = ctl.cast()?;
+            ctl2.SetDuckingPreference(disable)
+        })();
+        if init.is_ok() {
+            CoUninitialize();
+        }
+        r.is_ok()
+    }
+}
+
+/// L'application est au premier plan (`QGuiApplication::applicationState`) :
+/// la fenêtre active appartient à ce processus.
+pub fn app_in_focus() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+        // SAFETY : fenêtre éventuellement nulle, identifiant écrit en sortie.
+        unsafe {
+            let w = GetForegroundWindow();
+            if w.is_null() {
+                return false;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(w, &mut pid);
+            pid == std::process::id()
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+/// `netif_get_addrs` : adresses IPv4 et IPv6 des cartes actives (hors
+/// boucle locale), en (nom affiché, adresse) : `[Carte] adresse`.
+pub fn network_addresses() -> Vec<(String, String)> {
+    #[cfg(windows)]
+    {
+        addresses()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+#[cfg(windows)]
+fn addresses() -> Vec<(String, String)> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses,
+        IP_ADAPTER_ADDRESSES_LH,
+    };
+    const AF_UNSPEC: u32 = 0;
+    const AF_INET: u16 = 2;
+    const AF_INET6: u16 = 23;
+    const ERROR_BUFFER_OVERFLOW: u32 = 111;
+    const IF_OPER_STATUS_UP: i32 = 1;
+    const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
+
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut len: u32 = 16384;
+    let mut buf: Vec<u64> = Vec::new();
+    let mut ok = false;
+    for _ in 0..3 {
+        buf = vec![0u64; (len as usize).div_ceil(8)];
+        // SAFETY : tampon aligné de `len` octets au moins.
+        let ret = unsafe {
+            GetAdaptersAddresses(
+                AF_UNSPEC,
+                flags,
+                std::ptr::null(),
+                buf.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>(),
+                &mut len,
+            )
+        };
+        if ret != ERROR_BUFFER_OVERFLOW {
+            ok = ret == 0;
+            break;
+        }
+    }
+    let mut out = Vec::new();
+    if !ok {
+        return out;
+    }
+    let mut cur = buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+    while !cur.is_null() {
+        // SAFETY : liste chaînée remplie par `GetAdaptersAddresses`, qui
+        // vit dans `buf` jusqu'à la fin de la fonction.
+        let a = unsafe { &*cur };
+        cur = a.Next;
+        if a.OperStatus != IF_OPER_STATUS_UP || a.IfType == IF_TYPE_SOFTWARE_LOOPBACK {
+            continue;
+        }
+        let name = if a.FriendlyName.is_null() {
+            String::new()
+        } else {
+            // SAFETY : chaîne large terminée par un zéro.
+            let n = (0..).take_while(|&i| unsafe { *a.FriendlyName.add(i) } != 0).count();
+            String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(a.FriendlyName, n) })
+        };
+        let mut u = a.FirstUnicastAddress;
+        while !u.is_null() {
+            // SAFETY : élément de la même liste.
+            let ua = unsafe { &*u };
+            u = ua.Next;
+            let sa = ua.Address.lpSockaddr;
+            if sa.is_null() {
+                continue;
+            }
+            // SAFETY : `SOCKADDR` de la famille indiquée, de la taille de
+            // `sockaddr_in` ou `sockaddr_in6`.
+            let ip = unsafe {
+                let bytes = sa.cast::<u8>();
+                match (*sa).sa_family {
+                    AF_INET => {
+                        let b = std::slice::from_raw_parts(bytes.add(4), 4);
+                        IpAddr::V4(Ipv4Addr::new(b[0], b[1], b[2], b[3]))
+                    }
+                    AF_INET6 => {
+                        let mut b = [0u8; 16];
+                        b.copy_from_slice(std::slice::from_raw_parts(bytes.add(8), 16));
+                        IpAddr::V6(Ipv6Addr::from(b))
+                    }
+                    _ => continue,
+                }
+            };
+            let ip = ip.to_string();
+            let shown = if name.is_empty() { ip.clone() } else { format!("[{name}] {ip}") };
+            out.push((shown, ip));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn priorite_et_reseau() {
+        assert!(!set_process_priority("Inconnue"));
+        // Rien n'est affiché : seules la forme et la cohérence sont vérifiées.
+        for (name, addr) in network_addresses() {
+            assert!(addr.parse::<std::net::IpAddr>().is_ok());
+            assert!(name.ends_with(&addr));
+        }
+    }
+
+    /// Demande une sortie audio par défaut : lancé à la main
+    /// (`cargo test -- --ignored`).
+    #[test]
+    #[ignore]
+    fn attenuation_windows() {
+        assert!(disable_audio_ducking(true));
+        assert!(disable_audio_ducking(false));
+    }
+}

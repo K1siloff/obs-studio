@@ -675,6 +675,32 @@ impl OutputForm {
         }
     }
 
+    /// Débit du stream pour l'estimation du retard (`UpdateStreamDelayEstimate`) :
+    /// vidéo + audio en mode simple ; en mode avancé, débit de l'encodeur
+    /// et piste audio enregistrée (`TrackIndex` lu dans le profil).
+    pub fn delay_kbps(&self) -> i64 {
+        if !self.now.advanced {
+            return self.now.simple.vbitrate + self.now.simple.abitrate;
+        }
+        let caps = encoder_props::nvenc_caps().unwrap_or_default();
+        let audio = match self.raw.stream.track {
+            t @ 1..=6 => self.now.track_bitrate[t as usize - 1],
+            _ => 0,
+        };
+        self.stream_props.rate(&caps).0 + audio
+    }
+
+    /// Libellé du remux automatique : « (enregistrer en MKV) » quand
+    /// l'enregistrement est en MP4 ou MOV.
+    pub fn remux_mkv(&self) -> bool {
+        let mp4 = |f: &str| f == "mp4" || f == "mov";
+        if self.now.advanced {
+            mp4(&self.now.rec.format)
+        } else {
+            self.now.simple.quality != "Lossless" && mp4(&self.now.simple.format)
+        }
+    }
+
     /// Plafond de mémoire (75 % de la mémoire installée).
     fn mem_max_mb(&self) -> i64 {
         if self.mem_total > 0 { (self.mem_total * 3 / 4 / 1024 / 1024) as i64 } else { 8192 }
@@ -999,12 +1025,12 @@ impl OutputForm {
 // ---------------------------------------------------------------------------
 // Interface
 
-fn label(ui: &mut egui::Ui, text: &str, changed: bool) {
+pub(crate) fn label(ui: &mut egui::Ui, text: &str, changed: bool) {
     ui.label(RichText::new(text).color(if changed { WARNING() } else { PARAGRAPH() }));
 }
 
 /// Avertissement (`text-warning`) ou erreur (`text-danger`) sous un groupe.
-fn note(ui: &mut egui::Ui, text: &str, danger: bool) {
+pub(crate) fn note(ui: &mut egui::Ui, text: &str, danger: bool) {
     ui.add(egui::Label::new(RichText::new(text).color(if danger { WARNING() } else { INFO() })).wrap());
 }
 
@@ -1157,12 +1183,19 @@ fn combo(
     out
 }
 
-fn spin(ui: &mut egui::Ui, name: &str, v: &mut i64, range: std::ops::RangeInclusive<i64>, suffix: &str, step: f64) {
+pub(crate) fn spin(
+    ui: &mut egui::Ui,
+    name: &str,
+    v: &mut i64,
+    range: std::ops::RangeInclusive<i64>,
+    suffix: &str,
+    step: f64,
+) {
     let r = ui.add(egui::DragValue::new(v).range(range).suffix(suffix).speed(step.max(1.0)));
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, name));
 }
 
-fn text(ui: &mut egui::Ui, name: &str, v: &mut String, width: f32) {
+pub(crate) fn text(ui: &mut egui::Ui, name: &str, v: &mut String, width: f32) {
     let r = ui.add(egui::TextEdit::singleline(v).desired_width(width));
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, name));
 }
@@ -1215,7 +1248,7 @@ fn radios(ui: &mut egui::Ui, salt: &str, v: &mut i64, enabled: bool) {
     });
 }
 
-fn grid(ui: &mut egui::Ui, salt: &str, add: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn grid(ui: &mut egui::Ui, salt: &str, add: impl FnOnce(&mut egui::Ui)) {
     egui::Grid::new(salt).num_columns(2).spacing([16.0, 10.0]).min_col_width(210.0).show(ui, add);
 }
 

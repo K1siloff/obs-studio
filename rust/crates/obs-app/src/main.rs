@@ -55,6 +55,7 @@ mod scene_mix;
 mod scene_transition;
 mod services;
 mod settings;
+mod settings_advanced;
 mod settings_appearance;
 mod settings_audio;
 mod settings_general;
@@ -82,11 +83,18 @@ use theme::*;
 use widgets::nav_item;
 
 fn main() -> eframe::Result {
+    // Paramètres > Avancé > Rendu (`[Video] Renderer` de global.ini) :
+    // « OpenGL » dessine l'interface en OpenGL, « Direct3D 11 » garde le
+    // rendu wgpu par défaut (Direct3D 12 sous Windows).
+    let opengl = model::config_dir()
+        .and_then(|d| obs_config::Config::open(d.join("global.ini"), obs_config::OpenType::Existing).ok())
+        .is_some_and(|c| c.get_string("Video", "Renderer") == Some("OpenGL"));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("OBS Studio — moteur Rust")
             .with_inner_size([1500.0, 920.0])
             .with_min_inner_size([1100.0, 700.0]),
+        renderer: if opengl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
         ..Default::default()
     };
     eframe::run_native("obs-rs-studio", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
@@ -284,6 +292,12 @@ struct App {
     /// Raccourcis clavier (`obs->hotkeys`) et fil qui lit le clavier.
     hotkeys: std::sync::Arc<obs_hotkey::Hotkeys>,
     hotkey_thread: Option<obs_hotkey::HotkeyThread>,
+    /// `HotkeyFocusType` de user.ini et dernier état donné au fil des
+    /// raccourcis (`ResetHotkeyState`).
+    hotkey_focus: String,
+    hotkeys_on: Option<bool>,
+    /// `DisableAudioDucking` appliqué au démarrage, rétabli à la fermeture.
+    ducking_off: bool,
     /// Contrôle audio (état partagé et raccourcis) de chaque source audio
     /// de la collection.
     audio_ctl: Vec<audio::AudioCtl>,
@@ -491,6 +505,9 @@ impl App {
             test,
             hotkeys: std::sync::Arc::new(obs_hotkey::Hotkeys::new(None)),
             hotkey_thread: None,
+            hotkey_focus: "NeverDisableHotkeys".to_owned(),
+            hotkeys_on: None,
+            ducking_off: false,
             audio_ctl: Vec::new(),
             scene_hk: Vec::new(),
             hk_queue: Default::default(),
@@ -543,6 +560,21 @@ impl App {
         // test : les touches de la machine ne doivent pas s'en mêler).
         if !app.test && app.shot.is_none() {
             app.hotkey_thread = Some(obs_hotkey::HotkeyThread::spawn(app.hotkeys.clone(), obs_platform::is_pressed));
+            let open = |f: &str| {
+                app.dir.as_ref().and_then(|d| obs_config::Config::open(d.join(f), obs_config::OpenType::Existing).ok())
+            };
+            if let Some(u) = open("user.ini") {
+                app.hotkey_focus = settings_advanced::hotkey_focus(&u);
+            }
+            // `OBSApp::AppInit` : atténuation de Windows refusée si demandé
+            // (vrai par défaut).
+            let off = open("global.ini").is_none_or(|a| {
+                !a.has_user_value("Audio", "DisableAudioDucking") || a.get_bool("Audio", "DisableAudioDucking")
+            });
+            if off {
+                obs_platform::system::disable_audio_ducking(true);
+            }
+            app.ducking_off = off;
         }
         if let Some(p) = collection {
             app.open(p);
@@ -935,6 +967,14 @@ impl eframe::App for App {
         // Les vumètres et les mesures se rafraîchissent en continu.
         ctx.request_repaint_after(Duration::from_millis(16));
 
+        // Raccourcis selon le focus (Paramètres > Avancé).
+        if self.hotkey_thread.is_some() {
+            let on = settings_advanced::hotkeys_enabled(&self.hotkey_focus, obs_platform::system::app_in_focus());
+            if self.hotkeys_on != Some(on) {
+                self.hotkeys.enable_background_press(on);
+                self.hotkeys_on = Some(on);
+            }
+        }
         self.view_shortcuts(&ctx);
         // Saisie d'un raccourci (Paramètres > Raccourcis) : les touches vont
         // au champ et à rien d'autre (Ctrl+Z ne doit pas annuler).
@@ -1114,6 +1154,10 @@ impl Drop for App {
     fn drop(&mut self) {
         if let Some(d) = self.doc.as_mut() {
             d.save_now();
+        }
+        // `applicationShutdown` : l'atténuation de Windows est rendue.
+        if self.ducking_off && self.hotkey_thread.is_some() {
+            obs_platform::system::disable_audio_ducking(false);
         }
     }
 }

@@ -24,7 +24,8 @@ obs-properties.workspace = true
 obs-platform.workspace = true
 obs-hotkey.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-eframe = "0.38"
+# glow : rendu OpenGL (Paramètres > Avancé > Rendu).
+eframe = { version = "0.38", features = ["glow"] }
 egui-phosphor = "0.15"
 cpal = "0.18"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "tga", "webp"] }

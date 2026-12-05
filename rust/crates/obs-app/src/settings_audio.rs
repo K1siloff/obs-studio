@@ -250,6 +250,11 @@ impl AudioForm {
         self.changed != AudioChanged::default()
     }
 
+    /// Tampon faible latence enregistré (case en orange s'il diffère).
+    pub fn loaded_low_latency(&self) -> bool {
+        self.loaded.2
+    }
+
     /// Partie `basic.ini` / `user.ini` de `SaveAudioSettings`.
     pub fn save_config(&self, basic: &mut Config, user: &mut Config) {
         if self.changed.sample_rate {

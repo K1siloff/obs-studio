@@ -2212,7 +2212,7 @@ fn parametres_sortie_appliques() {
     // Mode avancé : NVENC pour la diffusion, nom de la piste 1.
     h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Mode de Sortie").click();
     h.run_steps(3);
-    h.get_by_label("Avancé").click();
+    h.query_all_by_label("Avancé").last().expect("Avancé").click();
     h.run_steps(3);
     // Propriétés du x264 enregistré : le débit du fichier du profil.
     assert_eq!(h.state().settings.as_ref().unwrap().output.stream_props.data.get_int("bitrate"), 8000);
@@ -2392,4 +2392,96 @@ fn sortie_ffmpeg_et_video_multipiste() {
     assert_eq!(c.get_string("AdvOut", "FFVEncoder"), Some(""));
     assert_eq!(c.get_int("AdvOut", "FFAEncoderId"), 86018);
     assert_eq!(c.get_string("AdvOut", "FFAEncoder"), Some("aac"));
+}
+
+/// Page Avancé : priorité, retard du stream, format du nom (caractères
+/// interdits retirés), focus des raccourcis ; « Appliquer » écrit
+/// global.ini (priorité et accélération toujours), user.ini et basic.ini
+/// comme `SaveAdvancedSettings`, et le fil des raccourcis suit le focus.
+#[test]
+fn parametres_avances_appliques() {
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(prof.join("basic.ini"), "[General]\nName=Essai\n[Video]\nBaseCX=1920\nBaseCY=1080\n").unwrap();
+    std::fs::write(dir.join("global.ini"), "[General]\nProcessPriority=High\n[Audio]\nDisableAudioDucking=false\n")
+        .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n",
+    )
+    .unwrap();
+    let mut h = harness_dt(&dir, 0.05);
+    h.set_size(egui::vec2(1500.0, 2600.0));
+    h.state_mut().page = crate::Page::Settings;
+    h.run_steps(4);
+    h.get_by_label("Avancé").click();
+    h.run_steps(3);
+    {
+        let a = &h.state().settings.as_ref().unwrap().advanced;
+        assert_eq!(a.now.priority, "High");
+        assert!(!a.now.ducking_off);
+    }
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Priorité du processus").click();
+    h.run_steps(3);
+    h.get_by_label("Basse").click();
+    h.run_steps(3);
+    // Retard du stream : la durée n'est active qu'avec la case.
+    let disabled = |h: &egui_kittest::Harness<'_, crate::App>| {
+        egui_kittest::kittest::NodeT::accesskit_node(
+            &h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Durée"),
+        )
+        .is_disabled()
+    };
+    assert!(disabled(&h));
+    h.query_all_by_label("Activer").next().expect("case du retard").click();
+    h.run_steps(3);
+    assert!(!disabled(&h));
+    assert!(h.query_by_label_contains("Utilisation estimée de la mémoire : ").is_some());
+    let f = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Format du nom de fichier");
+    f.focus();
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Format du nom de fichier").type_text(" a:b?");
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Comportement selon le focus").click();
+    h.run_steps(3);
+    h.get_by_label("Désactiver les raccourcis clavier lorsque la fenêtre principale est au premier plan").click();
+    h.run_steps(3);
+    // Format de couleur hors NV12 : avertissement d'OBS.
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Format de couleur").click();
+    h.run_steps(3);
+    h.get_by_label("I444 (8-bit, 4:4:4, 3 niveaux)").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("principalement destinés à l'enregistrement").is_some());
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Appliquer").click();
+    h.run_steps(4);
+
+    let app = obs_config::Config::open(dir.join("global.ini"), obs_config::OpenType::Existing).unwrap();
+    assert_eq!(app.get_string("General", "ProcessPriority"), Some("Idle"));
+    assert!(app.get_bool("General", "BrowserHWAccel"));
+    assert!(!app.get_bool("Audio", "DisableAudioDucking"));
+    assert!(!app.has_user_value("Video", "Renderer"));
+    let user = obs_config::Config::open(dir.join("user.ini"), obs_config::OpenType::Existing).unwrap();
+    assert_eq!(user.get_string("General", "HotkeyFocusType"), Some("DisableHotkeysInFocus"));
+    assert!(!user.has_user_value("General", "ConfirmOnExit"));
+    let c = obs_config::Config::open(prof.join("basic.ini"), obs_config::OpenType::Existing).unwrap();
+    assert!(c.get_bool("Output", "DelayEnable"));
+    assert!(!c.has_user_value("Output", "DelaySec"));
+    assert_eq!(c.get_string("Output", "FilenameFormatting"), Some("%CCYY-%MM-%DD %hh-%mm-%ss ab"));
+    assert_eq!(c.get_string("Video", "ColorFormat"), Some("I444"));
+    assert!(!c.has_user_value("Video", "ColorSpace"));
+    assert_eq!(h.state().hotkey_focus, "DisableHotkeysInFocus");
+
+    // Page Audio : groupe « Avancé » d'OBS (écoute, atténuation, tampon).
+    h.get_by_label("Audio").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::ComboBox, "Périphérique de Monitoring audio").is_some());
+    assert!(h.query_by_label_contains("Désactiver l'atténuation audio de Windows").is_some());
+    assert!(h.query_by_label_contains("Mode de mise en mémoire tampon audio faible").is_some());
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT_AUDIO") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
 }

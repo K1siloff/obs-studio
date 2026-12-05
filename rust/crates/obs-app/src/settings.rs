@@ -374,6 +374,7 @@ pub(crate) enum Tab {
     Audio,
     Hotkeys,
     Accessibility,
+    Advanced,
     Summary,
 }
 
@@ -388,10 +389,13 @@ pub(crate) struct SettingsState {
     pub appearance: crate::settings_appearance::AppearanceForm,
     pub stream: crate::settings_stream::StreamForm,
     pub output: crate::settings_output::OutputForm,
+    pub advanced: crate::settings_advanced::AdvancedForm,
     /// `basic.ini` du profil.
     pub path: PathBuf,
-    /// `user.ini` (réglages de l'application).
+    /// `user.ini` (réglages de l'utilisateur).
     pub user_path: PathBuf,
+    /// `global.ini` (réglages de l'application : priorité, rendu…).
+    pub app_path: PathBuf,
     pub error: Option<String>,
 }
 
@@ -422,6 +426,8 @@ impl SettingsState {
             _ => crate::model::fps_common(c.get_string("Video", "FPSCommon").unwrap_or("30")),
         };
         let obs_dir = user_ini.parent().unwrap_or(Path::new("."));
+        let app_path = obs_dir.join("global.ini");
+        let app = Config::open(&app_path, OpenType::Always).map_err(|e| format!("{e:?}"))?;
         let stream = crate::settings_stream::StreamForm::load(
             profile_ini.parent().unwrap_or(Path::new(".")),
             &c,
@@ -451,8 +457,10 @@ impl SettingsState {
             ),
             stream,
             output: output_form,
+            advanced: crate::settings_advanced::AdvancedForm::load(&app, &u, &c),
             path: profile_ini.to_owned(),
             user_path: user_ini.to_owned(),
+            app_path,
             error: None,
         })
     }
@@ -466,6 +474,7 @@ impl SettingsState {
             || self.appearance.any()
             || self.stream.any()
             || self.output.any()
+            || self.advanced.any()
     }
 }
 
@@ -506,11 +515,11 @@ fn pick(ui: &mut egui::Ui, id: &str, items: &[&str], current: usize, width: f32)
 }
 
 /// Libellé de formulaire aligné à droite (`QFormLayout` d'OBS).
-fn form_label(ui: &mut egui::Ui, text: &str) {
+pub(crate) fn form_label(ui: &mut egui::Ui, text: &str) {
     form_label_colored(ui, text, PARAGRAPH());
 }
 
-fn form_label_colored(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
+pub(crate) fn form_label_colored(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
     ui.allocate_ui_with_layout(egui::vec2(340.0, 24.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.set_min_size(egui::vec2(340.0, 24.0));
         ui.label(RichText::new(text).color(color));
@@ -617,7 +626,7 @@ fn video_page(ui: &mut egui::Ui, v: &mut VideoForm) {
     });
 }
 
-fn audio_page(ui: &mut egui::Ui, a: &mut AudioForm) {
+fn audio_page(ui: &mut egui::Ui, a: &mut AudioForm, adv: &mut crate::settings_advanced::AdvancedForm) {
     group(ui, "Général", |ui| {
         egui::Grid::new("audio-general").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
             form_label(ui, "Fréquence d'échantillonnage");
@@ -631,15 +640,6 @@ fn audio_page(ui: &mut egui::Ui, a: &mut AudioForm) {
                 a.pick_channels(i);
             }
             ui.end_row();
-            form_label(ui, "");
-            let mut ll = a.low_latency;
-            if ui
-                .checkbox(&mut ll, "Mode de mise en mémoire tampon audio faible (Pour les sorties Decklink/NDI)")
-                .changed()
-            {
-                a.toggle_low_latency(ll);
-            }
-            ui.end_row();
         });
         if a.restart_needed() {
             ui.add_space(8.0);
@@ -650,6 +650,24 @@ fn audio_page(ui: &mut egui::Ui, a: &mut AudioForm) {
             ui.add_space(8.0);
             ui.add(egui::Label::new(RichText::new(w).color(WARNING())).wrap());
         }
+    });
+    group(ui, "Périphériques audio globaux", |ui| {
+        egui::Grid::new("audio-devices").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+            for (i, (key, _, label, _)) in GLOBALS.iter().enumerate() {
+                let d = &mut a.devices[i];
+                form_label_colored(ui, label, if d.missing { WARNING() } else { PARAGRAPH() });
+                let shown = d.items.iter().find(|(_, v)| *v == d.current).map_or("", |(n, _)| n.as_str()).to_owned();
+                egui::ComboBox::from_id_salt(("global", *key)).selected_text(shown).width(420.0).show_ui(ui, |ui| {
+                    for (n, v) in &d.items {
+                        if ui.selectable_label(*v == d.current, n).clicked() && *v != d.current {
+                            d.current = v.clone();
+                            a.changed.sources = true;
+                        }
+                    }
+                });
+                ui.end_row();
+            }
+        });
     });
     group(ui, "VU-mètre", |ui| {
         egui::Grid::new("audio-meters").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
@@ -668,22 +686,22 @@ fn audio_page(ui: &mut egui::Ui, a: &mut AudioForm) {
             ui.end_row();
         });
     });
-    group(ui, "Périphériques audio globaux", |ui| {
-        egui::Grid::new("audio-devices").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
-            for (i, (key, _, label, _)) in GLOBALS.iter().enumerate() {
-                let d = &mut a.devices[i];
-                form_label_colored(ui, label, if d.missing { WARNING() } else { PARAGRAPH() });
-                let shown = d.items.iter().find(|(_, v)| *v == d.current).map_or("", |(n, _)| n.as_str()).to_owned();
-                egui::ComboBox::from_id_salt(("global", *key)).selected_text(shown).width(420.0).show_ui(ui, |ui| {
-                    for (n, v) in &d.items {
-                        if ui.selectable_label(*v == d.current, n).clicked() && *v != d.current {
-                            d.current = v.clone();
-                            a.changed.sources = true;
-                        }
-                    }
-                });
-                ui.end_row();
+    group(ui, "Avancé", |ui| {
+        egui::Grid::new("audio-avance").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+            crate::settings_advanced::audio_group(ui, adv);
+            form_label(ui, "");
+            let mut ll = a.low_latency;
+            if crate::settings_general::check(
+                ui,
+                &mut ll,
+                a.loaded_low_latency(),
+                "Mode de mise en mémoire tampon audio faible (Pour les sorties Decklink/NDI)",
+            )
+            .changed()
+            {
+                a.toggle_low_latency(ll);
             }
+            ui.end_row();
         });
     });
     if a.push.is_empty() {
@@ -847,6 +865,10 @@ impl App {
                 s.output.save(c);
             }
             s.video.save(c);
+            // Page Avancé : [Video], [Audio], [Output], [SimpleOutput].
+            if s.advanced.any() {
+                s.advanced.save_basic(c);
+            }
             if let Some(f) = frontend {
                 f.save(c, &frontend_changed);
             }
@@ -876,6 +898,25 @@ impl App {
         {
             s.error = Some(format!("user.ini non écrit : {e:?}"));
             return;
+        }
+        // Page Avancé (`SaveAdvancedSettings`) : global.ini et user.ini ;
+        // l'atténuation de Windows et le focus des raccourcis suivent aussitôt.
+        if s.advanced.any() {
+            let mut ducking = false;
+            if let Err(e) = write(&s.app_path, &mut |a| ducking = s.advanced.save_app(a)) {
+                s.error = Some(format!("global.ini non écrit : {e}"));
+                return;
+            }
+            if let Err(e) = write(&s.user_path, &mut |u| s.advanced.save_user(u)) {
+                s.error = Some(format!("user.ini non écrit : {e}"));
+                return;
+            }
+            if ducking {
+                obs_platform::system::disable_audio_ducking(s.advanced.now.ducking_off);
+            }
+            self.ducking_off = s.advanced.now.ducking_off;
+            s.advanced.now.hotkey_focus.clone_into(&mut self.hotkey_focus);
+            self.hotkeys_on = None;
         }
         // Page Général : user.ini, puis le logiciel suit (magnétisme, mode
         // studio, fenêtres masquées aux captures).
@@ -989,6 +1030,7 @@ impl App {
                 (Tab::Video, "Vidéo"),
                 (Tab::Hotkeys, "Raccourcis clavier"),
                 (Tab::Accessibility, "Accessibilité"),
+                (Tab::Advanced, "Avancé"),
                 (Tab::Summary, "Résumé du profil"),
             ] {
                 let on = s.tab == t;
@@ -1019,8 +1061,12 @@ impl App {
                 }
             }
             Tab::Video => video_page(ui, &mut s.video),
+            Tab::Advanced => {
+                let (protocol, kbps, mkv) = (s.stream.protocol(), s.output.delay_kbps(), s.output.remux_mkv());
+                crate::settings_advanced::advanced_page(ui, &mut s.advanced, &protocol, kbps, mkv);
+            }
             Tab::Audio => {
-                audio_page(ui, &mut s.audio);
+                audio_page(ui, &mut s.audio, &mut s.advanced);
                 audio_modal(&ctx, &mut s.audio);
             }
             Tab::Hotkeys => group(ui, "", |ui| hotkeys_page(ui, &mut s.hotkeys, &hk)),

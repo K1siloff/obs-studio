@@ -7,6 +7,7 @@
 pub mod capture;
 pub mod dshow;
 pub mod ffmpeg;
+pub mod system;
 
 use obs_hotkey::{Hotkeys, Key, KeyCombination, modifiers};
 
