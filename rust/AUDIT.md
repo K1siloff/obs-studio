@@ -171,7 +171,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Sortie (simple / avancé, encodeurs, enregistrement, relecture) | Partiel | quelques valeurs lues |
 | Audio (fréquence, canaux, périphériques globaux, vumètres) | Fait | page portée d'OBS : fréquence et canaux (message de redémarrage, confirmation du multicanal), tampon faible latence (user.ini), vumètres appliqués aux tranches ouvertes, six périphériques globaux (`ResetAudioDevice` : création « Mic/Aux (2) », changement, retrait), appuyer-pour-couper/parler et délais par source |
 | Vidéo (résolutions, filtre de réduction, images/s) | Fait | page portée d'OBS : écrans réels, réductions proposées et sortie la plus proche, format d'image, filtre indisponible à résolution égale, trois modes d'images/s ; seules les valeurs touchées sont écrites dans basic.ini ; le canevas suit la base comme libobs |
-| Raccourcis | Partiel | raccourcis des scènes (passer à la scène, afficher / cacher chaque élément) puis audio de chaque source, dans l'ordre d'OBS (paires marquées « * » avec leur infobulle), saisie au clavier avec modificateurs, plusieurs combinaisons par action (+ / − / effacer), filtre par nom et par touche, doublons signalés sauf entre membres d'une paire ; Appliquer écrit « hotkeys » dans la collection et recharge le gestionnaire ; manquent les raccourcis de l'interface (diffusion, enregistrement, transitions, mode studio) et les boutons de souris |
+| Raccourcis | Fait | raccourcis de l'interface ayant une action ici (activer / désactiver le mode studio, Transition : [Hotkeys] de basic.ini, ancien nom TogglePreviewProgram repris), des scènes (passer à la scène, afficher / cacher chaque élément) puis audio de chaque source, dans l'ordre d'OBS (paires marquées « * » avec leur infobulle) ; saisie au clavier avec modificateurs et aux boutons de souris (milieu, latéraux) ; plusieurs combinaisons par action (+ / − / effacer), filtre par nom et par touche, doublons signalés sauf entre membres d'une paire ; Appliquer écrit les touches et recharge le gestionnaire. Les raccourcis de diffusion, d'enregistrement, de relecture, de caméra virtuelle, de capture d'écran et des transitions rapides s'ajouteront avec ces fonctions (lignes Absent ailleurs) |
 | Accessibilité | Absent | |
 | Avancé (priorité, rendu, couleurs, cache, réseau, remux auto) | Absent | |
 | Enregistrer un réglage | Partiel | pages Vidéo, Audio et Raccourcis (Appliquer / Annuler, refusé tant qu'OBS est ouvert) ; Général, Apparence, Diffusion, Sortie, Accessibilité et Avancé restent en lecture seule |
@@ -313,16 +313,16 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 5. Audio | 8 | 0 | 9 | 17 |
 | 6. Transitions | 1 | 0 | 4 | 5 |
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
-| 8. Paramètres | 2 | 3 | 5 | 10 |
+| 8. Paramètres | 3 | 2 | 5 | 10 |
 | 9. Fenêtres et dialogues d'OBS | 3 | 2 | 12 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 1 | 12 | 3 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 2 | 0 | 11 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 6 | 3 | 9 | 18 |
-| **Ensemble** | **59** | **29** | **114** | **202** |
+| **Ensemble** | **60** | **28** | **114** | **202** |
 
-Sur 202 fonctions : 59 faites (29 %), 29 partielles (14 %), 114 absentes (56 %).
+Sur 202 fonctions : 60 faites (30 %), 28 partielles (14 %), 114 absentes (56 %).
 
 ## Ordre de travail
 

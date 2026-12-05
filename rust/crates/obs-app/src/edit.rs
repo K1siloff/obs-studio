@@ -32,25 +32,65 @@ pub enum Cmd {
     RemoveScene(String),
     MoveScene(String, Move),
     Rename(String),
-    AddNew { type_id: &'static str, label: &'static str },
+    AddNew {
+        type_id: &'static str,
+        label: &'static str,
+    },
     AddExisting(String),
-    RemoveItem { scene: String, id: i64, name: String },
-    MoveItem { scene: String, id: i64, to: Move },
+    RemoveItem {
+        scene: String,
+        id: i64,
+        name: String,
+    },
+    MoveItem {
+        scene: String,
+        id: i64,
+        to: Move,
+    },
     MoveSceneTo(String, usize),
-    MoveItemTo { scene: String, id: i64, pos: usize },
-    Visible { scene: String, id: i64, on: bool },
-    Locked { scene: String, id: i64, on: bool },
+    MoveItemTo {
+        scene: String,
+        id: i64,
+        pos: usize,
+    },
+    Visible {
+        scene: String,
+        id: i64,
+        on: bool,
+    },
+    Locked {
+        scene: String,
+        id: i64,
+        on: bool,
+    },
     Undo,
     Redo,
-    Transition { name: String, ms: i64 },
+    Transition {
+        name: String,
+        ms: i64,
+    },
     /// Menu Transformer.
-    Transform { scene: String, id: i64, uuid: String, op: crate::xform::TOp },
-    CopyTransform { scene: String, id: i64 },
+    Transform {
+        scene: String,
+        id: i64,
+        uuid: String,
+        op: crate::xform::TOp,
+    },
+    CopyTransform {
+        scene: String,
+        id: i64,
+    },
     EditTransform,
     /// Copier (Ctrl+C) : la source et son élément.
-    CopySource { scene: String, id: i64, uuid: String },
+    CopySource {
+        scene: String,
+        id: i64,
+        uuid: String,
+    },
     /// Coller (Référence) ou Coller (Dupliquer) dans la scène affichée.
-    Paste { duplicate: bool },
+    Paste {
+        duplicate: bool,
+    },
     CopyFilters(String),
     PasteFilters(String),
     /// Fenêtre « Propriétés » d'une source.
@@ -95,12 +135,7 @@ impl App {
     pub(crate) fn clip(&self) -> Clip {
         let (reference, duplicate) =
             self.doc.as_ref().map_or((false, false), |d| crate::doc::paste_kinds(d, &self.clipboard));
-        Clip {
-            transform: self.copied_transform.is_some(),
-            reference,
-            duplicate,
-            filters: self.copied_filters.clone(),
-        }
+        Clip { transform: self.copied_transform.is_some(), reference, duplicate, filters: self.copied_filters.clone() }
     }
 
     pub(crate) fn notify(&mut self, text: impl Into<String>) {
@@ -375,7 +410,9 @@ impl App {
             if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::V) {
                 cmds.push(op(TOp::Paste));
             }
-            if !shift && (i.consume_key(Modifiers::COMMAND, Key::C) || i.events.iter().any(|e| matches!(e, egui::Event::Copy)))
+            if !shift
+                && (i.consume_key(Modifiers::COMMAND, Key::C)
+                    || i.events.iter().any(|e| matches!(e, egui::Event::Copy)))
             {
                 cmds.push(Cmd::CopySource { scene: scene.clone(), id, uuid: uuid.clone() });
             }
@@ -518,6 +555,16 @@ impl App {
                 crate::scene_hotkeys::Action::Visible { scene, id, visible } => {
                     if let (Some(name), Some(doc)) = (name_of(l, &scene), self.doc.as_mut()) {
                         changed |= doc.set_visible_quiet(&name, id, visible);
+                    }
+                }
+                crate::scene_hotkeys::Action::Studio(on) => {
+                    if self.studio != on {
+                        self.set_studio(on);
+                    }
+                }
+                crate::scene_hotkeys::Action::Transition => {
+                    if self.studio {
+                        self.transition();
                     }
                 }
             }

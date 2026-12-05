@@ -358,7 +358,8 @@ impl Doc {
             }
             let mut s = Source::from_data(d);
             // `obs_source_get_settings` : « default » quand rien n'est écrit.
-            let old = if s.settings.has_user_value("device_id") { s.settings.get_string("device_id") } else { "default" };
+            let old =
+                if s.settings.has_user_value("device_id") { s.settings.get_string("device_id") } else { "default" };
             if old == device_id {
                 return false;
             }
@@ -575,7 +576,8 @@ impl Doc {
     fn prune(&mut self, candidates: &[String]) {
         let mut todo: Vec<String> = candidates.to_vec();
         while let Some(uuid) = todo.pop() {
-            let used = self.coll.scenes_at(self.base()).iter().any(|(_, s)| s.items.iter().any(|i| i.source_uuid == uuid));
+            let used =
+                self.coll.scenes_at(self.base()).iter().any(|(_, s)| s.items.iter().any(|i| i.source_uuid == uuid));
             let kinds = self.kinds();
             let Some((is_scene, is_group, name)) = kinds.get(&uuid).cloned() else { continue };
             if used || is_scene {
@@ -994,10 +996,7 @@ impl Doc {
             it.scale_filter = from.scale_filter;
             // Les transitions sont recréées sous le nom de leur type.
             let copy = |t: &obs_scene::ItemTransition| obs_scene::ItemTransition {
-                transition: t.transition.as_ref().map(|r| obs_scene::TransitionRef {
-                    name: r.id.clone(),
-                    ..r.clone()
-                }),
+                transition: t.transition.as_ref().map(|r| obs_scene::TransitionRef { name: r.id.clone(), ..r.clone() }),
                 duration: t.duration,
             };
             it.show_transition = copy(&from.show_transition);

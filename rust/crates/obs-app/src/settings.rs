@@ -14,7 +14,8 @@ use obs_config::{Config, OpenType};
 use std::path::{Path, PathBuf};
 
 /// Liste « Valeurs courantes » d'OBS (`fpsCommon`, `OBSBasicSettings.ui`).
-pub(crate) const FPS_COMMON: [&str; 10] = ["10", "20", "24 NTSC", "25 PAL", "29.97", "30", "48", "50 PAL", "59.94", "60"];
+pub(crate) const FPS_COMMON: [&str; 10] =
+    ["10", "20", "24 NTSC", "25 PAL", "29.97", "30", "48", "50 PAL", "59.94", "60"];
 
 /// Réductions proposées pour la résolution de sortie (`vals`).
 const VALS: [f64; 11] = [1.0, 1.25, 1.0 / 0.75, 1.5, 1.0 / 0.6, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0];
@@ -522,13 +523,17 @@ fn video_page(ui: &mut egui::Ui, v: &mut VideoForm) {
                 });
             });
             ui.end_row();
-            ui.allocate_ui_with_layout(egui::vec2(340.0, 24.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.set_min_size(egui::vec2(340.0, 24.0));
-                if let Some(i) = pick(ui, "fps-type", &FPS_TYPES, v.fps_type, 300.0) {
-                    v.fps_type = i;
-                    v.changed.fps_type = true;
-                }
-            });
+            ui.allocate_ui_with_layout(
+                egui::vec2(340.0, 24.0),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    ui.set_min_size(egui::vec2(340.0, 24.0));
+                    if let Some(i) = pick(ui, "fps-type", &FPS_TYPES, v.fps_type, 300.0) {
+                        v.fps_type = i;
+                        v.changed.fps_type = true;
+                    }
+                },
+            );
             ui.horizontal(|ui| match v.fps_type {
                 0 => {
                     let cur = FPS_COMMON.iter().position(|f| *f == v.fps_common).unwrap_or(4);
@@ -578,7 +583,9 @@ fn audio_page(ui: &mut egui::Ui, a: &mut AudioForm) {
             ui.end_row();
             form_label(ui, "");
             let mut ll = a.low_latency;
-            if ui.checkbox(&mut ll, "Mode de mise en mémoire tampon audio faible (Pour les sorties Decklink/NDI)").changed()
+            if ui
+                .checkbox(&mut ll, "Mode de mise en mémoire tampon audio faible (Pour les sorties Decklink/NDI)")
+                .changed()
             {
                 a.toggle_low_latency(ll);
             }
@@ -641,12 +648,16 @@ fn audio_page(ui: &mut egui::Ui, a: &mut AudioForm) {
                     c |= ui.checkbox(&mut p.ptm, "Activer \"Appuyer-pour-désactiver\" (Push-to-mute)").changed();
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Délai du \"Appuyer-pour-désactiver\" (Push-to-mute)").color(ICON));
-                        c |= ui.add(egui::DragValue::new(&mut p.ptm_delay).range(0..=i32::MAX).suffix("\u{a0}ms")).changed();
+                        c |= ui
+                            .add(egui::DragValue::new(&mut p.ptm_delay).range(0..=i32::MAX).suffix("\u{a0}ms"))
+                            .changed();
                     });
                     c |= ui.checkbox(&mut p.ptt, "Activer le \"Appuyer-pour-parler\" (Push-to-talk)").changed();
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Délai du \"Appuyer-pour-parler\" (Push-to-talk)").color(ICON));
-                        c |= ui.add(egui::DragValue::new(&mut p.ptt_delay).range(0..=i32::MAX).suffix("\u{a0}ms")).changed();
+                        c |= ui
+                            .add(egui::DragValue::new(&mut p.ptt_delay).range(0..=i32::MAX).suffix("\u{a0}ms"))
+                            .changed();
                     });
                     if c {
                         a.changed.sources = true;
@@ -695,7 +706,7 @@ fn audio_modal(ctx: &egui::Context, a: &mut AudioForm) {
 }
 
 impl App {
-    fn profile_ini(&self) -> Option<PathBuf> {
+    pub(crate) fn profile_ini(&self) -> Option<PathBuf> {
         Some(self.dir.as_ref()?.join("basic/profiles").join(self.profile_dir.as_ref()?).join("basic.ini"))
     }
 
@@ -705,11 +716,32 @@ impl App {
         let mut groups: Vec<crate::settings_hotkeys::Group> = self
             .scene_hk
             .iter()
-            .map(|h| crate::settings_hotkeys::Group { uuid: h.uuid.clone(), name: h.name.clone(), scene: h.is_scene, ids: h.ids() })
+            .map(|h| crate::settings_hotkeys::Group {
+                uuid: h.uuid.clone(),
+                name: h.name.clone(),
+                frontend: false,
+                scene: h.is_scene,
+                ids: h.ids(),
+            })
             .collect();
+        if let Some(f) = &self.frontend_hk {
+            groups.push(crate::settings_hotkeys::Group {
+                uuid: String::new(),
+                name: String::new(),
+                frontend: true,
+                scene: false,
+                ids: f.ids(),
+            });
+        }
         groups.extend(self.audio_ctl.iter().filter_map(|c| {
             let h = c.hotkeys.as_ref()?;
-            Some(crate::settings_hotkeys::Group { uuid: c.uuid.clone(), name: c.name.clone(), scene: false, ids: h.ids.clone() })
+            Some(crate::settings_hotkeys::Group {
+                uuid: c.uuid.clone(),
+                name: c.name.clone(),
+                frontend: false,
+                scene: false,
+                ids: h.ids.clone(),
+            })
         }));
         let hotkeys = HotkeysForm::load(&self.hotkeys, groups);
         SettingsState::load(&path, &user, tab, self.loaded.as_ref().ok(), hotkeys)
@@ -742,9 +774,21 @@ impl App {
             f(&mut c);
             c.save_safe("tmp", None).map_err(|e| format!("{e:?}"))
         };
+        // `SaveHotkeySettings` : nouvelles combinaisons dans le gestionnaire ;
+        // celles de l'interface vont dans [Hotkeys] de basic.ini.
+        let changes = s.hotkeys.changes();
+        for (id, combos, _) in &changes {
+            self.hotkeys.load_bindings(*id, combos);
+        }
+        let frontend_changed: Vec<obs_hotkey::HotkeyId> =
+            changes.iter().filter(|(_, _, u)| u.is_none()).map(|(id, _, _)| *id).collect();
+        let frontend = &self.frontend_hk;
         let mut user_cfg = None;
         let result = write(&s.path, &mut |c| {
             s.video.save(c);
+            if let Some(f) = frontend {
+                f.save(c, &frontend_changed);
+            }
             let mut u = Config::open(&s.user_path, OpenType::Always).ok();
             if let Some(u) = u.as_mut() {
                 s.audio.save_config(c, u);
@@ -778,13 +822,8 @@ impl App {
                 doc.reset_audio_device(key, id, &s.audio.devices[i].current, name);
             }
         }
-        // `SaveHotkeySettings` : nouvelles combinaisons, puis « hotkeys » de
-        // chaque source touchée réécrit dans la collection.
-        let changes = s.hotkeys.changes();
+        // « hotkeys » de chaque source touchée réécrit dans la collection.
         let tab = s.tab;
-        for (id, combos, _) in &changes {
-            self.hotkeys.load_bindings(*id, combos);
-        }
         if let Some(doc) = self.doc.as_mut() {
             let touched = |uuid: &str| changes.iter().any(|(_, _, u)| u.as_deref() == Some(uuid));
             for c in &self.audio_ctl {

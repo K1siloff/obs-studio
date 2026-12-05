@@ -127,7 +127,10 @@ pub fn devices() -> Arc<Devices> {
     let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     match c.as_mut() {
         None => {
-            let d = Arc::new(Devices { video: obs_platform::dshow::video_devices(), audio: obs_platform::dshow::audio_devices() });
+            let d = Arc::new(Devices {
+                video: obs_platform::dshow::video_devices(),
+                audio: obs_platform::dshow::audio_devices(),
+            });
             *c = Some(Cache { at: Instant::now(), devices: d.clone(), busy: false });
             d
         }
@@ -135,7 +138,10 @@ pub fn devices() -> Arc<Devices> {
             if !cache.busy && cache.at.elapsed() > Duration::from_secs(5) {
                 cache.busy = true;
                 std::thread::spawn(|| {
-                    let d = Devices { video: obs_platform::dshow::video_devices(), audio: obs_platform::dshow::audio_devices() };
+                    let d = Devices {
+                        video: obs_platform::dshow::video_devices(),
+                        audio: obs_platform::dshow::audio_devices(),
+                    };
                     let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(c) = c.as_mut() {
                         c.devices = Arc::new(d);
@@ -316,7 +322,13 @@ fn format_name(format: i64) -> String {
 }
 
 fn list_item_name(props: &Properties, key: &str, i: usize) -> String {
-    props.get(key).and_then(|p| p.list()).and_then(|d| d.items.get(i)).and_then(|it| it.name.as_deref()).unwrap_or("").to_owned()
+    props
+        .get(key)
+        .and_then(|p| p.list())
+        .and_then(|d| d.items.get(i))
+        .and_then(|it| it.name.as_deref())
+        .unwrap_or("")
+        .to_owned()
 }
 
 fn list_item_int(props: &Properties, key: &str, i: usize) -> Option<i64> {
@@ -354,11 +366,13 @@ fn update_fps(dev: &VideoDevice, format: i64, interval: i64, cx: i32, cy: i32, p
     for (text, fi) in FPS_FORMATS {
         let mut did_match = false;
         let available = caps_match(dev, |c| {
-            resolution_ok(c, cx, cy) && {
-                let m = format_matches(format, c.format);
-                did_match |= m;
-                m
-            } && frame_rate_ok(c, fi)
+            resolution_ok(c, cx, cy)
+                && {
+                    let m = format_matches(format, c.format);
+                    did_match |= m;
+                    m
+                }
+                && frame_rate_ok(c, fi)
         });
         if !available && interval != fi {
             continue;
@@ -453,9 +467,8 @@ fn update_device_list(props: &mut Properties, id: &str) -> bool {
     let Some(p) = props.get_mut(VIDEO_DEVICE_ID) else { return false };
     let items = p.list().map(|d| d.items.clone()).unwrap_or_default();
     let found = items.iter().any(|it| matches!(&it.value, ListValue::String(Some(v)) if v == id));
-    let disabled_unknown = items
-        .iter()
-        .any(|it| it.disabled && !matches!(&it.value, ListValue::String(Some(v)) if v == id));
+    let disabled_unknown =
+        items.iter().any(|it| it.disabled && !matches!(&it.value, ListValue::String(Some(v)) if v == id));
     if !found && !disabled_unknown {
         // `AddDevice(list, id)` : rien si l'identifiant ne se décode pas.
         if let Some((name, _)) = decode_id(id)

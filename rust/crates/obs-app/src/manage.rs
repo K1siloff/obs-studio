@@ -252,9 +252,7 @@ fn translate_studio(v: &mut serde_json::Value) {
         let id = o.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
         let mut settings = o.get("settings").and_then(Value::as_object).cloned().unwrap_or_default();
         // `obs_get_latest_input_type_id`
-        let latest = |t: &str| {
-            crate::doc::ADDABLE.iter().find(|a| a.0 == t).map_or(t, |a| a.1).to_owned()
-        };
+        let latest = |t: &str| crate::doc::ADDABLE.iter().find(|a| a.0 == t).map_or(t, |a| a.1).to_owned();
         if id == "text_ft2_source" {
             o.insert("id".into(), "text_gdiplus".into());
             o.insert("versioned_id".into(), latest("text_gdiplus").into());
@@ -600,6 +598,7 @@ impl App {
         self.profile = crate::model::profile(&dir, &folder);
         self.profile_dir = Some(folder);
         self.settings = None;
+        self.load_frontend_hotkeys();
         self.output_channels = self.profile.as_ref().map_or(2, |p| crate::channels_of(&p.channels));
         self.strips.clear();
         self.refresh();
@@ -632,10 +631,13 @@ impl App {
             if !ok { r.on_disabled_hover_text(tip).clicked() } else { r.clicked() }
         };
         let mut open: Option<Dialog> = None;
-        for (label, action) in [("Nouveau", Action::New), ("Dupliquer", Action::Duplicate), ("Renommer", Action::Rename)] {
+        for (label, action) in
+            [("Nouveau", Action::New), ("Dupliquer", Action::Duplicate), ("Renommer", Action::Rename)]
+        {
             let enabled = action == Action::New || has_current;
             if item(ui, label, enabled) {
-                let text = if action == Action::Rename { self.current_name(kind).unwrap_or_default() } else { String::new() };
+                let text =
+                    if action == Action::Rename { self.current_name(kind).unwrap_or_default() } else { String::new() };
                 open = Some(Dialog::Name { kind, action, text, error: None, focus: true });
             }
         }
@@ -652,7 +654,9 @@ impl App {
         }
         ui.separator();
         let entries: Vec<Entry> = match kind {
-            Kind::Collection => self.collections.iter().map(|(n, p)| Entry { name: n.clone(), path: p.clone() }).collect(),
+            Kind::Collection => {
+                self.collections.iter().map(|(n, p)| Entry { name: n.clone(), path: p.clone() }).collect()
+            }
             Kind::Profile => self.profiles.clone(),
         };
         let current = self.current_name(kind);
@@ -1031,7 +1035,10 @@ mod tests {
     fn profils_nouveau_dupliquer_renommer_importer() {
         let d = tmp("profils");
         let p = new_profile(&d, "Stream").unwrap();
-        assert_eq!(Config::open(p.join("basic.ini"), OpenType::Existing).unwrap().get_string("General", "Name"), Some("Stream"));
+        assert_eq!(
+            Config::open(p.join("basic.ini"), OpenType::Existing).unwrap().get_string("General", "Name"),
+            Some("Stream")
+        );
         std::fs::write(p.join("service.json"), "{}").unwrap();
         let q = duplicate_profile(&d, &p, "Enregistrement").unwrap();
         assert!(q.join("service.json").exists());

@@ -52,6 +52,8 @@ pub(crate) enum Listen {
 pub(crate) struct Group {
     pub uuid: String,
     pub name: String,
+    /// Raccourcis de l'interface : en tête, sans titre de groupe.
+    pub frontend: bool,
     /// Les scènes passent avant les autres sources (`AddHotkeys`).
     pub scene: bool,
     pub ids: Vec<HotkeyId>,
@@ -67,6 +69,8 @@ pub(crate) struct HotkeysForm {
     /// Modificateurs vus au passage précédent (un modificateur seul forme
     /// une combinaison, comme dans `OBSHotkeyEdit::keyPressEvent`).
     last_mods: u32,
+    /// Place du champ qui écoute : un bouton de souris s'y saisit.
+    pub listen_rect: Option<egui::Rect>,
 }
 
 impl HotkeysForm {
@@ -75,20 +79,21 @@ impl HotkeysForm {
     pub fn load(hk: &Hotkeys, mut groups: Vec<Group>) -> Self {
         let bindings = hk.bindings();
         // `stable_sort` sur `std::string` : ordre des octets.
-        groups.sort_by(|a, b| b.scene.cmp(&a.scene).then_with(|| a.name.as_bytes().cmp(b.name.as_bytes())));
+        groups.sort_by(|a, b| {
+            (b.frontend, b.scene).cmp(&(a.frontend, a.scene)).then_with(|| a.name.as_bytes().cmp(b.name.as_bytes()))
+        });
         let mut rows: Vec<HotkeyRow> = Vec::new();
         for c in groups {
             for &id in &c.ids {
                 let Some(info) = hk.info(id) else { continue };
-                let keys: Vec<KeyCombination> =
-                    bindings.iter().filter(|b| b.hotkey_id == id).map(|b| b.key).collect();
+                let keys: Vec<KeyCombination> = bindings.iter().filter(|b| b.hotkey_id == id).map(|b| b.key).collect();
                 rows.push(HotkeyRow {
                     id,
                     label: info.description.to_string(),
                     full_name: info.description.to_string(),
                     tip: None,
                     partner: None,
-                    source: Some((c.uuid.clone(), c.name.clone())),
+                    source: (!c.frontend).then(|| (c.uuid.clone(), c.name.clone())),
                     keys: if keys.is_empty() { vec![KeyCombination::default()] } else { keys.clone() },
                     original: keys,
                 });
@@ -183,10 +188,25 @@ impl HotkeysForm {
         let (events, mods) = ctx.input(|i| (i.events.clone(), i.modifiers));
         let m = obs_modifiers(mods);
         for ev in events {
-            if let egui::Event::Key { key, pressed: true, repeat: false, .. } = ev
-                && let Some(vk) = virtual_key(key)
-            {
-                self.new_key(KeyCombination::new(m, Key::from_virtual_key(vk)));
+            match ev {
+                egui::Event::Key { key, pressed: true, repeat: false, .. } => {
+                    if let Some(vk) = virtual_key(key) {
+                        self.new_key(KeyCombination::new(m, Key::from_virtual_key(vk)));
+                    }
+                }
+                // `mousePressEvent` : clic gauche et droit ignorés.
+                egui::Event::PointerButton { pos, button, pressed: true, modifiers }
+                    if self.listen_rect.is_some_and(|r| r.contains(pos)) =>
+                {
+                    let key = match button {
+                        egui::PointerButton::Middle => Key::MOUSE3,
+                        egui::PointerButton::Extra1 => Key::MOUSE4,
+                        egui::PointerButton::Extra2 => Key::MOUSE5,
+                        _ => continue,
+                    };
+                    self.new_key(KeyCombination::new(obs_modifiers(modifiers), key));
+                }
+                _ => {}
             }
         }
         // Un modificateur seul (Maj, Ctrl, Alt) : combinaison sans touche.
@@ -285,13 +305,7 @@ fn key_field(ui: &mut egui::Ui, hk: &Hotkeys, combo: KeyCombination, listening: 
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(260.0, 24.0), egui::Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::Text);
     let p = ui.painter();
-    p.rect(
-        rect,
-        3.0,
-        BACKGROUND,
-        Stroke::new(1.0, if listening { ACCENT } else { BORDER }),
-        egui::StrokeKind::Inside,
-    );
+    p.rect(rect, 3.0, BACKGROUND, Stroke::new(1.0, if listening { ACCENT } else { BORDER }), egui::StrokeKind::Inside);
     p.text(
         rect.left_center() + egui::vec2(8.0, 0.0),
         egui::Align2::LEFT_CENTER,
@@ -310,25 +324,29 @@ fn key_field(ui: &mut egui::Ui, hk: &Hotkeys, combo: KeyCombination, listening: 
 /// Contenu de la page.
 pub(crate) fn hotkeys_page(ui: &mut egui::Ui, f: &mut HotkeysForm, hk: &Hotkeys) {
     // Filtres (`hotkeyFilterSearch`, `hotkeyFilterInput`).
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Filtre").color(PARAGRAPH));
-        ui.add(egui::TextEdit::singleline(&mut f.search).desired_width(220.0));
-        ui.add_space(16.0);
-        ui.label(RichText::new("Filtrer par Raccourci Clavier").color(PARAGRAPH));
-        let listening = f.listening == Some(Listen::Filter);
-        let r = key_field(ui, hk, f.filter_key, listening, "Filtrer par Raccourci Clavier");
-        if r.clicked() {
-            f.listening = Some(Listen::Filter);
-        }
-        if ui.add(egui::Button::new(icon::X).fill(SECTION)).on_hover_text("Effacer").clicked() {
-            f.filter_key = KeyCombination::default();
-        }
-    });
+    let filter_rect = ui
+        .horizontal(|ui| {
+            ui.label(RichText::new("Filtre").color(PARAGRAPH));
+            ui.add(egui::TextEdit::singleline(&mut f.search).desired_width(220.0));
+            ui.add_space(16.0);
+            ui.label(RichText::new("Filtrer par Raccourci Clavier").color(PARAGRAPH));
+            let listening = f.listening == Some(Listen::Filter);
+            let r = key_field(ui, hk, f.filter_key, listening, "Filtrer par Raccourci Clavier");
+            if r.clicked() {
+                f.listening = Some(Listen::Filter);
+            }
+            if ui.add(egui::Button::new(icon::X).fill(SECTION)).on_hover_text("Effacer").clicked() {
+                f.filter_key = KeyCombination::default();
+            }
+            listening.then_some(r.rect)
+        })
+        .inner;
     ui.add_space(12.0);
     let dupes = f.duplicates();
     let mut action: Option<(usize, usize, i8)> = None;
     let mut listen: Option<Listen> = None;
     let mut prev_source: Option<&str> = None;
+    let mut listen_rect = filter_rect;
     egui::Grid::new("raccourcis").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
         for (i, r) in f.rows.iter().enumerate() {
             if !f.visible(i) {
@@ -339,26 +357,46 @@ pub(crate) fn hotkeys_page(ui: &mut egui::Ui, f: &mut HotkeysForm, hk: &Hotkeys)
             {
                 prev_source = Some(name.as_str());
                 // En-tête un peu détaché des lignes du groupe précédent.
-                ui.allocate_ui_with_layout(egui::vec2(0.0, 34.0), egui::Layout::left_to_right(egui::Align::BOTTOM), |ui| {
-                    ui.set_min_height(34.0);
-                    ui.label(RichText::new(name).font(medium(14.0)).color(TITLE));
-                });
+                ui.allocate_ui_with_layout(
+                    egui::vec2(0.0, 34.0),
+                    egui::Layout::left_to_right(egui::Align::BOTTOM),
+                    |ui| {
+                        ui.set_min_height(34.0);
+                        ui.label(RichText::new(name).font(medium(14.0)).color(TITLE));
+                    },
+                );
                 ui.end_row();
             }
-            ui.allocate_ui_with_layout(egui::vec2(340.0, 24.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.set_min_size(egui::vec2(340.0, 24.0));
-                let l = ui.label(RichText::new(&r.label).color(if r.changed() { WARNING } else { PARAGRAPH }));
-                if let Some(t) = &r.tip {
-                    l.on_hover_text(t);
-                }
-            });
+            ui.allocate_ui_with_layout(
+                egui::vec2(340.0, 24.0),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    ui.set_min_size(egui::vec2(340.0, 24.0));
+                    let l = ui.label(RichText::new(&r.label).color(if r.changed() { WARNING } else { PARAGRAPH }));
+                    if let Some(t) = &r.tip {
+                        l.on_hover_text(t);
+                    }
+                },
+            );
             ui.vertical(|ui| {
                 for (e, k) in r.keys.iter().enumerate() {
                     ui.horizontal(|ui| {
                         let listening = f.listening == Some(Listen::Edit(i, e));
-                        let resp = key_field(ui, hk, *k, listening, &format!("Touches de « {} » ({})", r.full_name, r.source.as_ref().map_or("", |(_, n)| n.as_str())));
+                        let resp = key_field(
+                            ui,
+                            hk,
+                            *k,
+                            listening,
+                            &match &r.source {
+                                Some((_, n)) => format!("Touches de « {} » ({n})", r.full_name),
+                                None => format!("Touches de « {} »", r.full_name),
+                            },
+                        );
                         if resp.clicked() {
                             listen = Some(Listen::Edit(i, e));
+                        }
+                        if listening {
+                            listen_rect = Some(resp.rect);
                         }
                         if dupes[i][e] {
                             ui.label(RichText::new(icon::WARNING).color(WARNING)).on_hover_text(DUPLICATE);
@@ -393,10 +431,15 @@ pub(crate) fn hotkeys_page(ui: &mut egui::Ui, f: &mut HotkeysForm, hk: &Hotkeys)
             }
         }
     }
-    // Un clic ailleurs termine l'écoute (perte du focus).
-    if listen.is_none() && ui.input(|i| i.pointer.any_pressed()) {
+    // Un clic ailleurs termine l'écoute (perte du focus) ; un clic sur le
+    // champ qui écoute est une combinaison (bouton du milieu, latéraux).
+    let elsewhere = ui.input(|i| {
+        i.pointer.any_pressed() && i.pointer.interact_pos().is_none_or(|p| !listen_rect.is_some_and(|r| r.contains(p)))
+    });
+    if listen.is_none() && elsewhere {
         f.listening = None;
     }
+    f.listen_rect = if f.listening.is_some() { listen_rect } else { None };
 }
 
 #[cfg(test)]
@@ -421,7 +464,12 @@ mod tests {
         let v = KeyCombination::new(0, Key::from_virtual_key(0x56));
         let m = KeyCombination::new(modifiers::CONTROL, Key::from_virtual_key(0x4D));
         let f = HotkeysForm {
-            rows: vec![row(1, &[m], Some(1)), row(2, &[m], Some(0)), row(3, &[v, KeyCombination::default()], None), row(4, &[v], None)],
+            rows: vec![
+                row(1, &[m], Some(1)),
+                row(2, &[m], Some(0)),
+                row(3, &[v, KeyCombination::default()], None),
+                row(4, &[v], None),
+            ],
             ..HotkeysForm::default()
         };
         let d = f.duplicates();
@@ -454,5 +502,29 @@ mod tests {
         assert_eq!(virtual_key(egui::Key::A), Some(0x41));
         assert_eq!(virtual_key(egui::Key::Num7), Some(0x37));
         assert_eq!(virtual_key(egui::Key::F13), Some(0x7C));
+    }
+
+    /// Bouton du milieu et boutons latéraux sur le champ qui écoute ; un
+    /// clic gauche ou hors du champ ne donne rien.
+    #[test]
+    fn boutons_de_souris() {
+        let mut f = HotkeysForm { rows: vec![row(1, &[KeyCombination::default()], None)], ..HotkeysForm::default() };
+        f.listening = Some(Listen::Edit(0, 0));
+        f.listen_rect = Some(egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(260.0, 24.0)));
+        let ctx = egui::Context::default();
+        let click = |f: &mut HotkeysForm, x: f32, button, modifiers| {
+            let ev = egui::Event::PointerButton { pos: egui::pos2(x, 20.0), button, pressed: true, modifiers };
+            let input = egui::RawInput { events: vec![ev], ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| f.capture(ui.ctx()));
+            out.textures_delta.clear();
+        };
+        click(&mut f, 50.0, egui::PointerButton::Primary, egui::Modifiers::NONE);
+        assert!(!f.any());
+        click(&mut f, 400.0, egui::PointerButton::Middle, egui::Modifiers::NONE);
+        assert!(!f.any());
+        click(&mut f, 50.0, egui::PointerButton::Extra1, egui::Modifiers::SHIFT);
+        assert_eq!(f.rows[0].keys, [KeyCombination::new(modifiers::SHIFT, Key::MOUSE4)]);
+        click(&mut f, 50.0, egui::PointerButton::Middle, egui::Modifiers::NONE);
+        assert_eq!(f.rows[0].keys, [KeyCombination::new(0, Key::MOUSE3)]);
     }
 }

@@ -10,10 +10,12 @@ use crate::edit::Cmd;
 use crate::theme::*;
 use eframe::egui::{self, Align, Color32, Layout, Pos2, RichText, Shape, Stroke};
 use egui_phosphor::regular as icon;
-use obs_data::Vec2;
-use obs_scene::ops::{Center, CopiedTransform, Grab, GrabKind, Guide, HANDLES, ITEM_BOTTOM, ITEM_LEFT, ITEM_RIGHT, ITEM_TOP, Snapping};
-use obs_scene::{Affine2, Alignment, BoundsType, Canvas, SceneItem};
 use obs_config::{Config, OpenType};
+use obs_data::Vec2;
+use obs_scene::ops::{
+    Center, CopiedTransform, Grab, GrabKind, Guide, HANDLES, ITEM_BOTTOM, ITEM_LEFT, ITEM_RIGHT, ITEM_TOP, Snapping,
+};
+use obs_scene::{Affine2, Alignment, BoundsType, Canvas, SceneItem};
 use std::path::Path;
 
 /// Une transformation du menu (`OBSBasic_SceneItems.cpp`).
@@ -399,10 +401,15 @@ impl App {
             {
                 let q = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(x, y)| to_screen(&f, x, y));
                 if crate::preview::quad_contains(&q, o) {
-                    start = Some((scene.clone(), *id, uuid.clone(), "Déplacement", *canvas, par, Hold::Move {
-                        start: Vec2::default(),
-                        last: Vec2::default(),
-                    }));
+                    start = Some((
+                        scene.clone(),
+                        *id,
+                        uuid.clone(),
+                        "Déplacement",
+                        *canvas,
+                        par,
+                        Hold::Move { start: Vec2::default(), last: Vec2::default() },
+                    ));
                 }
             }
             if start.is_none() {
@@ -414,10 +421,15 @@ impl App {
                     && let Some((item, canvas)) = self.item_at(&scene, id)
                     && editable(&item)
                 {
-                    start = Some((scene, id, u, "Déplacement", canvas, Affine2::IDENTITY, Hold::Move {
-                        start: Vec2::default(),
-                        last: Vec2::default(),
-                    }));
+                    start = Some((
+                        scene,
+                        id,
+                        u,
+                        "Déplacement",
+                        canvas,
+                        Affine2::IDENTITY,
+                        Hold::Move { start: Vec2::default(), last: Vec2::default() },
+                    ));
                 }
             }
             if let Some((scene, id, uuid, what, canvas, par, mut hold)) = start
@@ -526,9 +538,7 @@ impl App {
             ui.label(RichText::new(t).size(12.0).color(ICON));
         };
         let drag = |ui: &mut egui::Ui, v: &mut f32, suffix: &str, name: &str| {
-            ui.add(egui::DragValue::new(v).speed(1.0).max_decimals(1).suffix(suffix))
-                .on_hover_text(name)
-                .changed()
+            ui.add(egui::DragValue::new(v).speed(1.0).max_decimals(1).suffix(suffix)).on_hover_text(name).changed()
         };
         label(ui, "Position");
         drag(ui, &mut info.pos.x, " px", "Position X");

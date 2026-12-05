@@ -204,7 +204,8 @@ impl App {
                                 ui.spacing_mut().slider_width = 110.0;
                                 ui.label(RichText::new("L").small().color(ICON));
                                 let mut v = (p.balance * 100.0).round() as i32;
-                                let r = ui.add(egui::Slider::new(&mut v, 0..=100).show_value(false))
+                                let r = ui
+                                    .add(egui::Slider::new(&mut v, 0..=100).show_value(false))
                                     .on_hover_text(balance_text(p.balance));
                                 ui.label(RichText::new("R").small().color(ICON));
                                 if r.changed() {
@@ -256,7 +257,12 @@ impl App {
                                     label = Some(format!("Modifier les mélangeurs audio sur '{name}'"));
                                 }
                                 resp.widget_info(|| {
-                                    egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, format!("Piste {}", t + 1))
+                                    egui::WidgetInfo::selected(
+                                        egui::Role::CheckBox,
+                                        true,
+                                        on,
+                                        format!("Piste {}", t + 1),
+                                    )
                                 });
                             }
                         })

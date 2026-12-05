@@ -20,7 +20,6 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod manage;
 mod audio;
 mod chat;
 mod doc;
@@ -29,18 +28,19 @@ mod edit;
 mod editor;
 mod filters_ui;
 mod layout;
+mod manage;
 mod model;
 mod pages;
 mod preview;
+mod props;
+mod scene_hotkeys;
+mod settings;
+mod settings_audio;
+mod settings_hotkeys;
 mod theme;
 #[cfg(test)]
 mod ui_tests;
 mod widgets;
-mod props;
-mod settings;
-mod settings_audio;
-mod settings_hotkeys;
-mod scene_hotkeys;
 mod xform;
 
 use audio::{DECAY_FAST, Strip};
@@ -254,6 +254,8 @@ struct App {
     /// Raccourcis de chaque scène et groupe, et ce qu'ils demandent.
     scene_hk: Vec<scene_hotkeys::SceneHotkeys>,
     hk_queue: scene_hotkeys::Queue,
+    /// Raccourcis de l'interface, lus dans le profil.
+    frontend_hk: Option<scene_hotkeys::FrontendHotkeys>,
     /// Aperçu : ce que la souris tient (déplacer, étirer, rogner, tourner).
     pdrag: Option<xform::PreviewDrag>,
     /// Guides de magnétisme à dessiner, dans le canevas principal.
@@ -308,11 +310,9 @@ impl App {
                     manage::scan_collections(d).into_iter().map(|e| (e.name, e.path)).collect();
                 (list, cur, profile)
             }
-            None => (
-                Vec::new(),
-                model::Current { collection_name: None, collection_file: None, profile_dir: None },
-                None,
-            ),
+            None => {
+                (Vec::new(), model::Current { collection_name: None, collection_file: None, profile_dir: None }, None)
+            }
         };
         // Comme OBS : la collection nommée dans `user.ini`, sinon son
         // fichier (avec ou sans `.json`), sinon la première.
@@ -417,6 +417,7 @@ impl App {
             audio_ctl: Vec::new(),
             scene_hk: Vec::new(),
             hk_queue: Default::default(),
+            frontend_hk: None,
             pdrag: None,
             guides: Vec::new(),
             sizes: std::collections::HashMap::new(),
@@ -438,6 +439,7 @@ impl App {
             let key = obs_hotkey::Key(obs_hotkey::Key::MOUSE1.0 + n);
             app.hotkeys.set_key_translation(key, Some(&format!("Souris {}", n + 1)));
         }
+        app.load_frontend_hotkeys();
         // Le clavier est lu toutes les 25 ms (pas pendant une capture ni un
         // test : les touches de la machine ne doivent pas s'en mêler).
         if !app.test && app.shot.is_none() {
@@ -537,6 +539,15 @@ impl App {
         self.sync_scene_hotkeys();
     }
 
+    /// `ClearHotkeys` puis `CreateHotkeys` : raccourcis de l'interface,
+    /// touches lues dans [Hotkeys] du profil.
+    pub(crate) fn load_frontend_hotkeys(&mut self) {
+        self.frontend_hk = None;
+        let ini = self.profile_ini().and_then(|p| obs_config::Config::open(p, obs_config::OpenType::Existing).ok());
+        self.frontend_hk =
+            Some(scene_hotkeys::FrontendHotkeys::new(&self.hotkeys, &self.hk_queue, self.studio, ini.as_ref()));
+    }
+
     /// Raccourcis de chaque scène et groupe de la collection, comme libobs
     /// et l'interface d'OBS les enregistrent.
     fn sync_scene_hotkeys(&mut self) {
@@ -624,6 +635,9 @@ impl App {
 
     fn set_studio(&mut self, on: bool) {
         self.studio = on;
+        if let Some(f) = &self.frontend_hk {
+            f.studio_on.store(on, std::sync::atomic::Ordering::SeqCst);
+        }
         // Entrer ou sortir du mode studio montre la scène au programme.
         self.scene = self.program.clone();
         self.page = Page::Editor;
@@ -789,7 +803,11 @@ impl eframe::App for App {
                 i.events.retain(|e| {
                     !matches!(
                         e,
-                        egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_)
+                        egui::Event::Key { .. }
+                            | egui::Event::Text(_)
+                            | egui::Event::Copy
+                            | egui::Event::Cut
+                            | egui::Event::Paste(_)
                     )
                 })
             });

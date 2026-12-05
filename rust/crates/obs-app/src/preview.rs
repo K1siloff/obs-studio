@@ -165,12 +165,7 @@ impl Painter<'_> {
         let r = Rect::from_center_size(rect.center(), size);
         match look {
             Look::Image(tex) => {
-                self.painter.image(
-                    tex.id(),
-                    r,
-                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                    Color32::WHITE,
-                );
+                self.painter.image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             }
             Look::Color(c) => {
                 self.painter.rect_filled(r, 0.0, c);

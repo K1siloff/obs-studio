@@ -372,8 +372,7 @@ fn collections_et_profils_par_les_menus() {
     let dir = fixture();
     let mut h = harness(&dir);
     let ask = |h: &mut Harness<'static, App>, kind, action, text: &str| {
-        h.state_mut().manage =
-            Some(Dialog::Name { kind, action, text: text.to_owned(), error: None, focus: false });
+        h.state_mut().manage = Some(Dialog::Name { kind, action, text: text.to_owned(), error: None, focus: false });
         h.run_steps(4);
         h.get_by_label("OK").click();
         h.run_steps(4);
@@ -389,7 +388,10 @@ fn collections_et_profils_par_les_menus() {
     // Nom déjà pris : la fenêtre reste avec l'avertissement d'OBS.
     ask(&mut h, Kind::Collection, Action::Duplicate, "Essai");
     assert!(h.state().manage.is_some());
-    assert!(h.query_by_label("⚠  Ce nom existe déjà").is_some() || h.query_by_label_contains("Ce nom existe déjà").is_some());
+    assert!(
+        h.query_by_label("⚠  Ce nom existe déjà").is_some()
+            || h.query_by_label_contains("Ce nom existe déjà").is_some()
+    );
     h.state_mut().manage = None;
     // Renommer la collection ouverte.
     ask(&mut h, Kind::Collection, Action::Rename, "Concert live");
@@ -557,9 +559,13 @@ fn parametres_raccourcis_appliques() {
     let dir = fixture();
     let prof = dir.join("basic/profiles/Essai");
     std::fs::create_dir_all(&prof).unwrap();
-    std::fs::write(prof.join("basic.ini"), "[General]
+    std::fs::write(
+        prof.join("basic.ini"),
+        "[General]
 Name=Essai
-").unwrap();
+",
+    )
+    .unwrap();
     std::fs::write(
         dir.join("user.ini"),
         "[Basic]
@@ -588,8 +594,11 @@ ProfileDir=Essai
     // Scènes d'abord (triées), puis sources ; la touche lue dans la
     // collection est affichée.
     let rows = &h.state().settings.as_ref().unwrap().hotkeys.rows;
+    // Interface d'abord, sans groupe.
+    let front: Vec<&str> = rows.iter().take_while(|r| r.source.is_none()).map(|r| r.full_name.as_str()).collect();
+    assert_eq!(front, ["Activer le mode studio", "Désactiver le mode studio", "Transition"]);
     let order: Vec<(&str, &str)> =
-        rows.iter().map(|r| (r.source.as_ref().unwrap().1.as_str(), r.full_name.as_str())).take(6).collect();
+        rows.iter().filter_map(|r| r.source.as_ref().map(|s| (s.1.as_str(), r.full_name.as_str()))).take(6).collect();
     assert_eq!(
         order,
         [
@@ -601,14 +610,30 @@ ProfileDir=Essai
             ("A", "Afficher 'Musique'")
         ]
     );
-    assert!(rows.iter().position(|r| r.full_name == "Couper l'Audio").unwrap() > rows.iter().rposition(|r| r.full_name == "Passer à la scène").unwrap());
-    assert!(h.state().settings.as_ref().unwrap().hotkeys.rows.iter().any(|r| r.full_name == "Couper l'Audio" && !r.original.is_empty()));
+    assert!(
+        rows.iter().position(|r| r.full_name == "Couper l'Audio").unwrap()
+            > rows.iter().rposition(|r| r.full_name == "Passer à la scène").unwrap()
+    );
+    assert!(
+        h.state()
+            .settings
+            .as_ref()
+            .unwrap()
+            .hotkeys
+            .rows
+            .iter()
+            .any(|r| r.full_name == "Couper l'Audio" && !r.original.is_empty())
+    );
     h.get_by_label("Touches de « Appuyer-pour-parler » (Musique)").click();
     h.run_steps(2);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     h.run_steps(2);
     assert_eq!(h.state().doc.as_ref().unwrap().undo_label(), None);
     h.key_press(egui::Key::V);
+    h.run_steps(2);
+    h.get_by_label("Touches de « Transition »").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::F9);
     h.run_steps(2);
     if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
         h.render().expect("rendu wgpu").save(p).unwrap();
@@ -624,6 +649,10 @@ ProfileDir=Essai
     assert_eq!(mute.iter().next().unwrap().get_string("key"), "OBS_KEY_M");
     assert!(mute.iter().next().unwrap().get_bool("control"));
     assert!(h.state().hotkeys.bindings().iter().any(|b| b.key.key == obs_hotkey::Key::from_name("OBS_KEY_V")));
+    // Raccourci de l'interface : dans [Hotkeys] du profil, comme OBS.
+    let ini = obs_config::Config::open(prof.join("basic.ini"), obs_config::OpenType::Existing).unwrap();
+    assert_eq!(ini.get_string("Hotkeys", "OBSBasic.Transition"), Some(r#"{"bindings":[{"key":"OBS_KEY_F9"}]}"#));
+    assert_eq!(ini.get_string("Hotkeys", "OBSBasic.EnablePreviewProgram"), None);
 }
 
 /// Raccourcis d'OBS lus dans la collection : F2 passe à la scène B, H cache
@@ -670,4 +699,14 @@ fn raccourcis_de_scene() {
     press(obs_hotkey::Key::H);
     h.run_steps(3);
     assert!(h.state().hk_queue.lock().unwrap().is_empty());
+    // Mode studio par raccourci, puis Transition : l'aperçu passe au programme.
+    h.state().hk_queue.lock().unwrap().push(crate::scene_hotkeys::Action::Studio(true));
+    h.run_steps(3);
+    assert!(h.state().studio);
+    assert!(h.state().frontend_hk.as_ref().unwrap().studio_on.load(Ordering::SeqCst));
+    h.state_mut().pick_scene("C".into());
+    assert_eq!(h.state().program, "B");
+    h.state().hk_queue.lock().unwrap().push(crate::scene_hotkeys::Action::Transition);
+    h.run_steps(3);
+    assert_eq!(h.state().program, "C");
 }

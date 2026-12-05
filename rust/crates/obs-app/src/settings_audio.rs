@@ -11,8 +11,7 @@ pub(crate) const SAMPLE_RATES: [&str; 2] = ["44.1 kHz", "48 kHz"];
 pub(crate) const CHANNELS: [&str; 7] = ["Mono", "Stereo", "2.1", "4.0", "4.1", "5.1", "7.1"];
 pub(crate) const DECAYS: [(&str, f64); 3] =
     [("Rapide", 23.53), ("Moyen (Type I PPM)", 11.76), ("Lent (Type II PPM)", 8.57)];
-pub(crate) const PEAKS: [&str; 2] =
-    ["Crête des échantillons audio", "Crête exacte (plus grande utilisation du CPU)"];
+pub(crate) const PEAKS: [&str; 2] = ["Crête des échantillons audio", "Crête exacte (plus grande utilisation du CPU)"];
 
 /// Périphériques globaux : clé dans la collection, entrée ou sortie,
 /// libellé de la page et nom donné à une source créée (`Basic.AuxDevice1`
@@ -124,7 +123,8 @@ pub(crate) struct AudioForm {
 impl AudioForm {
     /// `basic` : `basic.ini` du profil ; `user` : `user.ini`.
     pub fn load(basic: &Config, user: &Config, l: Option<&Loaded>) -> Self {
-        let rate = if basic.has_user_value("Audio", "SampleRate") { basic.get_uint("Audio", "SampleRate") } else { 48000 };
+        let rate =
+            if basic.has_user_value("Audio", "SampleRate") { basic.get_uint("Audio", "SampleRate") } else { 48000 };
         let sample_rate = if rate == 48000 { 1 } else { 0 };
         let speakers = basic.get_string("Audio", "ChannelSetup").unwrap_or("Stereo");
         let channels = match speakers {
@@ -136,8 +136,11 @@ impl AudioForm {
             "7.1" => 6,
             _ => 1,
         };
-        let rate_d =
-            if basic.has_user_value("Audio", "MeterDecayRate") { basic.get_double("Audio", "MeterDecayRate") } else { 23.53 };
+        let rate_d = if basic.has_user_value("Audio", "MeterDecayRate") {
+            basic.get_double("Audio", "MeterDecayRate")
+        } else {
+            23.53
+        };
         let decay = if rate_d == 11.76 {
             1
         } else if rate_d == 8.57 {

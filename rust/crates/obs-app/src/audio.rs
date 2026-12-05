@@ -241,7 +241,14 @@ pub fn register_hotkeys(hk: &Arc<Hotkeys>, source: &Source, meter: &Arc<Mutex<Me
 /// Balance (loi du sinus) puis mono forcé, appliqués au son de la source
 /// avant ses filtres, comme `process_audio` de libobs. `stereo` : la
 /// source est en stéréo ; `output_channels` : canaux de la sortie audio.
-pub fn balance_and_mono(planes: &mut [Vec<f32>], frames: usize, balance: f32, mono: bool, stereo: bool, output_channels: usize) {
+pub fn balance_and_mono(
+    planes: &mut [Vec<f32>],
+    frames: usize,
+    balance: f32,
+    mono: bool,
+    stereo: bool,
+    output_channels: usize,
+) {
     let mono_output = output_channels == 1;
     if !mono_output && stereo && planes.len() >= 2 && (balance > 0.51 || balance < 0.49) {
         // En C, `M_PI / 2.0f` est un double : le produit se fait en double
@@ -626,12 +633,7 @@ pub struct Strip {
 impl Strip {
     /// Crée la tranche d'une source, avec son volume et sa sourdine
     /// enregistrés, et ouvre son périphérique si c'en est un.
-    pub fn new(
-        source: &Source,
-        global: bool,
-        output_channels: usize,
-        meter: Arc<Mutex<Meter>>,
-    ) -> Self {
+    pub fn new(source: &Source, global: bool, output_channels: usize, meter: Arc<Mutex<Meter>>) -> Self {
         // Le mixeur d'OBS utilise la courbe logarithmique.
         let mut fader = Fader::new(FaderType::Log);
         fader.source_volume_changed(source.volume);

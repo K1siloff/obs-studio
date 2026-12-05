@@ -1,10 +1,13 @@
-//! Raccourcis des scènes et des groupes : « Passer à la scène », que
+//! Raccourcis de l'interface (`CreateHotkeys` : ceux qui ont une action
+//! ici, le mode studio et « Transition », lus et écrits dans [Hotkeys] de
+//! basic.ini), puis ceux des scènes et des groupes : « Passer à la scène », que
 //! l'interface d'OBS enregistre pour chaque scène (`OBSBasic::AddScene`),
 //! puis la paire « Afficher » / « Cacher » de chaque élément
 //! (`init_hotkeys` de scene.c, `libobs.show_scene_item.<id>`). Leurs
 //! touches sont dans « hotkeys » de la scène ou du groupe.
 
-use obs_data::Data;
+use obs_config::Config;
+use obs_data::{Data, DataArray};
 use obs_hotkey::{ContextId, HotkeyId, Hotkeys, PairFn, PairId, RegistererType};
 use obs_scene::{Scene, Source};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,6 +27,10 @@ pub(crate) enum Action {
     Select(String),
     /// `obs_sceneitem_set_visible` d'un élément (scène par identifiant).
     Visible { scene: String, id: i64, visible: bool },
+    /// `EnablePreviewProgram` / `DisablePreviewProgram`.
+    Studio(bool),
+    /// `TransitionClicked` : en mode studio, l'aperçu passe au programme.
+    Transition,
 }
 
 pub(crate) type Queue = Arc<Mutex<Vec<Action>>>;
@@ -56,7 +63,13 @@ pub(crate) struct SceneHotkeys {
 
 impl SceneHotkeys {
     /// `names` : nom actuel d'une source d'après son identifiant.
-    pub fn new(hk: &Arc<Hotkeys>, queue: &Queue, src: &Source, scene: &Scene, names: impl Fn(&str) -> Option<String>) -> Self {
+    pub fn new(
+        hk: &Arc<Hotkeys>,
+        queue: &Queue,
+        src: &Source,
+        scene: &Scene,
+        names: impl Fn(&str) -> Option<String>,
+    ) -> Self {
         let ctx = hk.create_context(src.hotkeys.clone());
         let select = src.is_scene().then(|| {
             let (q, uuid) = (queue.clone(), src.uuid.clone());
@@ -164,6 +177,97 @@ impl Drop for SceneHotkeys {
     }
 }
 
+const STUDIO: [&str; 2] = ["OBSBasic.EnablePreviewProgram", "OBSBasic.DisablePreviewProgram"];
+/// Ancien nom, repris pour les deux membres de la paire (`LoadHotkeyPair`).
+const STUDIO_OLD: &str = "OBSBasic.TogglePreviewProgram";
+const TRANSITION: &str = "OBSBasic.Transition";
+
+/// `LoadHotkeyData` : « bindings » du JSON rangé sous [Hotkeys].
+fn ini_bindings(ini: Option<&Config>, name: &str) -> Option<DataArray> {
+    let json = ini?.get_string("Hotkeys", name)?;
+    Data::from_json(json).ok()?.get_array("bindings").cloned()
+}
+
+/// Raccourcis de l'interface qui ont une action dans ce logiciel. Les
+/// autres d'OBS (diffusion, enregistrement, tampon de relecture, caméra
+/// virtuelle…) attendent les sorties : ils ne sont pas proposés.
+pub(crate) struct FrontendHotkeys {
+    hotkeys: Arc<Hotkeys>,
+    studio: PairId,
+    transition: HotkeyId,
+    /// Mode studio vu par le fil des raccourcis (le bouton le change aussi).
+    pub studio_on: Arc<AtomicBool>,
+}
+
+impl FrontendHotkeys {
+    pub fn new(hk: &Arc<Hotkeys>, queue: &Queue, studio_on: bool, ini: Option<&Config>) -> Self {
+        let flag = Arc::new(AtomicBool::new(studio_on));
+        let f = |on: bool| -> PairFn {
+            let (q, flag) = (queue.clone(), flag.clone());
+            Arc::new(move |_, _, pressed| {
+                if !pressed || flag.load(Ordering::SeqCst) == on {
+                    return false;
+                }
+                flag.store(on, Ordering::SeqCst);
+                push(&q, Action::Studio(on));
+                true
+            })
+        };
+        let studio = hk.register_pair_frontend(
+            STUDIO,
+            ["Activer le mode studio", "Désactiver le mode studio"],
+            [f(true), f(false)],
+        );
+        let (a0, a1) = match ini_bindings(ini, STUDIO_OLD) {
+            Some(old) => (Some(old.clone()), Some(old)),
+            None => (ini_bindings(ini, STUDIO[0]), ini_bindings(ini, STUDIO[1])),
+        };
+        hk.pair_load(studio, a0.as_ref(), a1.as_ref());
+        let q = queue.clone();
+        let transition = hk.register_frontend(TRANSITION, "Transition", move |_, _, pressed| {
+            if pressed {
+                push(&q, Action::Transition);
+            }
+        });
+        if let Some(a) = ini_bindings(ini, TRANSITION) {
+            hk.load(transition, &a);
+        }
+        Self { hotkeys: hk.clone(), studio, transition, studio_on: flag }
+    }
+
+    /// Dans l'ordre d'enregistrement.
+    pub fn ids(&self) -> Vec<HotkeyId> {
+        let mut ids: Vec<HotkeyId> = self.hotkeys.pair(self.studio).map(|p| p.id.to_vec()).unwrap_or_default();
+        ids.push(self.transition);
+        ids.retain(|&i| i != obs_hotkey::INVALID_HOTKEY_ID);
+        ids
+    }
+
+    /// `SaveHotkeySettings` : `{"bindings":[…]}` sous [Hotkeys] pour chaque
+    /// raccourci modifié ; l'ancien nom du mode studio disparaît.
+    pub fn save(&self, c: &mut Config, changed: &[HotkeyId]) {
+        for &id in changed {
+            let Some(info) = self.hotkeys.info(id) else { continue };
+            if !self.ids().contains(&id) {
+                continue;
+            }
+            let mut d = Data::new();
+            d.set_array("bindings", self.hotkeys.save(id).unwrap_or_default());
+            c.set_string("Hotkeys", &info.name, &d.to_json());
+            if STUDIO.contains(&info.name.as_str()) {
+                c.remove_value("Hotkeys", STUDIO_OLD);
+            }
+        }
+    }
+}
+
+impl Drop for FrontendHotkeys {
+    fn drop(&mut self) {
+        self.hotkeys.unregister_pair(self.studio);
+        self.hotkeys.unregister(self.transition);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,7 +283,9 @@ mod tests {
         )
         .unwrap();
         let src = Source::from_data(&d);
-        let scene = Scene::from_settings_kinds(&src.settings, obs_scene::Canvas::new(1920, 1080), false, |_, _| Some((false, false)));
+        let scene = Scene::from_settings_kinds(&src.settings, obs_scene::Canvas::new(1920, 1080), false, |_, _| {
+            Some((false, false))
+        });
         (src, scene)
     }
 
@@ -191,7 +297,10 @@ mod tests {
         let names = |u: &str| (u == "c1").then(|| "Webcam".to_owned());
         let mut s = SceneHotkeys::new(&hk, &q, &src, &scene, names);
         let desc: Vec<String> = s.ids().iter().map(|&i| hk.info(i).unwrap().description.to_string()).collect();
-        assert_eq!(desc, ["Passer à la scène", "Afficher 'Webcam'", "Cacher 'Webcam'", "Afficher 'Titre'", "Cacher 'Titre'"]);
+        assert_eq!(
+            desc,
+            ["Passer à la scène", "Afficher 'Webcam'", "Cacher 'Webcam'", "Afficher 'Titre'", "Cacher 'Titre'"]
+        );
         // Touches lues dans « hotkeys » de la scène.
         let b = hk.bindings();
         assert!(b.iter().any(|b| b.key == KeyCombination::new(0, Key::F1)));
@@ -217,6 +326,51 @@ mod tests {
         let data = s.data();
         assert_eq!(data.get_array("OBSBasic.SelectScene").unwrap().len(), 1);
         drop(s);
+        assert!(hk.hotkeys().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod frontend_tests {
+    use super::*;
+    use obs_hotkey::{Key, KeyCombination};
+
+    #[test]
+    fn mode_studio_et_transition_depuis_basic_ini() {
+        let ini = Config::parse(
+            "[Hotkeys]
+OBSBasic.TogglePreviewProgram={\"bindings\":[{\"key\":\"OBS_KEY_F5\"}]}
+OBSBasic.Transition={\"bindings\":[{\"key\":\"OBS_KEY_F6\"}]}
+",
+        );
+        let hk = Arc::new(Hotkeys::new(None));
+        let q: Queue = Arc::default();
+        let f = FrontendHotkeys::new(&hk, &q, false, Some(&ini));
+        let desc: Vec<String> = f.ids().iter().map(|&i| hk.info(i).unwrap().description.to_string()).collect();
+        assert_eq!(desc, ["Activer le mode studio", "Désactiver le mode studio", "Transition"]);
+        // L'ancien nom vaut pour les deux membres : F5 alterne.
+        let press = |k: Key| {
+            hk.query(|_| false);
+            hk.query(|x| x == k);
+            hk.query(|_| false);
+        };
+        press(Key::F5);
+        press(Key::F6);
+        press(Key::F5);
+        let got = std::mem::take(&mut *q.lock().unwrap());
+        assert_eq!(got, [Action::Studio(true), Action::Transition, Action::Studio(false)]);
+        // Écriture : nouveau nom, JSON compact, ancien nom retiré.
+        let id = f.ids()[2];
+        hk.load_bindings(id, &[KeyCombination::new(0, Key::F7)]);
+        let mut out = ini.clone();
+        f.save(&mut out, &[f.ids()[0], id]);
+        assert_eq!(out.get_string("Hotkeys", "OBSBasic.Transition"), Some(r#"{"bindings":[{"key":"OBS_KEY_F7"}]}"#));
+        assert_eq!(
+            out.get_string("Hotkeys", "OBSBasic.EnablePreviewProgram"),
+            Some(r#"{"bindings":[{"key":"OBS_KEY_F5"}]}"#)
+        );
+        assert_eq!(out.get_string("Hotkeys", "OBSBasic.TogglePreviewProgram"), None);
+        drop(f);
         assert!(hk.hotkeys().is_empty());
     }
 }

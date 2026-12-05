@@ -196,7 +196,9 @@ pub fn properties(versioned_id: &str, s: &Data, base: (u32, u32)) -> Option<Prop
             p.add_bool("linear_alpha", "Appliquer l'alpha dans l'espace linéaire");
         }
         "slideshow_v2" => {
-            if let Some(l) = p.add_list("playback_behavior", "Comportement de Visibilité", ComboType::List, ComboFormat::String) {
+            if let Some(l) =
+                p.add_list("playback_behavior", "Comportement de Visibilité", ComboType::List, ComboFormat::String)
+            {
                 l.list_add_string("Toujours jouer même si non visible", "always_play");
                 l.list_add_string("Arrêter si non visible, redémarrer si visible", "stop_restart");
                 l.list_add_string("Suspendre si non visible, reprendre si visible", "pause_unpause");
@@ -223,9 +225,12 @@ pub fn properties(versioned_id: &str, s: &Data, base: (u32, u32)) -> Option<Prop
                 l.list_add_string("Aléatoire", "random");
             }
             p.add_bool("hide", "Masquer lorsque le diaporama est terminé");
-            if let Some(l) =
-                p.add_list("use_custom_size", "Taille du Cadre/Rapport d'aspect", ComboType::Editable, ComboFormat::String)
-            {
+            if let Some(l) = p.add_list(
+                "use_custom_size",
+                "Taille du Cadre/Rapport d'aspect",
+                ComboType::Editable,
+                ComboFormat::String,
+            ) {
                 let size = format!("{}x{}", base.0, base.1);
                 l.list_add_string(&size, &size);
             }
@@ -413,7 +418,8 @@ rtsp_transport=tcp rtsp_flags=prefer_tcp",
             }
             p.add_bool("shutdown", "Désactiver la source quand elle n'est pas visible");
             p.add_bool("restart_when_active", "Rafraîchir le navigateur lorsque la scène devient active");
-            if let Some(l) = p.add_list("webpage_control_level", "Permissions de la page", ComboType::List, ComboFormat::Int)
+            if let Some(l) =
+                p.add_list("webpage_control_level", "Permissions de la page", ComboType::List, ComboFormat::Int)
             {
                 l.list_add_int("Aucun accès à OBS", 0);
                 l.list_add_int("Accès en lecture aux informations d'état OBS", 1);
@@ -784,9 +790,9 @@ fn add_compat_info(p: &mut Properties) {
 fn keep_window_setting(props: &mut Properties, s: &Data, key: &str, idx: usize) -> bool {
     let cur = s.get_string(key);
     let Some(p) = props.get_mut(key) else { return false };
-    let listed = p.list().is_some_and(|l| {
-        l.items.iter().any(|i| matches!(&i.value, ListValue::String(Some(v)) if v.as_str() == cur))
-    });
+    let listed = p
+        .list()
+        .is_some_and(|l| l.items.iter().any(|i| matches!(&i.value, ListValue::String(Some(v)) if v.as_str() == cur)));
     if cur.is_empty() || listed {
         return false;
     }
@@ -826,11 +832,7 @@ fn wc_method(method: i64, class: Option<&str>) -> i64 {
     }
     let Some(class) = class else { return 1 };
     let low = class.to_lowercase();
-    if PARTIAL.iter().any(|c| low.contains(c)) || WHOLE.iter().any(|c| c.eq_ignore_ascii_case(class)) {
-        2
-    } else {
-        1
-    }
+    if PARTIAL.iter().any(|c| low.contains(c)) || WHOLE.iter().any(|c| c.eq_ignore_ascii_case(class)) { 2 } else { 1 }
 }
 
 /// `update_settings_visibility` puis `wc_check_compatibility`.
@@ -949,7 +951,9 @@ fn compat_entries() -> &'static [serde_json::Value] {
     ENTRIES.get_or_init(|| {
         let mut files = Vec::new();
         if let Some(appdata) = std::env::var_os("APPDATA") {
-            files.push(std::path::PathBuf::from(appdata).join("obs-studio/plugin_config/win-capture/compatibility.json"));
+            files.push(
+                std::path::PathBuf::from(appdata).join("obs-studio/plugin_config/win-capture/compatibility.json"),
+            );
         }
         #[cfg(windows)]
         if let Ok(k) = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey("SOFTWARE\\OBS Studio")
@@ -987,8 +991,11 @@ fn compat_match(entries: &[serde_json::Value], w: Option<&WindowInfo>, kind: Com
             continue;
         }
         let m = e.get("match_flags").and_then(serde_json::Value::as_i64).unwrap_or(0);
-        let (j_exe, j_title, j_class) =
-            (text(e, "executable").unwrap_or_default(), text(e, "window_title").unwrap_or_default(), text(e, "window_class").unwrap_or_default());
+        let (j_exe, j_title, j_class) = (
+            text(e, "executable").unwrap_or_default(),
+            text(e, "window_title").unwrap_or_default(),
+            text(e, "window_class").unwrap_or_default(),
+        );
         if m & 4 != 0 && w.is_none_or(|w| w.class != j_class) {
             continue;
         }
@@ -1095,7 +1102,13 @@ pub(crate) struct ViewState {
 }
 
 /// Dessine les propriétés visibles ; les changements vont dans `edits`.
-pub(crate) fn view(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edits: &mut Vec<(String, Edit)>) {
+pub(crate) fn view(
+    ui: &mut egui::Ui,
+    props: &Properties,
+    s: &Data,
+    st: &mut ViewState,
+    edits: &mut Vec<(String, Edit)>,
+) {
     if props.is_empty() {
         ui.label(RichText::new("Aucune propriété disponible").color(ICON));
         return;
@@ -1225,9 +1238,8 @@ fn rows(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edi
                             TextType::Password => {
                                 ui.horizontal(|ui| {
                                     let shown = st.shown.contains(&key);
-                                    let r = ui.add(
-                                        egui::TextEdit::singleline(&mut v).password(!shown).desired_width(280.0),
-                                    );
+                                    let r = ui
+                                        .add(egui::TextEdit::singleline(&mut v).password(!shown).desired_width(280.0));
                                     if ui.button(if shown { "Masquer" } else { "Afficher" }).clicked() {
                                         if shown {
                                             st.shown.remove(&key);
@@ -1284,7 +1296,9 @@ fn rows(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edi
                 ui.add_enabled_ui(p.enabled(), |ui| {
                     ui.horizontal(|ui| {
                         let changed = if alpha {
-                            ui.color_edit_button_srgba_unmultiplied(&mut c).on_hover_text("Sélectionner une couleur").changed()
+                            ui.color_edit_button_srgba_unmultiplied(&mut c)
+                                .on_hover_text("Sélectionner une couleur")
+                                .changed()
                         } else {
                             let mut rgb = [c[0], c[1], c[2]];
                             let r = ui.color_edit_button_srgb(&mut rgb).on_hover_text("Sélectionner une couleur");
@@ -1322,14 +1336,15 @@ fn rows(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edi
                         edit = Some(Edit::Bool(on));
                     }
                     ui.add_enabled_ui(on && p.enabled(), |ui| {
-                        egui::Frame::new().stroke(egui::Stroke::new(1.0, BORDER)).corner_radius(4).inner_margin(10).show(
-                            ui,
-                            |ui| {
+                        egui::Frame::new()
+                            .stroke(egui::Stroke::new(1.0, BORDER))
+                            .corner_radius(4)
+                            .inner_margin(10)
+                            .show(ui, |ui| {
                                 egui::Grid::new(("groupe", &key)).num_columns(2).spacing([16.0, 9.0]).show(ui, |ui| {
                                     rows(ui, &g.content, s, st, edits);
                                 });
-                            },
-                        );
+                            });
                     });
                 });
             }
@@ -1375,13 +1390,7 @@ fn list_edit(v: &ListValue) -> Edit {
     }
 }
 
-fn list_combo(
-    ui: &mut egui::Ui,
-    enabled: bool,
-    key: &str,
-    d: &obs_properties::ListData,
-    s: &Data,
-) -> Option<Edit> {
+fn list_combo(ui: &mut egui::Ui, enabled: bool, key: &str, d: &obs_properties::ListData, s: &Data) -> Option<Edit> {
     let mut edit = None;
     ui.add_enabled_ui(enabled, |ui| {
         if d.combo_type == ComboType::Editable {
@@ -1483,12 +1492,18 @@ fn font_cell(ui: &mut egui::Ui, enabled: bool, key: &str, s: &Data, st: &mut Vie
             egui::Frame::new().fill(WRAPPER).corner_radius(4).inner_margin(10).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(icon::MAGNIFYING_GLASS).color(ICON));
-                    ui.add(egui::TextEdit::singleline(&mut st.font_filter).hint_text("Chercher une police").desired_width(220.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut st.font_filter)
+                            .hint_text("Chercher une police")
+                            .desired_width(220.0),
+                    );
                 });
                 let filter = st.font_filter.to_lowercase();
                 egui::ScrollArea::vertical().id_salt(("polices", key)).max_height(180.0).show(ui, |ui| {
                     ui.set_min_width(320.0);
-                    for fam in font_families().iter().filter(|f| filter.is_empty() || f.to_lowercase().contains(&filter)) {
+                    for fam in
+                        font_families().iter().filter(|f| filter.is_empty() || f.to_lowercase().contains(&filter))
+                    {
                         if ui.add(egui::Button::selectable(*fam == face, fam.as_str())).clicked() && *fam != face {
                             edit = set(fam, size, flags);
                         }
@@ -1536,9 +1551,12 @@ fn editable_list(
     let sel = st.list_sel.get(key).copied().filter(|i| *i < arr.len());
     ui.add_enabled_ui(enabled, |ui| {
         ui.vertical(|ui| {
-            egui::Frame::new().fill(WRAPPER).stroke(egui::Stroke::new(1.0, BORDER)).corner_radius(4).inner_margin(4).show(
-                ui,
-                |ui| {
+            egui::Frame::new()
+                .fill(WRAPPER)
+                .stroke(egui::Stroke::new(1.0, BORDER))
+                .corner_radius(4)
+                .inner_margin(4)
+                .show(ui, |ui| {
                     ui.set_min_size(egui::vec2(360.0, 90.0));
                     egui::ScrollArea::vertical().id_salt(("liste-modifiable", key)).max_height(160.0).show(ui, |ui| {
                         for (i, item) in arr.iter().enumerate() {
@@ -1554,8 +1572,7 @@ fn editable_list(
                             }
                         }
                     });
-                },
-            );
+                });
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let add = ui.button(icon::PLUS).on_hover_text("Ajouter");
@@ -1597,9 +1614,17 @@ fn editable_list(
                         st.list_sel.remove(key);
                     }
                     if ui.button(icon::GEAR_SIX).on_hover_text(format!("Éditer l'entrée de « {desc} »")).clicked() {
-                        st.entry = Some((key.to_owned(), Some(i), arr.get(i).map(|e| e.get_string("value").to_owned()).unwrap_or_default()));
+                        st.entry = Some((
+                            key.to_owned(),
+                            Some(i),
+                            arr.get(i).map(|e| e.get_string("value").to_owned()).unwrap_or_default(),
+                        ));
                     }
-                    if ui.add_enabled(i > 0, egui::Button::new(icon::CARET_UP)).on_hover_text("Déplacer vers le haut").clicked() {
+                    if ui
+                        .add_enabled(i > 0, egui::Button::new(icon::CARET_UP))
+                        .on_hover_text("Déplacer vers le haut")
+                        .clicked()
+                    {
                         let mut a = arr.clone();
                         let e = a.remove(i);
                         a.insert(i - 1, e);
@@ -1851,9 +1876,11 @@ impl App {
                 }
                 ui.add_space(10.0);
                 let list_h = (ui.available_height() - 48.0).max(160.0);
-                egui::ScrollArea::vertical().id_salt("proprietes-liste").max_height(list_h).auto_shrink([false, true]).show(
-                    ui,
-                    |ui| match &built {
+                egui::ScrollArea::vertical()
+                    .id_salt("proprietes-liste")
+                    .max_height(list_h)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| match &built {
                         Some((props, eff)) => view(ui, props, eff, &mut w.view, &mut edits),
                         None => {
                             ui.label(
@@ -1864,8 +1891,7 @@ impl App {
                                 .color(ICON),
                             );
                         }
-                    },
-                );
+                    });
                 ui.add_space(8.0);
                 ui.separator();
                 if w.confirm_close {
@@ -2020,7 +2046,8 @@ mod tests {
         assert!(msg.starts_with("CS:GO peut nécessiter l'option de lancement -allow_third_party_software"));
         assert!(msg.ends_with("\nhttps://help.example/faq"));
         assert!(compat_match(&entries, Some(&w("x", "csgo.exe")), CompatKind::WindowBitblt).is_none());
-        let (sev, msg) = compat_match(&entries, Some(&w("minecraft 1.18", "javaw.exe")), CompatKind::WindowBitblt).unwrap();
+        let (sev, msg) =
+            compat_match(&entries, Some(&w("minecraft 1.18", "javaw.exe")), CompatKind::WindowBitblt).unwrap();
         assert_eq!((sev, msg.as_str()), (2, "Minecraft message brut"));
         assert!(compat_match(&entries, None, CompatKind::Game).is_none());
     }
@@ -2074,7 +2101,9 @@ mod tests {
 
     struct ObsList(Vec<String>);
     fn list_of(p: &Properties, key: &str) -> ObsList {
-        ObsList(p.get(key).unwrap().list().unwrap().items.iter().map(|i| i.name.as_deref().unwrap().to_owned()).collect())
+        ObsList(
+            p.get(key).unwrap().list().unwrap().items.iter().map(|i| i.name.as_deref().unwrap().to_owned()).collect(),
+        )
     }
 
     #[test]
