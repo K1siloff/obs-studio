@@ -1591,3 +1591,29 @@ fn chat_et_activite_animes() {
         h.render().expect("rendu wgpu").save(p).unwrap();
     }
 }
+
+/// Listes animées : la sélection glisse de A à C, une scène ajoutée entre
+/// en fondu ; au repos tout est en place.
+#[test]
+fn listes_animees() {
+    let dir = fixture();
+    let mut h = harness_dt(&dir, 0.03);
+    h.get_by_role_and_label(egui::accesskit::Role::ListItem, "C").click();
+    h.step();
+    h.step();
+    h.step();
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.run_steps(12);
+    assert_eq!(h.state().scene, "C");
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT2") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    // Animations réduites : rien ne bouge, la liste reste utilisable.
+    crate::theme::set_reduced_motion(&h.ctx.clone(), true);
+    h.get_by_role_and_label(egui::accesskit::Role::ListItem, "B").click();
+    h.run_steps(2);
+    assert_eq!(h.state().scene, "B");
+    crate::theme::set_reduced_motion(&h.ctx.clone(), false);
+}

@@ -33,7 +33,19 @@ pub fn row_ex(
     let ctx = ui.ctx();
     let h = fade(ctx, resp.id.with("survol"), resp.hovered(), HOVER_TIME);
     let s = fade(ctx, resp.id.with("choix"), selected, SELECT_TIME);
-    if h > 0.0 || s > 0.0 {
+    if crate::list_motion::gliding(ctx) {
+        // Liste animée : la sélection est un surlignage qui glisse, peint
+        // par la liste ; la ligne ne montre que son survol.
+        if h > 0.0 && !selected {
+            p.rect(
+                rect,
+                2.0,
+                HOVER.gamma_multiply(h),
+                Stroke::new(1.0, BUTTON.gamma_multiply(h)),
+                egui::StrokeKind::Inside,
+            );
+        }
+    } else if h > 0.0 || s > 0.0 {
         let fill = mix(HOVER.gamma_multiply(h), PRIMARY, s);
         let stroke = mix(BUTTON.gamma_multiply(h), ACCENT, s);
         p.rect(rect, 2.0, fill, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);

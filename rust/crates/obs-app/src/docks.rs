@@ -153,6 +153,7 @@ impl App {
             let width = ui.available_width();
             let cols = if grid { (width / 154.0).ceil().max(1.0) as usize } else { 1 };
             let tile_size = egui::vec2((width / cols as f32).floor(), 30.0);
+            let mut motion = (!grid).then(|| crate::list_motion::ListMotion::begin(ui, "scenes"));
             for chunk in scenes.chunks(cols) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
@@ -177,7 +178,12 @@ impl App {
                         } else {
                             let right: Vec<(&str, Color32, &str)> =
                                 if live { vec![(icon::BROADCAST, WARNING, "Scène au programme")] } else { vec![] };
-                            row(ui, sel, 0.0, icon::FILM_SLATE, name, &right, held)
+                            match motion.as_mut() {
+                                Some(m) => {
+                                    m.row(ui, name, sel, |ui| row(ui, sel, 0.0, icon::FILM_SLATE, name, &right, held))
+                                }
+                                None => row(ui, sel, 0.0, icon::FILM_SLATE, name, &right, held),
+                            }
                         };
                         rows.push(DropRow { parent: String::new(), key: name.clone(), rect: r.rect });
                         if editable
@@ -225,6 +231,9 @@ impl App {
                         }
                     }
                 });
+            }
+            if let Some(m) = motion {
+                m.end(ui);
             }
         });
         if editable {
@@ -294,6 +303,7 @@ impl App {
                 ui.label(RichText::new(hint).color(ICON));
             }
             let mut index = 0;
+            let mut motion = crate::list_motion::ListMotion::begin(ui, "sources");
             let mut ctx = RowCtx {
                 l,
                 icons,
@@ -307,10 +317,12 @@ impl App {
                 new_drag: &mut new_drag,
                 clip: clip.clone(),
                 live_color,
+                motion: &mut motion,
             };
             for item in items.iter().rev() {
                 source_row(ui, &mut ctx, &scene, item, 0.0, &mut index, &mut act);
             }
+            motion.end(ui);
         });
 
         if editable {
@@ -474,6 +486,8 @@ struct RowCtx<'a> {
     clip: crate::edit::Clip,
     /// Couleur en cours de choix (scène, élément, RVBA).
     live_color: Option<(&'a str, i64, [u8; 4])>,
+    /// Lignes qui glissent en place, sélection qui glisse.
+    motion: &'a mut crate::list_motion::ListMotion,
 }
 
 /// Une ligne de la liste des sources, puis son contenu (groupe déplié) ou
@@ -524,7 +538,10 @@ fn source_row(
     };
     // Le fond de couleur passe sous la ligne (survol et sélection dessus).
     let under = ui.painter().add(egui::Shape::Noop);
-    let (r, caret, clicked) = row_ex(ui, sel, indent, open, glyph, &item.name, &right, !item.visible || held);
+    let dim = !item.visible || held;
+    let (r, caret, clicked) = c.motion.row(ui, &format!("{scene}/{}", item.id), sel, |ui| {
+        row_ex(ui, sel, indent, open, glyph, &item.name, &right, dim)
+    });
     if let Some(fill) = color.fill() {
         ui.painter().set(under, egui::Shape::rect_filled(r.rect, 2.0, fill));
     }
@@ -593,7 +610,10 @@ fn source_row(
         for f in &s.filters {
             let right: Vec<(&str, Color32, &str)> =
                 if f.enabled { vec![] } else { vec![(icon::PROHIBIT, ICON, "Désactivé")] };
-            row(ui, false, indent + 22.0, icon::SLIDERS_HORIZONTAL, &f.name, &right, !f.enabled)
+            c.motion
+                .row(ui, &format!("filtre/{}/{}", s.uuid, f.name), false, |ui| {
+                    row(ui, false, indent + 22.0, icon::SLIDERS_HORIZONTAL, &f.name, &right, !f.enabled)
+                })
                 .on_hover_text(filter_label(&f.id));
         }
     }

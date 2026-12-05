@@ -53,16 +53,25 @@ pub fn shifted<R>(
     opacity: f32,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
+    shifted_rect(ui, offset, opacity, add_contents).0
+}
+
+/// Comme [`shifted`], avec la place prise dans la mise en page.
+pub fn shifted_rect<R>(
+    ui: &mut egui::Ui,
+    offset: egui::Vec2,
+    opacity: f32,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> (R, egui::Rect) {
     let layer = ui.layer_id();
     let start = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
-    let r = ui
-        .scope(|ui| {
-            if opacity < 1.0 {
-                ui.multiply_opacity(opacity);
-            }
-            add_contents(ui)
-        })
-        .inner;
+    let inner = ui.scope(|ui| {
+        if opacity < 1.0 {
+            ui.multiply_opacity(opacity);
+        }
+        add_contents(ui)
+    });
+    let (r, rect) = (inner.inner, inner.response.rect);
     if offset != egui::Vec2::ZERO {
         ui.ctx().graphics_mut(|g| {
             let list = g.entry(layer);
@@ -70,7 +79,7 @@ pub fn shifted<R>(
             list.transform_range(start, end, TSTransform::from_translation(offset));
         });
     }
-    r
+    (r, rect)
 }
 
 /// Arrivée d'une ligne il y a `age` secondes : décalage horizontal et
