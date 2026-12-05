@@ -274,6 +274,7 @@ fenêtre au bout de 4,5 s puis ferme, avec chaque bloc détaché dans
 | `OBS_RS_CHAT` | Chaînes à suivre pendant la capture, par exemple `twitch:chaine1,twitch:chaine2`. |
 | `OBS_RS_SHOT_DELAY` | Attente avant la capture, en millisecondes (4500 par défaut). |
 | `OBS_RS_TRANSFORM` | Ouvre la fenêtre Transformer (capture de vérification). |
+| `OBS_RS_PROPS` | Ouvre les propriétés de la source choisie (avec `OBS_RS_SELECT`). |
 | `OBS_RS_DETACH` | Nom du bloc à détacher, par exemple `Mixeur audio`. |
 | `OBS_RS_PAGE` | `stats` ou `reglages`. |
 

@@ -293,3 +293,75 @@ fn copier_coller_une_source() {
     assert_ne!(b.items[1].source_uuid, "00000000-0000-4000-8000-0000000000c1");
     assert!(c.sources().iter().any(|s| s.name == "Fond 2" && s.id == "color_source"));
 }
+
+fn settings_of(c: &SceneCollection, name: &str) -> obs_data::Data {
+    c.sources().into_iter().find(|s| s.name == name).unwrap().settings
+}
+
+#[test]
+fn proprietes_ok_annuler_et_valeurs_par_defaut() {
+    use crate::props::Edit;
+    let dir = fixture();
+    let mut h = harness(&dir);
+    // Clic droit sur la source > Propriétés.
+    h.get_by_label("Fond").click_secondary();
+    h.run_steps(3);
+    h.get_by_label(&format!("{}  Propriétés", egui_phosphor::regular::GEAR_SIX)).click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Propriétés pour « Fond »").is_some());
+    assert!(h.query_by_label("Largeur").is_some() && h.query_by_label("Hauteur").is_some());
+    // Deux changements : une seule étape d'annulation, même espacés.
+    h.state_mut().apply_props(vec![("width".into(), Edit::Int(640))]);
+    h.run_steps(2);
+    h.state_mut().apply_props(vec![("color".into(), Edit::Int(0xFF00_00FF))]);
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Propriétés pour « Fond »").is_none());
+    let s = settings_of(&saved(&mut h, &dir), "Fond");
+    assert_eq!((s.get_int("width"), s.get_int("color")), (640, 0xFF00_00FF));
+    assert_eq!(h.state().doc.as_ref().unwrap().undo_label(), Some("Changement de propriété sur « Fond »"));
+    h.state_mut().doc.as_mut().unwrap().undo();
+    h.run_steps(2);
+    assert!(!settings_of(&saved(&mut h, &dir), "Fond").has_user_value("width"));
+    h.state_mut().doc.as_mut().unwrap().redo();
+    h.state_mut().refresh();
+    h.run_steps(2);
+
+    // Annuler : les réglages d'avant, sans étape en plus.
+    h.state_mut().open_properties("00000000-0000-4000-8000-0000000000c1");
+    h.run_steps(2);
+    h.state_mut().apply_props(vec![("height".into(), Edit::Int(99))]);
+    h.run_steps(2);
+    h.get_by_label("Annuler").click();
+    h.run_steps(3);
+    let s = settings_of(&saved(&mut h, &dir), "Fond");
+    assert_eq!((s.get_int("width"), s.has_user_value("height")), (640, false));
+    assert!(h.state().doc.as_ref().unwrap().redo_label().is_none());
+
+    // Valeurs par défaut : tout est effacé.
+    h.state_mut().open_properties("00000000-0000-4000-8000-0000000000c1");
+    h.run_steps(2);
+    h.get_by_label("Valeurs par défaut").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(settings_of(&saved(&mut h, &dir), "Fond").is_empty());
+}
+
+#[test]
+fn proprietes_du_texte_lignes_visibles() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    h.state_mut().open_properties("00000000-0000-4000-8000-0000000000c2");
+    h.run_steps(3);
+    assert!(h.query_by_label("Propriétés pour « Titre »").is_some());
+    assert!(h.query_by_label("Fichier texte (UTF-8)").is_none());
+    assert!(h.query_by_label("Arial 256").is_some());
+    h.get_by_label("Lire à partir d'un fichier").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Fichier texte (UTF-8)").is_some());
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(settings_of(&saved(&mut h, &dir), "Titre").get_bool("read_from_file"));
+}

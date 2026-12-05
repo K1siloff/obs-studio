@@ -190,6 +190,7 @@ impl App {
             let cur = current_scene.clone();
             cmd = match tool {
                 Some(Tool::Remove) => Some(Cmd::RemoveScene(cur)),
+                Some(Tool::Properties) => cmd,
                 Some(Tool::Up) => Some(Cmd::MoveScene(cur, Move::Up)),
                 Some(Tool::Down) => Some(Cmd::MoveScene(cur, Move::Down)),
                 None => cmd,
@@ -275,9 +276,11 @@ impl App {
             egui::Popup::menu(&add).show(|ui| add_source_menu(ui, &existing, &mut act.cmd));
             if let Some(t) = tool
                 && let Some((sc, id, name)) = self.selected_item()
+                && let Some(uuid) = self.selected.clone()
             {
                 act.cmd = Some(match t {
                     Tool::Remove => Cmd::RemoveItem { scene: sc, id, name },
+                    Tool::Properties => Cmd::Properties(uuid),
                     Tool::Up => Cmd::MoveItem { scene: sc, id, to: Move::Up },
                     Tool::Down => Cmd::MoveItem { scene: sc, id, to: Move::Down },
                 });
@@ -479,8 +482,9 @@ fn source_row(
                 &mut act.cmd,
             )
         });
+        // Double-clic : propriétés, comme OBS (F2 renomme).
         if r.double_clicked() {
-            act.cmd = Some(Cmd::Rename(item.source_uuid.clone()));
+            act.cmd = Some(Cmd::Properties(item.source_uuid.clone()));
         }
     }
     if open == Some(true)

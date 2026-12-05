@@ -53,6 +53,8 @@ pub enum Cmd {
     Paste { duplicate: bool },
     CopyFilters(String),
     PasteFilters(String),
+    /// Fenêtre « Propriétés » d'une source.
+    Properties(String),
 }
 
 /// Ce que les menus peuvent coller (`OBSBasic::UpdateEditMenu`).
@@ -130,6 +132,7 @@ impl App {
                 self.copied_filters = Some(uuid);
                 return;
             }
+            Cmd::Properties(uuid) => return self.open_properties(&uuid),
             _ => {}
         }
         let clipboard = self.clipboard.clone();
@@ -137,6 +140,8 @@ impl App {
         let Some(doc) = self.doc.as_mut() else { return };
         let scene = self.scene.clone();
         let mut select = None;
+        // Nouvelle source : ses propriétés s'ouvrent, comme dans OBS.
+        let mut props_for = None;
         let mut pick = None;
         let changed = match cmd {
             Cmd::AddScene => {
@@ -180,6 +185,7 @@ impl App {
                 Some((uuid, _)) => {
                     let name = doc.coll.sources().into_iter().find(|s| s.uuid == uuid).map(|s| s.name);
                     self.renaming = Some(Rename { uuid: uuid.clone(), text: name.unwrap_or_default(), focus: true });
+                    props_for = Some(uuid.clone());
                     select = Some(uuid);
                     true
                 }
@@ -238,7 +244,8 @@ impl App {
             | Cmd::CopyTransform { .. }
             | Cmd::EditTransform
             | Cmd::CopySource { .. }
-            | Cmd::CopyFilters(_) => false,
+            | Cmd::CopyFilters(_)
+            | Cmd::Properties(_) => false,
         };
         if changed {
             self.refresh();
@@ -248,6 +255,9 @@ impl App {
         }
         if let Some(u) = select {
             self.selected = Some(u);
+        }
+        if let Some(u) = props_for {
+            self.open_properties(&u);
         }
     }
 
@@ -725,6 +735,10 @@ pub fn item_menu(
             }
         }
     });
+    ui.separator();
+    if ui.button(format!("{}  Propriétés", icon::GEAR_SIX)).clicked() {
+        *cmd = Some(Cmd::Properties(uuid.to_owned()));
+    }
 }
 
 /// Menu « + » des sources : nouvelle source d'un type, ou source existante.
@@ -752,6 +766,7 @@ pub fn add_source_menu(ui: &mut egui::Ui, existing: &[(String, String, &'static 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     Remove,
+    Properties,
     Up,
     Down,
 }
@@ -768,6 +783,10 @@ pub fn list_toolbar(ui: &mut egui::Ui, has_selection: bool, what: &str) -> (egui
             ui.add_enabled_ui(has_selection, |ui| {
                 if icon_button(ui, icon::MINUS, ICON, &format!("Supprimer la {what}")).clicked() {
                     tool = Some(Tool::Remove);
+                }
+                // Roue des propriétés, comme dans la barre des sources d'OBS.
+                if what == "source" && icon_button(ui, icon::GEAR_SIX, ICON, "Propriétés de la source").clicked() {
+                    tool = Some(Tool::Properties);
                 }
                 if icon_button(ui, icon::CARET_UP, ICON, &format!("Monter la {what}")).clicked() {
                     tool = Some(Tool::Up);

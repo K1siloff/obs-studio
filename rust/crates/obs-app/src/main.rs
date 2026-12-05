@@ -15,7 +15,8 @@
 //! `OBS_RS_SCREENSHOT` (capture PNG puis fermeture), avec `OBS_RS_SELECT`
 //! (numéro de la source à choisir), `OBS_RS_PAGE` (`stats`, `reglages`),
 //! `OBS_RS_STUDIO`, `OBS_RS_NAV` (`ouverte`), `OBS_RS_MIXER` (`vertical`),
-//! `OBS_RS_TRANSFORM` (fenêtre Transformer ouverte).
+//! `OBS_RS_TRANSFORM` (fenêtre Transformer ouverte), `OBS_RS_PROPS`
+//! (propriétés de la source choisie ouvertes).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -34,6 +35,7 @@ mod theme;
 #[cfg(test)]
 mod ui_tests;
 mod widgets;
+mod props;
 mod xform;
 
 use audio::{DECAY_FAST, Strip};
@@ -249,6 +251,10 @@ struct App {
     clipboard: Vec<doc::Copied>,
     /// Source dont les filtres ont été copiés.
     copied_filters: Option<String>,
+    /// Fenêtre « Propriétés » ouverte.
+    props_win: Option<props::PropsWindow>,
+    /// Ouvrir les propriétés de la source choisie (captures).
+    props_auto: bool,
 }
 
 fn channels_of(setup: &str) -> usize {
@@ -374,6 +380,8 @@ impl App {
             last_screen: None,
             clipboard: Vec::new(),
             copied_filters: None,
+            props_win: None,
+            props_auto: env("OBS_RS_PROPS").is_some(),
         };
         app.snapping = xform::snapping(app.dir.as_deref());
         if let Some(p) = collection {
@@ -409,6 +417,7 @@ impl App {
         self.textures.clear();
         self.sizes.clear();
         self.pdrag = None;
+        self.props_win = None;
         self.selected = None;
         self.group_toggled.clear();
         self.strips.clear();
@@ -727,6 +736,7 @@ impl eframe::App for App {
         self.chat.poll(&ctx);
         self.confirm_modal(&ctx);
         self.transform_window(&ctx);
+        self.props_window(&ctx);
         self.sync_audio();
         if let Some(d) = self.doc.as_mut() {
             d.save_if_due();

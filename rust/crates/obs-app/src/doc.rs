@@ -57,6 +57,9 @@ pub struct Doc {
     redo: Vec<(String, Data)>,
     last_label: String,
     last_change: Option<Instant>,
+    /// Étape tenue ouverte (fenêtre Propriétés) : les modifications de ce
+    /// nom s'y ajoutent sans limite de temps.
+    sticky: Option<String>,
     dirty: bool,
     backed_up: bool,
     /// Aucune écriture (captures de vérification, tests).
@@ -80,6 +83,7 @@ impl Doc {
             redo: Vec::new(),
             last_label: String::new(),
             last_change: None,
+            sticky: None,
             dirty: false,
             backed_up: false,
             read_only,
@@ -98,7 +102,7 @@ impl Doc {
     /// À appeler avant chaque modification : garde l'état pour « Annuler ».
     fn begin(&mut self, label: &str) {
         let merge = self.last_label == label
-            && self.last_change.is_some_and(|t| t.elapsed() < MERGE_WINDOW)
+            && (self.sticky.as_deref() == Some(label) || self.last_change.is_some_and(|t| t.elapsed() < MERGE_WINDOW))
             && !self.undo.is_empty();
         if !merge {
             self.undo.push((label.to_owned(), self.coll.data.clone()));
@@ -115,6 +119,27 @@ impl Doc {
     /// même si elle porte le même nom (début d'un glisser dans l'aperçu).
     pub fn new_step(&mut self) {
         self.last_label.clear();
+    }
+
+    /// Ouvre (`Some(nom)`) ou ferme une étape tenue : tant qu'elle l'est,
+    /// les modifications de ce nom forment une seule étape d'annulation.
+    pub fn stick(&mut self, label: Option<&str>) {
+        self.sticky = label.map(str::to_owned);
+        self.new_step();
+    }
+
+    /// Retire l'étape en cours si c'est encore `label` (bouton « Annuler »
+    /// d'une fenêtre) : la collection revient à l'état d'avant, sans rien
+    /// laisser à « Rétablir ».
+    pub fn drop_step(&mut self, label: &str) -> bool {
+        if self.last_label != label || self.undo.last().is_none_or(|(l, _)| l != label) {
+            return false;
+        }
+        let Some((_, data)) = self.undo.pop() else { return false };
+        self.coll.data = data;
+        self.last_label.clear();
+        self.touch();
+        true
     }
 
     /// Garde l'étape en cours ouverte (glisser qui dure) : les
@@ -746,7 +771,7 @@ pub fn paste_kinds(doc: &Doc, clip: &[Copied]) -> (bool, bool) {
 }
 
 impl Doc {
-    fn source_by_uuid(&self, uuid: &str) -> Option<Source> {
+    pub(crate) fn source_by_uuid(&self, uuid: &str) -> Option<Source> {
         self.coll.sources().into_iter().chain(self.coll.groups()).find(|s| s.uuid == uuid)
     }
 

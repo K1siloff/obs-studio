@@ -94,6 +94,13 @@ impl App {
                 self.selected = picked;
             }
         }
+        // Double-clic sur un élément : ses propriétés (`OBSBasicPreview`).
+        if resp.double_clicked()
+            && let Some((uuid, _)) = resp.interact_pointer_pos().and_then(top)
+        {
+            let uuid = uuid.clone();
+            self.run(crate::edit::Cmd::Properties(uuid));
+        }
         self.preview_mouse(ui, &resp, screen, &hits, frame, parent, &boxes);
         frame
     }

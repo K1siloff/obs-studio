@@ -79,11 +79,11 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Sélection, synchronisée avec l'aperçu | Fait | |
 | Afficher / masquer un élément (œil) | Fait | enregistré dans la collection |
 | Verrouiller un élément | Fait | |
-| Ajouter une source (menu des types, existante ou nouvelle) | Partiel | 13 types d'OBS et sources existantes ; réglages par défaut tant que la fenêtre Propriétés n'existe pas |
+| Ajouter une source (menu des types, existante ou nouvelle) | Partiel | 13 types d'OBS et sources existantes ; la fenêtre Propriétés s'ouvre ensuite (6 types) ; captures sans propriétés pour l'instant |
 | Supprimer, renommer, dupliquer | Fait | dupliquer = Copier puis Coller (Dupliquer), comme OBS |
 | Réordonner (glisser, flèches) | Fait | glisser-déposer animé (dans la scène ou le groupe), flèches, menu |
 | Grouper, dégrouper | Absent | |
-| Propriétés d'une source | Absent | la fenêtre n'existe pas |
+| Propriétés d'une source | Partiel | fenêtre d'OBS (aperçu, Valeurs par défaut, OK, Annuler, une étape d'annulation) ; couleur, image, diaporama, texte GDI+, média, navigateur avec les listes d'OBS ; captures (écran, fenêtre, jeu, webcam, audio) à faire |
 | Filtres d'une source | Partiel | filtres audio seulement (fenêtre Filtres audio) |
 | Interagir (navigateur, fenêtre) | Absent | |
 | Transition d'affichage / de masquage | Absent | |
@@ -180,7 +180,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 
 | Fenêtre | Statut | Remarque |
 |---|---|---|
-| Propriétés d'une source | Absent | |
+| Propriétés d'une source | Partiel | 6 types sur 13 ; double-clic, clic droit, roue de la barre, double-clic dans l'aperçu |
 | Filtres (audio et vidéo) | Partiel | audio seulement |
 | Transformer | Fait | voir Aperçu et éditeur |
 | Interagir | Absent | |
@@ -208,13 +208,13 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Périphérique de capture vidéo (webcam, carte) | Absent | |
 | Capture audio d'entrée / de sortie | Fait | mesure et filtres ; pas de mixage vers une sortie |
 | Capture audio d'une application | Absent | |
-| Image | Partiel | affichée dans l'aperçu, pas de moteur |
-| Diaporama | Absent | |
-| Couleur | Partiel | affichée dans l'aperçu |
-| Texte (GDI+) | Absent | |
-| Source média (FFmpeg) | Absent | |
+| Image | Partiel | affichée dans l'aperçu, propriétés modifiables ; pas de moteur |
+| Diaporama | Partiel | propriétés d'OBS modifiables (fichiers, transitions, durées) ; pas de rendu |
+| Couleur | Partiel | affichée dans l'aperçu, propriétés modifiables ; pas de moteur |
+| Texte (GDI+) | Partiel | propriétés d'OBS modifiables (police, contour, dégradé…) ; pas de rendu |
+| Source média (FFmpeg) | Partiel | propriétés d'OBS modifiables ; pas de lecture |
 | Source VLC | Absent | |
-| Navigateur | Absent | |
+| Navigateur | Partiel | propriétés d'OBS modifiables ; pas de moteur navigateur |
 | Scène imbriquée, groupe | Partiel | structure lue et affichée, pas de rendu |
 | Filtres vidéo (chroma key, clé couleur, correction, LUT, rognage, défilement, netteté, masque, mise à l'échelle, délai, HDR) | Absent | |
 | Filtres NVIDIA (fond, écran vert) | Absent | |
@@ -308,21 +308,21 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 |---|---|---|---|---|
 | 1. Fenêtre principale et menus | 9 | 3 | 19 | 31 |
 | 2. Bloc Scènes | 5 | 0 | 5 | 10 |
-| 3. Bloc Sources | 7 | 2 | 8 | 17 |
+| 3. Bloc Sources | 7 | 3 | 7 | 17 |
 | 4. Aperçu et éditeur | 6 | 1 | 6 | 13 |
 | 5. Audio | 6 | 2 | 9 | 17 |
 | 6. Transitions | 1 | 0 | 4 | 5 |
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
 | 8. Paramètres | 0 | 3 | 7 | 10 |
-| 9. Fenêtres et dialogues d'OBS | 1 | 3 | 13 | 17 |
-| 10. Types de sources (plugins Windows d'OBS) | 1 | 3 | 12 | 16 |
+| 9. Fenêtres et dialogues d'OBS | 1 | 4 | 12 | 17 |
+| 10. Types de sources (plugins Windows d'OBS) | 1 | 7 | 8 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 2 | 0 | 11 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 6 | 3 | 9 | 18 |
-| **Ensemble** | **48** | **23** | **131** | **202** |
+| **Ensemble** | **48** | **29** | **125** | **202** |
 
-Sur 202 fonctions : 48 faites (24 %), 23 partielles (11 %), 131 absentes (65 %).
+Sur 202 fonctions : 48 faites (24 %), 29 partielles (14 %), 125 absentes (62 %).
 
 ## Ordre de travail
 

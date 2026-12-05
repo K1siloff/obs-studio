@@ -153,6 +153,40 @@ impl Painter<'_> {
         }
     }
 
+    /// Dessine une source seule, ajustée dans `rect` (aperçu de la fenêtre
+    /// Propriétés). Faux si elle n'a pas encore de rendu.
+    pub fn source_fit(&mut self, src: &Source, rect: Rect) -> bool {
+        let Some(((w, h), look)) = self.look(src) else { return false };
+        if w == 0 || h == 0 {
+            return false;
+        }
+        let k = (rect.width() / w as f32).min(rect.height() / h as f32);
+        let size = egui::vec2(w as f32 * k, h as f32 * k);
+        let r = Rect::from_center_size(rect.center(), size);
+        match look {
+            Look::Image(tex) => {
+                self.painter.image(
+                    tex.id(),
+                    r,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+            Look::Color(c) => {
+                self.painter.rect_filled(r, 0.0, c);
+            }
+            Look::Scene(name) => {
+                let Some((_, inner)) = self.loaded.scene_or_group(&name) else { return false };
+                let inner = inner.clone();
+                let c = inner.canvas(self.loaded.base);
+                self.screen = Affine2 { a: k, b: 0.0, c: 0.0, d: k, tx: r.min.x, ty: r.min.y };
+                self.scene(&inner, c, Affine2::IDENTITY, 1, false);
+            }
+            Look::Frame(_) => return false,
+        }
+        true
+    }
+
     /// Dessine une scène, `parent` menant de son canevas au canevas principal.
     /// `selectable` : ses éléments peuvent porter la sélection (premier
     /// niveau, ou contenu d'un groupe).
