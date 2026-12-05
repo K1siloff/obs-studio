@@ -80,10 +80,38 @@ pub const HOVER_TIME: f32 = 0.12;
 pub const SELECT_TIME: f32 = 0.18;
 pub const APPEAR_TIME: f32 = 0.22;
 
+// « Réduire les animations » (Paramètres > Accessibilité) : toutes les
+// durées tombent à zéro, celles d'egui comprises. Propre au fil de
+// l'interface (les fenêtres détachées y tournent aussi).
+thread_local! {
+    static REDUCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn reduced_motion() -> bool {
+    REDUCED.with(|r| r.get())
+}
+
+pub fn set_reduced_motion(ctx: &egui::Context, on: bool) {
+    REDUCED.with(|r| r.set(on));
+    ctx.global_style_mut(|s| s.animation_time = if on { 0.0 } else { SELECT_TIME });
+}
+
+/// Une durée d'animation, nulle quand les animations sont réduites.
+pub fn motion_time(secs: f32) -> f32 {
+    if reduced_motion() { 0.0 } else { secs }
+}
+
+/// Progression d'une apparition commencée il y a `elapsed` secondes
+/// (sortie cubique sur `APPEAR_TIME`) ; tout de suite 1 si les animations
+/// sont réduites.
+pub fn appear(elapsed: f32) -> f32 {
+    if reduced_motion() { 1.0 } else { ease_out(elapsed / APPEAR_TIME) }
+}
+
 /// Valeur animée de 0 à 1 (ou de 1 à 0) avec une sortie en douceur
 /// (cubique), à partir d'un état vrai / faux.
 pub fn fade(ctx: &egui::Context, id: egui::Id, on: bool, secs: f32) -> f32 {
-    let t = ctx.animate_bool_with_time(id, on, secs);
+    let t = ctx.animate_bool_with_time(id, on, motion_time(secs));
     ease_out(t)
 }
 

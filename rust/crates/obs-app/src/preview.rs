@@ -67,6 +67,8 @@ pub struct Painter<'a> {
     pub screen: Affine2,
     pub selected: Option<&'a str>,
     pub accent: Color32,
+    /// Côtés rognés du cadre choisi (`GetCropColor`), en tirets.
+    pub crop_color: Color32,
     /// Étiquettes déjà posées, pour ne pas les superposer.
     pub labels: Vec<Rect>,
     /// Zones cliquables des éléments du premier niveau, dans l'ordre de
@@ -277,7 +279,15 @@ impl Painter<'_> {
                 let hit = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(x, y)| self.to_screen(&frame, x, y));
                 self.hit(depth, &src.uuid, hit);
                 if selected {
-                    self.selection(&frame);
+                    // `DrawSelectedItem` : un côté rogné (sans cadre) en
+                    // tirets de la couleur de rognage.
+                    let c = item.crop;
+                    let cropped = if item.bounds_type == BoundsType::None {
+                        [c.top > 0, c.right > 0, c.bottom > 0, c.left > 0]
+                    } else {
+                        [false; 4]
+                    };
+                    self.selection_sides(&frame, cropped);
                     self.selected_frame = Some(frame);
                 }
             }
@@ -363,10 +373,22 @@ impl Painter<'_> {
 
     /// Cadre de sélection et ses huit poignées, comme dans l'aperçu d'OBS.
     fn selection(&self, frame: &Affine2) {
+        self.selection_sides(frame, [false; 4]);
+    }
+
+    /// Cadre de sélection et ses poignées ; `cropped` : haut, droite, bas,
+    /// gauche rognés.
+    fn selection_sides(&self, frame: &Affine2, cropped: [bool; 4]) {
         let pts = [(0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (1.0, 0.5), (1.0, 1.0), (0.5, 1.0), (0.0, 1.0), (0.0, 0.5)]
             .map(|(x, y)| self.to_screen(frame, x, y));
-        let corners = vec![pts[0], pts[2], pts[4], pts[6]];
-        self.painter.add(Shape::closed_line(corners, Stroke::new(1.5, self.accent)));
+        let sides = [(pts[0], pts[2]), (pts[2], pts[4]), (pts[4], pts[6]), (pts[6], pts[0])];
+        for ((a, b), crop) in sides.into_iter().zip(cropped) {
+            if crop {
+                self.painter.extend(Shape::dashed_line(&[a, b], Stroke::new(1.5, self.crop_color), 6.0, 4.0));
+            } else {
+                self.painter.line_segment([a, b], Stroke::new(1.5, self.accent));
+            }
+        }
         for p in pts {
             self.painter.rect_filled(Rect::from_center_size(p, egui::vec2(7.0, 7.0)), 1.0, self.accent);
         }

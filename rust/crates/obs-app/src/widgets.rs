@@ -208,12 +208,9 @@ fn meter_colors(muted: bool) -> MeterColors {
             clip: Color32::WHITE,
         }
     } else {
-        MeterColors {
-            fg: [METER_GREEN, METER_YELLOW, METER_RED],
-            bg: METER_BG,
-            magnitude: Color32::BLACK,
-            clip: Color32::WHITE,
-        }
+        // Couleurs de Yami, ou celles de Paramètres > Accessibilité.
+        let a = crate::a11y::colors();
+        MeterColors { fg: a.meter_fg, bg: a.meter_bg, magnitude: Color32::BLACK, clip: Color32::WHITE }
     }
 }
 

@@ -3,7 +3,7 @@
 //! fenêtres séparées (Filtres, Propriétés audio avancées, docks détachés)
 //! en fondu.
 
-use crate::theme::{APPEAR_TIME, ease_out};
+use crate::theme::appear;
 use eframe::egui::{self, AreaState, Order, emath::TSTransform};
 
 /// Distance du glissé d'ouverture (points) : le menu descend en place.
@@ -19,7 +19,7 @@ pub fn slide_in_layers(ctx: &egui::Context) {
             continue;
         }
         let Some(at) = AreaState::load(ctx, layer.id).and_then(|s| s.last_became_visible_at) else { continue };
-        let t = ease_out((now - at) as f32 / APPEAR_TIME);
+        let t = appear((now - at) as f32);
         let offset = SLIDE * (1.0 - t);
         ctx.set_transform_layer(layer, TSTransform::from_translation(egui::vec2(0.0, -offset)));
         if t < 1.0 {
@@ -37,7 +37,7 @@ pub fn viewport_fade(ui: &mut egui::Ui) {
     let (start, last) = ctx.data(|d| d.get_temp::<(f64, f64)>(id)).unwrap_or((now, now));
     let start = if now - last > 0.5 { now } else { start };
     ctx.data_mut(|d| d.insert_temp(id, (start, now)));
-    let t = ease_out((now - start) as f32 / APPEAR_TIME);
+    let t = appear((now - start) as f32);
     if t < 1.0 {
         ui.multiply_opacity(t);
         ctx.request_repaint();

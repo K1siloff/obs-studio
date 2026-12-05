@@ -370,6 +370,7 @@ pub(crate) enum Tab {
     Video,
     Audio,
     Hotkeys,
+    Accessibility,
     Summary,
 }
 
@@ -380,6 +381,7 @@ pub(crate) struct SettingsState {
     pub audio: AudioForm,
     pub hotkeys: HotkeysForm,
     pub general: crate::settings_general::GeneralForm,
+    pub a11y: crate::a11y::A11yForm,
     /// `basic.ini` du profil.
     pub path: PathBuf,
     /// `user.ini` (réglages de l'application).
@@ -401,6 +403,7 @@ impl SettingsState {
         tab: Tab,
         l: Option<&Loaded>,
         hotkeys: HotkeysForm,
+        interface: crate::a11y::Interface,
     ) -> Result<Self, String> {
         let c = Config::open(profile_ini, OpenType::Always).map_err(|e| format!("{e:?}"))?;
         let u = Config::open(user_ini, OpenType::Always).map_err(|e| format!("{e:?}"))?;
@@ -411,6 +414,7 @@ impl SettingsState {
             audio: AudioForm::load(&c, &u, l),
             hotkeys,
             general: crate::settings_general::GeneralForm::load(&u),
+            a11y: crate::a11y::A11yForm::load(&u, interface),
             path: profile_ini.to_owned(),
             user_path: user_ini.to_owned(),
             error: None,
@@ -418,7 +422,7 @@ impl SettingsState {
     }
 
     fn dirty(&self) -> bool {
-        self.video.changed.any() || self.audio.any() || self.hotkeys.any() || self.general.any()
+        self.video.changed.any() || self.audio.any() || self.hotkeys.any() || self.general.any() || self.a11y.any()
     }
 }
 
@@ -747,7 +751,7 @@ impl App {
             })
         }));
         let hotkeys = HotkeysForm::load(&self.hotkeys, groups);
-        SettingsState::load(&path, &user, tab, self.loaded.as_ref().ok(), hotkeys)
+        SettingsState::load(&path, &user, tab, self.loaded.as_ref().ok(), hotkeys, self.interface)
     }
 
     /// Charge le formulaire s'il ne l'est pas (premier affichage, profil
@@ -819,6 +823,26 @@ impl App {
             self.general = s.general.now;
             self.snapping = crate::xform::snapping(self.dir.as_deref());
         }
+        // Accessibilité : [Accessibility] de user.ini (`SaveA11ySettings`),
+        // puis l'aperçu et les vumètres changent de couleurs aussitôt.
+        if s.a11y.colors_changed() {
+            if let Err(e) = write(&s.user_path, &mut |u| s.a11y.now.save(u)) {
+                s.error = Some(format!("user.ini non écrit : {e}"));
+                return;
+            }
+            crate::a11y::set_colors(s.a11y.now.effective());
+        }
+        if s.a11y.ui != s.a11y.ui_original {
+            let ui = s.a11y.ui;
+            if !self.layout.ephemeral
+                && let Err(e) = ui.save()
+            {
+                s.error = Some(format!("interface.json non écrit : {e}"));
+                return;
+            }
+            self.interface = ui;
+            crate::theme::set_reduced_motion(&self.egui_ctx, ui.reduce_motion);
+        }
         if s.audio.changed.sources
             && let Some(doc) = self.doc.as_mut()
         {
@@ -885,6 +909,7 @@ impl App {
                 (Tab::Audio, "Audio"),
                 (Tab::Video, "Vidéo"),
                 (Tab::Hotkeys, "Raccourcis clavier"),
+                (Tab::Accessibility, "Accessibilité"),
                 (Tab::Summary, "Résumé du profil"),
             ] {
                 let on = s.tab == t;
@@ -906,6 +931,7 @@ impl App {
                 audio_modal(&ctx, &mut s.audio);
             }
             Tab::Hotkeys => group(ui, "", |ui| hotkeys_page(ui, &mut s.hotkeys, &hk)),
+            Tab::Accessibility => crate::a11y::a11y_page(ui, &mut s.a11y),
         }
         let dirty = s.dirty();
         if let Some(e) = &s.error {

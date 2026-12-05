@@ -1466,3 +1466,79 @@ fn menus_qui_glissent_a_l_ouverture() {
     assert_eq!(offset(&h), 0.0);
     assert!(h.query_by_label("Verrouiller la prévisualisation").is_some());
 }
+
+/// Paramètres > Accessibilité : couleurs d'OBS (préréglage Daltoniens,
+/// une couleur choisie) et « Réduire les animations ».
+#[test]
+fn page_accessibilite() {
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(prof.join("basic.ini"), "[General]\nName=Essai\n").unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n",
+    )
+    .unwrap();
+    let mut h = harness(&dir);
+    h.set_size(egui::vec2(1500.0, 1200.0));
+    assert_eq!(crate::a11y::colors(), crate::a11y::Colors::theme());
+    h.state_mut().page = crate::Page::Settings;
+    h.run_steps(4);
+    h.get_by_label("Accessibilité").click();
+    h.run_steps(3);
+    h.get_by_label("Utiliser des couleurs différentes").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Préréglage des couleurs").click();
+    h.run_steps(2);
+    h.get_by_label("Daltoniens").click();
+    h.run_steps(2);
+    // Une couleur choisie : le préréglage passe à « Personnalisé ».
+    h.get_by_label("Sélectionner : Bordure de la source (survol)").click();
+    h.run_steps(3);
+    h.get_by_label("Code de la couleur").type_text("");
+    h.get_by_label("Code de la couleur").focus();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("Code de la couleur").type_text("#12ab34");
+    h.run_steps(2);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT2") {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        h.run_steps(2);
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("OK").click();
+    h.run_steps(2);
+    h.get_by_label("Réduire les animations").click();
+    h.run_steps(2);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Appliquer").click();
+    h.run_steps(3);
+    let u = obs_config::Config::open(dir.join("user.ini"), obs_config::OpenType::Existing).unwrap();
+    assert!(u.get_bool("Accessibility", "OverrideColors"));
+    assert_eq!(u.get_int("Accessibility", "ColorPreset"), 99);
+    assert_eq!(u.get_int("Accessibility", "SelectRed"), 0x3349F9);
+    assert_eq!(u.get_int("Accessibility", "SelectBlue"), 0xFF34AB12);
+    let c = crate::a11y::colors();
+    assert_eq!(c.selection, crate::a11y::rgb(0x3349F9));
+    assert_eq!(c.hover, egui::Color32::from_rgb(0x12, 0xab, 0x34));
+    assert!(crate::theme::reduced_motion());
+    assert_eq!(h.ctx.global_style().animation_time, 0.0);
+    // Un menu s'ouvre directement à sa place.
+    h.state_mut().page = crate::Page::Editor;
+    h.run_steps(3);
+    h.get_by_label("Édition").click();
+    h.step();
+    h.step();
+    let ctx = h.ctx.clone();
+    let layers: Vec<egui::LayerId> = ctx.memory(|m| m.areas().visible_layer_ids().into_iter().collect());
+    let moved = layers
+        .into_iter()
+        .filter(|l| l.order == egui::Order::Foreground)
+        .filter_map(|l| ctx.layer_transform_to_global(l))
+        .any(|t| t.translation.y != 0.0);
+    assert!(!moved);
+    crate::theme::set_reduced_motion(&ctx, false);
+}

@@ -813,7 +813,7 @@ impl App {
 
     pub(crate) fn manage_window(&mut self, ctx: &egui::Context) {
         let Some(dialog) = self.manage.as_mut() else { return };
-        let t = ease_out(self.manage_at.elapsed().as_secs_f32() / APPEAR_TIME);
+        let t = appear(self.manage_at.elapsed().as_secs_f32());
         let mut done = false;
         let mut submit: Option<(Kind, Action, String)> = None;
         let mut remove: Option<(Kind, String)> = None;

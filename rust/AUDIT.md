@@ -53,7 +53,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Icône dans la zone de notification | Absent | |
 | Traductions (choix de la langue) | Absent | interface en français seulement |
 | Thèmes (Yami, Classique, Acri, Rachni, Grey, Light, Dark) | Partiel | Yami seulement |
-| Accessibilité : couleurs, densité, taille de police | Absent | |
+| Accessibilité : couleurs, densité, taille de police | Partiel | couleurs faites (voir Paramètres > Accessibilité) ; densité et taille de police relèvent de la page Apparence, absente |
 
 ## 2. Bloc Scènes
 
@@ -175,7 +175,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Audio (fréquence, canaux, périphériques globaux, vumètres) | Fait | page portée d'OBS : fréquence et canaux (message de redémarrage, confirmation du multicanal), tampon faible latence (user.ini), vumètres appliqués aux tranches ouvertes, six périphériques globaux (`ResetAudioDevice` : création « Mic/Aux (2) », changement, retrait), appuyer-pour-couper/parler et délais par source |
 | Vidéo (résolutions, filtre de réduction, images/s) | Fait | page portée d'OBS : écrans réels, réductions proposées et sortie la plus proche, format d'image, filtre indisponible à résolution égale, trois modes d'images/s ; seules les valeurs touchées sont écrites dans basic.ini ; le canevas suit la base comme libobs |
 | Raccourcis | Fait | raccourcis de l'interface ayant une action ici (activer / désactiver le mode studio, Transition : [Hotkeys] de basic.ini, ancien nom TogglePreviewProgram repris), des scènes (passer à la scène, afficher / cacher chaque élément) puis audio de chaque source, dans l'ordre d'OBS (paires marquées « * » avec leur infobulle) ; saisie au clavier avec modificateurs et aux boutons de souris (milieu, latéraux) ; plusieurs combinaisons par action (+ / − / effacer), filtre par nom et par touche, doublons signalés sauf entre membres d'une paire ; Appliquer écrit les touches et recharge le gestionnaire. Les raccourcis de diffusion, d'enregistrement, de relecture, de caméra virtuelle, de capture d'écran et des transitions rapides s'ajouteront avec ces fonctions (lignes Absent ailleurs) |
-| Accessibilité | Absent | |
+| Accessibilité | Fait | « Utiliser des couleurs différentes », préréglages Par défaut / Daltoniens / Personnalisé, 9 couleurs (sélection, rognage, survol, 6 bandes du vumètre) avec « Sélectionner une couleur » ; rangées dans [Accessibility] de user.ini comme `SaveA11ySettings` (entiers 0xAABBGGRR) ; l'aperçu (cadre choisi, côtés rognés en tirets, survol, guides d'espacement) et les vumètres changent aussitôt. Sans la case : couleurs du thème Yami |
 | Avancé (priorité, rendu, couleurs, cache, réseau, remux auto) | Absent | |
 | Enregistrer un réglage | Partiel | pages Général, Vidéo, Audio et Raccourcis (Appliquer / Annuler, refusé tant qu'OBS est ouvert) ; Apparence, Diffusion, Sortie, Accessibilité et Avancé restent en lecture seule |
 
@@ -301,7 +301,7 @@ ralentir (60 images/s, aucune animation qui retarde une action).
 | Barre d'état : changement d'état (enregistrement, erreurs) en fondu | Absent | |
 | Indicateur « en direct » / « enregistrement » animé | Absent | arrive avec les sorties |
 | Transitions de scène animées dans l'aperçu | Absent | moteur vidéo |
-| Réglage « réduire les animations » (accessibilité) | Absent | |
+| Réglage « réduire les animations » (accessibilité) | Fait | Paramètres > Accessibilité > Animations : fondus, glissés, apparitions, barre de navigation et animations d'egui deviennent instantanés ; rangé dans `%APPDATA%\obs-rs-studio\interface.json` (OBS n'a pas ce réglage) |
 
 ## Totaux
 
@@ -309,23 +309,23 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 
 | Domaine | Fait | Partiel | Absent | Total |
 |---|---|---|---|---|
-| 1. Fenêtre principale et menus | 16 | 4 | 11 | 31 |
+| 1. Fenêtre principale et menus | 16 | 5 | 10 | 31 |
 | 2. Bloc Scènes | 9 | 0 | 1 | 10 |
 | 3. Bloc Sources | 13 | 1 | 3 | 17 |
 | 4. Aperçu et éditeur | 11 | 1 | 4 | 16 |
 | 5. Audio | 9 | 0 | 8 | 17 |
 | 6. Transitions | 1 | 0 | 4 | 5 |
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
-| 8. Paramètres | 3 | 3 | 4 | 10 |
+| 8. Paramètres | 4 | 3 | 3 | 10 |
 | 9. Fenêtres et dialogues d'OBS | 3 | 2 | 12 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 1 | 12 | 3 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
-| 14. Motion design | 8 | 2 | 8 | 18 |
-| **Ensemble** | **81** | **28** | **96** | **205** |
+| 14. Motion design | 9 | 2 | 7 | 18 |
+| **Ensemble** | **83** | **29** | **93** | **205** |
 
-Sur 205 fonctions : 81 faites (40 %), 28 partielles (14 %), 96 absentes (47 %).
+Sur 205 fonctions : 83 faites (40 %), 29 partielles (14 %), 93 absentes (45 %).
 
 ## Ordre de travail
 

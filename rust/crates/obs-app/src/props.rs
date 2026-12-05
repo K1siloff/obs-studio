@@ -1864,6 +1864,7 @@ impl App {
                     screen: obs_scene::Affine2::IDENTITY,
                     selected: None,
                     accent: ACCENT,
+                    crop_color: crate::a11y::colors().crop,
                     labels: Vec::new(),
                     hits: Vec::new(),
                     selected_frame: None,

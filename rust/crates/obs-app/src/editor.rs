@@ -63,7 +63,8 @@ impl App {
             textures: &mut self.textures,
             screen,
             selected: if interactive { self.selected.as_deref() } else { None },
-            accent: ACCENT,
+            accent: crate::a11y::colors().selection,
+            crop_color: crate::a11y::colors().crop,
             labels: Vec::new(),
             hits: Vec::new(),
             selected_frame: None,
@@ -92,7 +93,7 @@ impl App {
             && let Some((uuid, q)) = top(pos)
             && self.selected.as_deref() != Some(uuid.as_str())
         {
-            clipped.add(Shape::closed_line(q.to_vec(), Stroke::new(1.0, ACCENT.linear_multiply(0.6))));
+            clipped.add(Shape::closed_line(q.to_vec(), Stroke::new(1.0, crate::a11y::colors().hover)));
         }
         // Aperçu verrouillé : ni choix ni déplacement à la souris (`locked`).
         // Espace maintenu : zoom et défilement, rien d'autre.
@@ -330,7 +331,7 @@ impl App {
         }
         let base = (l.base.width, l.base.height);
         let spacers = g::spacers(&item, &frame, group_rot, base, self.zoom.amount);
-        g::draw_spacers(painter, &spacers, canvas, ACCENT);
+        g::draw_spacers(painter, &spacers, canvas, crate::a11y::colors().selection);
     }
 
     /// Aperçu désactivé : le message d'OBS, et son clic droit pour le

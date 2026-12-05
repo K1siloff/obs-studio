@@ -20,6 +20,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod a11y;
 mod audio;
 mod chat;
 mod doc;
@@ -302,6 +303,8 @@ struct App {
     last_screen: Option<obs_scene::Affine2>,
     /// Mise à l'échelle et zoom de l'aperçu.
     zoom: preview_zoom::PreviewZoom,
+    /// Réglages propres au logiciel (réduire les animations).
+    interface: a11y::Interface,
     /// Motif de débordement d'OBS, chargé au premier besoin.
     overflow_tex: Option<eframe::egui::TextureHandle>,
     /// Sources copiées (Ctrl+C).
@@ -470,6 +473,7 @@ impl App {
             transform_open: env("OBS_RS_TRANSFORM").is_some(),
             last_screen: None,
             zoom: Default::default(),
+            interface: Default::default(),
             overflow_tex: None,
             clipboard: Vec::new(),
             copied_filters: None,
@@ -478,6 +482,7 @@ impl App {
         };
         app.snapping = xform::snapping(app.dir.as_deref());
         app.general = settings_general::General::read(app.dir.as_deref());
+        app.interface = a11y::startup(egui_ctx, app.dir.as_deref(), app.layout.ephemeral);
         app.view = view::ViewOptions::read(app.dir.as_deref());
         if app.view.always_on_top {
             egui_ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(view::window_level(true)));
@@ -900,7 +905,7 @@ impl eframe::App for App {
             .show(ui, |ui| self.menu_bar(ui));
         // Barre latérale repliable (50 px fermée, 200 px ouverte), avec son
         // bouton de bascule sur toute la hauteur.
-        let open = ctx.animate_bool_with_time(egui::Id::unique("nav-ouverte"), self.nav_open, 0.3);
+        let open = ctx.animate_bool_with_time(egui::Id::unique("nav-ouverte"), self.nav_open, motion_time(0.3));
         egui::Panel::left("navigation")
             .exact_size(50.0 + 150.0 * open)
             .resizable(false)
@@ -939,7 +944,7 @@ impl eframe::App for App {
             self.shown_page = self.page;
             self.page_at = Instant::now();
         }
-        let appear = ease_out(self.page_at.elapsed().as_secs_f32() / APPEAR_TIME);
+        let appear = appear(self.page_at.elapsed().as_secs_f32());
         ui.multiply_opacity(appear);
         match self.page {
             Page::Editor => {

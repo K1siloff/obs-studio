@@ -490,7 +490,7 @@ impl App {
             Confirm::Item { name, .. } => ("Supprimer la source", format!("Supprimer « {name} » de la scène ?")),
         };
         let mut answer = None;
-        let t = ease_out(self.confirm_at.elapsed().as_secs_f32() / APPEAR_TIME);
+        let t = appear(self.confirm_at.elapsed().as_secs_f32());
         egui::Modal::new(egui::Id::unique("confirmation")).show(ctx, |ui| {
             ui.multiply_opacity(t);
             ui.set_width(360.0);
@@ -1167,8 +1167,8 @@ pub fn grid_drop_target(rows: &[DropRow], drag: &Drag, p: egui::Pos2) -> Option<
 /// Barre d'insertion verticale (grille), qui glisse vers sa place.
 pub fn paint_drag_grid(ui: &egui::Ui, drag: &Drag, (x, top, bottom): (f32, f32, f32)) {
     let ctx = ui.ctx();
-    let x = ctx.animate_value_with_time(egui::Id::unique(("barre-insertion-x", drag.list)), x, 0.09);
-    let y = ctx.animate_value_with_time(egui::Id::unique(("barre-insertion-y", drag.list)), top, 0.09);
+    let x = ctx.animate_value_with_time(egui::Id::unique(("barre-insertion-x", drag.list)), x, motion_time(0.09));
+    let y = ctx.animate_value_with_time(egui::Id::unique(("barre-insertion-y", drag.list)), top, motion_time(0.09));
     let h = bottom - top;
     let p = ui.painter();
     p.line_segment([egui::pos2(x, y + 2.0), egui::pos2(x, y + h - 2.0)], egui::Stroke::new(2.0, ACCENT));
@@ -1180,7 +1180,7 @@ pub fn paint_drag_grid(ui: &egui::Ui, drag: &Drag, (x, top, bottom): (f32, f32, 
 /// de la ligne sous le pointeur.
 pub fn paint_drag(ui: &egui::Ui, drag: &Drag, bar_y: f32, x: egui::Rangef) {
     let ctx = ui.ctx();
-    let y = ctx.animate_value_with_time(egui::Id::unique(("barre-insertion", drag.list)), bar_y, 0.09);
+    let y = ctx.animate_value_with_time(egui::Id::unique(("barre-insertion", drag.list)), bar_y, motion_time(0.09));
     let p = ui.painter();
     p.line_segment([egui::pos2(x.min + 4.0, y), egui::pos2(x.max - 4.0, y)], egui::Stroke::new(2.0, ACCENT));
     p.circle_filled(egui::pos2(x.min + 4.0, y), 3.5, ACCENT);
@@ -1195,7 +1195,7 @@ fn paint_ghost(ui: &egui::Ui, drag: &Drag) {
     let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("fantome-de-ligne"));
     let fp = ctx.layer_painter(layer);
     // Le fantôme apparaît en fondu et se soulève légèrement.
-    let t = ease_out(drag.since.elapsed().as_secs_f32() / APPEAR_TIME);
+    let t = appear(drag.since.elapsed().as_secs_f32());
     let rect = rect.translate(egui::vec2(0.0, -3.0 * t));
     fp.rect_filled(rect.translate(egui::vec2(0.0, 4.0)), 4.0, egui::Color32::from_black_alpha((70.0 * t) as u8));
     fp.rect(rect, 3.0, PRIMARY.gamma_multiply(0.92 * t), egui::Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);

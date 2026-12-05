@@ -141,11 +141,13 @@ pub(crate) fn color_menu(ui: &mut egui::Ui, scene: &str, id: i64, current: ItemC
     }
 }
 
-/// Fenêtre « Couleur personnalisée » (`QColorDialog` avec alpha) : la
-/// ligne suit la couleur en direct, Annuler la rend.
-pub(crate) struct ColorDialog {
-    pub scene: String,
-    pub id: i64,
+/// Boîte de choix de couleur (`QColorDialog`) : carré, teinte, opacité si
+/// `alpha`, code HTML, OK / Annuler. Sert à la couleur des éléments et à
+/// la page Accessibilité.
+#[derive(Clone, Debug)]
+pub(crate) struct Pick {
+    pub title: String,
+    pub alpha: bool,
     /// État du sélecteur (garde la teinte d'un gris).
     hsva: Hsva,
     /// La couleur retenue, exacte (un code tapé n'est pas arrondi).
@@ -154,9 +156,95 @@ pub(crate) struct ColorDialog {
     at: Instant,
 }
 
-impl ColorDialog {
+impl Pick {
+    pub fn new(title: impl Into<String>, rgba: [u8; 4], alpha: bool) -> Self {
+        let rgba = if alpha { rgba } else { [rgba[0], rgba[1], rgba[2], 255] };
+        Self {
+            title: title.into(),
+            alpha,
+            hsva: Hsva::from_srgba_unmultiplied(rgba),
+            rgba,
+            hex: if alpha { to_hex(rgba) } else { to_hex_rgb(rgba) },
+            at: Instant::now(),
+        }
+    }
+
     pub fn rgba(&self) -> [u8; 4] {
         self.rgba
+    }
+
+    /// Dessine la boîte ; `Some(true)` : OK, `Some(false)` : Annuler.
+    pub fn modal(&mut self, ctx: &egui::Context, id: &str) -> Option<bool> {
+        let mut answer = None;
+        let t = appear(self.at.elapsed().as_secs_f32());
+        egui::Modal::new(egui::Id::unique(id)).show(ctx, |ui| {
+            ui.multiply_opacity(t);
+            ui.set_width(260.0);
+            ui.add_space(6.0 * (1.0 - t));
+            ui.label(RichText::new(&self.title).font(medium(15.0)).color(TITLE));
+            ui.add_space(8.0);
+            if picker(ui, &mut self.hsva, self.alpha) {
+                self.rgba = self.hsva.to_srgba_unmultiplied();
+                if !self.alpha {
+                    self.rgba[3] = 255;
+                }
+                self.hex = if self.alpha { to_hex(self.rgba) } else { to_hex_rgb(self.rgba) };
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                // La couleur obtenue, sur un damier si elle est transparente.
+                let (r, _) = ui.allocate_exact_size(egui::vec2(36.0, 22.0), Sense::hover());
+                checkers(ui.painter(), r);
+                let [cr, cg, cb, ca] = self.rgba;
+                ui.painter().rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(cr, cg, cb, ca));
+                ui.painter().rect_stroke(r, 2.0, Stroke::new(1.0, BORDER), egui::StrokeKind::Outside);
+                ui.add_space(8.0);
+                ui.label("HTML");
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.hex).desired_width(110.0).font(egui::TextStyle::Monospace),
+                );
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Code de la couleur"));
+                if r.changed()
+                    && let Some(mut c) = parse_hex(&self.hex)
+                {
+                    if !self.alpha {
+                        c[3] = 255;
+                    }
+                    self.hsva = Hsva::from_srgba_unmultiplied(c);
+                    self.rgba = c;
+                }
+            });
+            ui.add_space(12.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let ok = egui::Button::new(RichText::new("OK").color(TITLE)).fill(PRIMARY);
+                if ui.add(ok).clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                    answer = Some(true);
+                }
+                if ui.button("Annuler").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    answer = Some(false);
+                }
+            });
+        });
+        answer
+    }
+}
+
+/// `#RRGGBB` (`HexRgb`).
+pub(crate) fn to_hex_rgb([r, g, b, _]: [u8; 4]) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// Fenêtre « Couleur personnalisée » (`QColorDialog` avec alpha) : la
+/// ligne suit la couleur en direct, Annuler la rend.
+pub(crate) struct ColorDialog {
+    pub scene: String,
+    pub id: i64,
+    pick: Pick,
+}
+
+impl ColorDialog {
+    pub fn rgba(&self) -> [u8; 4] {
+        self.pick.rgba()
     }
 }
 
@@ -241,11 +329,14 @@ fn bar(ui: &mut egui::Ui, name: &str, value: &mut f32, alpha: bool, at: impl Fn(
 }
 
 /// Le sélecteur : carré, teinte, opacité ; vrai si la couleur a bougé.
-fn picker(ui: &mut egui::Ui, hsva: &mut Hsva) -> bool {
+fn picker(ui: &mut egui::Ui, hsva: &mut Hsva, alpha: bool) -> bool {
     ui.spacing_mut().item_spacing.y = 10.0;
     let mut changed = sv_square(ui, hsva);
     let (s, v) = (hsva.s.max(0.0), hsva.v.max(0.0));
     changed |= bar(ui, "Teinte", &mut hsva.h, false, |x| opaque(x, 1.0, 1.0));
+    if !alpha {
+        return changed;
+    }
     let h = hsva.h;
     changed |= bar(ui, "Opacité", &mut hsva.a, true, |x| {
         let [r, g, b, _] = Hsva::new(h, s, v, 1.0).to_srgba_unmultiplied();
@@ -259,62 +350,12 @@ impl App {
     pub(crate) fn open_color_dialog(&mut self, scene: String, id: i64) {
         let Some((item, _)) = self.item_at(&scene, id) else { return };
         let rgba = parse_hex(item.private_settings.get_string("color")).unwrap_or(DEFAULT_CUSTOM);
-        self.color_dialog = Some(ColorDialog {
-            scene,
-            id,
-            hsva: Hsva::from_srgba_unmultiplied(rgba),
-            rgba,
-            hex: to_hex(rgba),
-            at: Instant::now(),
-        });
+        self.color_dialog = Some(ColorDialog { scene, id, pick: Pick::new("Couleur personnalisée", rgba, true) });
     }
 
     pub(crate) fn color_modal(&mut self, ctx: &egui::Context) {
         let Some(d) = self.color_dialog.as_mut() else { return };
-        let mut answer = None;
-        let t = ease_out(d.at.elapsed().as_secs_f32() / APPEAR_TIME);
-        egui::Modal::new(egui::Id::unique("couleur-element")).show(ctx, |ui| {
-            ui.multiply_opacity(t);
-            ui.set_width(260.0);
-            ui.add_space(6.0 * (1.0 - t));
-            ui.label(RichText::new("Couleur personnalisée").font(medium(15.0)).color(TITLE));
-            ui.add_space(8.0);
-            if picker(ui, &mut d.hsva) {
-                d.rgba = d.hsva.to_srgba_unmultiplied();
-                d.hex = to_hex(d.rgba);
-            }
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                // Avant (ancienne couleur de la ligne) et après.
-                let (r, _) = ui.allocate_exact_size(egui::vec2(36.0, 22.0), Sense::hover());
-                checkers(ui.painter(), r);
-                let [cr, cg, cb, ca] = d.rgba;
-                ui.painter().rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(cr, cg, cb, ca));
-                ui.painter().rect_stroke(r, 2.0, Stroke::new(1.0, BORDER), egui::StrokeKind::Outside);
-                ui.add_space(8.0);
-                ui.label("HTML");
-                let r = ui
-                    .add(egui::TextEdit::singleline(&mut d.hex).desired_width(110.0).font(egui::TextStyle::Monospace));
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Code de la couleur"));
-                if r.changed()
-                    && let Some(c) = parse_hex(&d.hex)
-                {
-                    d.hsva = Hsva::from_srgba_unmultiplied(c);
-                    d.rgba = c;
-                }
-            });
-            ui.add_space(12.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let ok = egui::Button::new(RichText::new("OK").color(TITLE)).fill(PRIMARY);
-                if ui.add(ok).clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
-                    answer = Some(true);
-                }
-                if ui.button("Annuler").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-                    answer = Some(false);
-                }
-            });
-        });
-        let Some(ok) = answer else { return };
+        let Some(ok) = d.pick.modal(ctx, "couleur-element") else { return };
         let Some(d) = self.color_dialog.take() else { return };
         if ok {
             let color = ItemColor::Custom(Some(d.rgba()));
