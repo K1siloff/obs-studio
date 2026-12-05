@@ -65,7 +65,7 @@ pub(crate) fn parse_nvenc(text: &str) -> Option<NvCaps> {
 }
 
 /// Dossier des exécutables d'OBS (`bin/64bit`).
-fn obs_bin_dir() -> Option<std::path::PathBuf> {
+pub(crate) fn obs_bin_dir() -> Option<std::path::PathBuf> {
     #[cfg(windows)]
     {
         use winreg::RegKey;
@@ -124,7 +124,18 @@ pub(crate) fn ported(id: &str) -> bool {
             | "av1_texture_amf"
             | "ffmpeg_svt_av1"
             | "ffmpeg_aom_av1"
-    )
+    ) || qsv(id).is_some()
+}
+
+/// Encodeurs QSV (`obs-qsv11`) : codec et version de leurs réglages.
+fn qsv(id: &str) -> Option<(&'static str, i32)> {
+    Some(match id {
+        "obs_qsv11" | "obs_qsv11_soft" => ("avc", 1),
+        "obs_qsv11_v2" | "obs_qsv11_soft_v2" => ("avc", 2),
+        "obs_qsv11_av1" | "obs_qsv11_av1_soft" => ("av1", 2),
+        "obs_qsv11_hevc" | "obs_qsv11_hevc_soft" => ("hevc", 2),
+        _ => return None,
+    })
 }
 
 fn nv_codec(id: &str, caps: &NvCaps) -> (NvCodec, &'static str) {
@@ -200,7 +211,23 @@ pub(crate) fn defaults(id: &str, caps: &NvCaps, s: &mut Data) {
             s.set_default_string("rate_control", "CBR");
             s.set_default_int("preset", 8);
         }
-        _ => {}
+        _ => {
+            if let Some((codec, ver)) = qsv(id) {
+                s.set_default_string("target_usage", "TU4");
+                s.set_default_int("bitrate", 5000);
+                s.set_default_int("max_bitrate", 6000);
+                s.set_default_string("profile", if codec == "avc" { "high" } else { "main" });
+                s.set_default_string("rate_control", "CBR");
+                s.set_default_int("__ver", i64::from(ver));
+                for k in ["cqp", "qpi", "qpp", "qpb", "icq_quality"] {
+                    s.set_default_int(k, 23);
+                }
+                s.set_default_int("keyint_sec", 0);
+                s.set_default_string("latency", "normal");
+                s.set_default_int("bframes", 3);
+                s.set_default_bool("repeat_headers", false);
+            }
+        }
     }
 }
 
@@ -215,7 +242,10 @@ pub(crate) fn properties(id: &str, caps: &NvCaps) -> Option<Properties> {
         "av1_texture_amf" => amf(&mut p, "av1"),
         "ffmpeg_svt_av1" => av1(&mut p, true),
         "ffmpeg_aom_av1" => av1(&mut p, false),
-        _ => return None,
+        _ => {
+            let (codec, ver) = qsv(id)?;
+            qsv_props(&mut p, codec, ver);
+        }
     }
     Some(p)
 }
@@ -496,6 +526,139 @@ fn amf(p: &mut Properties, codec: &str) {
     }
 }
 
+/// Anciennes valeurs de latence (`update_latency`).
+fn qsv_update_latency(s: &mut Data) {
+    let mut update = false;
+    let mut async_depth = 4;
+    if s.item("async_depth").is_some() {
+        async_depth = s.get_int("async_depth");
+        s.erase("async_depth");
+        update = true;
+    }
+    let mut la_depth = 15;
+    if s.item("la_depth").is_some() {
+        la_depth = s.get_int("la_depth");
+        s.erase("la_depth");
+        update = true;
+    }
+    let rc = s.get_string("rate_control").to_owned();
+    let lookahead = match rc.to_ascii_uppercase().as_str() {
+        "LA_CBR" => Some("CBR"),
+        "LA_VBR" => Some("VBR"),
+        "LA_ICQ" => Some("ICQ"),
+        _ => None,
+    };
+    if let Some(v) = lookahead {
+        s.set_string("rate_control", v);
+    }
+    if update {
+        let latency = if lookahead.is_some() {
+            if la_depth == 0 || la_depth >= 15 { "normal" } else { "low" }
+        } else if async_depth != 1 {
+            "normal"
+        } else {
+            "ultra-low"
+        };
+        s.set_string("latency", latency);
+    }
+}
+
+/// Anciens noms de vitesse et de contrôle du débit (`update_targetusage`,
+/// `update_ratecontrol`).
+fn qsv_update_names(s: &mut Data) {
+    let tu = match s.get_string("target_usage").to_ascii_lowercase().as_str() {
+        "veryslow" | "quality" => Some("TU1"),
+        "slower" => Some("TU2"),
+        "slow" => Some("TU3"),
+        "medium" | "balanced" => Some("TU4"),
+        "fast" => Some("TU5"),
+        "faster" => Some("TU6"),
+        "veryfast" | "speed" => Some("TU7"),
+        _ => None,
+    };
+    if let Some(v) = tu {
+        s.set_string("target_usage", v);
+    }
+    match s.get_string("rate_control").to_ascii_uppercase().as_str() {
+        "VCM" => s.set_string("rate_control", "CBR"),
+        "AVBR" => s.set_string("rate_control", "VBR"),
+        _ => {}
+    }
+}
+
+/// `obs_qsv_props`. ICQ demande un processeur Haswell ou plus récent : OBS
+/// le propose aussi quand la plateforme est inconnue, ce qui est fait ici.
+fn qsv_props(p: &mut Properties, codec: &str, ver: i32) {
+    if let Some(l) = p.add_list("rate_control", "Contrôle du débit", ComboType::List, ComboFormat::String) {
+        for v in ["CBR", "VBR", "CQP", "ICQ"] {
+            l.list_add_string(v, v);
+        }
+        l.set_modified_callback(|props, _, s| {
+            let rc = s.get_string("rate_control").to_ascii_uppercase();
+            vis(props, "max_bitrate", rc == "VBR");
+            vis(props, "bitrate", !(rc == "CQP" || rc == "ICQ"));
+            for k in ["qpi", "qpb", "qpp", "cqp"] {
+                vis(props, k, rc == "CQP");
+            }
+            vis(props, "icq_quality", rc == "ICQ");
+            qsv_update_latency(s);
+            qsv_update_names(s);
+            true
+        });
+    }
+    if let Some(n) = p.add_int("bitrate", "Débit", 50, 10_000_000, 50) {
+        n.int_set_suffix(Some(" Kbps"));
+    }
+    if let Some(n) = p.add_int("max_bitrate", "Débit maximal", 50, 10_000_000, 50) {
+        n.int_set_suffix(Some(" Kbps"));
+    }
+    if ver >= 2 {
+        p.add_int("cqp", "CQP", 1, if codec == "av1" { 63 } else { 51 }, 1);
+    } else {
+        p.add_int("qpi", "QPI", 1, 51, 1);
+        p.add_int("qpp", "QPP", 1, 51, 1);
+        p.add_int("qpb", "QPB", 1, 51, 1);
+    }
+    p.add_int("icq_quality", "Qualité ICQ", 1, 51, 1);
+    if let Some(l) = p.add_list("target_usage", "Utilisation ciblée", ComboType::List, ComboFormat::String) {
+        for (v, n) in [
+            ("TU1", "TU1 : La plus lente (meilleure qualité)"),
+            ("TU2", "TU2 : Plus lente"),
+            ("TU3", "TU3 : Lente"),
+            ("TU4", "TU4 : Équilibrée (qualité moyenne)"),
+            ("TU5", "TU5 : Rapide"),
+            ("TU6", "TU6 : Plus rapide"),
+            ("TU7", "TU7 : La plus rapide (meilleures performances)"),
+        ] {
+            l.list_add_string(n, v);
+        }
+    }
+    if let Some(l) = p.add_list("profile", "Profil", ComboType::List, ComboFormat::String) {
+        let names: &[&str] = match codec {
+            "avc" => &["high", "main", "baseline"],
+            "av1" => &["main"],
+            _ => &["main", "main10"],
+        };
+        for v in names {
+            l.list_add_string(v, v);
+        }
+    }
+    if let Some(n) = p.add_int("keyint_sec", "Intervalle d'images clés (0 = auto)", 0, 20, 1) {
+        n.int_set_suffix(Some(" s"));
+    }
+    if let Some(l) = p.add_list("latency", "Latence", ComboType::List, ComboFormat::String) {
+        for v in ["ultra-low", "low", "normal"] {
+            l.list_add_string(v, v);
+        }
+        l.set_long_description(Some(
+            "Il y a un compromis entre latence et qualité.\nSi vous souhaitez une qualité supérieure, sélectionnez \
+             le mode 'normal' qui peut engendrer plus de 2s de latence.\nSi vous avez besoin d'une latence \
+             inférieure à 500 ms, sélectionnez le mode 'latence ultra faible'.",
+        ));
+    }
+    p.add_int("bframes", "Images B", 0, 3, 1);
+}
+
 fn av1(p: &mut Properties, svt: bool) {
     if let Some(l) = p.add_list("rate_control", "Contrôle du débit", ComboType::List, ComboFormat::String) {
         for v in ["CBR", "CQP", "VBR"] {
@@ -567,5 +730,22 @@ mod tests {
         p.apply_settings(&mut s);
         assert!(p.get("target_quality").unwrap().visible() && !p.get("bitrate").unwrap().visible());
         assert!(parse_nvenc("[general]\nnvenc_supported=false\n").is_none());
+        // QSV : anciens réglages convertis par le rappel du contrôle du débit.
+        let mut s = Data::new();
+        s.set_string("rate_control", "LA_VBR");
+        s.set_int("la_depth", 10);
+        s.set_string("target_usage", "veryfast");
+        defaults("obs_qsv11_v2", &caps, &mut s);
+        let mut p = properties("obs_qsv11_v2", &caps).unwrap();
+        p.apply_settings(&mut s);
+        assert_eq!(s.get_string("rate_control"), "VBR");
+        assert_eq!(s.get_string("latency"), "low");
+        assert_eq!(s.get_string("target_usage"), "TU7");
+        assert!(s.item("la_depth").is_none());
+        // Le rappel juge la visibilité avant la conversion (comme OBS) ; la
+        // vue, redessinée, la juge ensuite sur « VBR ».
+        p.apply_settings(&mut s);
+        assert!(p.get("max_bitrate").unwrap().visible() && !p.get("cqp").unwrap().visible());
+        assert!(properties("obs_qsv11", &caps).unwrap().contains("qpi"));
     }
 }

@@ -2253,3 +2253,143 @@ fn parametres_sortie_appliques() {
         serde_json::from_str(&std::fs::read_to_string(prof.join("streamEncoder.json")).unwrap()).unwrap();
     assert_eq!(json, serde_json::json!({ "rate_control": "CQP" }));
 }
+
+/// FFmpeg de test : deux formats et quatre encodeurs, comme la sonde les rend.
+fn ff_fixture() -> &'static obs_platform::ffmpeg::FfInfo {
+    use obs_platform::ffmpeg::{FfCodec, FfFormat, FfInfo};
+    let c = |name: &str, long: &str, id: i32, video: bool| FfCodec {
+        name: name.into(),
+        long_name: Some(long.into()),
+        id,
+        video,
+    };
+    let encoders = vec![
+        c("libx264", "libx264 H.264 / AVC", 27, true),
+        c("aac", "AAC (Advanced Audio Coding)", 86018, false),
+        c("libvorbis", "libvorbis", 86021, false),
+        c("pcm_s16le", "PCM signed 16-bit little-endian", 65536, false),
+    ];
+    let mkv = FfFormat {
+        name: "matroska".into(),
+        long_name: Some("Matroska".into()),
+        mime_type: Some("video/x-matroska".into()),
+        extensions: Some("mkv".into()),
+        audio_codec: 86021,
+        video_codec: 27,
+        compatible: vec![0, 1, 2, 3],
+        default_audio: Some(encoders[2].clone()),
+        default_video: Some(encoders[0].clone()),
+    };
+    let wav = FfFormat {
+        name: "wav".into(),
+        long_name: Some("WAV / WAVE (Waveform Audio)".into()),
+        mime_type: None,
+        extensions: Some("wav".into()),
+        audio_codec: 65536,
+        video_codec: 0,
+        compatible: vec![3],
+        default_audio: Some(encoders[3].clone()),
+        default_video: None,
+    };
+    Box::leak(Box::new(FfInfo { formats: vec![wav, mkv], encoders }))
+}
+
+#[test]
+fn sortie_ffmpeg_et_video_multipiste() {
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(
+        prof.join("basic.ini"),
+        "[General]\nName=Essai\n[Video]\nBaseCX=1920\nBaseCY=1080\n[Output]\nMode=Advanced\n\
+         [AdvOut]\nRecType=FFmpeg\nFFFormat=inconnu\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n",
+    )
+    .unwrap();
+    let mut h = harness_dt(&dir, 0.05);
+    h.set_size(egui::vec2(1500.0, 1500.0));
+    h.state_mut().page = crate::Page::Settings;
+    h.run_steps(4);
+    h.get_by_label("Sortie").click();
+    h.run_steps(3);
+    {
+        let o = &mut h.state_mut().settings.as_mut().unwrap().output;
+        o.ff_info = Some(ff_fixture());
+        o.adopt_ff();
+        // Format inconnu : « Format par défaut », comme `SelectFormat`.
+        assert!(o.now.ff.format.is_empty());
+    }
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, "Enregistrement").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Codec audio/vidéo deviné à partir du chemin d'accès ou de l'URL").is_some());
+    // Matroska : encodeurs par défaut du format.
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Format de conteneur").click();
+    h.run_steps(3);
+    h.get_by_label("matroska").click();
+    h.run_steps(3);
+    {
+        let ff = &h.state().settings.as_ref().unwrap().output.now.ff;
+        assert_eq!((ff.vencoder.as_str(), ff.vencoder_id), ("libx264", 27));
+        assert_eq!((ff.aencoder.as_str(), ff.aencoder_id), ("libvorbis", 86021));
+    }
+    assert!(h.query_by_label("Matroska").is_some());
+    // Vidéo désactivée : ses réglages sont grisés.
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Encodeur vidéo FFmpeg").click();
+    h.run_steps(3);
+    h.get_by_label("Désactiver l'encodeur").click();
+    h.run_steps(3);
+    let spin = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Débit vidéo");
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&spin).is_disabled());
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Encodeur audio FFmpeg").click();
+    h.run_steps(3);
+    h.get_by_label("aac - AAC (Advanced Audio Coding)").click();
+    h.run_steps(3);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+
+    // Vidéo multipiste cochée sur la page Stream : l'encodeur du stream
+    // passe sous son contrôle.
+    {
+        let s = h.state_mut().settings.as_mut().unwrap();
+        s.stream.now.kind = crate::settings_stream::Kind::Custom;
+        s.stream.now.custom_server = "rtmp://exemple.invalid/live".into();
+        s.stream.now.multitrack = true;
+    }
+    // La notice s'affiche au-dessus des onglets et les décale.
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, "Streaming").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Personnalisé... Vidéo multipiste contrôle certains de vos paramètres de flux").is_some());
+    // L'enregistrement reprend l'encodeur vidéo du stream : il reste actif ;
+    // l'encodeur audio, propre à l'enregistrement, est grisé.
+    let disabled = |h: &Harness<'static, App>, name: &str| {
+        let n = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, name);
+        egui_kittest::kittest::NodeT::accesskit_node(&n).is_disabled()
+    };
+    assert!(!disabled(&h, "Encodeur vidéo"));
+    assert!(disabled(&h, "Encodeur audio"));
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT2") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    {
+        let s = h.state_mut().settings.as_mut().unwrap();
+        s.stream.now = s.stream.original.clone();
+    }
+    h.run_steps(2);
+
+    h.get_by_label("Appliquer").click();
+    h.run_steps(3);
+    let c = obs_config::Config::open(prof.join("basic.ini"), obs_config::OpenType::Existing).unwrap();
+    assert_eq!(c.get_string("AdvOut", "FFFormat"), Some("matroska"));
+    assert_eq!(c.get_string("AdvOut", "FFFormatMimeType"), Some("video/x-matroska"));
+    assert_eq!(c.get_string("AdvOut", "FFExtension"), Some("mkv"));
+    assert_eq!(c.get_int("AdvOut", "FFVEncoderId"), 0);
+    assert_eq!(c.get_string("AdvOut", "FFVEncoder"), Some(""));
+    assert_eq!(c.get_int("AdvOut", "FFAEncoderId"), 86018);
+    assert_eq!(c.get_string("AdvOut", "FFAEncoder"), Some("aac"));
+}

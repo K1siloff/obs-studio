@@ -6,6 +6,7 @@
 
 pub mod capture;
 pub mod dshow;
+pub mod ffmpeg;
 
 use obs_hotkey::{Hotkeys, Key, KeyCombination, modifiers};
 

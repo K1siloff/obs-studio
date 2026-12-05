@@ -16,6 +16,7 @@ use crate::theme::*;
 use eframe::egui::{self, RichText};
 use obs_config::Config;
 use obs_data::Data;
+use obs_platform::ffmpeg::{FfCodec, FfFormat, FfInfo};
 
 /// Formats d'enregistrement (`LoadFormats`) ; HLS n'existe qu'en avancé.
 const FORMATS: [(&str, &str); 10] = [
@@ -322,10 +323,14 @@ pub(crate) struct FFmpeg {
     pub abitrate: i64,
     pub acustom: String,
     pub mixes: i64,
-    /// Format et encodeurs choisis dans OBS (gardés tels quels).
+    /// Format (`FFFormat`, `FFFormatMimeType`) ; vide : format par défaut.
     pub format: String,
+    pub mime: String,
+    /// Encodeurs (`FFVEncoder` / `FFVEncoderId`…) ; vide et 0 : désactivé.
     pub vencoder: String,
+    pub vencoder_id: i64,
     pub aencoder: String,
+    pub aencoder_id: i64,
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -375,18 +380,23 @@ pub(crate) struct OutputForm {
     profile_dir: std::path::PathBuf,
     /// Qualité choisie avant « Sans perte », rétablie si on refuse.
     last_quality: String,
+    /// Formats et encodeurs du FFmpeg d'OBS (`None` : OBS introuvable).
+    pub ff_info: Option<&'static FfInfo>,
+    /// Vidéo multipiste activée sur la page Stream (`UpdateMultitrackVideo`).
+    pub mtv: bool,
 }
 
 /// Réglages d'un encodeur vidéo du mode avancé
 /// (`CreateEncoderPropertyView`) : ceux du fichier du profil pour
 /// l'encodeur enregistré, vides dès qu'on en choisit un autre.
 pub(crate) struct EncEdit {
-    /// Réglages lus dans le fichier du profil.
+    /// Encodeur enregistré et réglages lus dans son fichier.
+    saved_id: String,
     file: Data,
     /// Encodeur affiché et ses valeurs (celles de l'utilisateur seules).
     id: String,
     pub data: Data,
-    /// L'encodeur a changé depuis le chargement : il repart de zéro.
+    /// L'encodeur a changé depuis le chargement : ses réglages sont réécrits.
     reset: bool,
     /// Une propriété a été modifiée.
     pub edited: bool,
@@ -403,6 +413,7 @@ impl EncEdit {
         Self {
             data: file.clone(),
             file,
+            saved_id: id.to_owned(),
             id: id.to_owned(),
             reset: false,
             edited: false,
@@ -411,11 +422,12 @@ impl EncEdit {
         }
     }
 
-    /// Suit l'encodeur choisi (`on_advOutEncoder_currentIndexChanged`).
+    /// Suit l'encodeur choisi (`on_advOutEncoder_currentIndexChanged`) :
+    /// l'encodeur enregistré reprend son fichier, un autre repart de zéro.
     fn sync(&mut self, id: &str) {
         if self.id != id {
             self.id = id.to_owned();
-            self.data = Data::new();
+            self.data = if id == self.saved_id { self.file.clone() } else { Data::new() };
             self.reset = true;
             self.edited = false;
             self.fresh = true;
@@ -559,8 +571,11 @@ impl OutputForm {
                 acustom: st("AdvOut", "FFACustom", ""),
                 mixes: int("AdvOut", "FFAudioMixes", 1),
                 format: st("AdvOut", "FFFormat", ""),
+                mime: st("AdvOut", "FFFormatMimeType", ""),
                 vencoder: st("AdvOut", "FFVEncoder", ""),
+                vencoder_id: int("AdvOut", "FFVEncoderId", 0),
                 aencoder: st("AdvOut", "FFAEncoder", ""),
+                aencoder_id: int("AdvOut", "FFAEncoderId", 0),
             },
             track_bitrate: std::array::from_fn(|i| int("AdvOut", &format!("Track{}Bitrate", i + 1), 160)),
             track_name: std::array::from_fn(|i| st("AdvOut", &format!("Track{}Name", i + 1), "")),
@@ -604,7 +619,7 @@ impl OutputForm {
         raw.stream.rescale_res.clone_from(&shown.stream.rescale_res);
         raw.rec.rescale_res.clone_from(&shown.rec.rescale_res);
         raw.ff.rescale_res.clone_from(&shown.ff.rescale_res);
-        Self {
+        let mut me = Self {
             raw,
             now: shown.clone(),
             original: shown,
@@ -620,7 +635,11 @@ impl OutputForm {
             custom_vod,
             profile_dir: profile_dir.to_owned(),
             last_quality: String::new(),
-        }
+            ff_info: ff_probe(),
+            mtv: false,
+        };
+        me.adopt_ff();
+        me
     }
 
     /// `WriteJsonData` des deux encodeurs vidéo.
@@ -644,6 +663,16 @@ impl OutputForm {
     fn rec_rate(&self) -> (i64, String) {
         let caps = encoder_props::nvenc_caps().unwrap_or_default();
         if self.now.rec.encoder == "none" { self.stream_props.rate(&caps) } else { self.rec_props.rate(&caps) }
+    }
+
+    /// Choix FFmpeg relus comme OBS au chargement (`SelectFormat`,
+    /// `SelectEncoder`) : format inconnu ⇒ format par défaut, encodeur
+    /// absent de la liste ⇒ celui par défaut du format.
+    pub fn adopt_ff(&mut self) {
+        let Some(info) = self.ff_info else { return };
+        for v in [&mut self.original, &mut self.now] {
+            normalize_ff(info, &mut v.ff);
+        }
     }
 
     /// Plafond de mémoire (75 % de la mémoire installée).
@@ -925,6 +954,24 @@ impl OutputForm {
         s_int(c, A, "FFABitrate", nf.abitrate, rf.abitrate);
         s_str(c, A, "FFACustom", &nf.acustom, &rf.acustom);
         c.set_int(A, "FFAudioMixes", nf.mixes);
+        // `SaveFormat` / `SaveEncoder` : toujours réécrits.
+        if let Some(info) = self.ff_info {
+            c.set_string(A, "FFFormat", &nf.format);
+            c.set_string(A, "FFFormatMimeType", &nf.mime);
+            match ff_format(info, &nf.format, &nf.mime) {
+                Some(f) => {
+                    let ext = f.extensions.as_deref().unwrap_or("");
+                    c.set_string(A, "FFExtension", ext.split(',').next().unwrap_or(""));
+                }
+                None => {
+                    c.remove_value(A, "FFExtension");
+                }
+            }
+            c.set_int(A, "FFVEncoderId", nf.vencoder_id);
+            c.set_string(A, "FFVEncoder", if nf.vencoder_id != 0 { &nf.vencoder } else { "" });
+            c.set_int(A, "FFAEncoderId", nf.aencoder_id);
+            c.set_string(A, "FFAEncoder", if nf.aencoder_id != 0 { &nf.aencoder } else { "" });
+        }
         for i in 0..6 {
             s_str(
                 c,
@@ -959,6 +1006,125 @@ fn label(ui: &mut egui::Ui, text: &str, changed: bool) {
 /// Avertissement (`text-warning`) ou erreur (`text-danger`) sous un groupe.
 fn note(ui: &mut egui::Ui, text: &str, danger: bool) {
     ui.add(egui::Label::new(RichText::new(text).color(if danger { WARNING() } else { INFO() })).wrap());
+}
+
+/// FFmpeg d'OBS, lu une fois par session.
+fn ff_probe() -> Option<&'static FfInfo> {
+    static INFO: std::sync::OnceLock<Option<FfInfo>> = std::sync::OnceLock::new();
+    INFO.get_or_init(|| {
+        if cfg!(test) {
+            return None;
+        }
+        obs_platform::ffmpeg::probe(&encoder_props::obs_bin_dir()?)
+    })
+    .as_ref()
+}
+
+/// `strequal` d'OBS : une chaîne vide vaut un pointeur nul.
+fn ff_eq(a: &str, b: Option<&str>) -> bool {
+    a == b.unwrap_or("")
+}
+
+/// Libellé d'un format (`LoadFormats`) ; `None` sans piste audio ni vidéo.
+fn ff_format_label(f: &FfFormat) -> Option<String> {
+    match (f.has_audio(), f.has_video()) {
+        (false, false) => None,
+        (true, false) => Some(format!("{} (Audio)", f.name)),
+        (false, true) => Some(format!("{} (Vidéo)", f.name)),
+        (true, true) => Some(f.name.clone()),
+    }
+}
+
+/// Formats proposés, triés comme la liste d'OBS.
+fn ff_formats(info: &FfInfo) -> Vec<(&FfFormat, String)> {
+    let mut v: Vec<(&FfFormat, String)> = info.formats.iter().filter_map(|f| Some((f, ff_format_label(f)?))).collect();
+    v.sort_by(|a, b| a.1.cmp(&b.1));
+    v
+}
+
+/// Format enregistré (nom et type MIME), s'il est proposé.
+fn ff_format<'a>(info: &'a FfInfo, name: &str, mime: &str) -> Option<&'a FfFormat> {
+    ff_formats(info).into_iter().map(|(f, _)| f).find(|f| f.name == name && ff_eq(mime, f.mime_type.as_deref()))
+}
+
+fn ff_codec_label(c: &FfCodec, default: bool) -> String {
+    let mut t = match &c.long_name {
+        Some(l) => format!("{} - {l}", c.name),
+        None => c.name.clone(),
+    };
+    if default {
+        t.push_str(" (Encodeur par défaut)");
+    }
+    t
+}
+
+/// `GetDefaultEncoder` : nom et identifiant, vides si le format n'a pas
+/// cette piste.
+fn ff_default(f: &FfFormat, video: bool) -> (String, i64) {
+    let d = if video { f.default_video.as_ref() } else { f.default_audio.as_ref() };
+    d.map_or((String::new(), 0), |c| (c.name.clone(), i64::from(c.id)))
+}
+
+/// `ReloadCodecs` : encodeurs du format (tous si la compatibilité est
+/// ignorée), celui par défaut marqué, triés, « Désactiver » en tête.
+fn ff_codecs(info: &FfInfo, f: &FfFormat, ignore_compat: bool, video: bool) -> Vec<(Option<FfCodec>, String)> {
+    let all: Vec<&FfCodec> = if ignore_compat {
+        info.encoders.iter().collect()
+    } else {
+        f.compatible.iter().filter_map(|&i| info.encoders.get(i)).collect()
+    };
+    let mut list: Vec<(Option<FfCodec>, String)> =
+        all.into_iter().filter(|c| c.video == video).map(|c| (Some(c.clone()), ff_codec_label(c, false))).collect();
+    let has = if video { f.has_video() } else { f.has_audio() };
+    let d = if video { f.default_video.as_ref() } else { f.default_audio.as_ref() };
+    if has && let Some(d) = d {
+        if let Some(i) = list.iter().position(|(c, _)| c.as_ref().is_some_and(|c| c.id == d.id && c.name == d.name)) {
+            list.remove(i);
+        }
+        list.push((Some(d.clone()), ff_codec_label(d, true)));
+    }
+    list.sort_by(|a, b| a.1.cmp(&b.1));
+    list.insert(0, (None, "Désactiver l'encodeur".to_owned()));
+    list
+}
+
+/// Valeur d'un encodeur dans la liste (`FFmpegCodec::operator==`).
+fn ff_key(name: &str, id: i64) -> String {
+    format!("{id}:{name}")
+}
+
+fn normalize_ff(info: &FfInfo, x: &mut FFmpeg) {
+    let Some(f) = ff_format(info, &x.format, &x.mime) else {
+        x.format.clear();
+        x.mime.clear();
+        (x.vencoder, x.vencoder_id, x.aencoder, x.aencoder_id) = (String::new(), 0, String::new(), 0);
+        return;
+    };
+    x.mime = f.mime_type.clone().unwrap_or_default();
+    for video in [true, false] {
+        let list = ff_codecs(info, f, x.ignore_compat, video);
+        let (name, id) =
+            if video { (&mut x.vencoder, &mut x.vencoder_id) } else { (&mut x.aencoder, &mut x.aencoder_id) };
+        let key = ff_key(name, *id);
+        let found = list.iter().any(|(c, _)| match c {
+            Some(c) => ff_key(&c.name, i64::from(c.id)) == key,
+            None => name.is_empty() && *id == 0,
+        });
+        if !found {
+            (*name, *id) = ff_default(f, video);
+        }
+    }
+}
+
+/// Encodeurs remis à ceux par défaut du format (`on_advOutFFFormat_currentIndexChanged`).
+fn reset_ff_encoders(info: &FfInfo, x: &mut FFmpeg) {
+    match ff_format(info, &x.format, &x.mime) {
+        Some(f) => {
+            (x.vencoder, x.vencoder_id) = ff_default(f, true);
+            (x.aencoder, x.aencoder_id) = ff_default(f, false);
+        }
+        None => (x.vencoder, x.vencoder_id, x.aencoder, x.aencoder_id) = (String::new(), 0, String::new(), 0),
+    }
 }
 
 type Items = Vec<(String, String, bool)>;
@@ -1106,6 +1272,8 @@ fn estimate_note(ui: &mut egui::Ui, seconds: i64, kbps: i64, max_mb: i64) {
 pub(crate) fn output_page(ui: &mut egui::Ui, f: &mut OutputForm, stream: &StreamForm) {
     f.vod_offered = stream.service_name() == Some("Twitch") || (f.custom_vod && stream.is_custom());
     f.sync_encoders();
+    let mtv_name = stream.multitrack_on();
+    f.mtv = mtv_name.is_some();
     let o = f.original.clone();
     group(ui, "", |ui| {
         grid(ui, "sortie-mode", |ui| {
@@ -1124,9 +1292,15 @@ pub(crate) fn output_page(ui: &mut egui::Ui, f: &mut OutputForm, stream: &Stream
     if !f.encoders.from_log {
         note(
             ui,
-            "Aucun journal d'OBS ne donne la liste des encodeurs chargés : seuls les encodeurs logiciels sont              proposés. Lancez OBS une fois pour la compléter.",
+            "Aucun journal d'OBS ne donne la liste des encodeurs chargés : seuls les encodeurs logiciels sont \
+             proposés. Lancez OBS une fois pour la compléter.",
             false,
         );
+        ui.add_space(8.0);
+    }
+    // `multitrackVideoNoticeBox`.
+    if let Some(name) = &mtv_name {
+        note(ui, &format!("{} {name} contrôle certains de vos paramètres de flux", stream.service_text()), false);
         ui.add_space(8.0);
     }
     if f.now.advanced {
@@ -1171,6 +1345,9 @@ fn simple_page(ui: &mut egui::Ui, f: &mut OutputForm, stream: &StreamForm, o: &O
     let (vcodecs, acodecs) = stream.codecs();
     let os = &o.simple;
     // --- Diffusion -------------------------------------------------------
+    // `update_simple_output_settings` : la vidéo multipiste prend la main sur
+    // la diffusion, sauf si l'enregistrement reprend l'encodeur du stream.
+    let mtv_off = f.mtv && f.now.simple.quality != "Stream";
     group(ui, "Streaming", |ui| {
         let encs = f.simple_stream_encoders(&vcodecs);
         let audio_encs = f.simple_audio(Some(&acodecs));
@@ -1179,30 +1356,38 @@ fn simple_page(ui: &mut egui::Ui, f: &mut OutputForm, stream: &StreamForm, o: &O
         let vod_offered = f.vod_offered;
         grid(ui, "sortie-simple-diffusion", |ui| {
             let s = &mut f.now.simple;
-            label(ui, "Débit vidéo", s.vbitrate != os.vbitrate);
-            spin(ui, "Débit vidéo", &mut s.vbitrate, 200..=1_000_000, " Kbps", 50.0);
+            ui.add_enabled_ui(!mtv_off, |ui| label(ui, "Débit vidéo", s.vbitrate != os.vbitrate));
+            ui.add_enabled_ui(!mtv_off, |ui| spin(ui, "Débit vidéo", &mut s.vbitrate, 200..=1_000_000, " Kbps", 50.0));
             ui.end_row();
 
-            label(ui, "Débit audio", s.abitrate != os.abitrate);
+            ui.add_enabled_ui(!mtv_off, |ui| label(ui, "Débit audio", s.abitrate != os.abitrate));
             let items: Items = audio_bitrates(surround).iter().map(|b| (b.to_string(), b.to_string(), true)).collect();
-            if let Some(v) =
-                combo(ui, "sortie-simple-abitrate", "Débit audio", &s.abitrate.to_string(), &items, "", 120.0)
+            if let Some(v) = ui
+                .add_enabled_ui(!mtv_off, |ui| {
+                    combo(ui, "sortie-simple-abitrate", "Débit audio", &s.abitrate.to_string(), &items, "", 120.0)
+                })
+                .inner
             {
                 s.abitrate = v.parse().unwrap_or(160);
             }
             ui.end_row();
 
-            label(ui, "Encodeur vidéo", s.stream_enc != os.stream_enc);
+            ui.add_enabled_ui(!mtv_off, |ui| label(ui, "Encodeur vidéo", s.stream_enc != os.stream_enc));
             let items: Items = encs.iter().map(|e| ((*e).to_owned(), simple_label(e).to_owned(), true)).collect();
-            if let Some(v) = combo(
-                ui,
-                "sortie-simple-encodeur",
-                "Encodeur vidéo",
-                &s.stream_enc,
-                &items,
-                "Sélectionner un encodeur...",
-                360.0,
-            ) {
+            if let Some(v) = ui
+                .add_enabled_ui(!mtv_off, |ui| {
+                    combo(
+                        ui,
+                        "sortie-simple-encodeur",
+                        "Encodeur vidéo",
+                        &s.stream_enc,
+                        &items,
+                        "Sélectionner un encodeur...",
+                        360.0,
+                    )
+                })
+                .inner
+            {
                 s.stream_enc = v;
             }
             ui.end_row();
@@ -1221,11 +1406,14 @@ fn simple_page(ui: &mut egui::Ui, f: &mut OutputForm, stream: &StreamForm, o: &O
                 items.push((cur.clone(), cur.clone(), false));
             }
             let shown = if items.iter().any(|(v, _, _)| v == cur) { cur.clone() } else { default.to_owned() };
-            label(ui, "Pré-réglage d'encodeur", *cur != *original_preset);
+            ui.add_enabled_ui(!mtv_off, |ui| label(ui, "Pré-réglage d'encodeur", *cur != *original_preset));
             let shown_items: Items =
                 items.iter().map(|(v, l, on)| (v.clone(), l.clone(), *on || *v == shown)).collect();
-            if let Some(v) =
-                combo(ui, "sortie-simple-prereglage", "Pré-réglage d'encodeur", &shown, &shown_items, "", 360.0)
+            if let Some(v) = ui
+                .add_enabled_ui(!mtv_off, |ui| {
+                    combo(ui, "sortie-simple-prereglage", "Pré-réglage d'encodeur", &shown, &shown_items, "", 360.0)
+                })
+                .inner
             {
                 *cur = v;
             }
@@ -1240,8 +1428,12 @@ fn simple_page(ui: &mut egui::Ui, f: &mut OutputForm, stream: &StreamForm, o: &O
             );
             ui.end_row();
             if s.use_advanced {
-                label(ui, "Paramètres personnalisés de l'encodeur", s.custom != os.custom);
-                text(ui, "Paramètres personnalisés de l'encodeur", &mut s.custom, 360.0);
+                ui.add_enabled_ui(!mtv_off, |ui| {
+                    label(ui, "Paramètres personnalisés de l'encodeur", s.custom != os.custom)
+                });
+                ui.add_enabled_ui(!mtv_off, |ui| {
+                    text(ui, "Paramètres personnalisés de l'encodeur", &mut s.custom, 360.0)
+                });
                 ui.end_row();
                 if vod_offered {
                     ui.label("");
@@ -1250,17 +1442,22 @@ fn simple_page(ui: &mut egui::Ui, f: &mut OutputForm, stream: &StreamForm, o: &O
                 }
             }
 
-            label(ui, "Encodeur audio", s.stream_aenc != os.stream_aenc);
+            ui.add_enabled_ui(!mtv_off, |ui| label(ui, "Encodeur audio", s.stream_aenc != os.stream_aenc));
             let items: Items = audio_encs.iter().map(|e| ((*e).to_owned(), simple_label(e).to_owned(), true)).collect();
-            if let Some(v) = combo(
-                ui,
-                "sortie-simple-aencodeur",
-                "Encodeur audio",
-                &s.stream_aenc,
-                &items,
-                "Sélectionner un encodeur...",
-                360.0,
-            ) {
+            if let Some(v) = ui
+                .add_enabled_ui(!mtv_off, |ui| {
+                    combo(
+                        ui,
+                        "sortie-simple-aencodeur",
+                        "Encodeur audio",
+                        &s.stream_aenc,
+                        &items,
+                        "Sélectionner un encodeur...",
+                        360.0,
+                    )
+                })
+                .inner
+            {
                 s.stream_aenc = v;
             }
             ui.end_row();
@@ -1526,6 +1723,17 @@ fn encoder_view(ui: &mut egui::Ui, e: &mut EncEdit, file: &str) {
     if let Some(mut props) = encoder_props::properties(&e.id, &caps) {
         let mut eff = e.effective(&caps);
         props.apply_settings(&mut eff);
+        // Valeurs réécrites par les rappels (anciens réglages convertis,
+        // comme `update_latency` de QSV) : gardées sans compter comme une
+        // modification, comme dans la vue d'OBS.
+        for (k, v) in crate::props::callback_writes(&e.data, &eff) {
+            e.data.set_value(obs_data::Slot::User, &k, v);
+        }
+        let erased: Vec<String> =
+            e.data.iter().filter(|(k, _)| eff.item(k).is_none()).map(|(k, _)| k.to_owned()).collect();
+        for k in erased {
+            e.data.erase(&k);
+        }
         let mut edits = Vec::new();
         ui.push_id(file, |ui| crate::props::view(ui, &props, &eff, &mut e.view, &mut edits));
         if !edits.is_empty() {
@@ -1538,7 +1746,7 @@ fn encoder_view(ui: &mut egui::Ui, e: &mut EncEdit, file: &str) {
         return;
     }
     let rate = e.rate(&caps);
-    let t = if e.reset {
+    let t = if e.reset && e.id != e.saved_id {
         "Nouvel encodeur : il repartira de ses réglages par défaut.".to_owned()
     } else if rate.0 > 0 || !rate.1.is_empty() {
         format!("Débit : {} Kbps · Contrôle du débit : {} ({file})", rate.0, rate.1.to_uppercase())
@@ -1557,6 +1765,9 @@ fn adv_streaming(ui: &mut egui::Ui, f: &mut OutputForm, stream: &StreamForm, o: 
     let v_items: Items = f.adv_encoders(true, Some(&vcodecs)).into_iter().map(|(v, l)| (v, l, true)).collect();
     let vod_offered = f.vod_offered;
     let rescales = f.rescales.clone();
+    // `update_advanced_output_settings`.
+    let vid_off = f.mtv && f.now.rec.encoder != "none";
+    let aud_off = f.mtv && f.now.rec.aencoder != "none";
     group(ui, "Paramètres de streaming", |ui| {
         grid(ui, "sortie-avancee-diffusion", |ui| {
             let s = &mut f.now.stream;
@@ -1574,43 +1785,57 @@ fn adv_streaming(ui: &mut egui::Ui, f: &mut OutputForm, stream: &StreamForm, o: 
                 radios(ui, "Piste de VOD Twitch", &mut s.vod_track, on);
                 ui.end_row();
             }
-            label(ui, "Encodeur audio", s.aencoder != os.aencoder);
-            if let Some(v) = combo(
-                ui,
-                "sortie-avancee-aencodeur",
-                "Encodeur audio",
-                &s.aencoder,
-                &a_items,
-                "Sélectionner un encodeur...",
-                360.0,
-            ) {
+            ui.add_enabled_ui(!aud_off, |ui| label(ui, "Encodeur audio", s.aencoder != os.aencoder));
+            if let Some(v) = ui
+                .add_enabled_ui(!aud_off, |ui| {
+                    combo(
+                        ui,
+                        "sortie-avancee-aencodeur",
+                        "Encodeur audio",
+                        &s.aencoder,
+                        &a_items,
+                        "Sélectionner un encodeur...",
+                        360.0,
+                    )
+                })
+                .inner
+            {
                 s.aencoder = v;
             }
             ui.end_row();
-            label(ui, "Encodeur vidéo", s.encoder != os.encoder);
-            if let Some(v) = combo(
-                ui,
-                "sortie-avancee-encodeur",
-                "Encodeur vidéo",
-                &s.encoder,
-                &v_items,
-                "Sélectionner un encodeur...",
-                360.0,
-            ) {
+            ui.add_enabled_ui(!vid_off, |ui| label(ui, "Encodeur vidéo", s.encoder != os.encoder));
+            if let Some(v) = ui
+                .add_enabled_ui(!vid_off, |ui| {
+                    combo(
+                        ui,
+                        "sortie-avancee-encodeur",
+                        "Encodeur vidéo",
+                        &s.encoder,
+                        &v_items,
+                        "Sélectionner un encodeur...",
+                        360.0,
+                    )
+                })
+                .inner
+            {
                 s.encoder = v;
             }
             ui.end_row();
-            label(
-                ui,
-                "Mise à l'échelle pour la Sortie",
-                s.rescale_filter != os.rescale_filter || s.rescale_res != os.rescale_res,
-            );
-            rescale_row(ui, "sortie-avancee-echelle", &mut s.rescale_filter, &mut s.rescale_res, &rescales);
+            ui.add_enabled_ui(!vid_off, |ui| {
+                label(
+                    ui,
+                    "Mise à l'échelle pour la Sortie",
+                    s.rescale_filter != os.rescale_filter || s.rescale_res != os.rescale_res,
+                )
+            });
+            ui.add_enabled_ui(!vid_off, |ui| {
+                rescale_row(ui, "sortie-avancee-echelle", &mut s.rescale_filter, &mut s.rescale_res, &rescales)
+            });
             ui.end_row();
         });
     });
     group(ui, "Paramètres de l'encodeur", |ui| {
-        encoder_view(ui, &mut f.stream_props, "streamEncoder.json");
+        ui.add_enabled_ui(!vid_off, |ui| encoder_view(ui, &mut f.stream_props, "streamEncoder.json"));
     });
 }
 
@@ -1787,6 +2012,7 @@ fn adv_recording(ui: &mut egui::Ui, f: &mut OutputForm, o: &OutputValues) {
 fn adv_ffmpeg(ui: &mut egui::Ui, f: &mut OutputForm, o: &OutputValues) {
     let of = &o.ff;
     let rescales = f.rescales.clone();
+    let info = f.ff_info;
     group(ui, "Paramètres FFmpeg", |ui| {
         note(
             ui,
@@ -1794,6 +2020,14 @@ fn adv_ffmpeg(ui: &mut egui::Ui, f: &mut OutputForm, o: &OutputValues) {
              d'enregistrement « Standard ».",
             false,
         );
+        if info.is_none() {
+            note(
+                ui,
+                "Bibliothèque FFmpeg d'OBS introuvable : le format et les encodeurs enregistrés sont gardés tels \
+                 quels.",
+                false,
+            );
+        }
         ui.add_space(6.0);
         grid(ui, "sortie-ffmpeg", |ui| {
             let x = &mut f.now.ff;
@@ -1819,75 +2053,169 @@ fn adv_ffmpeg(ui: &mut egui::Ui, f: &mut OutputForm, o: &OutputValues) {
                 check(ui, &mut x.no_space, of.no_space, "Générer le nom du fichier sans espace");
                 ui.end_row();
             }
-            // Format et codecs : ceux choisis dans OBS, gardés tels quels.
-            label(ui, "Format de conteneur", false);
-            let fmt = if x.format.is_empty() { "Format par défaut".to_owned() } else { x.format.clone() };
-            ui.label(RichText::new(fmt).color(ICON()));
+            let fmt = info.and_then(|i| ff_format(i, &x.format, &x.mime));
+            label(ui, "Format de conteneur", x.format != of.format || x.mime != of.mime);
+            match info {
+                Some(i) => {
+                    // `LoadFormats` : « Format par défaut » puis les formats triés.
+                    let formats = ff_formats(i);
+                    let mut items: Items = vec![(String::new(), "Format par défaut".to_owned(), true)];
+                    items.extend(formats.iter().enumerate().map(|(n, (_, l))| (n.to_string(), l.clone(), true)));
+                    let cur = fmt
+                        .and_then(|f| formats.iter().position(|(g, _)| std::ptr::eq(*g, f)))
+                        .map_or_else(String::new, |n| n.to_string());
+                    if let Some(v) = combo(ui, "sortie-ffmpeg-format", "Format de conteneur", &cur, &items, "", 360.0) {
+                        match v.parse::<usize>().ok().and_then(|n| formats.get(n)) {
+                            Some((g, _)) => {
+                                x.format.clone_from(&g.name);
+                                x.mime = g.mime_type.clone().unwrap_or_default();
+                            }
+                            None => {
+                                x.format.clear();
+                                x.mime.clear();
+                            }
+                        }
+                        reset_ff_encoders(i, x);
+                    }
+                }
+                None => {
+                    let t = if x.format.is_empty() { "Format par défaut".to_owned() } else { x.format.clone() };
+                    ui.label(RichText::new(t).color(ICON()));
+                }
+            }
             ui.end_row();
             label(ui, "Description du format de conteneur", false);
-            let desc = if x.format.is_empty() {
-                "Codec audio/vidéo deviné à partir du chemin d'accès ou de l'URL"
-            } else {
-                ""
+            let desc = match fmt {
+                Some(g) => g.long_name.clone().unwrap_or_default(),
+                None if x.format.is_empty() => "Codec audio/vidéo deviné à partir du chemin d'accès ou de l'URL".into(),
+                None => String::new(),
             };
             ui.label(RichText::new(desc).color(ICON()));
             ui.end_row();
             label(ui, "Paramètres du muxer (le cas échéant)", x.mux != of.mux);
             text(ui, "Paramètres du muxer (le cas échéant)", &mut x.mux, 360.0);
             ui.end_row();
-            label(ui, "Débit vidéo", x.vbitrate != of.vbitrate);
-            spin(ui, "Débit vidéo", &mut x.vbitrate, 0..=1_000_000_000, " Kbps", 50.0);
+
+            // `SetAdvOutputFFmpegEnablement` : réglages actifs tant que
+            // l'encodeur n'est pas désactivé (format par défaut : tout actif).
+            let on = |name: &str, id: i64| fmt.is_none() || id != 0 || !name.is_empty();
+            let von = on(&x.vencoder, x.vencoder_id);
+            let aon = on(&x.aencoder, x.aencoder_id);
+            ui.add_enabled_ui(von, |ui| label(ui, "Débit vidéo", x.vbitrate != of.vbitrate));
+            ui.add_enabled_ui(von, |ui| spin(ui, "Débit vidéo", &mut x.vbitrate, 0..=1_000_000_000, " Kbps", 50.0));
             ui.end_row();
-            label(ui, "Intervalle d'images clés (en images)", x.gop != of.gop);
-            spin(ui, "Intervalle d'images clés (en images)", &mut x.gop, 0..=1_000_000_000, "", 1.0);
+            ui.add_enabled_ui(von, |ui| label(ui, "Intervalle d'images clés (en images)", x.gop != of.gop));
+            ui.add_enabled_ui(von, |ui| {
+                spin(ui, "Intervalle d'images clés (en images)", &mut x.gop, 0..=1_000_000_000, "", 1.0)
+            });
             ui.end_row();
-            check(ui, &mut x.rescale, of.rescale, "Mise à l'échelle pour la Sortie");
-            let on = x.rescale;
-            ui.add_enabled_ui(on, |ui| {
+            ui.add_enabled_ui(von, |ui| check(ui, &mut x.rescale, of.rescale, "Mise à l'échelle pour la Sortie"));
+            let res_on = von && x.rescale;
+            ui.add_enabled_ui(res_on, |ui| {
                 edit_combo(ui, "sortie-ffmpeg-res", "Résolution de mise à l'échelle", &mut x.rescale_res, &rescales)
             });
             ui.end_row();
             ui.label("");
+            let before = x.ignore_compat;
             check(
                 ui,
                 &mut x.ignore_compat,
                 of.ignore_compat,
                 "Afficher tous les codecs (même si potentiellement incompatibles)",
             );
+            // `on_advOutFFIgnoreCompat_stateChanged` : listes rechargées,
+            // encodeurs par défaut du format.
+            if x.ignore_compat != before
+                && let Some(i) = info
+            {
+                reset_ff_encoders(i, x);
+            }
             ui.end_row();
-            label(ui, "Encodeur vidéo", false);
-            let v = if x.vencoder.is_empty() { "Encodeur par défaut".to_owned() } else { x.vencoder.clone() };
-            ui.label(RichText::new(v).color(ICON()));
+            label(ui, "Encodeur vidéo", x.vencoder != of.vencoder || x.vencoder_id != of.vencoder_id);
+            ff_encoder_row(ui, info, fmt, x, true);
             ui.end_row();
-            label(ui, "Paramètres de l'encodeur vidéo (le cas échéant)", x.vcustom != of.vcustom);
-            text(ui, "Paramètres de l'encodeur vidéo (le cas échéant)", &mut x.vcustom, 360.0);
+            let von = on(&x.vencoder, x.vencoder_id);
+            ui.add_enabled_ui(von, |ui| {
+                label(ui, "Paramètres de l'encodeur vidéo (le cas échéant)", x.vcustom != of.vcustom)
+            });
+            ui.add_enabled_ui(von, |ui| {
+                text(ui, "Paramètres de l'encodeur vidéo (le cas échéant)", &mut x.vcustom, 360.0)
+            });
             ui.end_row();
-            label(ui, "Débit audio", x.abitrate != of.abitrate);
-            spin(ui, "Débit audio", &mut x.abitrate, 32..=4096, " Kbps", 16.0);
+            ui.add_enabled_ui(aon, |ui| label(ui, "Débit audio", x.abitrate != of.abitrate));
+            ui.add_enabled_ui(aon, |ui| spin(ui, "Débit audio", &mut x.abitrate, 32..=4096, " Kbps", 16.0));
             ui.end_row();
-            label(ui, "Piste audio", x.mixes != of.mixes);
-            tracks(ui, "Piste audio FFmpeg", &mut x.mixes);
+            ui.add_enabled_ui(aon, |ui| label(ui, "Piste audio", x.mixes != of.mixes));
+            ui.add_enabled_ui(aon, |ui| tracks(ui, "Piste audio FFmpeg", &mut x.mixes));
             ui.end_row();
-            label(ui, "Encodeur audio", false);
-            let a = if x.aencoder.is_empty() { "Encodeur par défaut".to_owned() } else { x.aencoder.clone() };
-            ui.label(RichText::new(a).color(ICON()));
+            label(ui, "Encodeur audio", x.aencoder != of.aencoder || x.aencoder_id != of.aencoder_id);
+            ff_encoder_row(ui, info, fmt, x, false);
             ui.end_row();
-            label(ui, "Paramètres de l'encodeur audio (le cas échéant)", x.acustom != of.acustom);
-            text(ui, "Paramètres de l'encodeur audio (le cas échéant)", &mut x.acustom, 360.0);
+            let aon = on(&x.aencoder, x.aencoder_id);
+            ui.add_enabled_ui(aon, |ui| {
+                label(ui, "Paramètres de l'encodeur audio (le cas échéant)", x.acustom != of.acustom)
+            });
+            ui.add_enabled_ui(aon, |ui| {
+                text(ui, "Paramètres de l'encodeur audio (le cas échéant)", &mut x.acustom, 360.0)
+            });
             ui.end_row();
         });
     });
 }
 
+/// Liste des encodeurs FFmpeg (`ReloadCodecs`), vide pour le format par
+/// défaut comme dans OBS ; sans FFmpeg, l'encodeur enregistré en texte.
+fn ff_encoder_row(ui: &mut egui::Ui, info: Option<&FfInfo>, fmt: Option<&FfFormat>, x: &mut FFmpeg, video: bool) {
+    let name = if video { "Encodeur vidéo FFmpeg" } else { "Encodeur audio FFmpeg" };
+    let salt = if video { "sortie-ffmpeg-vencodeur" } else { "sortie-ffmpeg-aencodeur" };
+    let (Some(i), Some(g)) = (info, fmt) else {
+        if info.is_some() {
+            combo(ui, salt, name, "", &[], "", 360.0);
+        } else {
+            let cur = if video { &x.vencoder } else { &x.aencoder };
+            let t = if cur.is_empty() { "Encodeur par défaut".to_owned() } else { cur.clone() };
+            ui.label(RichText::new(t).color(ICON()));
+        }
+        return;
+    };
+    let list = ff_codecs(i, g, x.ignore_compat, video);
+    let items: Items = list
+        .iter()
+        .map(|(c, l)| (c.as_ref().map_or_else(|| ff_key("", 0), |c| ff_key(&c.name, i64::from(c.id))), l.clone(), true))
+        .collect();
+    let cur = if video { ff_key(&x.vencoder, x.vencoder_id) } else { ff_key(&x.aencoder, x.aencoder_id) };
+    if let Some(v) = combo(ui, salt, name, &cur, &items, "", 360.0)
+        && let Some((c, _)) = list.iter().zip(&items).find(|(_, it)| it.0 == v).map(|(l, _)| l)
+    {
+        let (n, id) = c.as_ref().map_or((String::new(), 0), |c| (c.name.clone(), i64::from(c.id)));
+        if video {
+            (x.vencoder, x.vencoder_id) = (n, id);
+        } else {
+            (x.aencoder, x.aencoder_id) = (n, id);
+        }
+    }
+}
+
 fn adv_audio(ui: &mut egui::Ui, f: &mut OutputForm, o: &OutputValues) {
     let items: Items = audio_bitrates(f.surround).iter().map(|b| (b.to_string(), b.to_string(), true)).collect();
     for i in 0..6 {
+        // `update_advanced_output_audio_tracks` : piste du stream (ou de la
+        // VOD) gérée par la vidéo multipiste, sauf si l'enregistrement s'en sert.
+        let n = i as i64 + 1;
+        let st = &f.now.stream;
+        let used = st.track == n || (f.vod_offered && st.vod && st.vod_track == n);
+        let off = f.mtv && used && f.now.rec.tracks & (1 << i) == 0;
         group(ui, &format!("Piste {}", i + 1), |ui| {
             grid(ui, &format!("sortie-piste-{i}"), |ui| {
-                label(ui, "Débit audio", f.now.track_bitrate[i] != o.track_bitrate[i]);
+                ui.add_enabled_ui(!off, |ui| label(ui, "Débit audio", f.now.track_bitrate[i] != o.track_bitrate[i]));
                 let name = format!("Débit audio de la piste {}", i + 1);
                 let cur = f.now.track_bitrate[i].to_string();
-                if let Some(v) = combo(ui, &format!("sortie-piste-debit-{i}"), &name, &cur, &items, "", 120.0) {
+                if let Some(v) = ui
+                    .add_enabled_ui(!off, |ui| {
+                        combo(ui, &format!("sortie-piste-debit-{i}"), &name, &cur, &items, "", 120.0)
+                    })
+                    .inner
+                {
                     f.now.track_bitrate[i] = v.parse().unwrap_or(160);
                 }
                 ui.end_row();
@@ -1938,4 +2266,40 @@ fn adv_replay(ui: &mut egui::Ui, f: &mut OutputForm, o: &OutputValues) {
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Avec le FFmpeg installé par OBS : listes et normalisation réelles.
+    #[test]
+    fn ffmpeg_d_obs_dans_la_page() {
+        let Some(dir) = encoder_props::obs_bin_dir() else { return };
+        let Some(info) = obs_platform::ffmpeg::probe(&dir) else { return };
+        let mp4 = ff_format(&info, "mp4", "video/mp4").expect("mp4 proposé");
+        let video = ff_codecs(&info, mp4, false, true);
+        assert_eq!(video[0].1, "Désactiver l'encodeur");
+        assert!(video.iter().any(|(_, l)| l.ends_with("(Encodeur par défaut)")));
+        assert!(video.windows(2).skip(1).all(|w| w[0].1 <= w[1].1), "liste triée");
+        // Tout afficher : au moins autant d'encodeurs.
+        assert!(ff_codecs(&info, mp4, true, true).len() >= video.len());
+        // Encodeur enregistré absent : celui par défaut du format.
+        let mut x = FFmpeg {
+            format: "mp4".into(),
+            mime: "video/mp4".into(),
+            vencoder: "inexistant".into(),
+            vencoder_id: 9999,
+            ..Default::default()
+        };
+        normalize_ff(&info, &mut x);
+        assert_eq!(x.format, "mp4");
+        assert_eq!((x.vencoder.clone(), x.vencoder_id), ff_default(mp4, true));
+        // Vide avec l'identifiant 0 : « Désactiver l'encodeur », gardé.
+        assert!(x.aencoder.is_empty() && x.aencoder_id == 0);
+        // Type MIME différent : format introuvable, comme `SelectFormat`.
+        let mut y = FFmpeg { format: "mp4".into(), ..Default::default() };
+        normalize_ff(&info, &mut y);
+        assert!(y.format.is_empty() && y.vencoder_id == 0);
+    }
 }

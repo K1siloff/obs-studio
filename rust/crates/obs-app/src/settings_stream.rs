@@ -228,6 +228,20 @@ impl StreamForm {
         self.multitrack_name().is_some()
     }
 
+    /// Nom de la vidéo multipiste quand elle est offerte et cochée.
+    pub(crate) fn multitrack_on(&self) -> Option<String> {
+        if self.now.multitrack { self.multitrack_name() } else { None }
+    }
+
+    /// Texte de la liste des services (`ui->service->currentText()`).
+    pub(crate) fn service_text(&self) -> String {
+        match self.now.kind {
+            Kind::Custom => "Personnalisé...".to_owned(),
+            Kind::Whip => "WHIP".to_owned(),
+            Kind::Common => self.now.service.clone(),
+        }
+    }
+
     fn select_service(&mut self, kind: Kind, name: &str) {
         self.now.kind = kind;
         if kind == Kind::Common {
