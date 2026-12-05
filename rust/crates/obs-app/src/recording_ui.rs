@@ -201,7 +201,7 @@ impl App {
         }
         let bus = crate::mixbus::global();
         for s in &self.strips {
-            bus.set_input(&s.uuid, s.fader.mul(), s.props.mixers, true);
+            bus.set_input(&s.uuid, s.fader.mul(), s.props.mixers, true, s.props.sync);
         }
         let keep: std::collections::HashSet<&str> = self.strips.iter().map(|s| s.uuid.as_str()).collect();
         bus.retain(|u| keep.contains(u));

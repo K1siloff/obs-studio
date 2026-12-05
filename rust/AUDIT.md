@@ -127,11 +127,11 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Chaîne latérale du compresseur | Absent | |
 | Suppression du bruit Speex, NVIDIA Broadcast | Absent | |
 | VST 2 / VST 3 | Absent | |
-| Rééchantillonnage (hors 48 kHz) | Absent | |
-| Propriétés audio avancées | Fait | tout modifiable et enregistré avec les libellés d'annulation d'OBS ; balance (loi du sinus) et mono forcé appliqués au son capté comme libobs ; décalage, écoute et pistes agiront avec les sorties (lignes dédiées) |
+| Rééchantillonnage (hors 48 kHz) | Fait | `audio-resampler-ffmpeg.c` repris avec le swresample d'OBS (dispositions d'OBS, matrice mono de libobs) : sources vers la fréquence et les canaux du profil pour les sorties ; RNNoise hors de 48 kHz passe par 48 kHz et revient comme `process_rnnoise` (testé à 44,1 kHz) |
+| Propriétés audio avancées | Fait | tout modifiable et enregistré avec les libellés d'annulation d'OBS ; balance (loi du sinus) et mono forcé appliqués au son capté comme libobs ; décalage de synchronisation et pistes appliqués aux sorties (silence ajouté ou son en attente retiré au changement) ; l'écoute a sa ligne |
 | Écoute (monitoring) vers un casque | Absent | |
 | Appuyer pour parler / pour couper | Fait | `source_muted` porté (délais compris) et appliqué au son capté ; raccourcis audio de libobs (couper/restaurer, surveillance, appuyer pour couper/parler) chargés depuis la collection et lus par le fil clavier toutes les 25 ms ; activation et délais dans Paramètres > Audio, touches dans Paramètres > Raccourcis |
-| Pistes 1 à 6 vers les sorties | Fait | chaque capture va dans un bus à six pistes (volume, sourdine, appuyer-pour-parler, pistes de la tranche, « écoute seulement » exclue) ; chaque piste choisie dans le profil devient un flux audio du fichier (test : deux pistes AAC) |
+| Pistes 1 à 6 vers les sorties | Fait | chaque capture va dans un bus à six pistes (volume, sourdine, appuyer-pour-parler, pistes et décalage de la tranche ; comme dans cette version d'OBS, une source écoutée part aussi dans les pistes) ; chaque piste choisie dans le profil devient un flux audio du fichier (test : deux pistes AAC) |
 | Mixeur par scène avec fondu (demandé) | Fait | bouton « lier » sur chaque tranche : la scène au programme retient le volume de la source (rangé dans « private_settings » de la scène, qu'OBS garde sans le lire) ; quand une autre scène passe au programme (clic, raccourci, transition du mode studio), ses sources liées glissent vers leur volume en fondu (courbe du curseur, accélère puis ralentit), sans étape d'annulation ; durée du fondu par scène dans Options du mixeur (par défaut celle de la transition) ; toucher le curseur pendant un fondu l'arrête, et une source liée garde le nouveau volume |
 | Volumes et sourdines enregistrés dans la collection | Fait | annulables |
 
@@ -314,7 +314,7 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 2. Bloc Scènes | 10 | 0 | 0 | 10 |
 | 3. Bloc Sources | 14 | 1 | 2 | 17 |
 | 4. Aperçu et éditeur | 15 | 0 | 1 | 16 |
-| 5. Audio | 10 | 0 | 7 | 17 |
+| 5. Audio | 11 | 0 | 6 | 17 |
 | 6. Transitions | 4 | 0 | 1 | 5 |
 | 7. Commandes et sorties | 2 | 1 | 7 | 10 |
 | 8. Paramètres | 10 | 0 | 0 | 10 |
@@ -324,9 +324,9 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 7 | 0 | 4 | 11 |
 | 14. Motion design | 17 | 1 | 0 | 18 |
-| **Ensemble** | **135** | **16** | **55** | **206** |
+| **Ensemble** | **136** | **16** | **54** | **206** |
 
-Sur 206 fonctions : 135 faites (66 %), 16 partielles (8 %), 55 absentes (27 %).
+Sur 206 fonctions : 136 faites (66 %), 16 partielles (8 %), 54 absentes (26 %).
 
 ## Ordre de travail
 

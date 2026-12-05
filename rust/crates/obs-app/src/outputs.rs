@@ -779,7 +779,7 @@ impl Recording {
         let a = if plan.mixes.is_empty() {
             None
         } else {
-            bus.start(plan.canvas.sample_rate, plan.canvas.channels as usize, 1000);
+            bus.start(plan.canvas.sample_rate, plan.canvas.channels as usize, 1000, Some(bin_dir.to_owned()));
             let (bus, tx, stop, paused) = (bus.clone(), tx.clone(), audio_stop.clone(), paused.clone());
             let (rate, mixes) = (plan.canvas.sample_rate, plan.mixes.clone());
             Some(

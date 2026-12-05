@@ -493,6 +493,7 @@ impl Chain {
     }
 
     fn build(&mut self, i: usize) {
+        filters::set_resampler_factory(make_resampler);
         let info = self.info;
         let slot = &mut self.slots[i];
         slot.filter = info.and_then(|info| filters::create(&slot.id, &mut slot.settings, info));
@@ -530,9 +531,11 @@ impl Chain {
             if slot.settings.get_string("method") != "rnnoise" {
                 return Some("méthode Speex pas encore portée".into());
             }
-            if let Some(info) = self.info.filter(|i| i.sample_rate != 48000) {
+            if let Some(info) = self.info.filter(|i| i.sample_rate != 48000)
+                && crate::encoder_props::obs_bin_dir().is_none()
+            {
                 return Some(format!(
-                    "périphérique à {} Hz : RNNoise demande 48 kHz (rééchantillonnage pas encore porté)",
+                    "périphérique à {} Hz : RNNoise demande 48 kHz, et le rééchantillonneur d'OBS est introuvable",
                     info.sample_rate
                 ));
             }
@@ -555,6 +558,22 @@ impl Chain {
             .filter_map(|i| self.problem(i).map(|r| format!("{} ({r})", self.slots[i].name)))
             .collect()
     }
+}
+
+/// Rééchantillonneur de FFmpeg d'OBS pour les filtres (RNNoise hors de
+/// 48 kHz).
+struct Swr(obs_platform::resample::Resampler);
+
+impl filters::Resample for Swr {
+    fn convert(&mut self, planes: &[&[f32]], frames: usize) -> Vec<Vec<f32>> {
+        self.0.convert(planes, frames)
+    }
+}
+
+fn make_resampler(from: u32, to: u32, channels: usize) -> Option<Box<dyn filters::Resample>> {
+    let bin = crate::encoder_props::obs_bin_dir()?;
+    obs_platform::resample::Resampler::new(&bin, from, channels, to, channels)
+        .map(|r| Box::new(Swr(r)) as Box<dyn filters::Resample>)
 }
 
 /// Propriétés audio avancées enregistrées par OBS pour la source.
@@ -1015,6 +1034,52 @@ mod tests {
         src.filters[2].name = "Micro propre".into();
         c.sync(&src);
         assert_eq!(c.applied(), vec!["Micro propre".to_owned()]);
+    }
+
+    /// RNNoise sur un micro à 44,1 kHz : la tranche passe par 48 kHz et
+    /// revient (FFmpeg d'OBS) ; un souffle est fortement atténué.
+    #[test]
+    fn rnnoise_hors_48_khz() {
+        if crate::encoder_props::obs_bin_dir().is_none() {
+            return;
+        }
+        // Rapport d'énergie sortie / entrée pour un bruit blanc, à une
+        // fréquence donnée.
+        let ratio = |rate: u32| {
+            let mut src = Source::from_data(&Data::new());
+            src.filters.push(filtre("Suppression du bruit", "noise_suppress_filter_v2", Data::new()));
+            let mut c = Chain::from_source(&src);
+            c.set_info(AudioInfo { sample_rate: rate, channels: 1 });
+            assert!(c.problem(0).is_none());
+            assert_eq!(c.applied().len(), 1);
+            let n = rate as usize / 100;
+            let mut x: u32 = 1;
+            let (mut e_in, mut e_out, mut n_out) = (0f64, 0f64, 0usize);
+            for k in 0..300u64 {
+                let plane: Vec<f32> = (0..n)
+                    .map(|_| {
+                        x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                        ((x >> 16) as f32 / 32768.0 - 1.0) * 0.2
+                    })
+                    .collect();
+                if k >= 100 {
+                    e_in += plane.iter().map(|s| f64::from(s * s)).sum::<f64>();
+                }
+                let mut p = AudioPacket { planes: vec![plane], frames: n, timestamp: 1 + k * 10_000_000 };
+                if c.process(&mut p) {
+                    assert_eq!(p.frames, n);
+                    if k >= 100 {
+                        e_out += p.planes[0].iter().map(|s| f64::from(s * s)).sum::<f64>();
+                        n_out += 1;
+                    }
+                }
+            }
+            assert!(n_out >= 195, "{n_out}");
+            e_out / e_in
+        };
+        let (r48, r44) = (ratio(48000), ratio(44100));
+        eprintln!("rapports 48 kHz {r48:.4} / 44,1 kHz {r44:.4}");
+        assert!(r44 < 0.5 && r44 < r48 * 3.0 + 0.02, "{r48} {r44}");
     }
 
     #[test]

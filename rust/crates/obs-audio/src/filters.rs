@@ -15,7 +15,7 @@
 //! rééchantillonnage des autres fréquences restent à faire).
 
 mod noise_suppress;
-pub use noise_suppress::NoiseSuppress;
+pub use noise_suppress::{NoiseSuppress, Resample, ResamplerFactory, set_resampler_factory};
 
 use crate::MAX_AUDIO_CHANNELS;
 use crate::format::{db_to_mul, mul_to_db};

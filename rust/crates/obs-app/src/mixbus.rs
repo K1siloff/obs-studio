@@ -3,12 +3,15 @@
 //! capture dépose ses échantillons, déjà filtrés, à la fréquence du
 //! profil ; les sorties retirent des blocs de chaque piste.
 //!
-//! Volume, sourdine et pistes (`mixers`) d'une source sont ceux de sa
-//! tranche, relus à chaque image ; une source en « écoute seulement » ne
-//! part pas dans les pistes, comme dans OBS. Le changement de fréquence
-//! est linéaire ; une source mono va sur tous les canaux.
+//! Volume, sourdine, pistes (`mixers`) et décalage de synchronisation
+//! d'une source sont ceux de sa tranche, relus à chaque image. Fréquence et
+//! canaux sont convertis par swresample comme dans libobs
+//! (`obs_platform::resample`) ; sans les DLL de FFmpeg, une conversion
+//! linéaire prend le relais (mono sur tous les canaux).
 
+use obs_platform::resample::Resampler;
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Pistes des sorties (`MAX_AUDIO_MIXES`).
@@ -24,8 +27,13 @@ struct Input {
     last: Vec<f32>,
     gain: f32,
     mixers: u32,
-    /// Dans les pistes (pas « écoute seulement »).
+    /// Dans les pistes.
     to_outputs: bool,
+    /// Décalage voulu et décalage appliqué, en échantillons du bus.
+    sync: i64,
+    sync_applied: i64,
+    /// swresample, pour `(fréquence, canaux)` de la source.
+    rs: Option<(u32, usize, Resampler)>,
 }
 
 struct Inner {
@@ -37,6 +45,8 @@ struct Inner {
     /// anciens sont jetés (horloge du périphérique plus rapide).
     max_queue: usize,
     inputs: HashMap<String, Input>,
+    /// Dossier des DLL de FFmpeg d'OBS (swresample).
+    bin: Option<PathBuf>,
 }
 
 /// Bus partagé entre les captures (fils audio) et les sorties.
@@ -56,6 +66,7 @@ impl Bus {
             active: false,
             max_queue: 48000,
             inputs: HashMap::new(),
+            bin: None,
         })))
     }
 
@@ -65,8 +76,9 @@ impl Bus {
 
     /// Une sortie commence à écouter : fréquence et canaux du profil, file
     /// vidée.
-    pub fn start(&self, rate: u32, channels: usize, max_delay_ms: u32) {
+    pub fn start(&self, rate: u32, channels: usize, max_delay_ms: u32, bin: Option<PathBuf>) {
         let mut b = self.lock();
+        b.bin = bin;
         b.rate = rate.max(1);
         b.channels = channels.clamp(1, 8);
         b.max_queue = (u64::from(b.rate) * u64::from(max_delay_ms) / 1000) as usize;
@@ -81,17 +93,19 @@ impl Bus {
     }
 
     /// Réglages d'une source, relus à chaque image : gain (volume du
-    /// curseur, 0 si coupée), pistes, envoi aux sorties.
-    pub fn set_input(&self, uuid: &str, gain: f32, mixers: u32, to_outputs: bool) {
+    /// curseur, 0 si coupée), pistes, envoi aux sorties, décalage de
+    /// synchronisation en nanosecondes (positif : son retardé).
+    pub fn set_input(&self, uuid: &str, gain: f32, mixers: u32, to_outputs: bool, sync_ns: i64) {
         let mut b = self.lock();
         if !b.active {
             return;
         }
-        let ch = b.channels;
+        let (ch, rate) = (b.channels, b.rate);
         let i = b.inputs.entry(uuid.to_owned()).or_insert_with(|| Input::new(ch));
         i.gain = gain;
         i.mixers = mixers;
         i.to_outputs = to_outputs;
+        i.sync = (i128::from(sync_ns) * i128::from(rate) / 1_000_000_000) as i64;
     }
 
     /// Retire les sources absentes de `keep`.
@@ -107,7 +121,38 @@ impl Bus {
             return;
         }
         let (out_rate, ch, max) = (b.rate, b.channels, b.max_queue);
+        let bin = b.bin.clone();
         let i = b.inputs.entry(uuid.to_owned()).or_insert_with(|| Input::new(ch));
+        // Décalage changé : silence ajouté (retard) ou son en attente
+        // retiré (avance), avant le nouveau paquet.
+        let d = i.sync - i.sync_applied;
+        if d > 0 {
+            for q in &mut i.queue {
+                q.extend(std::iter::repeat_n(0.0, d as usize));
+            }
+        } else if d < 0 {
+            let n = (d.unsigned_abs() as usize).min(i.queue[0].len());
+            for q in &mut i.queue {
+                q.drain(..n);
+            }
+        }
+        i.sync_applied = i.sync;
+        let in_ch = planes.len().min(8);
+        let direct = rate == out_rate && (in_ch == ch || in_ch == 1);
+        if !direct && let Some(bin) = bin {
+            if i.rs.as_ref().is_none_or(|(r, c, _)| (*r, *c) != (rate, in_ch)) {
+                i.rs = Resampler::new(&bin, rate, in_ch, out_rate, ch).map(|r| (rate, in_ch, r));
+            }
+            if let Some((_, _, r)) = i.rs.as_mut() {
+                let refs: Vec<&[f32]> = planes[..in_ch].iter().map(|p| &p[..frames.min(p.len())]).collect();
+                let out = r.convert(&refs, frames);
+                for (q, o) in i.queue.iter_mut().zip(&out) {
+                    q.extend(o.iter().map(|&v| if silenced { 0.0 } else { v }));
+                }
+                trim(i, max);
+                return;
+            }
+        }
         // Canaux de la source vers ceux du bus : mono partout, sinon un pour un.
         let src = |c: usize| -> &[f32] {
             let p = if planes.len() == 1 { &planes[0] } else { planes.get(c).unwrap_or(&planes[0]) };
@@ -133,13 +178,7 @@ impl Bus {
         for c in 0..ch {
             i.last[c] = *src(c).last().unwrap_or(&0.0);
         }
-        // Retard borné : les plus anciens partent.
-        let len = i.queue[0].len();
-        if max > 0 && len > max {
-            for q in &mut i.queue {
-                q.drain(..len - max / 2);
-            }
-        }
+        trim(i, max);
     }
 
     /// Échantillons en attente d'une source (tests).
@@ -176,6 +215,16 @@ impl Bus {
     }
 }
 
+/// Retard borné : au-delà de `max`, les plus anciens partent.
+fn trim(i: &mut Input, max: usize) {
+    let len = i.queue[0].len();
+    if max > 0 && len > max {
+        for q in &mut i.queue {
+            q.drain(..len - max / 2);
+        }
+    }
+}
+
 impl Input {
     fn new(ch: usize) -> Self {
         Self {
@@ -185,6 +234,9 @@ impl Input {
             gain: 1.0,
             mixers: 0x3F,
             to_outputs: true,
+            sync: 0,
+            sync_applied: 0,
+            rs: None,
         }
     }
 }
@@ -203,10 +255,10 @@ mod tests {
     #[test]
     fn melange_par_piste_avec_gain() {
         let b = Bus::new();
-        b.start(48000, 2, 1000);
-        b.set_input("micro", 0.5, 0b01, true);
-        b.set_input("bureau", 1.0, 0b11, true);
-        b.set_input("ecoute", 1.0, 0b11, false);
+        b.start(48000, 2, 1000, None);
+        b.set_input("micro", 0.5, 0b01, true, 0);
+        b.set_input("bureau", 1.0, 0b11, true, 0);
+        b.set_input("ecoute", 1.0, 0b11, false, 0);
         b.push("micro", &[vec![0.4; 100]], 100, 48000, false);
         b.push("bureau", &[vec![0.1; 100], vec![-0.1; 100]], 100, 48000, false);
         b.push("ecoute", &[vec![0.9; 100]], 100, 48000, false);
@@ -227,7 +279,7 @@ mod tests {
     #[test]
     fn sourdine_et_reechantillonnage() {
         let b = Bus::new();
-        b.start(48000, 1, 1000);
+        b.start(48000, 1, 1000, None);
         b.push("a", &[vec![1.0; 441]], 441, 44100, true);
         // 441 échantillons à 44,1 kHz donnent 480 à 48 kHz ; le dernier
         // attend le paquet suivant pour son interpolation.
@@ -245,9 +297,40 @@ mod tests {
     }
 
     #[test]
+    fn decalage_de_synchronisation() {
+        let b = Bus::new();
+        b.start(1000, 1, 10_000, None);
+        // +50 ms à 1 kHz : 50 échantillons de silence devant le son.
+        b.set_input("a", 1.0, 1, true, 50_000_000);
+        b.push("a", &[vec![1.0; 100]], 100, 1000, false);
+        let t = b.pull(150);
+        assert!(t[0][0][..50].iter().all(|&s| s == 0.0));
+        assert!(t[0][0][50..].iter().all(|&s| s == 1.0));
+        // Retour à 20 ms : 30 échantillons en attente retirés.
+        b.push("a", &[vec![0.5; 100]], 100, 1000, false);
+        b.set_input("a", 1.0, 1, true, 20_000_000);
+        b.push("a", &[vec![0.25; 10]], 10, 1000, false);
+        assert_eq!(b.queued("a"), 80);
+    }
+
+    /// Avec les DLL d'OBS : 44,1 kHz mono vers 48 kHz stéréo par
+    /// swresample, gain 1 sur chaque canal comme libobs.
+    #[test]
+    fn swresample_si_disponible() {
+        let Some(bin) = crate::encoder_props::obs_bin_dir() else { return };
+        let b = Bus::new();
+        b.start(48000, 2, 1000, Some(bin));
+        b.push("a", &[vec![0.5; 4410]], 4410, 44100, false);
+        let n = b.queued("a");
+        assert!((4700..=4800).contains(&n), "{n}");
+        let t = b.pull(n);
+        assert!((t[0][0][n / 2] - 0.5).abs() < 1e-3 && (t[0][1][n / 2] - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
     fn retard_borne() {
         let b = Bus::new();
-        b.start(1000, 1, 1000);
+        b.start(1000, 1, 1000, None);
         b.push("a", &[vec![0.0; 1500]], 1500, 1000, false);
         assert_eq!(b.queued("a"), 500);
     }

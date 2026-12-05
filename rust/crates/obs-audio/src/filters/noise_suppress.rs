@@ -2,11 +2,35 @@
 //! tranches de 10 ms, débruité canal par canal, puis rendu avec 10 ms de
 //! retard (horodatage avancé d'autant). Tant que la sortie n'a pas assez
 //! d'échantillons pour le paquet le plus ancien, le filtre ne rend rien.
+//!
+//! Hors de 48 kHz, chaque tranche passe à 48 kHz pour RNNoise puis revient
+//! (`rnn_resampler` / `rnn_resampler_back` du C) : le rééchantillonneur
+//! est fourni par le programme ([`set_resampler_factory`]), celui d'OBS
+//! étant celui de FFmpeg.
 
 use super::{AudioFilter, AudioInfo, AudioPacket};
 use crate::rnnoise::{DenoiseState, FRAME_SIZE};
 use obs_data::Data;
 use std::collections::VecDeque;
+use std::sync::OnceLock;
+
+/// Un rééchantillonneur à état (`audio_resampler_t`) : `frames`
+/// échantillons de chaque plan en entrée, ce qu'il a produit en sortie.
+pub trait Resample: Send {
+    fn convert(&mut self, planes: &[&[f32]], frames: usize) -> Vec<Vec<f32>>;
+}
+
+/// Fabrique de rééchantillonneurs : `(fréquence source, fréquence cible,
+/// canaux)`.
+pub type ResamplerFactory = fn(u32, u32, usize) -> Option<Box<dyn Resample>>;
+
+static FACTORY: OnceLock<ResamplerFactory> = OnceLock::new();
+
+/// Donne au filtre le rééchantillonneur à utiliser hors de 48 kHz (une
+/// seule fois, au démarrage).
+pub fn set_resampler_factory(f: ResamplerFactory) {
+    let _ = FACTORY.set(f);
+}
 
 const RNNOISE_SAMPLE_RATE: u32 = 48000;
 const BUFFER_SIZE_MSEC: u64 = 10;
@@ -27,19 +51,24 @@ pub struct NoiseSuppress {
     states: Vec<DenoiseState>,
     /// Horodatage des paquets passés par `filter_audio` (traitement en place).
     inplace_ts: u64,
+    /// Aller vers 48 kHz et retour, hors de 48 kHz.
+    rnn_resampler: Option<(Box<dyn Resample>, Box<dyn Resample>)>,
 }
 
 impl NoiseSuppress {
     /// `None` hors de ce qui est porté : Speex, ou une fréquence autre que
-    /// 48 kHz (le C passe alors par le rééchantillonneur de FFmpeg).
+    /// 48 kHz sans rééchantillonneur ([`set_resampler_factory`]).
     pub fn create(settings: &mut Data, info: AudioInfo) -> Option<Self> {
-        if settings.get_string("method") != "rnnoise"
-            || info.sample_rate != RNNOISE_SAMPLE_RATE
-            || info.channels == 0
-            || info.channels > MAX_PREPROC_CHANNELS
-        {
+        if settings.get_string("method") != "rnnoise" || info.channels == 0 || info.channels > MAX_PREPROC_CHANNELS {
             return None;
         }
+        let rnn_resampler = if info.sample_rate == RNNOISE_SAMPLE_RATE {
+            None
+        } else {
+            let make = FACTORY.get()?;
+            let ch = info.channels;
+            Some((make(info.sample_rate, RNNOISE_SAMPLE_RATE, ch)?, make(RNNOISE_SAMPLE_RATE, info.sample_rate, ch)?))
+        };
         let mut f = Self {
             info,
             suppress_level: 0,
@@ -53,6 +82,7 @@ impl NoiseSuppress {
             output: Vec::new(),
             states: Vec::new(),
             inplace_ts: 0,
+            rnn_resampler,
         };
         f.update(settings);
         Some(f)
@@ -74,6 +104,10 @@ impl NoiseSuppress {
     /// Une tranche de 10 ms : RNNoise attend des échantillons à l'échelle
     /// d'un entier 16 bits.
     fn process(&mut self) {
+        if self.rnn_resampler.is_some() {
+            self.process_resampled();
+            return;
+        }
         let mut seg = [0f32; FRAME_SIZE];
         for c in 0..self.channels {
             for s in seg.iter_mut().take(self.frames) {
@@ -85,6 +119,41 @@ impl NoiseSuppress {
             self.states[c].process_frame(&mut seg);
             for s in &seg {
                 self.output[c].push_back(*s / 32768.0);
+            }
+        }
+    }
+}
+
+impl NoiseSuppress {
+    /// `process_rnnoise` avec rééchantillonneur : la tranche de 10 ms passe
+    /// à 48 kHz (les 480 derniers échantillons produits, précédés de zéros
+    /// s'il en manque), puis revient à la fréquence de la source (les
+    /// `frames` derniers).
+    fn process_resampled(&mut self) {
+        let (frames, ch) = (self.frames, self.channels);
+        let copy: Vec<Vec<f32>> =
+            (0..ch).map(|c| (0..frames).map(|_| self.input[c].pop_front().unwrap_or(0.0)).collect()).collect();
+        let Some((fwd, back)) = self.rnn_resampler.as_mut() else { return };
+        let refs: Vec<&[f32]> = copy.iter().map(Vec::as_slice).collect();
+        let out = fwd.convert(&refs, frames);
+        let mut segs = vec![[0f32; FRAME_SIZE]; ch];
+        for (c, seg) in segs.iter_mut().enumerate() {
+            let o = out.get(c).map_or(&[][..], Vec::as_slice);
+            let k0 = o.len() as isize - FRAME_SIZE as isize;
+            for (j, s) in seg.iter_mut().enumerate() {
+                let k = k0 + j as isize;
+                *s = if k >= 0 { o[k as usize] * 32768.0 } else { 0.0 };
+            }
+            self.states[c].process_frame(seg);
+        }
+        let refs: Vec<&[f32]> = segs.iter().map(|s| &s[..]).collect();
+        let back = back.convert(&refs, FRAME_SIZE);
+        for c in 0..ch {
+            let o = back.get(c).map_or(&[][..], Vec::as_slice);
+            let k0 = o.len() as isize - frames as isize;
+            for j in 0..frames {
+                let k = k0 + j as isize;
+                self.output[c].push_back(if k >= 0 { o[k as usize] / 32768.0 } else { 0.0 });
             }
         }
     }
