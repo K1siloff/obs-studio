@@ -2,6 +2,8 @@
 
 use crate::App;
 use crate::audio::{Capture, Strip};
+use crate::doc::Move;
+use crate::edit::{Cmd, Rename, Tool, add_source_menu, item_menu, list_toolbar, rename_widget, scene_menu};
 use crate::filters_ui::StripAction;
 use crate::model::{self, Loaded};
 use crate::theme::*;
@@ -66,6 +68,8 @@ pub(crate) fn filter_label(id: &str) -> &str {
 struct SourceActions {
     select: Option<Option<String>>,
     toggle_group: Option<(String, i64)>,
+    cmd: Option<Cmd>,
+    rename: Option<bool>,
 }
 
 /// Un groupe est-il déplié ? (OBS enregistre `collapsed` dans les réglages
@@ -112,15 +116,32 @@ impl App {
             self.open(p);
         }
         let Ok(l) = &self.loaded else { return };
+        // Une scène qui vient d'être créée passe directement en renommage.
+        if let Some(n) = self.start_rename_scene.take()
+            && let Some((src, _)) = l.scene(&n)
+        {
+            self.renaming = Some(Rename { uuid: src.uuid.clone(), text: n, focus: true });
+        }
         let mut picked = None;
         let mut go = false;
-        let order = l.order.clone();
-        let (program, studio) = (self.program.clone(), self.studio);
-        section_box(ui, "scenes", false, |ui| {
-            for name in &order {
+        let mut cmd = None;
+        let mut rename = None;
+        let scenes: Vec<(String, String)> =
+            l.order.iter().filter_map(|n| l.scene(n).map(|(s, _)| (n.clone(), s.uuid.clone()))).collect();
+        let (program, studio, editable) = (self.program.clone(), self.studio, self.can_edit());
+        let (body, mut bar, full) = split_list(ui, "scenes");
+        let mut body = body;
+        let renaming = &mut self.renaming;
+        let current_scene = self.scene.clone();
+        section_scroll(&mut body, "scenes", |ui| {
+            for (name, uuid) in &scenes {
+                if let Some(r) = renaming.as_mut().filter(|r| r.uuid == *uuid) {
+                    rename = rename_widget(ui, r, 0.0).or(rename);
+                    continue;
+                }
                 let right: Vec<(&str, Color32, &str)> =
                     if *name == program { vec![(icon::BROADCAST, WARNING, "Scène au programme")] } else { vec![] };
-                let r = row(ui, *name == self.scene, 0.0, icon::FILM_SLATE, name, &right, false);
+                let r = row(ui, *name == current_scene, 0.0, icon::FILM_SLATE, name, &right, false);
                 let r = if studio { r.on_hover_text("Double-clic : transition vers le programme") } else { r };
                 if r.clicked() {
                     picked = Some(name.clone());
@@ -129,8 +150,26 @@ impl App {
                     picked = Some(name.clone());
                     go = true;
                 }
+                if editable {
+                    r.context_menu(|ui| scene_menu(ui, name, uuid, &mut cmd));
+                }
             }
         });
+        if editable {
+            let (add, tool) = list_toolbar(&mut bar, true, "Ajouter une scène");
+            if add.clicked() {
+                cmd = Some(Cmd::AddScene);
+            }
+            let cur = current_scene.clone();
+            cmd = match tool {
+                Some(Tool::Remove) => Some(Cmd::RemoveScene(cur)),
+                Some(Tool::Up) => Some(Cmd::MoveScene(cur, Move::Up)),
+                Some(Tool::Down) => Some(Cmd::MoveScene(cur, Move::Down)),
+                None => cmd,
+            };
+        }
+        ui.allocate_rect(full, Sense::hover());
+        self.rename_result(rename);
         if let Some(s) = picked {
             if s != self.scene {
                 self.pick_scene(s);
@@ -138,6 +177,9 @@ impl App {
             if go {
                 self.transition();
             }
+        }
+        if let Some(c) = cmd {
+            self.run(c);
         }
     }
 
@@ -151,16 +193,49 @@ impl App {
         let selected = self.selected.clone();
         let toggled = &self.group_toggled;
         let mut act = SourceActions::default();
-        section_box(ui, "sources", false, |ui| {
+        let editable = self.doc.is_some();
+        let scene = self.scene.clone();
+        let (body, mut bar, full) = split_list(ui, "sources");
+        let mut body = body;
+        let renaming = &mut self.renaming;
+        section_scroll(&mut body, "sources", |ui| {
             if items.is_empty() {
                 ui.add_space(8.0);
-                ui.label(RichText::new("   Cette scène est vide.").color(ICON));
+                let hint = if editable {
+                    "   Cette scène est vide : + ajoute une source."
+                } else {
+                    "   Cette scène est vide."
+                };
+                ui.label(RichText::new(hint).color(ICON));
             }
             let mut index = 0;
+            let mut ctx = RowCtx { l, selected: selected.as_deref(), toggled, auto, editable, renaming };
             for item in items.iter().rev() {
-                source_row(ui, l, item, 0.0, selected.as_deref(), toggled, auto, &mut index, &mut act);
+                source_row(ui, &mut ctx, &scene, item, 0.0, &mut index, &mut act);
             }
         });
+        if editable {
+            let (add, tool) = list_toolbar(&mut bar, self.selected_item().is_some(), "Ajouter une source");
+            // Sources existantes qu'on peut ajouter : toutes sauf la scène elle-même.
+            let existing: Vec<(String, String, &'static str)> = l
+                .sources
+                .iter()
+                .filter(|s| s.name != scene && !s.is_group())
+                .map(|s| (s.uuid.clone(), s.name.clone(), source_icon(&s.id)))
+                .collect();
+            egui::Popup::menu(&add).show(|ui| add_source_menu(ui, &existing, &mut act.cmd));
+            if let Some(t) = tool
+                && let Some((sc, id, name)) = self.selected_item()
+            {
+                act.cmd = Some(match t {
+                    Tool::Remove => Cmd::RemoveItem { scene: sc, id, name },
+                    Tool::Up => Cmd::MoveItem { scene: sc, id, to: Move::Up },
+                    Tool::Down => Cmd::MoveItem { scene: sc, id, to: Move::Down },
+                });
+            }
+        }
+        ui.allocate_rect(full, Sense::hover());
+        self.rename_result(act.rename);
         if let Some(s) = act.select {
             self.selected = s;
         }
@@ -168,6 +243,9 @@ impl App {
             && !self.group_toggled.remove(&k)
         {
             self.group_toggled.insert(k);
+        }
+        if let Some(c) = act.cmd {
+            self.run(c);
         }
     }
 
@@ -247,49 +325,83 @@ impl App {
     }
 }
 
+/// Ce que toutes les lignes de la liste des sources partagent.
+struct RowCtx<'a> {
+    l: &'a Loaded,
+    selected: Option<&'a str>,
+    toggled: &'a std::collections::HashSet<(String, i64)>,
+    auto: Option<usize>,
+    editable: bool,
+    renaming: &'a mut Option<Rename>,
+}
+
 /// Une ligne de la liste des sources, puis son contenu (groupe déplié) ou
-/// ses filtres (source choisie).
-#[allow(clippy::too_many_arguments)]
+/// ses filtres (source choisie). `scene` : la scène ou le groupe qui
+/// contient l'élément.
 fn source_row(
     ui: &mut egui::Ui,
-    l: &Loaded,
+    c: &mut RowCtx<'_>,
+    scene: &str,
     item: &SceneItem,
     indent: f32,
-    selected: Option<&str>,
-    toggled: &std::collections::HashSet<(String, i64)>,
-    auto: Option<usize>,
     index: &mut usize,
     act: &mut SourceActions,
 ) {
+    let l = c.l;
     let src = l.source(&item.source_uuid);
     let id = src.map_or("", |s| s.id.as_str());
+    if let Some(r) = c.renaming.as_mut().filter(|r| r.uuid == item.source_uuid) {
+        act.rename = rename_widget(ui, r, indent).or(act.rename);
+        *index += 1;
+        return;
+    }
     let mut right: Vec<(&str, Color32, &str)> = Vec::new();
     if src.is_some_and(|s| !s.filters.is_empty()) {
         right.push((icon::FUNNEL, ICON, "A des filtres"));
     }
-    if item.locked {
-        right.push((icon::LOCK_SIMPLE, ICON, "Verrouillé"));
-    }
-    right.push(if item.visible { (icon::EYE, ICON, "Visible") } else { (icon::EYE_SLASH, ICON, "Masqué") });
+    let lock_at = right.len();
+    right.push(if item.locked {
+        (icon::LOCK_SIMPLE, ICON, "Verrouillé (cliquer pour déverrouiller)")
+    } else {
+        (icon::LOCK_SIMPLE_OPEN, BUTTON, "Verrouiller")
+    });
+    let eye_at = right.len();
+    right.push(if item.visible {
+        (icon::EYE, ICON, "Visible (cliquer pour masquer)")
+    } else {
+        (icon::EYE_SLASH, ICON, "Masqué (cliquer pour afficher)")
+    });
     let key = (item.source_uuid.clone(), item.id);
-    let open = item.is_group.then(|| group_open(item, toggled.contains(&key)));
-    let sel = src.is_some_and(|s| selected == Some(s.uuid.as_str()));
-    let (r, caret) = row_ex(ui, sel, indent, open, source_icon(id), &item.name, &right, !item.visible);
+    let open = item.is_group.then(|| group_open(item, c.toggled.contains(&key)));
+    let sel = src.is_some_and(|s| c.selected == Some(s.uuid.as_str()));
+    let (r, caret, clicked) = row_ex(ui, sel, indent, open, source_icon(id), &item.name, &right, !item.visible);
     let r = r.on_hover_text(model::type_label(id));
-    let pick = auto == Some(*index) && selected.is_none() && act.select.is_none();
+    let pick = c.auto == Some(*index) && c.selected.is_none() && act.select.is_none();
     *index += 1;
     if caret {
         act.toggle_group = Some(key);
+    } else if c.editable && clicked == Some(eye_at) {
+        act.cmd = Some(Cmd::Visible { scene: scene.to_owned(), id: item.id, on: !item.visible });
+    } else if c.editable && clicked == Some(lock_at) {
+        act.cmd = Some(Cmd::Locked { scene: scene.to_owned(), id: item.id, on: !item.locked });
     } else if (r.clicked() || pick)
         && let Some(s) = src
     {
         act.select = Some(if sel { None } else { Some(s.uuid.clone()) });
     }
+    if c.editable {
+        r.context_menu(|ui| {
+            item_menu(ui, scene, item.id, &item.name, &item.source_uuid, item.visible, item.locked, &mut act.cmd)
+        });
+        if r.double_clicked() {
+            act.cmd = Some(Cmd::Rename(item.source_uuid.clone()));
+        }
+    }
     if open == Some(true)
         && let Some((_, group)) = l.scene_or_group(&item.name)
     {
         for child in group.items.iter().rev() {
-            source_row(ui, l, child, indent + 22.0, selected, toggled, auto, index, act);
+            source_row(ui, c, &item.name, child, indent + 22.0, index, act);
         }
     }
     // Les filtres de la source choisie, en retrait dessous.
@@ -301,6 +413,28 @@ fn source_row(
                 .on_hover_text(filter_label(&f.id));
         }
     }
+}
+
+/// Corps d'une liste et barre d'outils du bas (30 px), comme les blocs
+/// Scènes et Sources d'OBS.
+fn split_list(ui: &mut egui::Ui, id: &str) -> (egui::Ui, egui::Ui, Rect) {
+    let bar_h = 30.0;
+    let full = ui.available_rect_before_wrap();
+    let body = Rect::from_min_max(full.min, Pos2::new(full.right(), full.bottom() - bar_h));
+    let b = ui.new_child(egui::UiBuilder::new().id_salt((id, "corps")).max_rect(body));
+    let bar = Rect::from_min_max(Pos2::new(full.left(), body.bottom()), full.max);
+    ui.painter().line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0, BORDER));
+    let t = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt((id, "outils"))
+            .max_rect(bar.shrink2(egui::vec2(2.0, 1.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    (b, t, full)
+}
+
+fn section_scroll(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
+    section_box(ui, id, false, add);
 }
 
 /// État de la tranche : texte d'aide et couleur du point.
@@ -456,28 +590,55 @@ impl App {
     /// Dock « Transitions de scène » : la transition et la durée
     /// enregistrées dans la collection, présentées comme dans OBS.
     pub(crate) fn transitions_dock(&mut self, ui: &mut egui::Ui) {
-        let (name, ms) = match &self.loaded {
-            Ok(l) => (l.transition.clone(), l.transition_ms),
-            Err(_) => (String::new(), 0),
-        };
-        let name = if name.is_empty() { "Aucune".to_owned() } else { name };
+        let Ok(l) = &self.loaded else { return };
+        // Les deux transitions toujours là dans OBS, puis celles de la collection.
+        let mut names = vec!["Fondu".to_owned(), "Coupure".to_owned()];
+        names.extend(l.transitions.iter().filter(|n| !names.contains(n)).cloned().collect::<Vec<_>>());
+        let mut name = if l.transition.is_empty() { "Fondu".to_owned() } else { l.transition.clone() };
+        if !names.contains(&name) {
+            names.push(name.clone());
+        }
+        let mut ms = if l.transition_ms > 0 { l.transition_ms } else { 300 };
+        let (old_name, old_ms) = (name.clone(), ms);
+        let editable = self.can_edit();
         egui::Frame::new().inner_margin(Margin::same(6)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let tip = "Lue dans la collection ; le choix de la transition arrive avec le moteur vidéo (phase 4)";
-            field(ui, &name, ui.available_width()).on_hover_text(tip);
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Durée").color(PARAGRAPH));
-                field(ui, &format!("{ms} ms"), ui.available_width()).on_hover_text(tip);
+            ui.add_enabled_ui(editable, |ui| {
+                egui::ComboBox::from_id_salt("transition").width(ui.available_width()).selected_text(&name).show_ui(
+                    ui,
+                    |ui| {
+                        for n in &names {
+                            ui.selectable_value(&mut name, n.clone(), n);
+                        }
+                    },
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Durée").color(PARAGRAPH));
+                    let cut = name == "Coupure";
+                    ui.add_enabled(!cut, egui::DragValue::new(&mut ms).range(50..=20000).speed(10.0).suffix(" ms"))
+                        .on_hover_text("Durée de la transition, comme dans OBS (50 ms à 20 s)");
+                });
             });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Le choix est enregistré ; l'animation arrive avec le moteur vidéo.").small().color(ICON),
+            );
             ui.add_space(8.0);
             if self.studio {
                 let b = egui::Button::new("Transition");
-                if ui.add_sized(egui::vec2(ui.available_width(), 28.0), b).on_hover_text("L'aperçu passe au programme (passage immédiat tant que le moteur vidéo ne dessine pas les transitions)").clicked() {
+                if ui
+                    .add_sized(egui::vec2(ui.available_width(), 28.0), b)
+                    .on_hover_text("L'aperçu passe au programme")
+                    .clicked()
+                {
                     self.transition();
                 }
             }
         });
+        if name != old_name || ms != old_ms {
+            self.run(Cmd::Transition { name, ms });
+        }
     }
 
     /// Dock « Commandes », comme celui d'OBS.
@@ -515,20 +676,6 @@ impl App {
             });
         });
     }
-}
-
-/// Champ en lecture seule au style des champs d'OBS.
-fn field(ui: &mut egui::Ui, text: &str, width: f32) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(egui::vec2(width, 26.0), Sense::hover());
-    ui.painter().rect(r, 4.0, BORDER, Stroke::new(1.0, INPUT_BORDER), egui::StrokeKind::Inside);
-    ui.painter().text(
-        r.left_center() + egui::vec2(8.0, 0.0),
-        Align2::LEFT_CENTER,
-        text,
-        FontId::proportional(13.0),
-        TITLE,
-    );
-    resp
 }
 
 /// « 1 scène », « 3 scènes ».

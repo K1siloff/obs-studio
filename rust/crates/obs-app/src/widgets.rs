@@ -12,8 +12,9 @@ use crate::theme::*;
 use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
 /// Une ligne de liste : icône, texte, indicateurs à droite. `caret` :
-/// `Some(ouvert)` pour un groupe qu'on peut replier. Renvoie la réponse et
-/// vrai si le triangle du groupe a été cliqué.
+/// `Some(ouvert)` pour un groupe qu'on peut replier. Renvoie la réponse,
+/// vrai si le triangle du groupe a été cliqué, et l'indicateur de droite
+/// cliqué (son rang dans `right`).
 #[allow(clippy::too_many_arguments)]
 pub fn row_ex(
     ui: &mut egui::Ui,
@@ -24,7 +25,7 @@ pub fn row_ex(
     text: &str,
     right: &[(&str, Color32, &str)],
     dim: bool,
-) -> (egui::Response, bool) {
+) -> (egui::Response, bool, Option<usize>) {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::click());
     let p = ui.painter();
     // Sélection et survol des listes d'OBS.
@@ -59,11 +60,19 @@ pub fn row_ex(
     );
     let mut x = rect.right() - 10.0;
     let mut hover_tip = None;
-    for (g, c, tip) in right.iter().rev() {
-        let r = Rect::from_center_size(Pos2::new(x - 7.0, rect.center().y), egui::vec2(18.0, 18.0));
-        p.text(r.center(), Align2::CENTER_CENTER, *g, FontId::proportional(14.0), *c);
-        if ui.rect_contains_pointer(r) && !tip.is_empty() {
+    let mut right_clicked = None;
+    for (k, (g, c, tip)) in right.iter().enumerate().rev() {
+        let r = Rect::from_center_size(Pos2::new(x - 7.0, rect.center().y), egui::vec2(20.0, 20.0));
+        let hovered = ui.rect_contains_pointer(r);
+        if hovered {
+            p.rect_filled(r, 3.0, BORDER);
+        }
+        p.text(r.center(), Align2::CENTER_CENTER, *g, FontId::proportional(14.0), if hovered { TITLE } else { *c });
+        if hovered && !tip.is_empty() {
             hover_tip = Some(*tip);
+        }
+        if resp.clicked() && resp.interact_pointer_pos().is_some_and(|pos| r.contains(pos)) {
+            right_clicked = Some(k);
         }
         x -= 22.0;
     }
@@ -75,7 +84,7 @@ pub fn row_ex(
         Some(t) => resp.on_hover_text(t),
         None => resp,
     };
-    (resp, caret_clicked)
+    (resp, caret_clicked, right_clicked)
 }
 
 pub fn row(

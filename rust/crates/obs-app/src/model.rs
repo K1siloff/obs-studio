@@ -244,14 +244,16 @@ pub struct Loaded {
     pub order: Vec<String>,
     pub current_scene: String,
     pub globals: Vec<(String, Source)>,
+    /// Transitions de la collection (en plus de Fondu et Coupure).
+    pub transitions: Vec<String>,
     /// Transition enregistrée et sa durée (ms).
     pub transition: String,
     pub transition_ms: i64,
 }
 
 impl Loaded {
-    pub fn load(path: &Path) -> Result<Self, String> {
-        let c = SceneCollection::load(path).map_err(|e| e.to_string())?;
+    /// Vue de la collection pour l'interface.
+    pub fn from_collection(c: &SceneCollection) -> Self {
         let globals = GLOBAL_AUDIO
             .iter()
             .filter_map(|k| c.data.get_obj(k).map(|d: &Data| (k.to_string(), Source::from_data(d))))
@@ -268,17 +270,25 @@ impl Loaded {
         // pointent vers eux comme vers une source.
         let mut sources = c.sources();
         sources.extend(c.groups());
-        Ok(Self {
+        Self {
             name: c.name().to_owned(),
             base: c.base_canvas(),
             sources,
             current_scene: c.current_program_scene().to_owned(),
             transition: c.current_transition().to_owned(),
+            transitions: c
+                .data
+                .get_array("transitions")
+                .into_iter()
+                .flatten()
+                .map(|d| d.get_string("name").to_owned())
+                .filter(|n| !n.is_empty())
+                .collect(),
             transition_ms: c.transition_duration(),
             scenes,
             order,
             globals,
-        })
+        }
     }
 
     pub fn scene(&self, name: &str) -> Option<&(Source, Scene)> {

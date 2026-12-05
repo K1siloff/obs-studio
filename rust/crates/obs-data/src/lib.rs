@@ -762,6 +762,11 @@ impl DataArray {
     }
 
     /// `obs_data_array_erase`
+    /// Garde les objets pour lesquels `keep` est vrai, dans l'ordre.
+    pub fn retain(&mut self, keep: impl FnMut(&Data) -> bool) {
+        self.objects.retain(keep);
+    }
+
     pub fn remove(&mut self, idx: usize) -> Data {
         self.objects.remove(idx)
     }

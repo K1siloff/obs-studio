@@ -1,0 +1,546 @@
+//! Modifier la collection depuis l'interface : barre de menus (Édition,
+//! Scènes, Sources), menus contextuels et barres d'outils des blocs Scènes
+//! et Sources, renommage sur place, confirmation des suppressions,
+//! raccourcis clavier. Le travail sur le fichier est dans `doc.rs`.
+
+use crate::App;
+use crate::doc::{ADDABLE, Move};
+use crate::theme::*;
+use crate::widgets::icon_button;
+use eframe::egui::{self, Align, Key, Layout, Modifiers, RichText};
+use egui_phosphor::regular as icon;
+use std::time::{Duration, Instant};
+
+/// Renommage en cours, sur place dans une liste.
+pub struct Rename {
+    pub uuid: String,
+    pub text: String,
+    pub focus: bool,
+}
+
+/// Suppression qui attend une confirmation.
+pub enum Confirm {
+    Scene(String),
+    Item { scene: String, id: i64, name: String },
+}
+
+/// Ce qu'un menu ou une barre d'outils demande.
+#[derive(Clone, Debug)]
+pub enum Cmd {
+    AddScene,
+    DuplicateScene(String),
+    RemoveScene(String),
+    MoveScene(String, Move),
+    Rename(String),
+    AddNew { type_id: &'static str, label: &'static str },
+    AddExisting(String),
+    RemoveItem { scene: String, id: i64, name: String },
+    MoveItem { scene: String, id: i64, to: Move },
+    Visible { scene: String, id: i64, on: bool },
+    Locked { scene: String, id: i64, on: bool },
+    Undo,
+    Redo,
+    Transition { name: String, ms: i64 },
+}
+
+impl App {
+    pub(crate) fn can_edit(&self) -> bool {
+        self.doc.is_some()
+    }
+
+    /// L'élément choisi : scène (ou groupe) qui le contient et son numéro.
+    pub(crate) fn selected_item(&self) -> Option<(String, i64, String)> {
+        let uuid = self.selected.as_deref()?;
+        let l = self.loaded.as_ref().ok()?;
+        let mut stack = vec![self.scene.clone()];
+        while let Some(name) = stack.pop() {
+            let (_, s) = l.scene_or_group(&name)?;
+            for item in &s.items {
+                if item.source_uuid == uuid {
+                    return Some((name, item.id, item.name.clone()));
+                }
+                if item.is_group {
+                    stack.push(item.name.clone());
+                }
+            }
+        }
+        None
+    }
+
+    fn notify(&mut self, text: impl Into<String>) {
+        self.notice = Some((text.into(), Instant::now()));
+    }
+
+    /// Exécute une commande d'édition, puis relit la collection.
+    pub(crate) fn run(&mut self, cmd: Cmd) {
+        let Some(doc) = self.doc.as_mut() else { return };
+        let scene = self.scene.clone();
+        let mut select = None;
+        let mut pick = None;
+        let changed = match cmd {
+            Cmd::AddScene => {
+                let name = doc.add_scene("Scène", Some(&scene));
+                pick = Some(name.clone());
+                self.start_rename_scene = Some(name);
+                true
+            }
+            Cmd::DuplicateScene(name) => match doc.duplicate_scene(&name) {
+                Some(n) => {
+                    pick = Some(n.clone());
+                    self.start_rename_scene = Some(n);
+                    true
+                }
+                None => false,
+            },
+            Cmd::RemoveScene(name) => {
+                if doc.coll.scene_order().len() <= 1 {
+                    self.notify("La dernière scène ne peut pas être supprimée.");
+                    false
+                } else {
+                    self.confirm = Some(Confirm::Scene(name));
+                    false
+                }
+            }
+            Cmd::MoveScene(name, to) => doc.move_scene(&name, to),
+            Cmd::Rename(uuid) => {
+                let name = doc
+                    .coll
+                    .sources()
+                    .into_iter()
+                    .chain(doc.coll.groups())
+                    .find(|s| s.uuid == uuid)
+                    .map(|s| s.name)
+                    .unwrap_or_default();
+                self.renaming = Some(Rename { uuid, text: name, focus: true });
+                false
+            }
+            Cmd::AddNew { type_id, label } => match doc.add_new_source(&scene, type_id, label) {
+                Some((uuid, _)) => {
+                    let name = doc.coll.sources().into_iter().find(|s| s.uuid == uuid).map(|s| s.name);
+                    self.renaming = Some(Rename { uuid: uuid.clone(), text: name.unwrap_or_default(), focus: true });
+                    select = Some(uuid);
+                    true
+                }
+                None => false,
+            },
+            Cmd::AddExisting(uuid) => match doc.add_item(&scene, &uuid) {
+                Some(_) => {
+                    select = Some(uuid);
+                    true
+                }
+                None => {
+                    self.notify("Une scène ne peut pas se contenir elle-même.");
+                    false
+                }
+            },
+            Cmd::RemoveItem { scene, id, name } => {
+                self.confirm = Some(Confirm::Item { scene, id, name });
+                false
+            }
+            Cmd::MoveItem { scene, id, to } => doc.move_item(&scene, id, to),
+            Cmd::Visible { scene, id, on } => doc.set_visible(&scene, id, on),
+            Cmd::Locked { scene, id, on } => doc.set_locked(&scene, id, on),
+            Cmd::Undo => doc.undo(),
+            Cmd::Redo => doc.redo(),
+            Cmd::Transition { name, ms } => {
+                doc.set_transition(&name, ms);
+                true
+            }
+        };
+        if changed {
+            self.refresh();
+        }
+        if let Some(s) = pick {
+            self.pick_scene(s);
+        }
+        if let Some(u) = select {
+            self.selected = Some(u);
+        }
+    }
+
+    /// Fin d'un renommage (Entrée ou clic ailleurs).
+    pub(crate) fn finish_rename(&mut self) {
+        let Some(r) = self.renaming.take() else { return };
+        let Some(doc) = self.doc.as_mut() else { return };
+        let old =
+            self.loaded.as_ref().ok().and_then(|l| l.sources.iter().find(|s| s.uuid == r.uuid).map(|s| s.name.clone()));
+        match doc.rename(&r.uuid, &r.text) {
+            Ok(()) => {
+                // La scène affichée ou au programme suit son nouveau nom.
+                if let Some(old) = old {
+                    let new = r.text.trim().to_owned();
+                    if self.scene == old {
+                        self.scene = new.clone();
+                    }
+                    if self.program == old {
+                        self.program = new;
+                    }
+                }
+                self.refresh();
+            }
+            Err(e) => self.notify(format!("Renommage refusé : {e}.")),
+        }
+    }
+
+    /// Applique la fin d'un renommage signalée par [`rename_widget`].
+    pub(crate) fn rename_result(&mut self, commit: Option<bool>) {
+        match commit {
+            Some(true) => self.finish_rename(),
+            Some(false) => self.renaming = None,
+            None => {}
+        }
+    }
+
+    /// Fenêtre de confirmation d'une suppression.
+    pub(crate) fn confirm_modal(&mut self, ctx: &egui::Context) {
+        let Some(c) = &self.confirm else { return };
+        let (title, text) = match c {
+            Confirm::Scene(n) => ("Supprimer la scène", format!("Supprimer la scène « {n} » ?")),
+            Confirm::Item { name, .. } => ("Supprimer la source", format!("Supprimer « {name} » de la scène ?")),
+        };
+        let mut answer = None;
+        egui::Modal::new(egui::Id::unique("confirmation")).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label(RichText::new(title).font(medium(15.0)).color(TITLE));
+            ui.add_space(8.0);
+            ui.label(text);
+            ui.label(RichText::new("Ctrl+Z annule la suppression.").small().color(ICON));
+            ui.add_space(12.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let yes = egui::Button::new(RichText::new("Supprimer").color(TITLE)).fill(PRIMARY);
+                if ui.add(yes).clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                    answer = Some(true);
+                }
+                if ui.button("Annuler").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    answer = Some(false);
+                }
+            });
+        });
+        let Some(yes) = answer else { return };
+        let c = self.confirm.take();
+        if !yes {
+            return;
+        }
+        let Some(doc) = self.doc.as_mut() else { return };
+        let changed = match c {
+            Some(Confirm::Scene(n)) => doc.remove_scene(&n),
+            Some(Confirm::Item { scene, id, .. }) => doc.remove_item(&scene, id),
+            None => false,
+        };
+        if changed {
+            self.selected = None;
+            self.refresh();
+        }
+    }
+
+    /// Raccourcis d'OBS : Ctrl+Z, Ctrl+Y (ou Ctrl+Maj+Z), Suppr, F2.
+    pub(crate) fn shortcuts(&mut self, ctx: &egui::Context) {
+        if !self.can_edit() || self.renaming.is_some() || self.confirm.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let (undo, redo, del, f2) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::COMMAND, Key::Z),
+                i.consume_key(Modifiers::COMMAND, Key::Y)
+                    || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z),
+                i.consume_key(Modifiers::NONE, Key::Delete),
+                i.consume_key(Modifiers::NONE, Key::F2),
+            )
+        });
+        if undo {
+            self.run(Cmd::Undo);
+        }
+        if redo {
+            self.run(Cmd::Redo);
+        }
+        if (del || f2)
+            && let Some((scene, id, name)) = self.selected_item()
+        {
+            if del {
+                self.run(Cmd::RemoveItem { scene, id, name });
+            } else if let Some(u) = self.selected.clone() {
+                self.run(Cmd::Rename(u));
+            }
+        }
+    }
+
+    /// Barre de menus d'OBS (seulement ce qui marche déjà).
+    pub(crate) fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        let mut cmd = None;
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("Fichier", |ui| {
+                if let Some(dir) = self.dir.clone()
+                    && ui.button(format!("{}  Afficher le dossier des paramètres", icon::FOLDER_OPEN)).clicked()
+                {
+                    let _ = std::process::Command::new("explorer").arg(dir).spawn();
+                }
+                if let Some(p) = self.collection.clone()
+                    && ui.button(format!("{}  Afficher le fichier de la collection", icon::FILE)).clicked()
+                {
+                    let _ = std::process::Command::new("explorer").arg("/select,").arg(p).spawn();
+                }
+                ui.separator();
+                if ui.button("Quitter").clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+            ui.menu_button("Édition", |ui| {
+                ui.set_min_width(240.0);
+                let (u, r) = self
+                    .doc
+                    .as_ref()
+                    .map_or((None, None), |d| (d.undo_label().map(str::to_owned), d.redo_label().map(str::to_owned)));
+                let undo = u.as_ref().map_or("Annuler".to_owned(), |l| format!("Annuler « {l} »"));
+                if ui.add_enabled(u.is_some(), egui::Button::new(undo).shortcut_text("Ctrl+Z")).clicked() {
+                    cmd = Some(Cmd::Undo);
+                }
+                let redo = r.as_ref().map_or("Rétablir".to_owned(), |l| format!("Rétablir « {l} »"));
+                if ui.add_enabled(r.is_some(), egui::Button::new(redo).shortcut_text("Ctrl+Y")).clicked() {
+                    cmd = Some(Cmd::Redo);
+                }
+                ui.separator();
+                let sel = self.selected_item();
+                if ui.add_enabled(sel.is_some(), egui::Button::new("Renommer la source").shortcut_text("F2")).clicked()
+                    && let Some(u) = self.selected.clone()
+                {
+                    cmd = Some(Cmd::Rename(u));
+                }
+                if ui
+                    .add_enabled(sel.is_some(), egui::Button::new("Supprimer la source").shortcut_text("Suppr"))
+                    .clicked()
+                    && let Some((scene, id, name)) = sel.clone()
+                {
+                    cmd = Some(Cmd::RemoveItem { scene, id, name });
+                }
+                ui.menu_button("Ordre", |ui| {
+                    for (label, to) in ORDER {
+                        if ui.add_enabled(sel.is_some(), egui::Button::new(label)).clicked()
+                            && let Some((scene, id, _)) = sel.clone()
+                        {
+                            cmd = Some(Cmd::MoveItem { scene, id, to });
+                        }
+                    }
+                });
+            });
+            ui.menu_button("Collection de scènes", |ui| {
+                let current = self.collection.clone();
+                for (name, path) in self.collections.clone() {
+                    let label = if Some(&path) == current.as_ref() {
+                        format!("{}  {name}", icon::CHECK)
+                    } else {
+                        format!("      {name}")
+                    };
+                    if ui.button(label).clicked() && Some(&path) != current.as_ref() {
+                        self.open(path);
+                    }
+                }
+            });
+            ui.menu_button("Docks", |ui| self.layout_menu(ui));
+        });
+        if let Some(c) = cmd {
+            self.run(c);
+        }
+    }
+
+    /// Volume et sourdine changés dans le mixeur : écrits dans la source.
+    pub(crate) fn sync_audio(&mut self) {
+        let Some(doc) = self.doc.as_mut() else { return };
+        for s in &mut self.strips {
+            let now = (s.fader.mul(), s.muted);
+            if now == s.saved {
+                continue;
+            }
+            let label = if now.1 != s.saved.1 { "Sourdine" } else { "Volume" };
+            doc.edit_source(label, &s.uuid, |src| {
+                src.volume = now.0;
+                src.muted = now.1;
+            });
+            s.saved = now;
+        }
+    }
+
+    /// Avertissement et état de l'enregistrement, pour la barre d'état.
+    pub(crate) fn save_state(&self) -> Option<(egui::Color32, String, String)> {
+        if let Some((t, at)) = &self.notice
+            && at.elapsed() < Duration::from_secs(5)
+        {
+            return Some((INFO, t.clone(), String::new()));
+        }
+        let doc = self.doc.as_ref()?;
+        if let Some(e) = &doc.error {
+            return Some((
+                WARNING,
+                format!("{} {e}", icon::WARNING),
+                "Le fichier de la collection n'a pas pu être écrit".into(),
+            ));
+        }
+        if self.obs_open && (doc.is_dirty() || doc.saved_at.is_some()) {
+            return Some((
+                WARNING,
+                format!("{}  OBS est ouvert", icon::WARNING),
+                "OBS réécrit la collection en se fermant : il effacerait les changements faits ici. \
+                 Fermez OBS avant de modifier."
+                    .into(),
+            ));
+        }
+        if doc.read_only {
+            return None;
+        }
+        if doc.is_dirty() {
+            return Some((ICON, "Enregistrement…".into(), String::new()));
+        }
+        doc.saved_at.map(|_| {
+            (
+                ICON,
+                format!("{}  Enregistrée", icon::CHECK),
+                "Collection enregistrée au format d'OBS (copie de l'ancienne version en .bak, et une sauvegarde \
+                 de l'original dans %APPDATA%\\obs-rs-studio\\sauvegardes)"
+                    .into(),
+            )
+        })
+    }
+}
+
+/// Champ de renommage à la place d'une ligne : `Some(true)` pour valider
+/// (Entrée, clic ailleurs), `Some(false)` pour abandonner (Échap).
+pub fn rename_widget(ui: &mut egui::Ui, r: &mut Rename, indent: f32) -> Option<bool> {
+    let mut out = None;
+    ui.horizontal(|ui| {
+        ui.set_height(28.0);
+        ui.add_space(8.0 + indent);
+        let resp = ui.add(egui::TextEdit::singleline(&mut r.text).desired_width(ui.available_width() - 8.0));
+        if r.focus {
+            resp.request_focus();
+            if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), resp.id) {
+                st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(r.text.chars().count()),
+                )));
+                st.store(ui.ctx(), resp.id);
+            }
+            r.focus = false;
+        }
+        if ui.input(|i| i.key_pressed(Key::Escape)) {
+            out = Some(false);
+        } else if resp.lost_focus() {
+            out = Some(true);
+        }
+    });
+    out
+}
+
+pub const ORDER: [(&str, Move); 4] =
+    [("Monter", Move::Up), ("Descendre", Move::Down), ("Tout en haut", Move::Top), ("Tout en bas", Move::Bottom)];
+
+/// Menu contextuel d'une scène.
+pub fn scene_menu(ui: &mut egui::Ui, name: &str, uuid: &str, cmd: &mut Option<Cmd>) {
+    ui.set_min_width(200.0);
+    if ui.button(format!("{}  Renommer", icon::PENCIL_SIMPLE)).clicked() {
+        *cmd = Some(Cmd::Rename(uuid.to_owned()));
+    }
+    if ui.button(format!("{}  Dupliquer", icon::COPY)).clicked() {
+        *cmd = Some(Cmd::DuplicateScene(name.to_owned()));
+    }
+    if ui.button(format!("{}  Supprimer", icon::TRASH)).clicked() {
+        *cmd = Some(Cmd::RemoveScene(name.to_owned()));
+    }
+    ui.separator();
+    ui.menu_button("Ordre", |ui| {
+        for (label, to) in ORDER {
+            if ui.button(label).clicked() {
+                *cmd = Some(Cmd::MoveScene(name.to_owned(), to));
+            }
+        }
+    });
+}
+
+/// Menu contextuel d'un élément de la liste des sources.
+#[allow(clippy::too_many_arguments)]
+pub fn item_menu(
+    ui: &mut egui::Ui,
+    scene: &str,
+    id: i64,
+    name: &str,
+    uuid: &str,
+    visible: bool,
+    locked: bool,
+    cmd: &mut Option<Cmd>,
+) {
+    ui.set_min_width(210.0);
+    if ui.button(format!("{}  Renommer", icon::PENCIL_SIMPLE)).clicked() {
+        *cmd = Some(Cmd::Rename(uuid.to_owned()));
+    }
+    if ui.button(format!("{}  Supprimer", icon::TRASH)).clicked() {
+        *cmd = Some(Cmd::RemoveItem { scene: scene.to_owned(), id, name: name.to_owned() });
+    }
+    ui.separator();
+    let (g, t) = if visible { (icon::EYE_SLASH, "Masquer") } else { (icon::EYE, "Afficher") };
+    if ui.button(format!("{g}  {t}")).clicked() {
+        *cmd = Some(Cmd::Visible { scene: scene.to_owned(), id, on: !visible });
+    }
+    let (g, t) = if locked { (icon::LOCK_SIMPLE_OPEN, "Déverrouiller") } else { (icon::LOCK_SIMPLE, "Verrouiller") };
+    if ui.button(format!("{g}  {t}")).clicked() {
+        *cmd = Some(Cmd::Locked { scene: scene.to_owned(), id, on: !locked });
+    }
+    ui.menu_button("Ordre", |ui| {
+        for (label, to) in ORDER {
+            if ui.button(label).clicked() {
+                *cmd = Some(Cmd::MoveItem { scene: scene.to_owned(), id, to });
+            }
+        }
+    });
+}
+
+/// Menu « + » des sources : nouvelle source d'un type, ou source existante.
+pub fn add_source_menu(ui: &mut egui::Ui, existing: &[(String, String, &'static str)], cmd: &mut Option<Cmd>) {
+    ui.set_min_width(250.0);
+    for (type_id, _, label) in ADDABLE {
+        if ui.button(format!("{}  {label}", crate::docks::source_icon(type_id))).clicked() {
+            *cmd = Some(Cmd::AddNew { type_id, label });
+        }
+    }
+    ui.separator();
+    ui.menu_button(format!("{}  Source existante", icon::STACK), |ui| {
+        ui.set_min_width(220.0);
+        egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+            for (uuid, name, glyph) in existing {
+                if ui.button(format!("{glyph}  {name}")).clicked() {
+                    *cmd = Some(Cmd::AddExisting(uuid.clone()));
+                }
+            }
+        });
+    });
+}
+
+/// Bouton cliqué dans la barre d'outils d'une liste.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    Remove,
+    Up,
+    Down,
+}
+
+/// Barre d'outils du bas d'une liste, comme celles d'OBS : + − ↑ ↓.
+/// Renvoie le bouton « + » (pour son menu) et le bouton cliqué.
+pub fn list_toolbar(ui: &mut egui::Ui, has_selection: bool, add_tip: &str) -> (egui::Response, Option<Tool>) {
+    let mut tool = None;
+    let add = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let add = icon_button(ui, icon::PLUS, ICON, add_tip);
+            ui.add_enabled_ui(has_selection, |ui| {
+                if icon_button(ui, icon::MINUS, ICON, "Supprimer").clicked() {
+                    tool = Some(Tool::Remove);
+                }
+                if icon_button(ui, icon::CARET_UP, ICON, "Monter").clicked() {
+                    tool = Some(Tool::Up);
+                }
+                if icon_button(ui, icon::CARET_DOWN, ICON, "Descendre").clicked() {
+                    tool = Some(Tool::Down);
+                }
+            });
+            add
+        })
+        .inner;
+    (add, tool)
+}

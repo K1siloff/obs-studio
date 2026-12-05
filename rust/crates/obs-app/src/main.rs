@@ -20,7 +20,9 @@
 
 mod audio;
 mod chat;
+mod doc;
 mod docks;
+mod edit;
 mod editor;
 mod filters_ui;
 mod layout;
@@ -204,6 +206,18 @@ struct App {
     open_filters_for: Option<String>,
     /// Multi-chat et activité.
     chat: chat::Chat,
+    /// Collection en cours de modification (`None` si illisible).
+    doc: Option<doc::Doc>,
+    renaming: Option<edit::Rename>,
+    /// Scène à renommer dès qu'elle s'affiche (juste créée).
+    start_rename_scene: Option<String>,
+    confirm: Option<edit::Confirm>,
+    /// Message bref de la barre d'état.
+    notice: Option<(String, Instant)>,
+    /// OBS est ouvert (vérifié toutes les trois secondes).
+    obs_open: bool,
+    obs_check: Option<Instant>,
+    obs_sys: sysinfo::System,
 }
 
 fn channels_of(setup: &str) -> usize {
@@ -302,6 +316,14 @@ impl App {
             focus_request: None,
             open_filters_for: env("OBS_RS_FILTERS"),
             chat: chat::Chat::new(ephemeral, env("OBS_RS_CHAT")),
+            doc: None,
+            renaming: None,
+            start_rename_scene: None,
+            confirm: None,
+            notice: None,
+            obs_open: false,
+            obs_check: None,
+            obs_sys: sysinfo::System::new(),
         };
         if let Some(p) = collection {
             app.open(p);
@@ -311,8 +333,24 @@ impl App {
 
     fn open(&mut self, path: PathBuf) {
         let t = Instant::now();
-        self.loaded = Loaded::load(&path);
+        // Les modifications en attente de l'ancienne collection partent d'abord.
+        if let Some(d) = self.doc.as_mut() {
+            d.save_now();
+        }
+        let read_only = self.shot.is_some();
+        match doc::Doc::open(&path, read_only) {
+            Ok(d) => {
+                self.loaded = Ok(Loaded::from_collection(&d.coll));
+                self.doc = Some(d);
+            }
+            Err(e) => {
+                self.loaded = Err(e);
+                self.doc = None;
+            }
+        }
         self.load_time = t.elapsed();
+        self.renaming = None;
+        self.confirm = None;
         self.collection = Some(path);
         self.textures.clear();
         self.selected = None;
@@ -324,6 +362,34 @@ impl App {
             Err(_) => String::new(),
         };
         self.program = self.scene.clone();
+        self.rebuild_strips();
+    }
+
+    /// Relit la vue de l'interface après une modification de la collection.
+    fn refresh(&mut self) {
+        let Some(d) = &self.doc else { return };
+        let l = Loaded::from_collection(&d.coll);
+        if l.scene(&self.scene).is_none() {
+            self.scene = l.order.first().cloned().unwrap_or_default();
+        }
+        if l.scene(&self.program).is_none() {
+            self.program = self.scene.clone();
+        }
+        if let Some(u) = &self.selected
+            && l.source(u).is_none()
+        {
+            self.selected = None;
+        }
+        for s in &mut self.strips {
+            let src = l.source(&s.uuid).or_else(|| l.globals.iter().map(|(_, g)| g).find(|g| g.uuid == s.uuid));
+            if let Some(src) = src {
+                s.apply_saved(src.volume, src.muted);
+            }
+        }
+        self.loaded = Ok(l);
+        if let Some(d) = self.doc.as_mut() {
+            d.set_current(&self.scene, &self.program);
+        }
         self.rebuild_strips();
     }
 
@@ -364,12 +430,18 @@ impl App {
         }
         self.scene = name;
         self.selected = None;
+        if let Some(d) = self.doc.as_mut() {
+            d.set_current(&self.scene, &self.program);
+        }
         self.rebuild_strips();
     }
 
     /// Transition du mode studio : l'aperçu passe au programme.
     fn transition(&mut self) {
         self.program = self.scene.clone();
+        if let Some(d) = self.doc.as_mut() {
+            d.set_current(&self.scene, &self.program);
+        }
         self.rebuild_strips();
     }
 
@@ -467,7 +539,14 @@ impl App {
             if let Ok(l) = &self.loaded {
                 let ms = format!("{:.1}", self.load_time.as_secs_f64() * 1000.0).replace('.', ",");
                 ui.label(RichText::new(format!("« {} » lue en {ms} ms", l.name)).small().color(ICON))
-                    .on_hover_text("Collection lue par le moteur Rust, sans rien écrire");
+                    .on_hover_text("Collection lue par le moteur Rust");
+            }
+            if let Some((c, text, tip)) = self.save_state() {
+                ui.add_space(10.0);
+                let r = ui.label(RichText::new(text).small().color(c));
+                if !tip.is_empty() {
+                    r.on_hover_text(tip);
+                }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(8.0);
@@ -523,6 +602,13 @@ impl eframe::App for App {
         // Les vumètres et les mesures se rafraîchissent en continu.
         ctx.request_repaint_after(Duration::from_millis(16));
 
+        self.shortcuts(&ctx);
+        egui::Panel::top("menus")
+            .exact_size(26.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(Margin::symmetric(6, 0)))
+            .show(ui, |ui| self.menu_bar(ui));
         // Barre latérale repliable (50 px fermée, 200 px ouverte), avec son
         // bouton de bascule sur toute la hauteur.
         let open = ctx.animate_bool_with_time(egui::Id::unique("nav-ouverte"), self.nav_open, 0.3);
@@ -576,6 +662,15 @@ impl eframe::App for App {
         }
 
         self.chat.poll(&ctx);
+        self.confirm_modal(&ctx);
+        self.sync_audio();
+        if let Some(d) = self.doc.as_mut() {
+            d.save_if_due();
+        }
+        if self.obs_check.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
+            self.obs_check = Some(Instant::now());
+            self.obs_open = doc::obs_running(&mut self.obs_sys);
+        }
         // Blocs détachés : chacun dans sa fenêtre, quelle que soit la page.
         self.detached_windows(&ctx);
         // Fenêtres des sources audio (roue du mixeur).
@@ -635,5 +730,14 @@ impl eframe::App for App {
         let ui_ms = started.elapsed().as_secs_f32() * 1000.0;
         let rec = self.profile.as_ref().and_then(|p| p.rec_path.clone());
         self.metrics.frame(ui_ms, rec.as_deref());
+    }
+}
+
+impl Drop for App {
+    /// Les modifications en attente sont écrites avant de fermer.
+    fn drop(&mut self) {
+        if let Some(d) = self.doc.as_mut() {
+            d.save_now();
+        }
     }
 }

@@ -1,0 +1,774 @@
+//! Modifier une collection de scènes et l'enregistrer.
+//!
+//! Chaque modification part du document complet (`SceneCollection::data`)
+//! et passe par le modèle typé d'`obs-scene` (sources, scènes, éléments),
+//! qui réécrit au format d'OBS. L'enregistrement est sûr comme dans OBS
+//! (`.tmp`, puis `.bak` de la version précédente) et, avant la première
+//! écriture d'une session, une copie du fichier d'origine est gardée dans
+//! `%APPDATA%\obs-rs-studio\sauvegardes`.
+//!
+//! Annuler / rétablir : une copie du document avant chaque action (50 au
+//! plus). Les actions continues (glisser un curseur) n'en font qu'une.
+
+use obs_data::{Data, DataArray, Vec2};
+use obs_scene::{Canvas, Scene, SceneCollection, SceneItem, Source};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const UNDO_MAX: usize = 50;
+/// Attente après la dernière modification avant d'écrire le fichier.
+const SAVE_DELAY: Duration = Duration::from_millis(700);
+/// Deux modifications de même nom aussi rapprochées n'en font qu'une pour
+/// « Annuler ».
+const MERGE_WINDOW: Duration = Duration::from_millis(1200);
+
+/// Où déplacer un élément ou une scène.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Move {
+    Up,
+    Down,
+    Top,
+    Bottom,
+}
+
+/// Types de sources qu'on peut ajouter (ceux d'OBS sous Windows), avec
+/// l'identifiant versionné qu'OBS 31 écrit.
+pub const ADDABLE: [(&str, &str, &str); 13] = [
+    ("monitor_capture", "monitor_capture", "Capture d'écran"),
+    ("window_capture", "window_capture", "Capture de fenêtre"),
+    ("game_capture", "game_capture", "Capture de jeu"),
+    ("dshow_input", "dshow_input", "Périphérique de capture vidéo"),
+    ("wasapi_input_capture", "wasapi_input_capture", "Capture audio (entrée)"),
+    ("wasapi_output_capture", "wasapi_output_capture", "Capture audio (sortie)"),
+    ("wasapi_process_output_capture", "wasapi_process_output_capture", "Capture audio d'une application"),
+    ("image_source", "image_source", "Image"),
+    ("slideshow", "slideshow_v2", "Diaporama"),
+    ("color_source", "color_source_v3", "Couleur"),
+    ("text_gdiplus", "text_gdiplus_v3", "Texte (GDI+)"),
+    ("ffmpeg_source", "ffmpeg_source", "Source média"),
+    ("browser_source", "browser_source", "Navigateur"),
+];
+
+pub struct Doc {
+    pub path: PathBuf,
+    pub coll: SceneCollection,
+    undo: Vec<(String, Data)>,
+    redo: Vec<(String, Data)>,
+    last_label: String,
+    last_change: Option<Instant>,
+    dirty: bool,
+    backed_up: bool,
+    /// Aucune écriture (captures de vérification, tests).
+    pub read_only: bool,
+    /// Dernière erreur d'écriture.
+    pub error: Option<String>,
+    pub saved_at: Option<Instant>,
+}
+
+impl Doc {
+    pub fn open(path: &Path, read_only: bool) -> Result<Self, String> {
+        let coll = SceneCollection::load(path).map_err(|e| e.to_string())?;
+        Ok(Self::from_collection(path, coll, read_only))
+    }
+
+    pub fn from_collection(path: &Path, coll: SceneCollection, read_only: bool) -> Self {
+        Self {
+            path: path.to_owned(),
+            coll,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            last_label: String::new(),
+            last_change: None,
+            dirty: false,
+            backed_up: false,
+            read_only,
+            error: None,
+            saved_at: None,
+        }
+    }
+
+    // ------------------------------------------------- annuler, enregistrer
+
+    /// À appeler avant chaque modification : garde l'état pour « Annuler ».
+    fn begin(&mut self, label: &str) {
+        let merge = self.last_label == label
+            && self.last_change.is_some_and(|t| t.elapsed() < MERGE_WINDOW)
+            && !self.undo.is_empty();
+        if !merge {
+            self.undo.push((label.to_owned(), self.coll.data.clone()));
+            if self.undo.len() > UNDO_MAX {
+                self.undo.remove(0);
+            }
+        }
+        self.redo.clear();
+        self.last_label = label.to_owned();
+        self.touch();
+    }
+
+    fn touch(&mut self) {
+        self.last_change = Some(Instant::now());
+        self.dirty = true;
+    }
+
+    pub fn undo_label(&self) -> Option<&str> {
+        self.undo.last().map(|(l, _)| l.as_str())
+    }
+
+    pub fn redo_label(&self) -> Option<&str> {
+        self.redo.last().map(|(l, _)| l.as_str())
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some((label, data)) = self.undo.pop() else { return false };
+        let now = std::mem::replace(&mut self.coll.data, data);
+        self.redo.push((label, now));
+        self.last_label.clear();
+        self.touch();
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some((label, data)) = self.redo.pop() else { return false };
+        let now = std::mem::replace(&mut self.coll.data, data);
+        self.undo.push((label, now));
+        self.last_label.clear();
+        self.touch();
+        true
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// Écrit le fichier si une modification attend depuis assez longtemps.
+    pub fn save_if_due(&mut self) {
+        if self.dirty && self.last_change.is_some_and(|t| t.elapsed() >= SAVE_DELAY) {
+            self.save_now();
+        }
+    }
+
+    pub fn save_now(&mut self) {
+        if !self.dirty || self.read_only {
+            self.dirty = false;
+            return;
+        }
+        if !self.backed_up {
+            self.backed_up = true;
+            if let Err(e) = backup(&self.path) {
+                self.error = Some(format!("copie de sauvegarde impossible : {e}"));
+                return;
+            }
+        }
+        match self.coll.save(&self.path) {
+            Ok(()) => {
+                self.dirty = false;
+                self.error = None;
+                self.saved_at = Some(Instant::now());
+            }
+            Err(e) => self.error = Some(format!("enregistrement impossible : {e}")),
+        }
+    }
+
+    // ------------------------------------------------------------- lecture
+
+    fn base(&self) -> Canvas {
+        self.coll.base_canvas()
+    }
+
+    /// Version de libobs à écrire dans une nouvelle source : celle des
+    /// sources du fichier.
+    fn prev_ver(&self) -> u32 {
+        self.coll.sources().iter().map(|s| s.prev_ver).max().unwrap_or(0)
+    }
+
+    /// Tous les noms de sources, scènes et groupes compris.
+    fn names(&self) -> Vec<String> {
+        let mut n: Vec<String> = self.coll.sources().into_iter().map(|s| s.name).collect();
+        n.extend(self.coll.groups().into_iter().map(|s| s.name));
+        n
+    }
+
+    pub fn name_taken(&self, name: &str) -> bool {
+        self.names().iter().any(|n| n == name)
+    }
+
+    /// `base`, ou `base 2`, `base 3`… : le premier nom libre, comme OBS.
+    pub fn unique_name(&self, base: &str) -> String {
+        let names = self.names();
+        if !names.iter().any(|n| n == base) {
+            return base.to_owned();
+        }
+        (2..).map(|i| format!("{base} {i}")).find(|n| !names.contains(n)).unwrap_or_default()
+    }
+
+    /// Nature des sources, pour relire les scènes.
+    fn kinds(&self) -> HashMap<String, (bool, bool, String)> {
+        let mut m = HashMap::new();
+        for s in self.coll.sources().into_iter().chain(self.coll.groups()) {
+            m.insert(s.uuid.clone(), (s.is_scene(), s.is_group(), s.name.clone()));
+        }
+        m
+    }
+
+    /// Où se trouve une source : tableau et rang, ou clé d'un périphérique
+    /// global.
+    fn locate(&self, pred: impl Fn(&Data) -> bool, globals: bool) -> Option<(&'static str, Option<usize>)> {
+        for key in ["sources", "groups"] {
+            if let Some(i) = self.coll.data.get_array(key).and_then(|a| a.iter().position(&pred)) {
+                return Some((key, Some(i)));
+            }
+        }
+        if globals {
+            for key in crate::model::GLOBAL_AUDIO {
+                if self.coll.data.get_obj(key).is_some_and(&pred) {
+                    return Some((key, None));
+                }
+            }
+        }
+        None
+    }
+
+    fn at_mut(&mut self, at: (&'static str, Option<usize>)) -> Option<&mut Data> {
+        match at {
+            (key, Some(i)) => self.coll.data.get_array_mut(key)?.get_mut(i),
+            (key, None) => self.coll.data.get_obj_mut(key),
+        }
+    }
+
+    fn source_data_mut(&mut self, uuid: &str) -> Option<&mut Data> {
+        let at = self.locate(|d| d.get_string("uuid") == uuid, true)?;
+        self.at_mut(at)
+    }
+
+    fn scene_data_mut(&mut self, name: &str) -> Option<&mut Data> {
+        let at =
+            self.locate(|d| d.get_string("name") == name && matches!(d.get_string("id"), "scene" | "group"), false)?;
+        self.at_mut(at)
+    }
+
+    /// Lit une scène (ou un groupe) par son nom.
+    fn read_scene(&self, name: &str) -> Option<(Source, Scene)> {
+        self.coll.scenes().into_iter().find(|(s, _)| s.name == name)
+    }
+
+    // --------------------------------------------------------- écriture
+
+    /// Modifie une source (n'importe laquelle, périphériques globaux compris).
+    pub fn edit_source(&mut self, label: &str, uuid: &str, f: impl FnOnce(&mut Source)) -> bool {
+        let Some(d) = self.source_data_mut(uuid) else { return false };
+        let mut s = Source::from_data(d);
+        let before = s.clone();
+        f(&mut s);
+        if s == before {
+            return false;
+        }
+        self.begin(label);
+        let d = self.source_data_mut(uuid).expect("source trouvée juste avant");
+        s.save_into(d);
+        true
+    }
+
+    /// Modifie une scène ou un groupe par son modèle typé.
+    pub fn edit_scene(&mut self, label: &str, name: &str, f: impl FnOnce(&mut Scene, Canvas)) -> bool {
+        let Some((_, mut scene)) = self.read_scene(name) else { return false };
+        let before = scene.clone();
+        let base = self.base();
+        let canvas = scene.canvas(base);
+        f(&mut scene, canvas);
+        if scene == before {
+            return false;
+        }
+        self.begin(label);
+        let Some(d) = self.scene_data_mut(name) else { return false };
+        let mut settings = d.get_obj("settings").cloned().unwrap_or_default();
+        scene.save_into(&mut settings, base);
+        d.set_obj("settings", settings);
+        true
+    }
+
+    /// Modifie un élément d'une scène ou d'un groupe.
+    pub fn edit_item(&mut self, label: &str, scene: &str, id: i64, f: impl FnOnce(&mut SceneItem, Canvas)) -> bool {
+        self.edit_scene(label, scene, |s, canvas| {
+            if let Some(item) = s.items.iter_mut().find(|i| i.id == id) {
+                f(item, canvas);
+            }
+        })
+    }
+
+    fn set_top(&mut self, key: &str, value: &str) {
+        self.coll.data.set_string(key, value);
+    }
+
+    /// Scène affichée et scène au programme, gardées comme OBS les garde.
+    pub fn set_current(&mut self, scene: &str, program: &str) {
+        if self.coll.current_scene() == scene && self.coll.current_program_scene() == program {
+            return;
+        }
+        self.set_top("current_scene", scene);
+        self.set_top("current_program_scene", program);
+        self.touch();
+    }
+
+    pub fn set_transition(&mut self, name: &str, ms: i64) {
+        if self.coll.current_transition() == name && self.coll.transition_duration() == ms {
+            return;
+        }
+        self.begin("Changer la transition");
+        self.set_top("current_transition", name);
+        self.coll.data.set_int("transition_duration", ms);
+    }
+
+    // ------------------------------------------------------------ scènes
+
+    fn new_source_data(&self, name: &str, id: &str, versioned: &str) -> Data {
+        let mut s = Source::from_data(&Data::new());
+        s.name = name.to_owned();
+        s.uuid = uuid::Uuid::new_v4().to_string();
+        s.id = id.to_owned();
+        s.versioned_id = versioned.to_owned();
+        s.prev_ver = self.prev_ver();
+        // Valeurs d'`obs_source_create`.
+        s.volume = 1.0;
+        s.balance = 0.5;
+        s.mixers = 0xFF;
+        s.enabled = true;
+        s.to_data()
+    }
+
+    fn push_source(&mut self, d: Data, key: &str) {
+        let mut a = self.coll.data.get_array(key).cloned().unwrap_or_default();
+        a.push(d);
+        self.coll.data.set_array(key, a);
+    }
+
+    fn order(&self) -> Vec<String> {
+        self.coll.scene_order()
+    }
+
+    fn set_order(&mut self, order: &[String]) {
+        let a: DataArray = order
+            .iter()
+            .map(|n| {
+                let mut d = Data::new();
+                d.set_string("name", n);
+                d
+            })
+            .collect();
+        self.coll.data.set_array("scene_order", a);
+    }
+
+    /// Ajoute une scène vide après `after` (ou à la fin) ; renvoie son nom.
+    pub fn add_scene(&mut self, base: &str, after: Option<&str>) -> String {
+        let name = self.unique_name(base);
+        self.begin("Ajouter une scène");
+        let mut d = self.new_source_data(&name, "scene", "scene");
+        let mut settings = Data::new();
+        Scene::default().save_into(&mut settings, self.base());
+        d.set_obj("settings", settings);
+        self.push_source(d, "sources");
+        let mut order = self.order();
+        let at = after.and_then(|a| order.iter().position(|n| n == a)).map_or(order.len(), |i| i + 1);
+        order.insert(at, name.clone());
+        self.set_order(&order);
+        name
+    }
+
+    /// Copie une scène (ses éléments pointent vers les mêmes sources, comme
+    /// « Dupliquer » dans OBS) ; renvoie le nom de la copie.
+    pub fn duplicate_scene(&mut self, name: &str) -> Option<String> {
+        let (src, scene) = self.read_scene(name)?;
+        let new_name = self.unique_name(name);
+        self.begin("Dupliquer la scène");
+        let mut copy = src.clone();
+        copy.name = new_name.clone();
+        copy.uuid = uuid::Uuid::new_v4().to_string();
+        copy.filters.clear();
+        let mut d = copy.to_data();
+        let mut settings = copy.settings.clone();
+        scene.save_into(&mut settings, self.base());
+        d.set_obj("settings", settings);
+        self.push_source(d, "sources");
+        let mut order = self.order();
+        let at = order.iter().position(|n| n == name).map_or(order.len(), |i| i + 1);
+        order.insert(at, new_name.clone());
+        self.set_order(&order);
+        Some(new_name)
+    }
+
+    /// Supprime une scène (jamais la dernière). Les sources qui n'étaient
+    /// utilisées que par elle disparaissent, comme dans OBS.
+    pub fn remove_scene(&mut self, name: &str) -> bool {
+        let order = self.order();
+        if order.len() <= 1 || !order.iter().any(|n| n == name) {
+            return false;
+        }
+        let Some((src, scene)) = self.read_scene(name) else { return false };
+        self.begin("Supprimer la scène");
+        if let Some(a) = self.coll.data.get_array_mut("sources") {
+            a.retain(|d| d.get_string("uuid") != src.uuid);
+        }
+        // Les autres scènes qui l'imbriquaient la perdent.
+        self.remove_items_of(&src.uuid);
+        let order: Vec<String> = order.into_iter().filter(|n| n != name).collect();
+        self.set_order(&order);
+        let first = order[0].clone();
+        if self.coll.current_scene() == name {
+            self.set_top("current_scene", &first);
+        }
+        if self.coll.current_program_scene() == name {
+            self.set_top("current_program_scene", &first);
+        }
+        let used: Vec<String> = scene.items.iter().map(|i| i.source_uuid.clone()).collect();
+        self.prune(&used);
+        true
+    }
+
+    /// Retire de toutes les scènes et de tous les groupes les éléments de
+    /// cette source.
+    fn remove_items_of(&mut self, uuid: &str) {
+        let names: Vec<String> = self.coll.scenes().into_iter().map(|(s, _)| s.name).collect();
+        for n in names {
+            let Some((_, mut scene)) = self.read_scene(&n) else { continue };
+            let before = scene.items.len();
+            scene.items.retain(|i| i.source_uuid != uuid);
+            if scene.items.len() != before {
+                let base = self.base();
+                if let Some(d) = self.scene_data_mut(&n) {
+                    let mut settings = d.get_obj("settings").cloned().unwrap_or_default();
+                    scene.save_into(&mut settings, base);
+                    d.set_obj("settings", settings);
+                }
+            }
+        }
+    }
+
+    /// Les sources de `candidates` qui ne sont plus utilisées nulle part
+    /// (ni scène ni groupe ne les montre) sont retirées ; un groupe retiré
+    /// libère à son tour ses éléments.
+    fn prune(&mut self, candidates: &[String]) {
+        let mut todo: Vec<String> = candidates.to_vec();
+        while let Some(uuid) = todo.pop() {
+            let used = self.coll.scenes().iter().any(|(_, s)| s.items.iter().any(|i| i.source_uuid == uuid));
+            let kinds = self.kinds();
+            let Some((is_scene, is_group, name)) = kinds.get(&uuid).cloned() else { continue };
+            if used || is_scene {
+                continue;
+            }
+            if is_group && let Some((_, g)) = self.read_scene(&name) {
+                todo.extend(g.items.iter().map(|i| i.source_uuid.clone()));
+            }
+            for key in ["sources", "groups"] {
+                if let Some(a) = self.coll.data.get_array_mut(key) {
+                    a.retain(|d| d.get_string("uuid") != uuid);
+                }
+            }
+        }
+    }
+
+    pub fn move_scene(&mut self, name: &str, to: Move) -> bool {
+        let mut order = self.order();
+        let Some(i) = order.iter().position(|n| n == name) else { return false };
+        let j = match to {
+            Move::Up => i.saturating_sub(1),
+            Move::Down => (i + 1).min(order.len() - 1),
+            Move::Top => 0,
+            Move::Bottom => order.len() - 1,
+        };
+        if i == j {
+            return false;
+        }
+        self.begin("Déplacer la scène");
+        let n = order.remove(i);
+        order.insert(j, n);
+        self.set_order(&order);
+        true
+    }
+
+    /// Renomme une source, une scène ou un groupe partout où son nom est
+    /// écrit (éléments, ordre des scènes, scène en cours).
+    pub fn rename(&mut self, uuid: &str, new_name: &str) -> Result<(), &'static str> {
+        let new_name = new_name.trim();
+        if new_name.is_empty() {
+            return Err("le nom ne peut pas être vide");
+        }
+        let kinds = self.kinds();
+        let Some((_, _, old)) = kinds.get(uuid).cloned() else { return Err("source introuvable") };
+        if old == new_name {
+            return Ok(());
+        }
+        if self.name_taken(new_name) {
+            return Err("ce nom est déjà pris");
+        }
+        self.begin("Renommer");
+        if let Some(d) = self.source_data_mut(uuid) {
+            d.set_string("name", new_name);
+        }
+        let names: Vec<String> = self.coll.scenes().into_iter().map(|(s, _)| s.name).collect();
+        for n in names {
+            let n = if n == old { new_name.to_owned() } else { n };
+            let Some((_, mut scene)) = self.read_scene(&n) else { continue };
+            let mut changed = false;
+            for i in &mut scene.items {
+                if i.source_uuid == uuid {
+                    i.name = new_name.to_owned();
+                    changed = true;
+                }
+            }
+            if changed {
+                let base = self.base();
+                if let Some(d) = self.scene_data_mut(&n) {
+                    let mut settings = d.get_obj("settings").cloned().unwrap_or_default();
+                    scene.save_into(&mut settings, base);
+                    d.set_obj("settings", settings);
+                }
+            }
+        }
+        let order: Vec<String> =
+            self.order().into_iter().map(|n| if n == old { new_name.to_owned() } else { n }).collect();
+        self.set_order(&order);
+        for key in ["current_scene", "current_program_scene"] {
+            if self.coll.data.get_string(key) == old {
+                self.set_top(key, new_name);
+            }
+        }
+        Ok(())
+    }
+
+    // ---------------------------------------------------------- éléments
+
+    pub fn set_visible(&mut self, scene: &str, id: i64, visible: bool) -> bool {
+        let label = if visible { "Afficher" } else { "Masquer" };
+        self.edit_item(label, scene, id, |i, _| i.visible = visible)
+    }
+
+    pub fn set_locked(&mut self, scene: &str, id: i64, locked: bool) -> bool {
+        let label = if locked { "Verrouiller" } else { "Déverrouiller" };
+        self.edit_item(label, scene, id, |i, _| i.locked = locked)
+    }
+
+    /// Déplace un élément dans sa scène (le haut de la liste est dessiné
+    /// par-dessus : c'est la fin du tableau).
+    pub fn move_item(&mut self, scene: &str, id: i64, to: Move) -> bool {
+        self.edit_scene("Changer l'ordre", scene, |s, _| {
+            let Some(i) = s.items.iter().position(|x| x.id == id) else { return };
+            let last = s.items.len() - 1;
+            let j = match to {
+                Move::Up => (i + 1).min(last),
+                Move::Down => i.saturating_sub(1),
+                Move::Top => last,
+                Move::Bottom => 0,
+            };
+            let it = s.items.remove(i);
+            s.items.insert(j, it);
+        })
+    }
+
+    /// Retire un élément ; sa source disparaît si plus rien ne l'utilise.
+    pub fn remove_item(&mut self, scene: &str, id: i64) -> bool {
+        let Some((_, s)) = self.read_scene(scene) else { return false };
+        let Some(uuid) = s.items.iter().find(|i| i.id == id).map(|i| i.source_uuid.clone()) else { return false };
+        if !self.edit_scene("Supprimer", scene, |s, _| s.items.retain(|i| i.id != id)) {
+            return false;
+        }
+        self.prune(&[uuid]);
+        true
+    }
+
+    /// Ajoute un élément d'une source existante en haut de la scène ;
+    /// renvoie son numéro.
+    pub fn add_item(&mut self, scene: &str, uuid: &str) -> Option<i64> {
+        let kinds = self.kinds();
+        let (is_scene, is_group, name) = kinds.get(uuid).cloned()?;
+        if is_scene && self.nests(uuid, scene) {
+            return None;
+        }
+        let mut new_id = None;
+        let in_group = self.read_scene(scene).is_some_and(|(s, _)| s.is_group());
+        self.edit_scene("Ajouter une source", scene, |s, canvas| {
+            s.id_counter += 1;
+            let mut d = Data::new();
+            d.set_string("name", &name);
+            d.set_string("source_uuid", uuid);
+            let kind = obs_scene::item::ItemKind { is_group, is_scene, in_group };
+            let mut item = SceneItem::from_data(&d, canvas, kind);
+            item.id = s.id_counter;
+            item.visible = true;
+            let (w, h) = canvas.size_f32();
+            item.scale_ref = Vec2::new(w, h);
+            s.items.push(item);
+            new_id = Some(s.id_counter);
+        });
+        new_id
+    }
+
+    /// `scene` contiendrait-elle `uuid` (elle-même ou une scène qui l'imbrique) ?
+    fn nests(&self, uuid: &str, scene: &str) -> bool {
+        let kinds = self.kinds();
+        let mut stack = vec![uuid.to_owned()];
+        let mut seen = Vec::new();
+        while let Some(u) = stack.pop() {
+            let Some((_, _, name)) = kinds.get(&u) else { continue };
+            if name == scene {
+                return true;
+            }
+            if seen.contains(&u) {
+                continue;
+            }
+            seen.push(u.clone());
+            if let Some((_, s)) = self.read_scene(name) {
+                stack.extend(s.items.iter().map(|i| i.source_uuid.clone()));
+            }
+        }
+        false
+    }
+
+    /// Crée une source de ce type (réglages par défaut d'OBS) et l'ajoute en
+    /// haut de la scène ; renvoie son UUID et le numéro de l'élément.
+    pub fn add_new_source(&mut self, scene: &str, type_id: &str, name: &str) -> Option<(String, i64)> {
+        let (id, versioned, _) = ADDABLE.iter().find(|(id, _, _)| *id == type_id)?;
+        let name = self.unique_name(name);
+        let d = self.new_source_data(&name, id, versioned);
+        let uuid = d.get_string("uuid").to_owned();
+        self.begin("Ajouter une source");
+        self.push_source(d, "sources");
+        // L'ajout de l'élément se fond dans la même action « Annuler ».
+        let item = self.add_item(scene, &uuid)?;
+        Some((uuid, item))
+    }
+}
+
+/// Copie du fichier avant la première écriture de la session.
+fn backup(path: &Path) -> std::io::Result<()> {
+    let Some(base) = std::env::var_os("APPDATA") else { return Ok(()) };
+    let dir = PathBuf::from(base).join("obs-rs-studio").join("sauvegardes");
+    std::fs::create_dir_all(&dir)?;
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
+    std::fs::copy(path, dir.join(format!("{stem}_{stamp}.json")))?;
+    Ok(())
+}
+
+/// OBS est-il ouvert ? Il réécrit la collection en se fermant.
+pub fn obs_running(sys: &mut sysinfo::System) -> bool {
+    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    sys.processes().values().any(|p| {
+        let n = p.name().to_string_lossy().to_ascii_lowercase();
+        n == "obs64.exe" || n == "obs32.exe" || n == "obs.exe"
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: &str = "00000000-0000-4000-8000-00000000000a";
+    const B: &str = "00000000-0000-4000-8000-00000000000b";
+    const IMG: &str = "00000000-0000-4000-8000-0000000000c1";
+    const SEULE: &str = "00000000-0000-4000-8000-0000000000c2";
+
+    fn doc() -> Doc {
+        let json = r#"{
+            "name": "Essai",
+            "current_scene": "A", "current_program_scene": "A",
+            "scene_order": [{"name": "A"}, {"name": "B"}],
+            "sources": [
+                {"name": "A", "uuid": "00000000-0000-4000-8000-00000000000a", "id": "scene", "versioned_id": "scene", "prev_ver": 520093699,
+                 "settings": {"id_counter": 2, "custom_size": false, "items": [
+                    {"name": "Image", "source_uuid": "00000000-0000-4000-8000-0000000000c1", "id": 1, "visible": true, "locked": false},
+                    {"name": "B", "source_uuid": "00000000-0000-4000-8000-00000000000b", "id": 2, "visible": true, "locked": false}]}},
+                {"name": "B", "uuid": "00000000-0000-4000-8000-00000000000b", "id": "scene", "versioned_id": "scene",
+                 "settings": {"id_counter": 1, "custom_size": false, "items": [
+                    {"name": "Seule", "source_uuid": "00000000-0000-4000-8000-0000000000c2", "id": 1, "visible": true, "locked": false}]}},
+                {"name": "Image", "uuid": "00000000-0000-4000-8000-0000000000c1", "id": "image_source", "versioned_id": "image_source", "settings": {}},
+                {"name": "Seule", "uuid": "00000000-0000-4000-8000-0000000000c2", "id": "color_source", "versioned_id": "color_source_v3", "settings": {}}
+            ]}"#;
+        let data = Data::from_json(json).unwrap();
+        Doc::from_collection(Path::new("essai.json"), SceneCollection::from_data(data), true)
+    }
+
+    fn items(d: &Doc, scene: &str) -> Vec<String> {
+        d.read_scene(scene).unwrap().1.items.iter().map(|i| i.name.clone()).collect()
+    }
+
+    #[test]
+    fn scenes_ajout_copie_ordre_suppression() {
+        let mut d = doc();
+        let n = d.add_scene("A", Some("A"));
+        assert_eq!(n, "A 2");
+        assert_eq!(d.coll.scene_order(), vec!["A", "A 2", "B"]);
+        let c = d.duplicate_scene("A").unwrap();
+        assert_eq!(c, "A 3");
+        assert_eq!(items(&d, "A 3"), vec!["Image", "B"]);
+        assert!(d.move_scene("B", Move::Top));
+        assert_eq!(d.coll.scene_order()[0], "B");
+        // B supprimée : A ne l'imbrique plus, sa source « Seule » disparaît.
+        assert!(d.remove_scene("B"));
+        assert_eq!(items(&d, "A"), vec!["Image"]);
+        assert!(!d.coll.sources().iter().any(|s| s.uuid == SEULE));
+        // « Image » reste : A et A 3 l'utilisent encore.
+        assert!(d.coll.sources().iter().any(|s| s.uuid == IMG));
+    }
+
+    #[test]
+    fn renommer_partout_et_annuler() {
+        let mut d = doc();
+        assert_eq!(d.rename(B, "A"), Err("ce nom est déjà pris"));
+        d.rename(B, "Discussion").unwrap();
+        assert_eq!(d.coll.scene_order(), vec!["A", "Discussion"]);
+        assert_eq!(items(&d, "A"), vec!["Image", "Discussion"]);
+        assert!(d.undo());
+        assert_eq!(d.coll.scene_order(), vec!["A", "B"]);
+        assert!(d.redo());
+        assert_eq!(items(&d, "A")[1], "Discussion");
+    }
+
+    #[test]
+    fn elements_visibilite_ordre_ajout() {
+        let mut d = doc();
+        assert!(d.set_visible("A", 1, false));
+        assert!(!d.read_scene("A").unwrap().1.items[0].visible);
+        assert!(d.move_item("A", 1, Move::Top));
+        assert_eq!(items(&d, "A"), vec!["B", "Image"]);
+        // A ne peut pas s'imbriquer elle-même, ni B qui la contiendrait.
+        assert_eq!(d.add_item("A", A), None);
+        let (uuid, id) = d.add_new_source("B", "color_source", "Couleur").unwrap();
+        assert_eq!(id, 2);
+        let s = d.coll.sources().into_iter().find(|s| s.uuid == uuid).unwrap();
+        assert_eq!((s.versioned_id.as_str(), s.mixers, s.volume), ("color_source_v3", 0xFF, 1.0));
+        assert!(d.remove_item("B", 2));
+        assert!(!d.coll.sources().iter().any(|s| s.uuid == uuid));
+        // Tout se défait dans l'ordre.
+        while d.undo() {}
+        assert_eq!(items(&d, "A"), vec!["Image", "B"]);
+        assert!(d.read_scene("A").unwrap().1.items[0].visible);
+    }
+
+    #[test]
+    fn enregistre_puis_relit() {
+        let dir = std::env::temp_dir().join(format!("obs-rs-doc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Essai.json");
+        doc().coll.save(&path).unwrap();
+        let mut d = Doc::open(&path, false).unwrap();
+        // La copie de sauvegarde irait dans %APPDATA% : pas pendant les tests.
+        d.backed_up = true;
+        d.add_scene("Pause", None);
+        d.set_visible("A", 1, false);
+        d.save_now();
+        assert!(!d.is_dirty() && d.error.is_none());
+        let back = Doc::open(&path, true).unwrap();
+        assert_eq!(back.coll.scene_order(), vec!["A", "B", "Pause"]);
+        assert!(!back.read_scene("A").unwrap().1.items[0].visible);
+        assert!(dir.join("Essai.json.bak").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lecture_seule_n_ecrit_rien() {
+        let mut d = doc();
+        d.add_scene("X", None);
+        d.save_now();
+        assert!(!d.is_dirty() && d.saved_at.is_none());
+    }
+}

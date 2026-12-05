@@ -352,6 +352,9 @@ pub struct Strip {
     /// Filtres audio, appliqués avant le vumètre (portés au bit près).
     pub chain: Arc<Mutex<Chain>>,
     pub props: AudioProps,
+    /// Volume (multiplicateur) et sourdine tels qu'enregistrés dans la
+    /// collection : un écart part dans le fichier.
+    pub saved: (f32, bool),
     _stream: Option<cpal::Stream>,
 }
 
@@ -394,8 +397,20 @@ impl Strip {
                 monitoring: source.monitoring_enabled,
                 mixers: source.mixers,
             },
+            saved: (source.volume, source.muted),
             _stream: stream,
         }
+    }
+
+    /// Reprend le volume et la sourdine de la collection (après « Annuler »).
+    pub fn apply_saved(&mut self, volume: f32, muted: bool) {
+        if (volume, muted) == self.saved {
+            return;
+        }
+        self.fader.source_volume_changed(volume);
+        self.meter.lock().unwrap_or_else(|e| e.into_inner()).volmeter.set_volume(volume);
+        self.set_muted(muted);
+        self.saved = (volume, muted);
     }
 
     /// Règle le volume depuis le curseur (déflexion de 0 à 1).
