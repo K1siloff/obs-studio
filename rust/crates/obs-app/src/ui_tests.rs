@@ -882,6 +882,9 @@ ProfileDir=Essai
     h.run_steps(3);
     assert_eq!((h.state().scene.as_str(), h.state().program.as_str()), ("C", "C"));
     if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT2") {
+        // Ligne non choisie : la couleur se voit.
+        h.get_by_label("Titre").click();
+        h.run_steps(4);
         h.render().expect("rendu wgpu").save(p).unwrap();
     }
 }
@@ -967,4 +970,73 @@ fn scenes_en_grille() {
     let saved = saved(&mut h, &dir);
     let order: Vec<String> = saved.scene_order();
     assert_eq!(order, ["C", "A", "B"]);
+}
+
+/// « Définir la couleur » : une pastille, puis une couleur personnalisée
+/// (Annuler rend l'ancienne), rangées comme OBS dans les
+/// `private_settings` de l'élément.
+#[test]
+fn couleur_des_elements() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let open_menu = |h: &mut Harness<'static, App>| {
+        h.get_by_label("Fond").click_secondary();
+        h.run_steps(2);
+        h.get_by_label_contains("Définir la couleur").click();
+        h.run_steps(2);
+    };
+    open_menu(&mut h);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT3") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Vert").click();
+    h.run_steps(3);
+    let c = saved(&mut h, &dir);
+    let fond = item(&c, "A", "Fond");
+    assert_eq!(fond.private_settings.get_int("color-preset"), 4);
+    assert_eq!(fond.private_settings.get_string("color"), "");
+    // Couleur personnalisée : la fenêtre part de #55FF0000 ; Annuler.
+    open_menu(&mut h);
+    h.get_by_label("Couleur personnalisée").click();
+    h.run_steps(3);
+    assert_eq!(h.get_by_label("Code de la couleur").value().as_deref(), Some("#55ff0000"));
+    h.get_by_label("Annuler").click();
+    h.run_steps(3);
+    assert!(h.state().color_dialog.is_none());
+    assert_eq!(item(&saved(&mut h, &dir), "A", "Fond").private_settings.get_int("color-preset"), 4);
+    // Puis un code tapé et OK.
+    open_menu(&mut h);
+    h.get_by_label("Couleur personnalisée").click();
+    h.run_steps(3);
+    let field = h.get_by_label("Code de la couleur");
+    field.focus();
+    field.type_text("");
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("Code de la couleur").type_text("#80ff8020");
+    h.run_steps(3);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        // Le fondu d'apparition suit l'horloge réelle.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        h.run_steps(1);
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let fond = item(&saved(&mut h, &dir), "A", "Fond");
+    assert_eq!(fond.private_settings.get_int("color-preset"), 1);
+    assert_eq!(fond.private_settings.get_string("color"), "#80ff8020");
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT2") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    // Effacer, et Ctrl+Z la rend.
+    open_menu(&mut h);
+    h.get_by_label("Effacer").click();
+    h.run_steps(3);
+    assert_eq!(item(&saved(&mut h, &dir), "A", "Fond").private_settings.get_int("color-preset"), 0);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(3);
+    let fond = item(&saved(&mut h, &dir), "A", "Fond");
+    assert_eq!(fond.private_settings.get_int("color-preset"), 1);
+    assert_eq!(fond.private_settings.get_string("color"), "#80ff8020");
 }

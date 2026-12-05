@@ -27,6 +27,7 @@ mod docks;
 mod edit;
 mod editor;
 mod filters_ui;
+mod item_color;
 mod layout;
 mod manage;
 mod model;
@@ -235,6 +236,8 @@ struct App {
     /// Scène à renommer dès qu'elle s'affiche (juste créée).
     start_rename_scene: Option<String>,
     confirm: Option<edit::Confirm>,
+    /// Fenêtre « Couleur personnalisée » d'un élément.
+    color_dialog: Option<item_color::ColorDialog>,
     /// Ouverture de la confirmation, pour son fondu.
     confirm_at: Instant,
     /// Page affichée à l'image précédente, et moment du changement (fondu).
@@ -418,6 +421,7 @@ impl App {
             drag: None,
             start_rename_scene: None,
             confirm: None,
+            color_dialog: None,
             confirm_at: Instant::now(),
             shown_page: page,
             page_at: Instant::now(),
@@ -935,6 +939,7 @@ impl eframe::App for App {
 
         self.chat.poll(&ctx);
         self.confirm_modal(&ctx);
+        self.color_modal(&ctx);
         self.manage_window(&ctx);
         self.transform_window(&ctx);
         self.props_window(&ctx);

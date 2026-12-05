@@ -65,6 +65,17 @@ pub enum Cmd {
     },
     Undo,
     Redo,
+    /// « Définir la couleur » : effacer ou une pastille.
+    ItemColor {
+        scene: String,
+        id: i64,
+        color: crate::item_color::ItemColor,
+    },
+    /// « Couleur personnalisée » : ouvre la fenêtre de couleur.
+    CustomColor {
+        scene: String,
+        id: i64,
+    },
     Transition {
         name: String,
         ms: i64,
@@ -168,6 +179,7 @@ impl App {
                 return;
             }
             Cmd::Properties(uuid) => return self.open_properties(&uuid),
+            Cmd::CustomColor { scene, id } => return self.open_color_dialog(scene, id),
             _ => {}
         }
         let clipboard = self.clipboard.clone();
@@ -246,6 +258,11 @@ impl App {
             Cmd::MoveItemTo { scene, id, pos } => doc.move_item_to(&scene, id, pos),
             Cmd::Visible { scene, id, on } => doc.set_visible(&scene, id, on),
             Cmd::Locked { scene, id, on } => doc.set_locked(&scene, id, on),
+            Cmd::ItemColor { scene, id, color } => {
+                // Chaque choix du menu est sa propre étape d'annulation.
+                doc.new_step();
+                doc.edit_item("Définir la couleur", &scene, id, |i, _| color.save_into(i))
+            }
             Cmd::Undo => doc.undo(),
             Cmd::Redo => doc.redo(),
             Cmd::Transition { name, ms } => {
@@ -280,6 +297,7 @@ impl App {
             | Cmd::EditTransform
             | Cmd::CopySource { .. }
             | Cmd::CopyFilters(_)
+            | Cmd::CustomColor { .. }
             | Cmd::Properties(_) => false,
         };
         if changed {
@@ -819,11 +837,17 @@ pub fn item_menu(
     uuid: &str,
     visible: bool,
     locked: bool,
+    color: crate::item_color::ItemColor,
     clip: &Clip,
     filters: usize,
     cmd: &mut Option<Cmd>,
 ) {
     ui.set_min_width(230.0);
+    // En tête du menu, comme dans la liste des sources d'OBS.
+    ui.menu_button(format!("{}  Définir la couleur", icon::PALETTE), |ui| {
+        crate::item_color::color_menu(ui, scene, id, color, cmd)
+    });
+    ui.separator();
     if ui.button(format!("{}  Renommer", icon::PENCIL_SIMPLE)).clicked() {
         *cmd = Some(Cmd::Rename(uuid.to_owned()));
     }

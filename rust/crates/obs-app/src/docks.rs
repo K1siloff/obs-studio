@@ -7,6 +7,7 @@ use crate::edit::{
     Cmd, Drag, DropRow, Rename, Tool, add_source_menu, autoscroll, item_menu, list_toolbar, rename_widget, scene_menu,
 };
 use crate::filters_ui::StripAction;
+use crate::item_color::ItemColor;
 use crate::model::{self, Loaded};
 use crate::theme::*;
 use crate::widgets::{
@@ -262,6 +263,7 @@ impl App {
         let icons = self.view.source_icons;
         let (body, mut bar, full) = split_list(ui, "sources", self.view.toolbars);
         let mut body = body;
+        let live_color = self.color_dialog.as_ref().map(|d| (d.scene.as_str(), d.id, d.rgba()));
         let renaming = &mut self.renaming;
         let dragging = self.drag.clone().filter(|d| d.list == "sources");
         let mut rows: Vec<DropRow> = Vec::new();
@@ -292,6 +294,7 @@ impl App {
                 rows: &mut rows,
                 new_drag: &mut new_drag,
                 clip: clip.clone(),
+                live_color,
             };
             for item in items.iter().rev() {
                 source_row(ui, &mut ctx, &scene, item, 0.0, &mut index, &mut act);
@@ -462,6 +465,8 @@ struct RowCtx<'a> {
     new_drag: &'a mut Option<Drag>,
     /// Ce que le presse-papiers permet de coller.
     clip: crate::edit::Clip,
+    /// Couleur en cours de choix (scène, élément, RVBA).
+    live_color: Option<(&'a str, i64, [u8; 4])>,
 }
 
 /// Une ligne de la liste des sources, puis son contenu (groupe déplié) ou
@@ -506,7 +511,16 @@ fn source_row(
     let held = c.drag.is_some_and(|d| d.parent == scene && d.key == key_s);
     let sel = src.is_some_and(|s| c.selected == Some(s.uuid.as_str())) && !held;
     let glyph = if c.icons { source_icon(id) } else { "" };
+    let color = match c.live_color {
+        Some((s, i, rgba)) if s == scene && i == item.id => ItemColor::Custom(Some(rgba)),
+        _ => ItemColor::of(item),
+    };
+    // Le fond de couleur passe sous la ligne (survol et sélection dessus).
+    let under = ui.painter().add(egui::Shape::Noop);
     let (r, caret, clicked) = row_ex(ui, sel, indent, open, glyph, &item.name, &right, !item.visible || held);
+    if let Some(fill) = color.fill() {
+        ui.painter().set(under, egui::Shape::rect_filled(r.rect, 2.0, fill));
+    }
     c.rows.push(DropRow { parent: scene.to_owned(), key: key_s.clone(), rect: r.rect });
     if c.editable
         && r.drag_started()
@@ -547,6 +561,7 @@ fn source_row(
                 &item.source_uuid,
                 item.visible,
                 item.locked,
+                color,
                 &c.clip,
                 c.l.source(&item.source_uuid).map_or(0, |s| s.filters.len()),
                 &mut act.cmd,

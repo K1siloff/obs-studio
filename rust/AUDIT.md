@@ -88,7 +88,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Interagir (navigateur, fenêtre) | Absent | |
 | Transition d'affichage / de masquage | Absent | |
 | Mode de fusion, filtre de mise à l'échelle, désentrelacement | Absent | |
-| Couleur de l'élément | Absent | |
+| Couleur de l'élément | Fait | Clic droit d'une source > Définir la couleur : Effacer, Couleur personnalisée (sélecteur saturation/luminosité, teinte, opacité, code `#aarrggbb`, aperçu en direct sur la ligne, Annuler rend l'ancienne), 8 pastilles d'OBS à 33 %. Rangée dans `private_settings` (`color-preset`, `color`) comme OBS ; une étape d'annulation par choix. |
 | Barres d'outils contextuelles par type (média, texte, image, capture…) | Absent | |
 | Contrôles média (lecture, pause, avance) | Absent | |
 
@@ -308,7 +308,7 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 |---|---|---|---|---|
 | 1. Fenêtre principale et menus | 15 | 4 | 12 | 31 |
 | 2. Bloc Scènes | 7 | 0 | 3 | 10 |
-| 3. Bloc Sources | 9 | 1 | 7 | 17 |
+| 3. Bloc Sources | 10 | 1 | 6 | 17 |
 | 4. Aperçu et éditeur | 6 | 1 | 6 | 13 |
 | 5. Audio | 9 | 0 | 8 | 17 |
 | 6. Transitions | 1 | 0 | 4 | 5 |
@@ -320,9 +320,9 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 6 | 3 | 9 | 18 |
-| **Ensemble** | **67** | **29** | **106** | **202** |
+| **Ensemble** | **68** | **29** | **105** | **202** |
 
-Sur 202 fonctions : 67 faites (33 %), 29 partielles (14 %), 106 absentes (52 %).
+Sur 202 fonctions : 68 faites (34 %), 29 partielles (14 %), 105 absentes (52 %).
 
 ## Ordre de travail
 
