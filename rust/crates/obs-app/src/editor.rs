@@ -122,28 +122,53 @@ impl App {
         let (scene, program) = (self.scene.clone(), self.program.clone());
 
         let frame = if self.studio {
+            // Côte à côte, ou l'un au-dessus de l'autre (`StudioPortraitLayout`).
             let mid = 76.0;
-            let half = (area.width() - mid) / 2.0;
-            let left = Rect::from_min_size(area.min, Vec2::new(half, area.height()));
-            let right = Rect::from_min_size(Pos2::new(area.right() - half, area.top()), Vec2::new(half, area.height()));
+            let opts = self.general.studio;
+            let (left, right) = if opts.portrait {
+                let half = (area.height() - mid) / 2.0;
+                (
+                    Rect::from_min_size(area.min, Vec2::new(area.width(), half)),
+                    Rect::from_min_size(Pos2::new(area.left(), area.bottom() - half), Vec2::new(area.width(), half)),
+                )
+            } else {
+                let half = (area.width() - mid) / 2.0;
+                (
+                    Rect::from_min_size(area.min, Vec2::new(half, area.height())),
+                    Rect::from_min_size(Pos2::new(area.right() - half, area.top()), Vec2::new(half, area.height())),
+                )
+            };
             let p = ui.painter().clone();
-            for (r, title, name, live) in [(left, "Aperçu", &scene, false), (right, "Programme", &program, true)] {
-                let y = r.top() + 16.0;
-                let mut x = r.left() + 12.0;
-                if live {
-                    p.circle_filled(Pos2::new(x + 4.0, y), 4.0, WARNING);
-                    x += 14.0;
+            // Étiquettes « Aperçu : … » et « Programme : … » (`StudioModeLabels`).
+            if opts.labels {
+                for (r, title, name, live) in [(left, "Aperçu", &scene, false), (right, "Programme", &program, true)] {
+                    let y = r.top() + 16.0;
+                    let mut x = r.left() + 12.0;
+                    if live {
+                        p.circle_filled(Pos2::new(x + 4.0, y), 4.0, WARNING);
+                        x += 14.0;
+                    }
+                    let g = p.layout_no_wrap(
+                        format!("{title} : {name}"),
+                        medium(13.0),
+                        if live { TITLE } else { PARAGRAPH },
+                    );
+                    p.galley(Pos2::new(x, y - g.size().y / 2.0), g, TITLE);
                 }
-                let g =
-                    p.layout_no_wrap(format!("{title}  ·  {name}"), medium(13.0), if live { TITLE } else { PARAGRAPH });
-                p.galley(Pos2::new(x, y - g.size().y / 2.0), g, TITLE);
             }
-            let inner = |r: Rect| Rect::from_min_max(r.min + Vec2::new(8.0, 32.0), r.max - Vec2::new(8.0, 8.0));
+            let top = if opts.labels { 32.0 } else { 8.0 };
+            let inner = |r: Rect| Rect::from_min_max(r.min + Vec2::new(8.0, top), r.max - Vec2::new(8.0, 8.0));
             let f = self.canvas(ui, inner(left), &scene, true, "apercu");
             self.canvas(ui, inner(right), &program, false, "programme");
 
-            // Bouton de transition entre les deux.
-            let br = Rect::from_center_size(area.center(), Vec2::new(60.0, 74.0));
+            // Bouton de transition entre les deux (flèche vers le bas en
+            // disposition verticale).
+            let (bsize, arrow) = if opts.portrait {
+                (Vec2::new(120.0, 56.0), icon::ARROW_FAT_DOWN)
+            } else {
+                (Vec2::new(60.0, 74.0), icon::ARROW_FAT_RIGHT)
+            };
+            let br = Rect::from_center_size(area.center(), bsize);
             let resp = ui.interact(br, ui.scope_id().with("transition"), Sense::click());
             let same = scene == program;
             let fill = if same {
@@ -155,13 +180,7 @@ impl App {
             };
             p.rect_filled(br, 4.0, fill);
             let ink = if same { ICON } else { SECTION };
-            p.text(
-                br.center() - Vec2::new(0.0, 10.0),
-                Align2::CENTER_CENTER,
-                icon::ARROW_FAT_RIGHT,
-                FontId::proportional(22.0),
-                ink,
-            );
+            p.text(br.center() - Vec2::new(0.0, 10.0), Align2::CENTER_CENTER, arrow, FontId::proportional(22.0), ink);
             p.text(br.center() + Vec2::new(0.0, 18.0), Align2::CENTER_CENTER, "Transition", medium(11.0), ink);
             let (tname, tms) = match &self.loaded {
                 Ok(l) => (l.transition.clone(), l.transition_ms),

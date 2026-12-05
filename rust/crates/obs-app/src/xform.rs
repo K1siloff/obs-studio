@@ -10,7 +10,6 @@ use crate::edit::Cmd;
 use crate::theme::*;
 use eframe::egui::{self, Align, Color32, Layout, Pos2, RichText, Shape, Stroke};
 use egui_phosphor::regular as icon;
-use obs_config::{Config, OpenType};
 use obs_data::Vec2;
 use obs_scene::ops::{
     Center, CopiedTransform, Grab, GrabKind, Guide, HANDLES, ITEM_BOTTOM, ITEM_LEFT, ITEM_RIGHT, ITEM_TOP, Snapping,
@@ -100,26 +99,14 @@ pub fn inverse(m: &Affine2) -> Option<Affine2> {
 /// Réglages de magnétisme de `user.ini` (`[BasicWindow]`), sinon ceux
 /// d'OBS par défaut.
 pub fn snapping(dir: Option<&Path>) -> Snapping {
-    let mut s = Snapping::default();
-    let Some(dir) = dir else { return s };
-    let Ok(c) = Config::open(dir.join("user.ini"), OpenType::Existing) else { return s };
-    let has = |k: &str| c.get_string("BasicWindow", k).is_some();
-    if has("SnappingEnabled") {
-        s.enabled = c.get_bool("BasicWindow", "SnappingEnabled");
+    let g = crate::settings_general::General::read(dir);
+    Snapping {
+        enabled: g.snapping,
+        screen: g.screen,
+        sources: g.sources,
+        center: g.center,
+        distance: g.distance as f32,
     }
-    if has("ScreenSnapping") {
-        s.screen = c.get_bool("BasicWindow", "ScreenSnapping");
-    }
-    if has("SourceSnapping") {
-        s.sources = c.get_bool("BasicWindow", "SourceSnapping");
-    }
-    if has("CenterSnapping") {
-        s.center = c.get_bool("BasicWindow", "CenterSnapping");
-    }
-    if has("SnapDistance") {
-        s.distance = c.get_double("BasicWindow", "SnapDistance") as f32;
-    }
-    s
 }
 
 const ALIGNS: [(u32, &str); 9] = [

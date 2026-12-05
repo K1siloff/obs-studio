@@ -165,7 +165,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 
 | Page | Statut | Remarque |
 |---|---|---|
-| Général (confirmations, projecteurs, magnétisme, zone de notification, multivue…) | Absent | |
+| Général (confirmations, projecteurs, magnétisme, zone de notification, multivue…) | Partiel | page Général dans user.ini, seulement ce qui change (`SaveGeneralSettings`) : masquer les fenêtres aux captures d'écran (`SetWindowDisplayAffinity`, fenêtres détachées comprises), alignement magnétique (activer, sensibilité, bords, autres sources, centre ; l'aperçu suit aussitôt), mode studio (transition au double-clic, disposition verticale, étiquettes « Aperçu : … » / « Programme : … ») ; les réglages de diffusion, d'enregistrement, de projecteurs, de multivue et de zone de notification attendent ces fonctions |
 | Apparence (thème, densité, police) | Absent | |
 | Diffusion (service, serveur, clé, connexion du compte) | Absent | la clé n'est jamais lue, volontairement |
 | Sortie (simple / avancé, encodeurs, enregistrement, relecture) | Partiel | quelques valeurs lues |
@@ -174,7 +174,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Raccourcis | Fait | raccourcis de l'interface ayant une action ici (activer / désactiver le mode studio, Transition : [Hotkeys] de basic.ini, ancien nom TogglePreviewProgram repris), des scènes (passer à la scène, afficher / cacher chaque élément) puis audio de chaque source, dans l'ordre d'OBS (paires marquées « * » avec leur infobulle) ; saisie au clavier avec modificateurs et aux boutons de souris (milieu, latéraux) ; plusieurs combinaisons par action (+ / − / effacer), filtre par nom et par touche, doublons signalés sauf entre membres d'une paire ; Appliquer écrit les touches et recharge le gestionnaire. Les raccourcis de diffusion, d'enregistrement, de relecture, de caméra virtuelle, de capture d'écran et des transitions rapides s'ajouteront avec ces fonctions (lignes Absent ailleurs) |
 | Accessibilité | Absent | |
 | Avancé (priorité, rendu, couleurs, cache, réseau, remux auto) | Absent | |
-| Enregistrer un réglage | Partiel | pages Vidéo, Audio et Raccourcis (Appliquer / Annuler, refusé tant qu'OBS est ouvert) ; Général, Apparence, Diffusion, Sortie, Accessibilité et Avancé restent en lecture seule |
+| Enregistrer un réglage | Partiel | pages Général, Vidéo, Audio et Raccourcis (Appliquer / Annuler, refusé tant qu'OBS est ouvert) ; Apparence, Diffusion, Sortie, Accessibilité et Avancé restent en lecture seule |
 
 ## 9. Fenêtres et dialogues d'OBS
 
@@ -313,16 +313,16 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 5. Audio | 9 | 0 | 8 | 17 |
 | 6. Transitions | 1 | 0 | 4 | 5 |
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
-| 8. Paramètres | 3 | 2 | 5 | 10 |
+| 8. Paramètres | 3 | 3 | 4 | 10 |
 | 9. Fenêtres et dialogues d'OBS | 3 | 2 | 12 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 1 | 12 | 3 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 6 | 3 | 9 | 18 |
-| **Ensemble** | **62** | **28** | **112** | **202** |
+| **Ensemble** | **62** | **29** | **111** | **202** |
 
-Sur 202 fonctions : 62 faites (31 %), 28 partielles (14 %), 112 absentes (55 %).
+Sur 202 fonctions : 62 faites (31 %), 29 partielles (14 %), 111 absentes (55 %).
 
 ## Ordre de travail
 

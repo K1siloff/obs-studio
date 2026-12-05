@@ -40,9 +40,15 @@ fn fixture() -> PathBuf {
 }
 
 fn harness(dir: &Path) -> Harness<'static, App> {
+    harness_dt(dir, 0.25)
+}
+
+/// Harnais dont chaque pas avance l'horloge d'egui de `dt` secondes.
+fn harness_dt(dir: &Path, dt: f32) -> Harness<'static, App> {
     let dir = dir.to_owned();
     let mut h = Harness::builder()
         .with_size([1500.0, 920.0])
+        .with_step_dt(dt)
         .with_max_steps(400)
         // Les séparateurs d'egui_dock n'ont pas de nom accessible (hors de
         // notre code) ; nos propres widgets en ont un.
@@ -60,6 +66,26 @@ fn saved(h: &mut Harness<'static, App>, dir: &Path) -> SceneCollection {
 
 fn items(c: &SceneCollection, scene: &str) -> Vec<String> {
     c.scenes().into_iter().find(|(s, _)| s.name == scene).unwrap().1.items.iter().map(|i| i.name.clone()).collect()
+}
+
+/// Double-clic de la souris au centre d'un élément (deux appuis rapprochés).
+fn double_click(h: &mut Harness<'static, App>, label: &str) {
+    let at = h.get_by_label(label).rect().center();
+    h.hover_at(at);
+    h.step();
+    // Le harnais de ce test avance l'horloge de 1/20 s par pas : les deux
+    // clics restent sous le délai de double-clic d'egui (0,3 s).
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.step();
+    }
 }
 
 /// Glisse du centre d'une ligne vers un point, par petits pas.
@@ -763,7 +789,7 @@ fn mixeur_lie_a_la_scene() {
     let label = h.state().doc.as_ref().unwrap().undo_label().map(str::to_owned);
     assert!(!h.state().fades.is_empty());
     let mid = vol(&h);
-    assert!(mid < 0.0 && mid >= -25.0, "{mid}");
+    assert!((-25.0..0.0).contains(&mid), "{mid}");
     std::thread::sleep(std::time::Duration::from_millis(350));
     h.run_steps(3);
     assert!(h.state().fades.is_empty());
@@ -793,4 +819,69 @@ fn mixeur_lie_a_la_scene() {
     h.get_by_label("Lier Musique").click();
     h.run_steps(3);
     assert!(h.state().program_mix().level(uuid).is_none());
+}
+
+/// Paramètres, Général : double-clic en mode studio, étiquettes masquées,
+/// disposition verticale, écrits dans user.ini (seulement ce qui change) ;
+/// le logiciel suit aussitôt.
+#[test]
+fn parametres_general_appliques() {
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(
+        prof.join("basic.ini"),
+        "[General]
+Name=Essai
+",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]
+SceneCollection=Essai
+SceneCollectionFile=Essai
+Profile=Essai
+ProfileDir=Essai
+",
+    )
+    .unwrap();
+    let mut h = harness_dt(&dir, 0.05);
+    h.set_size(egui::vec2(1500.0, 1200.0));
+    // Sans le réglage, un double-clic en mode studio ne fait que choisir.
+    h.state_mut().set_studio(true);
+    h.run_steps(3);
+    double_click(&mut h, "B");
+    h.run_steps(3);
+    assert_eq!((h.state().scene.as_str(), h.state().program.as_str()), ("B", "A"));
+    h.state_mut().page = crate::Page::Settings;
+    h.run_steps(4);
+    h.get_by_label("Général").click();
+    h.run_steps(3);
+    h.get_by_label("Effectuer la transition vers la scène en cas de double clic").click();
+    h.get_by_label("Activer la mise en page portrait/verticale").click();
+    h.get_by_label("Afficher les étiquettes d'aperçu ou de programme").click();
+    h.run_steps(3);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Appliquer").click();
+    h.run_steps(3);
+    let u = obs_config::Config::open(dir.join("user.ini"), obs_config::OpenType::Existing).unwrap();
+    assert!(u.get_bool("BasicWindow", "TransitionOnDoubleClick"));
+    assert!(u.get_bool("BasicWindow", "StudioPortraitLayout"));
+    assert!(!u.get_bool("BasicWindow", "StudioModeLabels"));
+    assert_eq!(u.get_string("BasicWindow", "SnappingEnabled"), None);
+    assert_eq!(u.get_string("Basic", "Profile"), Some("Essai"));
+    let g = h.state().general.studio;
+    assert!(g.double_click && g.portrait && !g.labels);
+    // Le double-clic passe maintenant la scène au programme.
+    h.state_mut().page = crate::Page::Editor;
+    h.run_steps(3);
+    double_click(&mut h, "C");
+    h.run_steps(3);
+    assert_eq!((h.state().scene.as_str(), h.state().program.as_str()), ("C", "C"));
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT2") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
 }

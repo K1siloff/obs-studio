@@ -133,6 +133,8 @@ impl App {
         let scenes: Vec<(String, String)> =
             l.order.iter().filter_map(|n| l.scene(n).map(|(s, _)| (n.clone(), s.uuid.clone()))).collect();
         let (program, studio, editable) = (self.program.clone(), self.studio, self.can_edit());
+        // `TransitionOnDoubleClick` (Paramètres > Général > Mode studio).
+        let double_click = studio && self.general.studio.double_click;
         let (body, mut bar, full) = split_list(ui, "scenes");
         let mut body = body;
         let renaming = &mut self.renaming;
@@ -169,11 +171,11 @@ impl App {
                         since: std::time::Instant::now(),
                     });
                 }
-                let r = if studio { r.on_hover_text("Double-clic : transition vers le programme") } else { r };
+                let r = if double_click { r.on_hover_text("Double-clic : transition vers le programme") } else { r };
                 if r.clicked() {
                     picked = Some(name.clone());
                 }
-                if studio && r.double_clicked() {
+                if double_click && r.double_clicked() {
                     picked = Some(name.clone());
                     go = true;
                 }

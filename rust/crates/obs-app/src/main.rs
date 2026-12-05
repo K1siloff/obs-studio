@@ -37,6 +37,7 @@ mod scene_hotkeys;
 mod scene_mix;
 mod settings;
 mod settings_audio;
+mod settings_general;
 mod settings_hotkeys;
 mod theme;
 #[cfg(test)]
@@ -268,6 +269,11 @@ struct App {
     sizes: std::collections::HashMap<String, (u32, u32)>,
     /// Magnétisme de l'aperçu (`user.ini`).
     snapping: obs_scene::ops::Snapping,
+    /// Page Général (user.ini) : mode studio, fenêtres masquées aux captures.
+    general: settings_general::General,
+    /// Dernier masquage des fenêtres aux captures (les fenêtres ouvertes
+    /// ensuite sont masquées au passage suivant).
+    capture_hidden: Option<Instant>,
     /// Transformation copiée (Ctrl+Maj+C).
     copied_transform: Option<obs_scene::ops::CopiedTransform>,
     /// Fenêtre « Modification de la transformation » ouverte.
@@ -428,6 +434,8 @@ impl App {
             guides: Vec::new(),
             sizes: std::collections::HashMap::new(),
             snapping: obs_scene::ops::Snapping::default(),
+            general: settings_general::General::default(),
+            capture_hidden: None,
             copied_transform: None,
             transform_open: env("OBS_RS_TRANSFORM").is_some(),
             last_screen: None,
@@ -437,6 +445,7 @@ impl App {
             props_auto: env("OBS_RS_PROPS").is_some(),
         };
         app.snapping = xform::snapping(app.dir.as_deref());
+        app.general = settings_general::General::read(app.dir.as_deref());
         // Noms de touches d'OBS en français (`obs_hotkeys_set_translations`) ;
         // les autres viennent de Windows, dans la langue du système.
         app.hotkeys.set_key_translation(obs_hotkey::Key::PAUSE, Some("Pause"));
@@ -642,6 +651,27 @@ impl App {
         self.rebuild_strips();
     }
 
+    /// `HideOBSWindowsFromCapture` : chaque seconde, les fenêtres du
+    /// logiciel (fenêtres détachées comprises) sont masquées aux captures ;
+    /// le réglage retiré, elles redeviennent visibles.
+    fn hide_from_capture(&mut self, now: Instant) {
+        if self.test {
+            return;
+        }
+        match (self.general.hide_capture, self.capture_hidden) {
+            (true, Some(t)) if now.duration_since(t) < Duration::from_secs(1) => {}
+            (true, _) => {
+                obs_platform::hide_own_windows_from_capture(true);
+                self.capture_hidden = Some(now);
+            }
+            (false, Some(_)) => {
+                obs_platform::hide_own_windows_from_capture(false);
+                self.capture_hidden = None;
+            }
+            (false, None) => {}
+        }
+    }
+
     fn set_studio(&mut self, on: bool) {
         self.studio = on;
         if let Some(f) = &self.frontend_hk {
@@ -798,6 +828,7 @@ impl eframe::App for App {
         let decay = self.profile.as_ref().map_or(DECAY_FAST, |p| p.meter_decay);
         self.follow_program_mix();
         self.run_fades(now);
+        self.hide_from_capture(now);
         for s in &mut self.strips {
             s.tick(now, dt, decay);
         }

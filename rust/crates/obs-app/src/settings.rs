@@ -366,6 +366,7 @@ fn default_output(cx: u32, cy: u32) -> (u32, u32) {
 /// Page des paramètres ouverte.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Tab {
+    General,
     Video,
     Audio,
     Hotkeys,
@@ -378,6 +379,7 @@ pub(crate) struct SettingsState {
     pub video: VideoForm,
     pub audio: AudioForm,
     pub hotkeys: HotkeysForm,
+    pub general: crate::settings_general::GeneralForm,
     /// `basic.ini` du profil.
     pub path: PathBuf,
     /// `user.ini` (réglages de l'application).
@@ -408,6 +410,7 @@ impl SettingsState {
             video: VideoForm::load(&c, &list, primary),
             audio: AudioForm::load(&c, &u, l),
             hotkeys,
+            general: crate::settings_general::GeneralForm::load(&u),
             path: profile_ini.to_owned(),
             user_path: user_ini.to_owned(),
             error: None,
@@ -415,7 +418,7 @@ impl SettingsState {
     }
 
     fn dirty(&self) -> bool {
-        self.video.changed.any() || self.audio.any() || self.hotkeys.any()
+        self.video.changed.any() || self.audio.any() || self.hotkeys.any() || self.general.any()
     }
 }
 
@@ -468,7 +471,7 @@ fn form_label_colored(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
 }
 
 /// Bloc de la page (`QGroupBox`).
-fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .fill(SECTION)
         .stroke(Stroke::new(1.0, BORDER))
@@ -806,6 +809,16 @@ impl App {
             s.error = Some(format!("user.ini non écrit : {e:?}"));
             return;
         }
+        // Page Général : user.ini, puis le logiciel suit (magnétisme, mode
+        // studio, fenêtres masquées aux captures).
+        if s.general.any() {
+            if let Err(e) = write(&s.user_path, &mut |u| s.general.save(u)) {
+                s.error = Some(format!("user.ini non écrit : {e}"));
+                return;
+            }
+            self.general = s.general.now;
+            self.snapping = crate::xform::snapping(self.dir.as_deref());
+        }
         if s.audio.changed.sources
             && let Some(doc) = self.doc.as_mut()
         {
@@ -868,8 +881,9 @@ impl App {
         };
         ui.horizontal(|ui| {
             for (t, name) in [
-                (Tab::Video, "Vidéo"),
+                (Tab::General, "Général"),
                 (Tab::Audio, "Audio"),
+                (Tab::Video, "Vidéo"),
                 (Tab::Hotkeys, "Raccourcis clavier"),
                 (Tab::Summary, "Résumé du profil"),
             ] {
@@ -885,6 +899,7 @@ impl App {
         ui.add_space(12.0);
         match s.tab {
             Tab::Summary => return,
+            Tab::General => crate::settings_general::general_page(ui, &mut s.general),
             Tab::Video => video_page(ui, &mut s.video),
             Tab::Audio => {
                 audio_page(ui, &mut s.audio);

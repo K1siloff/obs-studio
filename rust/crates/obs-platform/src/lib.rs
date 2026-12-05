@@ -97,6 +97,45 @@ pub fn combination_to_string(hotkeys: &Hotkeys, combo: KeyCombination) -> String
     parts.join(" + ")
 }
 
+/// `SetDisplayAffinity` d'OBS : masque (ou montre de nouveau) toutes les
+/// fenêtres de premier niveau de ce processus aux captures d'écran
+/// (`WDA_EXCLUDEFROMCAPTURE`, Windows 10 2004 et plus). Renvoie le nombre
+/// de fenêtres réglées.
+#[cfg(windows)]
+pub fn hide_own_windows_from_capture(hide: bool) -> usize {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    };
+    use windows_sys::core::BOOL;
+
+    struct State {
+        pid: u32,
+        affinity: u32,
+        count: usize,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY : `lparam` est le `State` passé à `EnumWindows` ci-dessous,
+        // vivant pendant tout l'appel.
+        let st = unsafe { &mut *(lparam as *mut State) };
+        let mut id = 0u32;
+        // SAFETY : `hwnd` vient de l'énumération ; `id` est un u32 valide.
+        unsafe { GetWindowThreadProcessId(hwnd, &mut id) };
+        // SAFETY : fenêtre de ce processus, valeur d'affinité documentée.
+        if id == st.pid && unsafe { SetWindowDisplayAffinity(hwnd, st.affinity) } != 0 {
+            st.count += 1;
+        }
+        1
+    }
+    // SAFETY : sans argument.
+    let pid = unsafe { GetCurrentProcessId() };
+    let mut st = State { pid, affinity: if hide { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }, count: 0 };
+    // SAFETY : rappel valide, `st` vit jusqu'au retour d'`EnumWindows`.
+    unsafe { EnumWindows(Some(each), &mut st as *mut State as LPARAM) };
+    st.count
+}
+
 /// Lance le fil des raccourcis (toutes les 25 ms) sur le clavier réel.
 #[cfg(windows)]
 pub fn spawn_hotkey_thread(hotkeys: std::sync::Arc<Hotkeys>) -> obs_hotkey::HotkeyThread {
