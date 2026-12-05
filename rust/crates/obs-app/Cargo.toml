@@ -12,6 +12,7 @@ name = "obs-rs-studio"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.23"
 obs-data.workspace = true
 obs-config.workspace = true
 obs-scene.workspace = true

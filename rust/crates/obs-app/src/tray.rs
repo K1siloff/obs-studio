@@ -6,8 +6,9 @@
 //! cache la fenêtre au lieu de la laisser dans la barre des tâches). Clic
 //! sur l'icône : afficher ou cacher la fenêtre (`IconActivated`) ; menu :
 //! Restaurer / Réduire, les sorties (grisées tant que le moteur de sortie
-//! n'existe pas, comme le dock Commandes) et « Quitter OBS ». Les sous-menus
-//! des projecteurs d'OBS viendront avec les projecteurs.
+//! n'existe pas, comme le dock Commandes), les projecteurs de l'aperçu et
+//! du programme (écrans puis « Nouvelle fenêtre », `updateSysTrayProjectorMenu`)
+//! et « Quitter OBS ».
 
 use obs_config::{Config, OpenType};
 use std::path::Path;
@@ -48,15 +49,17 @@ pub fn show_hide_label(visible: bool) -> &'static str {
 }
 
 #[cfg(windows)]
-pub use imp::Tray;
+pub use imp::{Tray, take_projector_requests};
 
 #[cfg(windows)]
 mod imp {
     use super::*;
+    use crate::projector::ProjKind;
     use eframe::egui;
     use std::cell::RefCell;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
     const OBS_PNG: &[u8] = include_bytes!("../../../../frontend/forms/images/obs.png");
@@ -64,6 +67,34 @@ mod imp {
     /// Réglages lus par la procédure de la fenêtre (même fil).
     static ENABLED: AtomicBool = AtomicBool::new(true);
     static MINIMIZE: AtomicBool = AtomicBool::new(false);
+    /// Projecteurs demandés depuis le menu, ouverts à l'image suivante.
+    static REQUESTS: Mutex<Vec<(ProjKind, Option<usize>)>> = Mutex::new(Vec::new());
+
+    /// Projecteurs demandés depuis la zone de notification.
+    pub fn take_projector_requests() -> Vec<(ProjKind, Option<usize>)> {
+        REQUESTS.lock().map(|mut r| std::mem::take(&mut *r)).unwrap_or_default()
+    }
+
+    /// Sous-menu de projecteur : un écran par entrée, puis « Nouvelle
+    /// fenêtre ».
+    fn projector_submenu(
+        label: &str,
+        kind: ProjKind,
+        screens: &[crate::projector::Screen],
+        ids: &mut Vec<(MenuId, (ProjKind, Option<usize>))>,
+    ) -> Option<Submenu> {
+        let sub = Submenu::new(label, true);
+        for (i, s) in screens.iter().enumerate() {
+            let it = MenuItem::new(&s.label, true, None);
+            ids.push((it.id().clone(), (kind.clone(), Some(i))));
+            sub.append(&it).ok()?;
+        }
+        sub.append(&PredefinedMenuItem::separator()).ok()?;
+        let it = MenuItem::new("Nouvelle fenêtre", true, None);
+        ids.push((it.id().clone(), (kind, None)));
+        sub.append(&it).ok()?;
+        Some(sub)
+    }
 
     thread_local! {
         /// Entrée Restaurer / Réduire, mise à jour quand la fenêtre change.
@@ -128,7 +159,20 @@ mod imp {
                 "Démarrer la caméra virtuelle",
             ]
             .map(|t| MenuItem::new(t, false, None));
+            let screens = crate::projector::screens();
+            let mut ids = Vec::new();
+            let preview = projector_submenu(
+                "Ouvrir le projecteur pour la Prévisualisation",
+                ProjKind::Preview,
+                &screens,
+                &mut ids,
+            )?;
+            let program =
+                projector_submenu("Ouvrir le projecteur pour le Programme", ProjKind::Program, &screens, &mut ids)?;
             menu.append(&show_hide).ok()?;
+            menu.append(&PredefinedMenuItem::separator()).ok()?;
+            menu.append(&preview).ok()?;
+            menu.append(&program).ok()?;
             menu.append(&PredefinedMenuItem::separator()).ok()?;
             for o in &outputs {
                 menu.append(o).ok()?;
@@ -153,6 +197,11 @@ mod imp {
             MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
                 if e.id == sh {
                     toggle(hwnd, &c);
+                } else if let Some((_, req)) = ids.iter().find(|(id, _)| *id == e.id) {
+                    if let Ok(mut r) = REQUESTS.lock() {
+                        r.push(req.clone());
+                    }
+                    c.request_repaint();
                 } else if e.id == ex {
                     // La fenêtre doit être visible pour recevoir la fermeture.
                     obs_platform::show_window(hwnd, true);

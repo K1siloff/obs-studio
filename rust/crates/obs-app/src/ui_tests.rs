@@ -2965,3 +2965,105 @@ fn bascule_avec_obs() {
         Some(&["--collection".to_owned(), "Essai".into(), "--scene".into(), "A".into()][..])
     );
 }
+
+/// Projecteurs (clic droit sur une scène > Ouvrir le projecteur de Scène >
+/// Nouvelle fenêtre) et vue multiple : clic sur une scène = aperçu,
+/// double-clic en mode studio = programme.
+#[test]
+fn projecteurs_et_vue_multiple() {
+    use crate::projector::ProjKind;
+    let dir = fixture();
+    let mut h = harness(&dir);
+    h.get_by_label("B").click_secondary();
+    h.run_steps(3);
+    h.get_by_label(&format!("{}  Ouvrir le projecteur de Scène", egui_phosphor::regular::PROJECTOR_SCREEN)).click();
+    h.run_steps(3);
+    h.get_by_label("Nouvelle fenêtre").click();
+    h.run_steps(4);
+    let p = &h.state().projectors;
+    assert_eq!(p.len(), 1);
+    assert_eq!((p[0].kind.clone(), p[0].monitor), (ProjKind::Scene("B".into()), None));
+    assert!(h.query_by_label("Projecteur - Scène : B").is_some());
+
+    // Afficher > Ouvrir la Vue Multiple > Nouvelle fenêtre.
+    h.get_by_label("Afficher").click();
+    h.run_steps(3);
+    h.get_by_label(&format!("{}  Ouvrir la Vue Multiple", egui_phosphor::regular::PROJECTOR_SCREEN)).click();
+    h.run_steps(3);
+    h.get_by_label("Nouvelle fenêtre").click();
+    h.run_steps(4);
+    assert_eq!(h.state().projectors.len(), 2);
+    assert!(h.query_by_label("Projecteur - Vue Multiple").is_some());
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT_MULTIVIEW") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+
+    // Disposition par défaut dans 960×540 : scènes A B C en bas à gauche.
+    let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 540.0));
+    let at_c = egui::pos2(2.5 * 240.0, 270.0 + 60.0);
+    h.state_mut().set_studio(true);
+    h.state_mut().mv_cfg.double_click = true;
+    h.state_mut().multiview_click(area, at_c, false);
+    assert_eq!((h.state().scene.as_str(), h.state().program.as_str()), ("C", "A"));
+    h.state_mut().multiview_click(area, egui::pos2(1.5 * 240.0, 300.0), true);
+    assert_eq!(h.state().program, "B");
+    // Hors des cases de scènes (aperçu) : rien.
+    h.state_mut().multiview_click(area, egui::pos2(100.0, 100.0), false);
+    assert_eq!(h.state().scene, "C");
+    // Projecteur retiré : sa fenêtre disparaît.
+    h.state_mut().projectors.clear();
+    h.run_steps(2);
+    assert!(h.query_by_label("Projecteur - Vue Multiple").is_none());
+}
+
+/// `SaveProjectors` : les projecteurs ouverts sont rangés dans la
+/// collection (`saved_projectors`, comme OBS) et rouverts au chargement ;
+/// `CloseExistingProjectors` : un seul projecteur en plein écran par écran.
+#[test]
+fn projecteurs_ranges_dans_la_collection() {
+    use crate::edit::Cmd;
+    use crate::projector::ProjKind;
+    let dir = fixture();
+    let ini = dir.join("user.ini");
+    let text = std::fs::read_to_string(&ini).unwrap();
+    std::fs::write(&ini, format!("{text}[BasicWindow]\nSaveProjectors=true\nCloseExistingProjectors=true\n")).unwrap();
+    let mut h = harness(&dir);
+    h.state_mut().run(Cmd::OpenProjector(ProjKind::Scene("B".into()), None));
+    h.state_mut().run(Cmd::OpenProjector(ProjKind::Multiview, None));
+    // Écran inexistant (`monitor > 9`) : rien.
+    h.state_mut().run(Cmd::OpenProjector(ProjKind::Preview, Some(10)));
+    h.run_steps(3);
+    assert_eq!(h.state().projectors.len(), 2);
+    let c = saved(&mut h, &dir);
+    let list: Vec<_> = c.data.get_array("saved_projectors").unwrap().iter().cloned().collect();
+    assert_eq!(list.len(), 2);
+    assert_eq!((list[0].get_string("name"), list[0].get_int("type"), list[0].get_int("monitor")), ("B", 1, -1));
+    assert_eq!((list[1].get_int("type"), list[1].get_bool("alwaysOnTopOverridden")), (4, false));
+    let g = crate::projector::QtGeometry::from_base64(list[0].get_string("geometry")).unwrap();
+    assert!(g.frame[2] > 0 && g.geometry.is_some_and(|r| r[2] > 0));
+
+    // Collection rechargée : les deux projecteurs reviennent.
+    let path = h.state().collection.clone().unwrap();
+    h.state_mut().open(path);
+    h.run_steps(3);
+    let kinds: Vec<_> = h.state().projectors.iter().map(|p| p.kind.clone()).collect();
+    assert_eq!(kinds, [ProjKind::Scene("B".into()), ProjKind::Multiview]);
+    assert!(h.query_by_label("Projecteur - Vue Multiple").is_some());
+
+    // Deux projecteurs demandés en plein écran sur le premier écran : le
+    // second remplace le premier (fenêtres intégrées au harnais de test).
+    if !crate::projector::screens().is_empty() {
+        h.state_mut().run(Cmd::OpenProjector(ProjKind::Preview, Some(0)));
+        h.state_mut().run(Cmd::OpenProjector(ProjKind::Program, Some(0)));
+        let on_first: Vec<_> =
+            h.state().projectors.iter().filter(|p| p.monitor == Some(0)).map(|p| p.kind.clone()).collect();
+        assert_eq!(on_first, [ProjKind::Program]);
+        h.state_mut().projectors.retain(|p| p.monitor.is_none());
+    }
+
+    // Tous fermés : la liste rangée se vide.
+    h.state_mut().projectors.clear();
+    h.run_steps(2);
+    let c = saved(&mut h, &dir);
+    assert_eq!(c.data.get_array("saved_projectors").map(|a| a.len()), Some(0));
+}

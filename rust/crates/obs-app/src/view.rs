@@ -102,8 +102,7 @@ pub(crate) fn window_level(on_top: bool) -> egui::WindowLevel {
 }
 
 impl App {
-    /// Le menu « Afficher » d'OBS (sans les projecteurs et la multivue,
-    /// qui arrivent avec le moteur vidéo).
+    /// Le menu « Afficher » d'OBS.
     pub(crate) fn view_menu(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(260.0);
         let full = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
@@ -125,6 +124,12 @@ impl App {
         ui.separator();
         if ui.button("Statistiques").clicked() {
             self.page = crate::Page::Stats;
+        }
+        ui.separator();
+        let mut cmd = None;
+        crate::projector::projector_menu(ui, "Ouvrir la Vue Multiple", crate::projector::ProjKind::Multiview, &mut cmd);
+        if let Some(c) = cmd {
+            self.run(c);
         }
         ui.separator();
         ui.checkbox(&mut v.always_on_top, "Toujours au premier plan");

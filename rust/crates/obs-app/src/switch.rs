@@ -167,6 +167,7 @@ impl App {
         self.output_channels = self.profile.as_ref().map_or(2, |p| crate::channels_of(&p.channels));
         self.general = crate::settings_general::General::read(Some(&dir));
         self.tray_cfg = crate::tray::TrayCfg::read(Some(&dir));
+        self.mv_cfg = crate::multiview::MvCfg::read(Some(&dir));
         self.snapping = crate::xform::snapping(Some(&dir));
         // Les changements faits ici pendant qu'OBS tournait ne sont pas
         // réécrits par-dessus son fichier.

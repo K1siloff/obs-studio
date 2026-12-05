@@ -466,6 +466,20 @@ impl Doc {
         }
     }
 
+    /// Projecteurs rangés dans la collection (`saved_projectors`).
+    pub fn saved_projectors(&self) -> Vec<Data> {
+        self.coll.data.get_array("saved_projectors").map(|a| a.iter().cloned().collect()).unwrap_or_default()
+    }
+
+    /// Range les projecteurs ouverts, sans étape d'annulation ; `touch` :
+    /// la collection est enregistrée.
+    pub fn set_saved_projectors(&mut self, list: DataArray, touch: bool) {
+        self.coll.data.set_array("saved_projectors", list);
+        if touch {
+            self.touch();
+        }
+    }
+
     /// Scène affichée et scène au programme, gardées comme OBS les garde.
     pub fn set_current(&mut self, scene: &str, program: &str) {
         if self.coll.current_scene() == scene && self.coll.current_program_scene() == program {

@@ -44,10 +44,12 @@ mod manage;
 mod missing;
 mod model;
 mod motion;
+mod multiview;
 mod pages;
 mod preview;
 mod preview_guides;
 mod preview_zoom;
+mod projector;
 mod props;
 mod props_filters;
 mod props_transitions;
@@ -321,6 +323,13 @@ struct App {
     closing_obs: Option<Instant>,
     /// Arguments du dernier « Ouvrir dans OBS » (tests : OBS n'est pas lancé).
     obs_launch: Option<Vec<String>>,
+    /// Projecteurs ouverts (fenêtres à part).
+    projectors: Vec<projector::Projector>,
+    next_projector: u64,
+    /// Projecteurs tels que rangés dans la collection (`saved_projectors`).
+    projector_sig: String,
+    /// Réglages de la vue multiple.
+    mv_cfg: multiview::MvCfg,
     obs_check: Option<Instant>,
     obs_sys: sysinfo::System,
     /// Tests d'interface : pas de copie de sauvegarde dans `%APPDATA%`.
@@ -563,6 +572,10 @@ impl App {
             obs_open: false,
             closing_obs: None,
             obs_launch: None,
+            projectors: Vec::new(),
+            next_projector: 0,
+            projector_sig: String::new(),
+            mv_cfg: multiview::MvCfg::default(),
             obs_check: None,
             obs_sys: sysinfo::System::new(),
             test,
@@ -617,6 +630,7 @@ impl App {
         app.snapping = xform::snapping(app.dir.as_deref());
         app.general = settings_general::General::read(app.dir.as_deref());
         app.tray_cfg = tray::TrayCfg::read(app.dir.as_deref());
+        app.mv_cfg = multiview::MvCfg::read(app.dir.as_deref());
         app.interface = a11y::startup(egui_ctx, app.dir.as_deref(), app.layout.ephemeral);
         app.view = view::ViewOptions::read(app.dir.as_deref());
         // Paramètres > Général : « Ouvrir la boîte de dialogue des
@@ -736,6 +750,8 @@ impl App {
         if self.shot.is_none() && !std::env::args().any(|a| a == "--disable-missing-files-check") {
             self.check_missing_files(false);
         }
+        // `ClearSceneData` puis `SaveProjectors` coché : projecteurs rouverts.
+        self.load_saved_projectors();
     }
 
     /// Canevas vidéo : résolution de base du profil.
@@ -1228,6 +1244,12 @@ impl eframe::App for App {
         }
         // Blocs détachés : chacun dans sa fenêtre, quelle que soit la page.
         self.detached_windows(&ctx);
+        // Projecteurs et vue multiple.
+        #[cfg(windows)]
+        for (kind, monitor) in tray::take_projector_requests() {
+            self.open_projector(kind, monitor);
+        }
+        self.projector_windows(&ctx);
         // Propriétés audio avancées (roue du mixeur).
         self.advanced_window(&ctx);
         self.layout.save_if_changed(self.mixer_vertical, self.nav_open);

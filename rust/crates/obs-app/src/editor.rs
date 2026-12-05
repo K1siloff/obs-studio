@@ -12,7 +12,7 @@ use obs_scene::Affine2;
 impl App {
     /// Dessine une scène dans `area` ; `interactive` : survol et sélection.
     /// Renvoie le cadre de l'élément choisi.
-    fn canvas(
+    pub(crate) fn canvas(
         &mut self,
         ui: &mut egui::Ui,
         area: Rect,
@@ -200,6 +200,20 @@ impl App {
             let inner = |r: Rect| Rect::from_min_max(r.min + Vec2::new(8.0, top), r.max - Vec2::new(8.0, 8.0));
             let f = self.canvas(ui, inner(left), &scene, true, "apercu");
             self.canvas(ui, inner(right), &program, false, "programme");
+            // Clic droit sur le programme (`ProgramViewContextMenuRequested`).
+            let mut pcmd = None;
+            ui.interact(inner(right), ui.scope_id().with("programme-menu"), Sense::click()).context_menu(|ui| {
+                ui.set_min_width(240.0);
+                crate::projector::projector_menu(
+                    ui,
+                    "Ouvrir le projecteur pour le Programme",
+                    crate::projector::ProjKind::Program,
+                    &mut pcmd,
+                );
+            });
+            if let Some(c) = pcmd {
+                self.run(c);
+            }
 
             // Bouton de transition entre les deux (flèche vers le bas en
             // disposition verticale).
@@ -401,6 +415,13 @@ impl App {
         }
         self.lock_preview_toggle(ui);
         self.scaling_menu(ui);
+        ui.separator();
+        crate::projector::projector_menu(
+            ui,
+            "Ouvrir le projecteur pour la Prévisualisation",
+            crate::projector::ProjKind::Preview,
+            &mut cmd,
+        );
         if self.can_edit()
             && let Some((scene, id, _)) = self.selected_item()
             && let Some((item, _)) = self.item_at(&scene, id)

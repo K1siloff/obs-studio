@@ -27,6 +27,8 @@ pub enum Confirm {
 /// Ce qu'un menu ou une barre d'outils demande.
 #[derive(Clone, Debug)]
 pub enum Cmd {
+    /// Ouvrir un projecteur : sur l'écran donné, sinon en fenêtre.
+    OpenProjector(crate::projector::ProjKind, Option<usize>),
     AddScene,
     DuplicateScene(String),
     RemoveScene(String),
@@ -218,6 +220,7 @@ impl App {
     /// Exécute une commande d'édition, puis relit la collection.
     pub(crate) fn run(&mut self, cmd: Cmd) {
         match cmd {
+            Cmd::OpenProjector(kind, monitor) => return self.open_projector(kind, monitor),
             Cmd::Transform { scene, id, uuid, op } => {
                 if self.apply_transform(&scene, id, &uuid, op) {
                     self.refresh();
@@ -445,6 +448,7 @@ impl App {
             },
             Cmd::Transform { .. }
             | Cmd::CopyTransform { .. }
+            | Cmd::OpenProjector(..)
             | Cmd::EditTransform
             | Cmd::CopySource { .. }
             | Cmd::CopyFilters(_)
@@ -1006,6 +1010,13 @@ pub fn scene_menu(
         }
     });
     ui.separator();
+    crate::projector::projector_menu(
+        ui,
+        "Ouvrir le projecteur de Scène",
+        crate::projector::ProjKind::Scene(name.to_owned()),
+        cmd,
+    );
+    ui.separator();
     crate::scene_transition::menu(ui, uuid, extras, cmd);
 }
 
@@ -1071,6 +1082,13 @@ pub fn item_menu(
     cmd: &mut Option<Cmd>,
 ) {
     ui.set_min_width(230.0);
+    crate::projector::projector_menu(
+        ui,
+        "Ouvrir le projecteur de Source",
+        crate::projector::ProjKind::Source(uuid.to_owned()),
+        cmd,
+    );
+    ui.separator();
     // En tête du menu, comme dans la liste des sources d'OBS.
     ui.menu_button(format!("{}  Définir la couleur", icon::PALETTE), |ui| {
         crate::item_color::color_menu(ui, scene, id, color, cmd)
