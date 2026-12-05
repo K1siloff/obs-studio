@@ -1,6 +1,6 @@
 # Audit : ce que la version Rust fait, comparée à OBS, Streamlabs et StreamElements
 
-État au 5 décembre 2026 (commit `bb9235f1c`). Référence OBS : le code de ce
+État au 5 décembre 2026 (commit `5ed6f6643`). Référence OBS : le code de ce
 dépôt (`frontend/forms/*.ui`, `frontend/dialogs`, `frontend/settings`,
 `plugins/`). Chaque ligne est vérifiée dans le code de `rust/crates/obs-app`.
 
@@ -11,7 +11,7 @@ fichier sont comptés à partir des tableaux.
 Constat d'ensemble : les fondations de libobs (réglages, collections, audio,
 filtres audio, raccourcis, modules) sont portées et testées contre le C, mais
 **l'application ne sait encore ni afficher de vidéo, ni capturer, ni
-enregistrer, ni diffuser, ni rien modifier dans une collection**. L'interface
+enregistrer, ni diffuser** ; la modification des collections a commencé (lot 1). L'interface
 est une vitrine fidèle de la configuration d'OBS, pas encore un logiciel de
 stream.
 
@@ -23,14 +23,14 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 
 | Fonction | Statut | Remarque |
 |---|---|---|
-| Menu Fichier : afficher les enregistrements, remux, paramètres, dossiers | Absent | « Dossier d'OBS » seulement |
-| Menu Édition : annuler / rétablir | Absent | |
+| Menu Fichier : afficher les enregistrements, remux, paramètres, dossiers | Partiel | dossier des paramètres, fichier de la collection, quitter ; pas d'enregistrements ni de remux |
+| Menu Édition : annuler / rétablir | Fait | 50 étapes, Ctrl+Z / Ctrl+Y, nom de l'action dans le menu |
 | Copier / coller une source, une référence, un doublon | Absent | |
 | Copier / coller les filtres | Absent | |
 | Transformer : éditer, copier, coller, réinitialiser | Absent | |
 | Rotation 90° / 180°, miroirs | Absent | |
 | Ajuster à l'écran, étirer, centrer (H, V, les deux) | Absent | |
-| Ordre : monter, descendre, tout en haut, tout en bas | Absent | |
+| Ordre : monter, descendre, tout en haut, tout en bas | Fait | menu Édition, clic droit, barre ↑ ↓ |
 | Mise à l'échelle de l'aperçu (fenêtre, canevas, sortie), zoom | Absent | |
 | Verrouiller l'aperçu | Absent | |
 | Menu Profil : nouveau, dupliquer, renommer, supprimer, importer, exporter | Absent | profil lu seulement |
@@ -61,8 +61,8 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 |---|---|---|
 | Liste des scènes, scène active | Fait | |
 | Changer de scène au clic | Fait | |
-| Ajouter, supprimer, renommer, dupliquer une scène | Absent | |
-| Réordonner (glisser, flèches) | Absent | |
+| Ajouter, supprimer, renommer, dupliquer une scène | Fait | renommage sur place, suppression confirmée, annulable |
+| Réordonner (glisser, flèches) | Partiel | flèches et menu ; pas encore au glisser |
 | Filtres de scène | Absent | |
 | Transition propre à une scène, durée | Absent | |
 | Afficher dans la multivue | Absent | |
@@ -77,11 +77,11 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Liste des éléments de la scène, groupes dépliables | Fait | |
 | Icônes par type, indicateur de filtres | Fait | |
 | Sélection, synchronisée avec l'aperçu | Fait | |
-| Afficher / masquer un élément (œil) | Absent | l'œil montre l'état, ne le change pas |
-| Verrouiller un élément | Absent | |
-| Ajouter une source (menu des types, existante ou nouvelle) | Absent | |
-| Supprimer, renommer, dupliquer | Absent | |
-| Réordonner (glisser, flèches) | Absent | |
+| Afficher / masquer un élément (œil) | Fait | enregistré dans la collection |
+| Verrouiller un élément | Fait | |
+| Ajouter une source (menu des types, existante ou nouvelle) | Partiel | 13 types d'OBS et sources existantes ; réglages par défaut tant que la fenêtre Propriétés n'existe pas |
+| Supprimer, renommer, dupliquer | Partiel | supprimer et renommer ; dupliquer manque |
+| Réordonner (glisser, flèches) | Partiel | flèches et menu ; pas encore au glisser |
 | Grouper, dégrouper | Absent | |
 | Propriétés d'une source | Absent | la fenêtre n'existe pas |
 | Filtres d'une source | Partiel | filtres audio seulement (fenêtre Filtres audio) |
@@ -130,13 +130,13 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Appuyer pour parler / pour couper | Partiel | moteur porté, pas branché à l'interface |
 | Pistes 1 à 6 vers les sorties | Absent | pas de sortie |
 | Mixeur par scène avec fondu (demandé) | Absent | |
-| Volumes et sourdines enregistrés dans la collection | Absent | perdus à la fermeture |
+| Volumes et sourdines enregistrés dans la collection | Fait | annulables |
 
 ## 6. Transitions
 
 | Fonction | Statut | Remarque |
 |---|---|---|
-| Choix de la transition, durée | Partiel | affichées, pas modifiables |
+| Choix de la transition, durée | Fait | enregistrés dans la collection |
 | Coupure, fondu, glissement, balayage, fondu vers une couleur, luma, déplacement | Absent | aucun rendu |
 | Stinger (vidéo) | Absent | |
 | Ajouter, renommer, supprimer, propriétés | Absent | |
@@ -262,7 +262,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Fonction | Statut | Remarque |
 |---|---|---|
 | Lecture des collections et profils d'OBS | Fait | au bit près, testée contre le C |
-| Écriture des collections et profils | Partiel | moteur porté et testé, l'interface n'écrit rien |
+| Écriture des collections et profils | Partiel | collections écrites (sauvegarde avant la première écriture) ; profils pas encore |
 | Raccourcis clavier (moteur) | Fait | pas d'interface |
 | WebSocket (Stream Deck, Touch Portal) | Absent | |
 | Scripts Lua / Python | Absent | |
@@ -271,18 +271,45 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Journaux, rapports de plantage | Absent | |
 | macOS, Linux | Absent | Windows seulement |
 
+## 14. Motion design
+
+Demandé le 5 décembre 2026 : animer toute l'interface. Référence : les
+transitions de Qt dans OBS (presque aucune) et celles de Streamlabs
+(survols, menus, panneaux) ; le but est de faire mieux que les deux, sans
+ralentir (60 images/s, aucune animation qui retarde une action).
+
+| Fonction | Statut | Remarque |
+|---|---|---|
+| Barre latérale qui s'ouvre et se ferme en glissant | Fait | 0,3 s |
+| Survol des lignes, boutons et icônes en fondu | Absent | changement instantané |
+| Sélection d'une ligne qui glisse d'une ligne à l'autre | Absent | |
+| Menus et listes déroulantes qui s'ouvrent en fondu et en glissé | Absent | |
+| Fenêtres (Filtres, Propriétés, confirmation) qui apparaissent en fondu | Absent | |
+| Changement de page (Éditeur, Statistiques, Réglages) en fondu | Absent | |
+| Ajout, suppression et déplacement d'une ligne animés dans les listes | Absent | |
+| Glisser-déposer des lignes avec aperçu de la place | Absent | |
+| Blocs : survol des bords, aperçu de l'endroit où un bloc va se poser | Partiel | aperçu d'egui_dock, sans animation |
+| Vumètres : montée et retombée fluides | Fait | décroissance d'OBS, crête maintenue |
+| Faders : poignée qui suit la souris en douceur, molette animée | Absent | |
+| Nouveaux messages du chat qui glissent en place | Absent | |
+| Nouvel événement de l'activité mis en valeur | Absent | |
+| Barre d'état : changement d'état (enregistrement, erreurs) en fondu | Absent | |
+| Indicateur « en direct » / « enregistrement » animé | Absent | arrive avec les sorties |
+| Transitions de scène animées dans l'aperçu | Absent | moteur vidéo |
+| Réglage « réduire les animations » (accessibilité) | Absent | |
+
 ## Totaux
 
 Comptés ligne par ligne à partir des tableaux ci-dessus :
 
 | Domaine | Fait | Partiel | Absent | Total |
 |---|---|---|---|---|
-| 1. Fenêtre principale et menus | 2 | 2 | 27 | 31 |
-| 2. Bloc Scènes | 3 | 0 | 7 | 10 |
-| 3. Bloc Sources | 3 | 1 | 13 | 17 |
+| 1. Fenêtre principale et menus | 4 | 3 | 24 | 31 |
+| 2. Bloc Scènes | 4 | 1 | 5 | 10 |
+| 3. Bloc Sources | 5 | 4 | 8 | 17 |
 | 4. Aperçu et éditeur | 2 | 2 | 9 | 13 |
-| 5. Audio | 5 | 2 | 10 | 17 |
-| 6. Transitions | 0 | 1 | 4 | 5 |
+| 5. Audio | 6 | 2 | 9 | 17 |
+| 6. Transitions | 1 | 0 | 4 | 5 |
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
 | 8. Paramètres | 0 | 3 | 7 | 10 |
 | 9. Fenêtres et dialogues d'OBS | 0 | 3 | 14 | 17 |
@@ -290,9 +317,10 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 2 | 0 | 11 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 2 | 1 | 6 | 9 |
-| **Ensemble** | **21** | **20** | **142** | **183** |
+| 14. Motion design | 2 | 1 | 14 | 17 |
+| **Ensemble** | **30** | **25** | **145** | **200** |
 
-Sur 183 fonctions : 21 faites (11 %), 20 partielles (11 %), 142 absentes (78 %).
+Sur 200 fonctions : 30 faites (15 %), 25 partielles (12 %), 145 absentes (72 %).
 
 ## Ordre de travail
 
