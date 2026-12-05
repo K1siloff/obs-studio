@@ -35,6 +35,7 @@ mod item_transition;
 mod layout;
 mod list_motion;
 mod manage;
+mod missing;
 mod model;
 mod motion;
 mod pages;
@@ -323,6 +324,8 @@ struct App {
     about: Option<help::AboutTab>,
     /// Fenêtre « Voir les logs » ouverte.
     log_view: Option<help::LogView>,
+    /// Fenêtre « Fichiers manquants » ouverte.
+    missing: Option<missing::Dialog>,
 }
 
 fn channels_of(setup: &str) -> usize {
@@ -490,6 +493,7 @@ impl App {
             props_auto: env("OBS_RS_PROPS").is_some(),
             about: None,
             log_view: None,
+            missing: None,
         };
         app.snapping = xform::snapping(app.dir.as_deref());
         app.general = settings_general::General::read(app.dir.as_deref());
@@ -564,6 +568,12 @@ impl App {
         self.fades.clear();
         self.rebuild_strips();
         self.sync_scene_hotkeys();
+        // Comme OBS au chargement : fichiers manquants, sauf captures et
+        // `--disable-missing-files-check`.
+        self.missing = None;
+        if self.shot.is_none() && !std::env::args().any(|a| a == "--disable-missing-files-check") {
+            self.check_missing_files(false);
+        }
     }
 
     /// Canevas vidéo : résolution de base du profil.
@@ -992,6 +1002,7 @@ impl eframe::App for App {
         self.props_window(&ctx);
         self.transition_props_window(&ctx);
         self.help_windows(&ctx);
+        self.missing_window(&ctx);
         self.sync_audio();
         self.run_hotkey_actions();
         if let Some(d) = self.doc.as_mut() {

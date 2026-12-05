@@ -1686,3 +1686,66 @@ fn menus_fichier_et_aide() {
     h.run_steps(3);
     assert!(h.query_by_label_contains("GNU GENERAL PUBLIC LICENSE").is_some());
 }
+
+/// Fichiers manquants : la fenêtre s'ouvre au chargement, un nouveau
+/// chemin saisi est « Trouvé », « Appliquer » l'écrit dans la collection
+/// (annulable) ; le menu de la collection revérifie ensuite.
+#[test]
+fn fichiers_manquants() {
+    let dir = fixture();
+    let file = dir.join("basic/scenes/Essai.json");
+    let json = std::fs::read_to_string(&file).unwrap().replace(
+        r#""versioned_id": "text_gdiplus_v3", "settings": {}"#,
+        r#""versioned_id": "text_gdiplus_v3", "settings": {"read_from_file": true, "file": "C:/parti/titre.txt"}, "filters": [{"name": "Masque", "id": "mask_filter", "versioned_id": "mask_filter_v2", "settings": {"image_path": "C:/parti/masque.png"}}]"#,
+    );
+    std::fs::write(&file, json).unwrap();
+    let real = dir.join("titre.txt");
+    std::fs::write(&real, "Bonjour").unwrap();
+    let real = real.to_string_lossy().replace('\\', "/");
+    let mut h = harness(&dir);
+    h.set_size(egui::vec2(1400.0, 900.0));
+    h.run_steps(3);
+    assert_eq!(h.state().missing.as_ref().map(|d| d.rows.len()), Some(2));
+    assert!(h.query_by_label("Certains fichiers sont manquants depuis votre dernière utilisation d'OBS.").is_some());
+    assert!(h.query_by_label("0 sur 2 trouvé(s)").is_some());
+    assert_eq!(h.query_all_by_label("Manquant").count(), 2);
+
+    let new_file = || {
+        egui_kittest::kittest::By::new()
+            .role(egui::accesskit::Role::TextInput)
+            .predicate(|n| n.placeholder() == Some("Sélectionner un fichier..."))
+    };
+    h.get_all(new_file()).next().unwrap().focus();
+    h.run_steps(1);
+    h.get_all(new_file()).next().unwrap().type_text(&real);
+    h.run_steps(2);
+    let d = h.state().missing.as_ref().unwrap();
+    assert_eq!((d.rows[0].new_path.as_str(), d.rows[0].state), (real.as_str(), crate::missing::State::Found));
+    assert!(h.query_by_label("Trouvé").is_some());
+    assert!(h.query_by_label("1 sur 2 trouvé(s)").is_some());
+    h.get_by_label("Effacer : Masque").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Effacé").is_some());
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Appliquer").click();
+    h.run_steps(3);
+    assert!(h.state().missing.is_none());
+    let c = saved(&mut h, &dir);
+    let titre = c.data.get_array("sources").unwrap().iter().find(|s| s.get_string("name") == "Titre").cloned().unwrap();
+    assert_eq!(titre.get_obj("settings").unwrap().get_string("file"), real);
+    let masque = titre.get_array("filters").unwrap().get(0).cloned().unwrap();
+    assert_eq!(masque.get_obj("settings").unwrap().get_string("image_path"), "");
+    assert_eq!(h.state().doc.as_ref().unwrap().undo_label(), Some("Fichiers manquants"));
+
+    // Plus rien ne manque : le menu le dit.
+    h.get_by_label("Collection de scènes").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Vérifier les fichiers manquants").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Aucun fichier ne semble manquer.").is_some());
+    h.get_by_label("OK").click();
+    h.run_steps(2);
+    assert!(h.state().missing.is_none());
+}

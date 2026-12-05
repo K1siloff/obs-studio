@@ -37,7 +37,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Menu Collection : nouvelle, dupliquer, renommer, supprimer, importer, exporter | Partiel | tout comme OBS (nom de fichier sûr, nouveaux uuid, export trié, `user.ini`) ; import des collections d'OBS Studio seulement (Streamlabs, XSplit, OBS Classic à porter) |
 | Changer de collection | Fait | menu du bloc Scènes |
 | Changer de profil | Fait | menu Profil, résolution, FPS et audio du profil relus |
-| Fichiers manquants | Absent | |
+| Fichiers manquants | Fait | au chargement et par Collection de scènes > Vérifier les fichiers manquants : détection des greffons d'OBS (image, média local, diaporama, VLC, textes lus d'un fichier, masque, LUT, stinger), nouveau fichier par ligne (les voisins du même dossier proposés), recherche dans un dossier (trois niveaux sans trouvaille), effacement, Appliquer en une étape d'annulation ; `--disable-missing-files-check` |
 | Menu Affichage : barres d'outils des listes, barre d'état, icônes des sources, barre de contexte | Fait | menu « Afficher » : barres d'outils des docks (Scènes, Sources, mixeur), barre d'outils Sources (barre de l'élément choisi), icônes de source, barre d'état, Statistiques ; cases rangées dans [BasicWindow] de user.ini (`ShowListboxToolbars`, `ShowContextToolbars`, `ShowSourceIcons`, `ShowStatusBar`), seulement si OBS est fermé |
 | Plein écran de l'interface, toujours au premier plan | Fait | « Interface plein écran » (F11) et « Toujours au premier plan » (`AlwaysOnTop`, repris au démarrage) dans le menu Afficher |
 | Scènes en grille ou en liste | Fait | Afficher > Mode d'affichage des scènes (Liste / Grille), rangé dans user.ini (`gridMode`) ; en grille, cases de 154 px au plus qui se partagent la largeur (`recalculateGridSize`), pastille de la scène au programme, sélection et survol en fondu, double-clic, menu contextuel, renommage sur place, glisser-déposer en deux dimensions |
@@ -190,9 +190,9 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Ajouter une source | Absent | |
 | Propriétés audio avancées | Fait | voir Audio |
 | Statistiques | Partiel | interface et disque ; pas de sorties |
-| Journal (voir, envoyer) | Absent | |
+| Journal (voir, envoyer) | Partiel | visionneuse du dernier journal d'OBS (menu Aide) ; pas d'envoi en ligne |
 | Remux | Absent | |
-| Fichiers manquants | Absent | |
+| Fichiers manquants | Fait | au chargement et par Collection de scènes > Vérifier les fichiers manquants : détection des greffons d'OBS (image, média local, diaporama, VLC, textes lus d'un fichier, masque, LUT, stinger), nouveau fichier par ligne (les voisins du même dossier proposés), recherche dans un dossier (trois niveaux sans trouvaille), effacement, Appliquer en une étape d'annulation ; `--disable-missing-files-check` |
 | Importateur (Streamlabs, XSplit, Twitch Studio) | Absent | |
 | Assistant de configuration automatique | Absent | |
 | À propos, mises à jour, nouveautés | Partiel | À propos : version, liens de soutien, auteurs (AUTHORS) et licence (COPYING) ; pas de mises à jour ni de nouveautés |
@@ -309,7 +309,7 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 
 | Domaine | Fait | Partiel | Absent | Total |
 |---|---|---|---|---|
-| 1. Fenêtre principale et menus | 16 | 6 | 9 | 31 |
+| 1. Fenêtre principale et menus | 17 | 6 | 8 | 31 |
 | 2. Bloc Scènes | 9 | 0 | 1 | 10 |
 | 3. Bloc Sources | 13 | 1 | 3 | 17 |
 | 4. Aperçu et éditeur | 11 | 1 | 4 | 16 |
@@ -317,15 +317,15 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 6. Transitions | 1 | 0 | 4 | 5 |
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
 | 8. Paramètres | 4 | 3 | 3 | 10 |
-| 9. Fenêtres et dialogues d'OBS | 3 | 3 | 11 | 17 |
+| 9. Fenêtres et dialogues d'OBS | 4 | 4 | 9 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 1 | 12 | 3 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 15 | 1 | 2 | 18 |
-| **Ensemble** | **89** | **30** | **86** | **205** |
+| **Ensemble** | **91** | **31** | **83** | **205** |
 
-Sur 205 fonctions : 89 faites (43 %), 30 partielles (15 %), 86 absentes (42 %).
+Sur 205 fonctions : 91 faites (44 %), 31 partielles (15 %), 83 absentes (40 %).
 
 ## Ordre de travail
 

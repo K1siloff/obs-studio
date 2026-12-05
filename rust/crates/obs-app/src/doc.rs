@@ -331,6 +331,18 @@ impl Doc {
         true
     }
 
+    /// Modifie le document entier (fichiers manquants) : `f` rend vrai s'il
+    /// a changé quelque chose ; une seule étape d'annulation.
+    pub fn edit_data(&mut self, label: &str, f: impl FnOnce(&mut Data) -> bool) -> bool {
+        let mut data = self.coll.data.clone();
+        if !f(&mut data) || data == self.coll.data {
+            return false;
+        }
+        self.begin(label);
+        self.coll.data = data;
+        true
+    }
+
     /// Modifie une source sans étape d'annulation : valeurs que le type de
     /// la source écrit lui-même (rappels de ses propriétés).
     pub fn edit_source_quiet(&mut self, uuid: &str, f: impl FnOnce(&mut Source)) -> bool {

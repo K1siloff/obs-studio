@@ -652,6 +652,12 @@ impl App {
         if item(ui, "Exporter...", has_current) {
             self.export(kind);
         }
+        if kind == Kind::Collection {
+            ui.separator();
+            if item(ui, "Vérifier les fichiers manquants", self.doc.is_some()) {
+                self.check_missing_files(true);
+            }
+        }
         ui.separator();
         let entries: Vec<Entry> = match kind {
             Kind::Collection => {
