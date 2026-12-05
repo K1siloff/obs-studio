@@ -499,3 +499,52 @@ fn parametres_video_appliques() {
     assert_eq!((l.base.width, l.base.height), (2560, 1440));
     assert!(!app.settings.as_ref().unwrap().video.changed.base);
 }
+
+/// Paramètres, page Audio : vumètre « Moyen » et appuyer-pour-parler sur
+/// une source ; « Appliquer » écrit basic.ini et la source de la collection.
+#[test]
+fn parametres_audio_appliques() {
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(prof.join("basic.ini"), "[General]\nName=Essai\n").unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n",
+    )
+    .unwrap();
+    let path = dir.join("basic/scenes/Essai.json");
+    let json = std::fs::read_to_string(&path).unwrap().replace(
+        r#"{"name": "Titre", "source_uuid": "00000000-0000-4000-8000-0000000000c2", "id": 2, "visible": true, "locked": false}]}},"#,
+        r#"{"name": "Titre", "source_uuid": "00000000-0000-4000-8000-0000000000c2", "id": 2, "visible": true, "locked": false},
+            {"name": "Musique", "source_uuid": "00000000-0000-4000-8000-0000000000c3", "id": 3, "visible": true, "locked": false}]}},
+        {"name": "Musique", "uuid": "00000000-0000-4000-8000-0000000000c3", "id": "ffmpeg_source", "versioned_id": "ffmpeg_source",
+         "settings": {}, "mixers": 1},"#,
+    );
+    std::fs::write(&path, json).unwrap();
+    let mut h = harness(&dir);
+    // Page plus haute que la fenêtre : tout doit être visible pour cliquer.
+    h.set_size(egui::vec2(1500.0, 1500.0));
+    h.state_mut().page = crate::Page::Settings;
+    h.run_steps(4);
+    h.get_by_label("Audio").click();
+    h.run_steps(30);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Activer le \"Appuyer-pour-parler\" (Push-to-talk)").click();
+    h.run_steps(2);
+    h.get_by_label("Rapide").click();
+    h.run_steps(2);
+    h.get_by_label("Moyen (Type I PPM)").click();
+    h.run_steps(2);
+    h.get_by_label("Appliquer").click();
+    h.run_steps(3);
+    let ini = std::fs::read_to_string(prof.join("basic.ini")).unwrap();
+    assert!(ini.contains("MeterDecayRate=11.76"), "{ini}");
+    assert!(!ini.contains("SampleRate"));
+    let c = saved(&mut h, &dir);
+    let src = c.sources().into_iter().find(|s| s.name == "Musique").unwrap();
+    assert!(src.push_to_talk && !src.push_to_mute);
+    assert_eq!(h.state().doc.as_ref().unwrap().undo_label(), None);
+}

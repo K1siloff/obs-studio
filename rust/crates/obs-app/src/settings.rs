@@ -5,6 +5,8 @@
 //! écrites, comme les propriétés « changed » des widgets d'OBS.
 
 use crate::App;
+use crate::model::Loaded;
+use crate::settings_audio::*;
 use crate::theme::*;
 use eframe::egui::{self, Margin, RichText, Stroke};
 use obs_config::{Config, OpenType};
@@ -363,14 +365,19 @@ fn default_output(cx: u32, cy: u32) -> (u32, u32) {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Tab {
     Video,
+    Audio,
     Summary,
 }
 
-/// État de la fenêtre de paramètres : formulaire chargé depuis le profil.
+/// État de la fenêtre de paramètres : formulaires chargés depuis le profil.
 pub(crate) struct SettingsState {
     pub tab: Tab,
     pub video: VideoForm,
+    pub audio: AudioForm,
+    /// `basic.ini` du profil.
     pub path: PathBuf,
+    /// `user.ini` (réglages de l'application).
+    pub user_path: PathBuf,
     pub error: Option<String>,
 }
 
@@ -382,10 +389,22 @@ fn screens() -> (Vec<(u32, u32)>, (u32, u32)) {
 }
 
 impl SettingsState {
-    pub fn load(profile_ini: &Path, tab: Tab) -> Result<Self, String> {
+    pub fn load(profile_ini: &Path, user_ini: &Path, tab: Tab, l: Option<&Loaded>) -> Result<Self, String> {
         let c = Config::open(profile_ini, OpenType::Always).map_err(|e| format!("{e:?}"))?;
+        let u = Config::open(user_ini, OpenType::Always).map_err(|e| format!("{e:?}"))?;
         let (list, primary) = screens();
-        Ok(Self { tab, video: VideoForm::load(&c, &list, primary), path: profile_ini.to_owned(), error: None })
+        Ok(Self {
+            tab,
+            video: VideoForm::load(&c, &list, primary),
+            audio: AudioForm::load(&c, &u, l),
+            path: profile_ini.to_owned(),
+            user_path: user_ini.to_owned(),
+            error: None,
+        })
+    }
+
+    fn dirty(&self) -> bool {
+        self.video.changed.any() || self.audio.any()
     }
 }
 
@@ -410,21 +429,270 @@ fn edit_combo(ui: &mut egui::Ui, id: &str, text: &mut String, items: &[String]) 
     changed
 }
 
+/// Liste déroulante sur des libellés fixes ; renvoie l'index choisi.
+fn pick(ui: &mut egui::Ui, id: &str, items: &[&str], current: usize, width: f32) -> Option<usize> {
+    let mut out = None;
+    let r = egui::ComboBox::from_id_salt(id).selected_text(items[current]).width(width).show_ui(ui, |ui| {
+        for (i, n) in items.iter().enumerate() {
+            if ui.selectable_label(current == i, *n).clicked() && current != i {
+                out = Some(i);
+            }
+        }
+    });
+    // Nom accessible : l'élément choisi (la liste n'a pas de libellé).
+    r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, items[current]));
+    out
+}
+
 /// Libellé de formulaire aligné à droite (`QFormLayout` d'OBS).
 fn form_label(ui: &mut egui::Ui, text: &str) {
-    ui.allocate_ui_with_layout(
-        egui::vec2(340.0, 24.0),
-        egui::Layout::right_to_left(egui::Align::Center),
-        |ui| {
-            ui.set_min_size(egui::vec2(340.0, 24.0));
-            ui.label(RichText::new(text).color(PARAGRAPH));
-        },
-    );
+    form_label_colored(ui, text, PARAGRAPH);
+}
+
+fn form_label_colored(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
+    ui.allocate_ui_with_layout(egui::vec2(340.0, 24.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.set_min_size(egui::vec2(340.0, 24.0));
+        ui.label(RichText::new(text).color(color));
+    });
+}
+
+/// Bloc de la page (`QGroupBox`).
+fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(SECTION)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(4.0)
+        .inner_margin(Margin::same(16))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if !title.is_empty() {
+                ui.label(RichText::new(title).font(medium(15.0)).color(TITLE));
+                ui.add_space(8.0);
+            }
+            add(ui);
+        });
+    ui.add_space(12.0);
+}
+
+fn video_page(ui: &mut egui::Ui, v: &mut VideoForm) {
+    group(ui, "", |ui| {
+        egui::Grid::new("video-form").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+            form_label(ui, "Résolution de base (canevas)");
+            ui.horizontal(|ui| {
+                let list = v.base_list.clone();
+                if edit_combo(ui, "base-res", &mut v.base_text, &list) {
+                    v.base_edited();
+                }
+                ui.label(RichText::new(&v.base_aspect).color(ICON));
+            });
+            ui.end_row();
+            form_label(ui, "Résolution de Sortie (mise à l'échelle)");
+            ui.horizontal(|ui| {
+                let list = v.output_list.clone();
+                if edit_combo(ui, "out-res", &mut v.output_text, &list) {
+                    v.output_edited();
+                }
+                ui.label(RichText::new(&v.scaled_aspect).color(ICON));
+            });
+            ui.end_row();
+            form_label(ui, "Filtrage de la mise à l'échelle");
+            ui.add_enabled_ui(v.scale_enabled, |ui| {
+                let shown = if v.scale_enabled {
+                    SCALE_TYPES.iter().find(|(k, _)| *k == v.scale).map_or("", |(_, n)| n)
+                } else {
+                    SCALE_UNAVAILABLE
+                };
+                egui::ComboBox::from_id_salt("scale").selected_text(shown).width(460.0).show_ui(ui, |ui| {
+                    for (k, n) in SCALE_TYPES {
+                        if ui.selectable_label(v.scale == k, n).clicked() && v.scale != k {
+                            v.scale = k.into();
+                            v.changed.scale = true;
+                        }
+                    }
+                });
+            });
+            ui.end_row();
+            ui.allocate_ui_with_layout(egui::vec2(340.0, 24.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.set_min_size(egui::vec2(340.0, 24.0));
+                if let Some(i) = pick(ui, "fps-type", &FPS_TYPES, v.fps_type, 300.0) {
+                    v.fps_type = i;
+                    v.changed.fps_type = true;
+                }
+            });
+            ui.horizontal(|ui| match v.fps_type {
+                0 => {
+                    let cur = FPS_COMMON.iter().position(|f| *f == v.fps_common).unwrap_or(4);
+                    if let Some(i) = pick(ui, "fps-common", &FPS_COMMON, cur, 120.0) {
+                        v.fps_common = FPS_COMMON[i].into();
+                        v.changed.fps_common = true;
+                    }
+                }
+                1 => {
+                    if ui.add(egui::DragValue::new(&mut v.fps_int).range(1..=120)).changed() {
+                        v.changed.fps_int = true;
+                    }
+                }
+                _ => {
+                    ui.label(RichText::new("Numérateur").color(ICON));
+                    if ui.add(egui::DragValue::new(&mut v.fps_num).range(1..=1_000_000)).changed() {
+                        v.changed.fps_num = true;
+                    }
+                    ui.label(RichText::new("Dénominateur").color(ICON));
+                    if ui.add(egui::DragValue::new(&mut v.fps_den).range(1..=1_000_000)).changed() {
+                        v.changed.fps_den = true;
+                    }
+                }
+            });
+            ui.end_row();
+        });
+        if !v.msg.is_empty() {
+            ui.add_space(8.0);
+            ui.label(RichText::new(&v.msg).color(WARNING));
+        }
+    });
+}
+
+fn audio_page(ui: &mut egui::Ui, a: &mut AudioForm) {
+    group(ui, "Général", |ui| {
+        egui::Grid::new("audio-general").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+            form_label(ui, "Fréquence d'échantillonnage");
+            if let Some(i) = pick(ui, "sample-rate", &SAMPLE_RATES, a.sample_rate, 160.0) {
+                a.sample_rate = i;
+                a.changed.sample_rate = true;
+            }
+            ui.end_row();
+            form_label(ui, "Canaux");
+            if let Some(i) = pick(ui, "channels", &CHANNELS, a.channels, 160.0) {
+                a.pick_channels(i);
+            }
+            ui.end_row();
+            form_label(ui, "");
+            let mut ll = a.low_latency;
+            if ui.checkbox(&mut ll, "Mode de mise en mémoire tampon audio faible (Pour les sorties Decklink/NDI)").changed()
+            {
+                a.toggle_low_latency(ll);
+            }
+            ui.end_row();
+        });
+        if a.restart_needed() {
+            ui.add_space(8.0);
+            ui.label(RichText::new(RESTART).color(WARNING));
+        }
+        let w = a.warnings();
+        if !w.is_empty() {
+            ui.add_space(8.0);
+            ui.add(egui::Label::new(RichText::new(w).color(WARNING)).wrap());
+        }
+    });
+    group(ui, "VU-mètre", |ui| {
+        egui::Grid::new("audio-meters").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+            form_label(ui, "Taux de décroissance");
+            let names: Vec<&str> = DECAYS.iter().map(|(n, _)| *n).collect();
+            if let Some(i) = pick(ui, "decay", &names, a.decay, 220.0) {
+                a.decay = i;
+                a.changed.decay = true;
+            }
+            ui.end_row();
+            form_label(ui, "Type de crête pour le VU-mètre");
+            if let Some(i) = pick(ui, "peak", &PEAKS, a.peak, 320.0) {
+                a.peak = i;
+                a.changed.peak = true;
+            }
+            ui.end_row();
+        });
+    });
+    group(ui, "Périphériques audio globaux", |ui| {
+        egui::Grid::new("audio-devices").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+            for (i, (key, _, label, _)) in GLOBALS.iter().enumerate() {
+                let d = &mut a.devices[i];
+                form_label_colored(ui, label, if d.missing { WARNING } else { PARAGRAPH });
+                let shown = d.items.iter().find(|(_, v)| *v == d.current).map_or("", |(n, _)| n.as_str()).to_owned();
+                egui::ComboBox::from_id_salt(("global", *key)).selected_text(shown).width(420.0).show_ui(ui, |ui| {
+                    for (n, v) in &d.items {
+                        if ui.selectable_label(*v == d.current, n).clicked() && *v != d.current {
+                            d.current = v.clone();
+                            a.changed.sources = true;
+                        }
+                    }
+                });
+                ui.end_row();
+            }
+        });
+    });
+    if a.push.is_empty() {
+        return;
+    }
+    group(ui, "Raccourcis clavier", |ui| {
+        egui::Grid::new("audio-push").num_columns(2).spacing([16.0, 14.0]).show(ui, |ui| {
+            for p in &mut a.push {
+                form_label(ui, &p.name);
+                ui.vertical(|ui| {
+                    let mut c = false;
+                    c |= ui.checkbox(&mut p.ptm, "Activer \"Appuyer-pour-désactiver\" (Push-to-mute)").changed();
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Délai du \"Appuyer-pour-désactiver\" (Push-to-mute)").color(ICON));
+                        c |= ui.add(egui::DragValue::new(&mut p.ptm_delay).range(0..=i32::MAX).suffix("\u{a0}ms")).changed();
+                    });
+                    c |= ui.checkbox(&mut p.ptt, "Activer le \"Appuyer-pour-parler\" (Push-to-talk)").changed();
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Délai du \"Appuyer-pour-parler\" (Push-to-talk)").color(ICON));
+                        c |= ui.add(egui::DragValue::new(&mut p.ptt_delay).range(0..=i32::MAX).suffix("\u{a0}ms")).changed();
+                    });
+                    if c {
+                        a.changed.sources = true;
+                    }
+                });
+                ui.end_row();
+            }
+        });
+    });
+}
+
+/// Confirmation des choix audio (multicanal, tampon faible latence).
+fn audio_modal(ctx: &egui::Context, a: &mut AudioForm) {
+    let Some(ask) = a.ask else { return };
+    let (title, text) = match ask {
+        AudioAsk::Surround(..) => (
+            "Activer le son multicanal ?",
+            format!("{RESTART}\n\n{MULTI_WARNING}\n\nÊtes vous sûr de vouloir activer le son multicanal ?"),
+        ),
+        AudioAsk::LowLatency => (
+            "Activer le mode de mise en mémoire tampon audio à faible latence ?",
+            format!(
+                "{LL_WARNING}\n\nÊtes-vous sûr de vouloir activer le mode de mise en mémoire tampon à faible latence ?"
+            ),
+        ),
+    };
+    let mut answer = None;
+    egui::Modal::new(egui::Id::unique("audio-ask")).show(ctx, |ui| {
+        ui.set_max_width(520.0);
+        ui.label(RichText::new(title).font(medium(16.0)).color(TITLE));
+        ui.add_space(8.0);
+        ui.add(egui::Label::new(RichText::new(text).color(PARAGRAPH)).wrap());
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if ui.add(egui::Button::new(RichText::new("Oui").color(TITLE)).fill(ACCENT)).clicked() {
+                answer = Some(true);
+            }
+            if ui.add(egui::Button::new(RichText::new("Non").color(TITLE)).fill(BORDER)).clicked() {
+                answer = Some(false);
+            }
+        });
+    });
+    if let Some(y) = answer {
+        a.answer(y);
+    }
 }
 
 impl App {
     fn profile_ini(&self) -> Option<PathBuf> {
         Some(self.dir.as_ref()?.join("basic/profiles").join(self.profile_dir.as_ref()?).join("basic.ini"))
+    }
+
+    fn load_settings(&self, tab: Tab) -> Result<SettingsState, String> {
+        let path = self.profile_ini().ok_or("aucun profil")?;
+        let user = self.dir.as_ref().ok_or("aucun dossier")?.join("user.ini");
+        SettingsState::load(&path, &user, tab, self.loaded.as_ref().ok())
     }
 
     /// Charge le formulaire s'il ne l'est pas (premier affichage, profil
@@ -433,7 +701,7 @@ impl App {
         let path = self.profile_ini()?;
         if self.settings.as_ref().is_none_or(|s| s.path != path) {
             let tab = self.settings.as_ref().map_or(Tab::Video, |s| s.tab);
-            match SettingsState::load(&path, tab) {
+            match self.load_settings(tab) {
                 Ok(s) => self.settings = Some(s),
                 Err(e) => {
                     self.notify(format!("basic.ini illisible : {e}"));
@@ -444,36 +712,80 @@ impl App {
         self.settings.as_mut()
     }
 
-    /// Écrit la page dans `basic.ini`, puis relit le profil.
+    /// `SaveSettings` : `basic.ini`, `user.ini`, puis les sources de la
+    /// collection (appuyer pour couper / parler, périphériques globaux) ;
+    /// le profil est relu et l'interface suit.
     pub(crate) fn apply_settings(&mut self) {
         let Some(s) = self.settings.as_mut() else { return };
-        let result = Config::open(&s.path, OpenType::Always).map_err(|e| format!("{e:?}")).and_then(|mut c| {
-            s.video.save(&mut c);
+        let write = |path: &Path, f: &mut dyn FnMut(&mut Config)| -> Result<(), String> {
+            let mut c = Config::open(path, OpenType::Always).map_err(|e| format!("{e:?}"))?;
+            f(&mut c);
             c.save_safe("tmp", None).map_err(|e| format!("{e:?}"))
+        };
+        let mut user_cfg = None;
+        let result = write(&s.path, &mut |c| {
+            s.video.save(c);
+            let mut u = Config::open(&s.user_path, OpenType::Always).ok();
+            if let Some(u) = u.as_mut() {
+                s.audio.save_config(c, u);
+            }
+            user_cfg = u;
         });
         if let Err(e) = result {
             s.error = Some(format!("basic.ini non écrit : {e}"));
             return;
         }
+        if s.audio.changed.low_latency
+            && let Some(u) = user_cfg
+            && let Err(e) = u.save_safe("tmp", None)
+        {
+            s.error = Some(format!("user.ini non écrit : {e:?}"));
+            return;
+        }
+        if s.audio.changed.sources
+            && let Some(doc) = self.doc.as_mut()
+        {
+            for p in &s.audio.push {
+                doc.edit_source_quiet(&p.uuid, |src| {
+                    src.push_to_mute = p.ptm;
+                    src.push_to_mute_delay = p.ptm_delay.max(0) as u64;
+                    src.push_to_talk = p.ptt;
+                    src.push_to_talk_delay = p.ptt_delay.max(0) as u64;
+                });
+            }
+            for (i, (key, input, _, name)) in GLOBALS.iter().enumerate() {
+                let id = if *input { "wasapi_input_capture" } else { "wasapi_output_capture" };
+                doc.reset_audio_device(key, id, &s.audio.devices[i].current, name);
+            }
+        }
         let tab = s.tab;
-        let path = s.path.clone();
         if let (Some(dir), Some(p)) = (self.dir.clone(), self.profile_dir.clone()) {
             self.profile = crate::model::profile(&dir, &p);
         }
-        self.settings = SettingsState::load(&path, tab).ok();
-        // Nouveau canevas : l'aperçu et les conversions de positions suivent.
+        // Type de crête : les vumètres ouverts suivent (`profileSettingChanged`).
+        let true_peak = self.true_peak();
+        for st in &self.strips {
+            st.meter.lock().unwrap_or_else(|e| e.into_inner()).volmeter.set_peak_meter_type(if true_peak {
+                obs_audio::PeakMeterType::True
+            } else {
+                obs_audio::PeakMeterType::Sample
+            });
+        }
+        // Nouveau canevas, sources globales : l'aperçu et le mixeur suivent.
         self.refresh();
+        self.settings = self.load_settings(tab).ok();
     }
 
     pub(crate) fn settings_editor(&mut self, ui: &mut egui::Ui) {
         let can_write = self.can_manage();
         let obs_open = self.obs_open;
+        let ctx = ui.ctx().clone();
         let Some(s) = self.settings_state() else {
             ui.label(RichText::new("Aucun profil d'OBS trouvé.").color(ICON));
             return;
         };
         ui.horizontal(|ui| {
-            for (t, name) in [(Tab::Video, "Vidéo"), (Tab::Summary, "Résumé du profil")] {
+            for (t, name) in [(Tab::Video, "Vidéo"), (Tab::Audio, "Audio"), (Tab::Summary, "Résumé du profil")] {
                 let on = s.tab == t;
                 let b = egui::Button::new(RichText::new(name).color(if on { TITLE } else { ICON }))
                     .fill(if on { BORDER } else { SECTION })
@@ -484,106 +796,15 @@ impl App {
             }
         });
         ui.add_space(12.0);
-        if s.tab == Tab::Summary {
-            return;
+        match s.tab {
+            Tab::Summary => return,
+            Tab::Video => video_page(ui, &mut s.video),
+            Tab::Audio => {
+                audio_page(ui, &mut s.audio);
+                audio_modal(&ctx, &mut s.audio);
+            }
         }
-        let v = &mut s.video;
-        egui::Frame::new()
-            .fill(SECTION)
-            .stroke(Stroke::new(1.0, BORDER))
-            .corner_radius(4.0)
-            .inner_margin(Margin::same(16))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                egui::Grid::new("video-form").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
-                    form_label(ui, "Résolution de base (canevas)");
-                    ui.horizontal(|ui| {
-                        let list = v.base_list.clone();
-                        if edit_combo(ui, "base-res", &mut v.base_text, &list) {
-                            v.base_edited();
-                        }
-                        ui.label(RichText::new(&v.base_aspect).color(ICON));
-                    });
-                    ui.end_row();
-                    form_label(ui, "Résolution de Sortie (mise à l'échelle)");
-                    ui.horizontal(|ui| {
-                        let list = v.output_list.clone();
-                        if edit_combo(ui, "out-res", &mut v.output_text, &list) {
-                            v.output_edited();
-                        }
-                        ui.label(RichText::new(&v.scaled_aspect).color(ICON));
-                    });
-                    ui.end_row();
-                    form_label(ui, "Filtrage de la mise à l'échelle");
-                    ui.add_enabled_ui(v.scale_enabled, |ui| {
-                        let shown = if v.scale_enabled {
-                            SCALE_TYPES.iter().find(|(k, _)| *k == v.scale).map_or("", |(_, n)| n)
-                        } else {
-                            SCALE_UNAVAILABLE
-                        };
-                        egui::ComboBox::from_id_salt("scale").selected_text(shown).width(460.0).show_ui(ui, |ui| {
-                            for (k, n) in SCALE_TYPES {
-                                if ui.selectable_label(v.scale == k, n).clicked() && v.scale != k {
-                                    v.scale = k.into();
-                                    v.changed.scale = true;
-                                }
-                            }
-                        });
-                    });
-                    ui.end_row();
-                    ui.allocate_ui_with_layout(egui::vec2(340.0, 24.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.set_min_size(egui::vec2(340.0, 24.0));
-                        egui::ComboBox::from_id_salt("fps-type").selected_text(FPS_TYPES[v.fps_type]).width(300.0).show_ui(
-                            ui,
-                            |ui| {
-                                for (i, n) in FPS_TYPES.iter().enumerate() {
-                                    if ui.selectable_label(v.fps_type == i, *n).clicked() && v.fps_type != i {
-                                        v.fps_type = i;
-                                        v.changed.fps_type = true;
-                                    }
-                                }
-                            },
-                        );
-                    });
-                    ui.horizontal(|ui| match v.fps_type {
-                        0 => {
-                            egui::ComboBox::from_id_salt("fps-common").selected_text(&v.fps_common).width(120.0).show_ui(
-                                ui,
-                                |ui| {
-                                    for f in FPS_COMMON {
-                                        if ui.selectable_label(v.fps_common == f, f).clicked() && v.fps_common != f {
-                                            v.fps_common = f.into();
-                                            v.changed.fps_common = true;
-                                        }
-                                    }
-                                },
-                            );
-                        }
-                        1 => {
-                            if ui.add(egui::DragValue::new(&mut v.fps_int).range(1..=120)).changed() {
-                                v.changed.fps_int = true;
-                            }
-                        }
-                        _ => {
-                            ui.label(RichText::new("Numérateur").color(ICON));
-                            if ui.add(egui::DragValue::new(&mut v.fps_num).range(1..=1_000_000)).changed() {
-                                v.changed.fps_num = true;
-                            }
-                            ui.label(RichText::new("Dénominateur").color(ICON));
-                            if ui.add(egui::DragValue::new(&mut v.fps_den).range(1..=1_000_000)).changed() {
-                                v.changed.fps_den = true;
-                            }
-                        }
-                    });
-                    ui.end_row();
-                });
-                if !v.msg.is_empty() {
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(&v.msg).color(WARNING));
-                }
-            });
-        ui.add_space(12.0);
-        let dirty = s.video.changed.any();
+        let dirty = s.dirty();
         if let Some(e) = &s.error {
             ui.label(RichText::new(e).color(WARNING));
         }
@@ -605,8 +826,8 @@ impl App {
             }
         });
         if cancel {
-            let (path, tab) = (s.path.clone(), s.tab);
-            self.settings = SettingsState::load(&path, tab).ok();
+            let tab = s.tab;
+            self.settings = self.load_settings(tab).ok();
         }
         if apply {
             self.apply_settings();

@@ -343,6 +343,50 @@ impl Doc {
         true
     }
 
+    /// `OBSBasic::ResetAudioDevice` : périphérique global (`key`, par exemple
+    /// `AuxAudioDevice1`) choisi dans les paramètres. « disabled » retire la
+    /// source ; sinon le périphérique change, ou une source est créée sous
+    /// le nom `desc`, `desc (2)`… (`getNewSourceName`). Pas d'étape
+    /// d'annulation, comme OBS.
+    pub fn reset_audio_device(&mut self, key: &str, source_id: &str, device_id: &str, desc: &str) -> bool {
+        let disable = device_id == "disabled";
+        if let Some(d) = self.coll.data.get_obj(key) {
+            if disable {
+                self.coll.data.erase(key);
+                self.touch();
+                return true;
+            }
+            let mut s = Source::from_data(d);
+            // `obs_source_get_settings` : « default » quand rien n'est écrit.
+            let old = if s.settings.has_user_value("device_id") { s.settings.get_string("device_id") } else { "default" };
+            if old == device_id {
+                return false;
+            }
+            s.settings.set_string("device_id", device_id);
+            let d = self.coll.data.get_obj_mut(key).expect("source trouvée juste avant");
+            s.save_into(d);
+            self.touch();
+            return true;
+        }
+        if disable {
+            return false;
+        }
+        let names = self.names();
+        let mut name = desc.to_owned();
+        let mut suffix = 1;
+        while names.contains(&name) {
+            suffix += 1;
+            name = format!("{desc} ({suffix})");
+        }
+        let mut d = self.new_source_data(&name, source_id, source_id);
+        let mut s = Source::from_data(&d);
+        s.settings.set_string("device_id", device_id);
+        s.save_into(&mut d);
+        self.coll.data.set_obj(key, d);
+        self.touch();
+        true
+    }
+
     /// Modifie une scène ou un groupe par son modèle typé.
     pub fn edit_scene(&mut self, label: &str, name: &str, f: impl FnOnce(&mut Scene, Canvas)) -> bool {
         let Some((_, mut scene)) = self.read_scene(name) else { return false };
@@ -1064,6 +1108,29 @@ mod tests {
         assert!(!d.edit_source_quiet(IMG, |s| s.settings.set_string("last_resolution", "1920x1080")));
         let src = d.source_by_uuid(IMG).unwrap();
         assert_eq!(src.settings.get_string("last_resolution"), "1920x1080");
+    }
+
+    #[test]
+    fn peripheriques_globaux_comme_reset_audio_device() {
+        let mut d = doc();
+        // Désactivé et absent : rien.
+        assert!(!d.reset_audio_device("AuxAudioDevice1", "wasapi_input_capture", "disabled", "Mic/Aux"));
+        assert!(d.reset_audio_device("AuxAudioDevice1", "wasapi_input_capture", "default", "Mic/Aux"));
+        let g = Source::from_data(d.coll.data.get_obj("AuxAudioDevice1").unwrap());
+        assert_eq!((g.name.as_str(), g.id.as_str()), ("Mic/Aux", "wasapi_input_capture"));
+        assert_eq!(g.settings.get_string("device_id"), "default");
+        assert_eq!((g.mixers, g.volume), (0xFF, 1.0));
+        assert_eq!(d.undo_label(), None);
+        // Nom déjà pris : « Mic/Aux (2) ».
+        assert!(d.reset_audio_device("AuxAudioDevice2", "wasapi_input_capture", "{x}", "Mic/Aux"));
+        assert_eq!(d.coll.data.get_obj("AuxAudioDevice2").unwrap().get_string("name"), "Mic/Aux (2)");
+        // Même périphérique : rien ; autre : réglage changé, même source.
+        assert!(!d.reset_audio_device("AuxAudioDevice2", "wasapi_input_capture", "{x}", "Mic/Aux"));
+        assert!(d.reset_audio_device("AuxAudioDevice1", "wasapi_input_capture", "{y}", "Mic/Aux"));
+        let g2 = Source::from_data(d.coll.data.get_obj("AuxAudioDevice1").unwrap());
+        assert_eq!((g2.uuid, g2.settings.get_string("device_id")), (g.uuid, "{y}"));
+        assert!(d.reset_audio_device("AuxAudioDevice1", "wasapi_input_capture", "disabled", "Mic/Aux"));
+        assert!(d.coll.data.get_obj("AuxAudioDevice1").is_none());
     }
 
     #[test]

@@ -127,7 +127,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Rééchantillonnage (hors 48 kHz) | Absent | |
 | Propriétés audio avancées | Fait | tout modifiable et enregistré avec les libellés d'annulation d'OBS ; balance (loi du sinus) et mono forcé appliqués au son capté comme libobs ; décalage, écoute et pistes agiront avec les sorties (lignes dédiées) |
 | Écoute (monitoring) vers un casque | Absent | |
-| Appuyer pour parler / pour couper | Partiel | moteur porté, pas branché à l'interface |
+| Appuyer pour parler / pour couper | Partiel | moteur porté ; activation et délais réglables par source (Paramètres > Audio) ; touches pas encore branchées |
 | Pistes 1 à 6 vers les sorties | Absent | pas de sortie |
 | Mixeur par scène avec fondu (demandé) | Absent | |
 | Volumes et sourdines enregistrés dans la collection | Fait | annulables |
@@ -161,7 +161,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 
 OBS : 9 pages (Général, Apparence, Diffusion, Sortie, Audio, Vidéo, Raccourcis,
 Accessibilité, Avancé), environ 100 options. Version Rust : une page
-« Réglages » avec la page Vidéo modifiable et un résumé du reste en lecture seule.
+« Réglages » avec les pages Vidéo et Audio modifiables et un résumé du reste en lecture seule.
 
 | Page | Statut | Remarque |
 |---|---|---|
@@ -169,12 +169,12 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Apparence (thème, densité, police) | Absent | |
 | Diffusion (service, serveur, clé, connexion du compte) | Absent | la clé n'est jamais lue, volontairement |
 | Sortie (simple / avancé, encodeurs, enregistrement, relecture) | Partiel | quelques valeurs lues |
-| Audio (fréquence, canaux, périphériques globaux, vumètres) | Partiel | valeurs lues |
+| Audio (fréquence, canaux, périphériques globaux, vumètres) | Fait | page portée d'OBS : fréquence et canaux (message de redémarrage, confirmation du multicanal), tampon faible latence (user.ini), vumètres appliqués aux tranches ouvertes, six périphériques globaux (`ResetAudioDevice` : création « Mic/Aux (2) », changement, retrait), appuyer-pour-couper/parler et délais par source |
 | Vidéo (résolutions, filtre de réduction, images/s) | Fait | page portée d'OBS : écrans réels, réductions proposées et sortie la plus proche, format d'image, filtre indisponible à résolution égale, trois modes d'images/s ; seules les valeurs touchées sont écrites dans basic.ini ; le canevas suit la base comme libobs |
 | Raccourcis | Absent | |
 | Accessibilité | Absent | |
 | Avancé (priorité, rendu, couleurs, cache, réseau, remux auto) | Absent | |
-| Enregistrer un réglage | Partiel | page Vidéo (Appliquer / Annuler, refusé tant qu'OBS est ouvert) ; les autres pages restent en lecture seule |
+| Enregistrer un réglage | Partiel | pages Vidéo et Audio (Appliquer / Annuler, refusé tant qu'OBS est ouvert) ; les autres pages restent en lecture seule |
 
 ## 9. Fenêtres et dialogues d'OBS
 
@@ -313,16 +313,16 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 5. Audio | 7 | 1 | 9 | 17 |
 | 6. Transitions | 1 | 0 | 4 | 5 |
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
-| 8. Paramètres | 1 | 3 | 6 | 10 |
+| 8. Paramètres | 2 | 2 | 6 | 10 |
 | 9. Fenêtres et dialogues d'OBS | 3 | 2 | 12 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 1 | 12 | 3 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 2 | 0 | 11 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 6 | 3 | 9 | 18 |
-| **Ensemble** | **56** | **30** | **116** | **202** |
+| **Ensemble** | **57** | **29** | **116** | **202** |
 
-Sur 202 fonctions : 56 faites (28 %), 30 partielles (15 %), 116 absentes (57 %).
+Sur 202 fonctions : 57 faites (28 %), 29 partielles (14 %), 116 absentes (57 %).
 
 ## Ordre de travail
 

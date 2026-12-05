@@ -38,6 +38,7 @@ mod ui_tests;
 mod widgets;
 mod props;
 mod settings;
+mod settings_audio;
 mod xform;
 
 use audio::{DECAY_FAST, Strip};

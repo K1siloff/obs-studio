@@ -588,7 +588,7 @@ rtsp_transport=tcp rtsp_flags=prefer_tcp",
 
 /// Périphériques audio actifs (`GetWASAPIAudioDevices`) : nom et
 /// identifiant WASAPI, relus au plus toutes les trois secondes.
-fn audio_devices(input: bool) -> Vec<(String, String)> {
+pub(crate) fn audio_devices(input: bool) -> Vec<(String, String)> {
     use cpal::traits::{DeviceTrait, HostTrait};
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
