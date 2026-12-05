@@ -352,7 +352,9 @@ pub fn dock_style(ui: &egui::Ui) -> Style {
         st.corner_radius = top;
     }
     s.tab.hovered.bg_fill = BUTTON();
-    s.overlay.selection_color = ACCENT().linear_multiply(0.35);
+    // Couleur repère : l'aperçu de dépôt est retrouvé puis animé
+    // (`animate_drop_preview`).
+    s.overlay.selection_color = DROP_SENTINEL;
     s.overlay.button_color = ACCENT();
     s.overlay.button_border_stroke = Stroke::new(1.0, ACCENT_LIGHT());
     s.buttons.close_tab_color = ICON();
@@ -364,6 +366,96 @@ pub fn dock_style(ui: &egui::Ui) -> Style {
     s.buttons.close_all_tabs_border_color = Color32::TRANSPARENT;
     s.buttons.close_all_tabs_disabled_color = ICON();
     s
+}
+
+/// Couleur que seul l'aperçu de dépôt d'egui_dock utilise.
+const DROP_SENTINEL: Color32 = Color32::from_rgba_premultiplied(3, 5, 7, 11);
+
+/// Aperçu animé de l'endroit où un bloc va se poser.
+#[derive(Clone, Copy)]
+struct DropAnim {
+    rect: egui::Rect,
+    alpha: f32,
+}
+
+/// L'aperçu d'egui_dock (couche `overlay`, dessiné à la couleur repère) est
+/// remplacé : il apparaît en fondu en grandissant depuis 92 %, glisse d'une
+/// zone à l'autre au lieu de sauter, et s'efface après le dépôt. Les autres
+/// tracés à cette couleur (survol d'un bouton de dépôt, cadre d'une fenêtre)
+/// reprennent la vraie couleur.
+pub(crate) fn animate_drop_preview(ctx: &egui::Context) {
+    use egui::epaint::Shape;
+    let layer = egui::LayerId::new(egui::Order::Foreground, Id::unique("overlay"));
+    let real = ACCENT().linear_multiply(0.35);
+    let mut target: Option<(usize, egui::Rect)> = None;
+    ctx.graphics_mut(|g| {
+        let Some(list) = g.get_mut(layer) else { return };
+        for i in 0..list.next_idx().0 {
+            list.mutate_shape(egui::layers::ShapeIdx(i), |c| {
+                if let Shape::Rect(r) = &mut c.shape {
+                    if r.fill == DROP_SENTINEL {
+                        let area = r.rect.area();
+                        if target.is_none_or(|(_, t)| area > t.area()) {
+                            target = Some((i, r.rect));
+                        }
+                        r.fill = real;
+                    }
+                    if r.stroke.color == DROP_SENTINEL {
+                        r.stroke.color = real;
+                    }
+                }
+            });
+        }
+    });
+    let key = Id::unique("apercu-depot");
+    let prev: Option<DropAnim> = ctx.data(|d| d.get_temp(key));
+    let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
+    let reduced = reduced_motion();
+    let next = match (target, prev) {
+        (Some((_, t)), _) if reduced => Some(DropAnim { rect: t, alpha: 1.0 }),
+        (Some((_, t)), Some(p)) => {
+            let k = 1.0 - (-dt * 18.0).exp();
+            let lerp = |a: egui::Pos2, b: egui::Pos2| a + (b - a) * k;
+            let rect = egui::Rect::from_min_max(lerp(p.rect.min, t.min), lerp(p.rect.max, t.max));
+            Some(DropAnim { rect, alpha: (p.alpha + dt / 0.12).min(1.0) })
+        }
+        (Some((_, t)), _) => {
+            Some(DropAnim { rect: egui::Rect::from_center_size(t.center(), t.size() * 0.92), alpha: 0.0 })
+        }
+        (None, Some(p)) if !reduced && p.alpha > 0.0 => {
+            Some(DropAnim { rect: p.rect, alpha: (p.alpha - dt / 0.15).max(0.0) })
+        }
+        _ => None,
+    };
+    match next {
+        Some(a) => {
+            ctx.data_mut(|d| d.insert_temp(key, a));
+        }
+        None => ctx.data_mut(|d| d.remove::<DropAnim>(key)),
+    }
+    let Some(a) = next else { return };
+    let eased = 1.0 - (1.0 - a.alpha).powi(3);
+    let shape = Shape::Rect(egui::epaint::RectShape::new(
+        a.rect,
+        CornerRadius::same(4),
+        real.linear_multiply(eased),
+        Stroke::new(1.0, ACCENT_LIGHT().linear_multiply(eased)),
+        egui::StrokeKind::Inside,
+    ));
+    match target {
+        Some((i, _)) => ctx.graphics_mut(|g| {
+            if let Some(list) = g.get_mut(layer) {
+                list.mutate_shape(egui::layers::ShapeIdx(i), |c| c.shape = shape);
+            }
+        }),
+        None => {
+            ctx.layer_painter(layer).add(shape);
+        }
+    }
+    let settled = target.is_some_and(|(_, t)| (a.rect.min - t.min).length() + (a.rect.max - t.max).length() < 0.5);
+    if !(settled && a.alpha >= 1.0) && !reduced {
+        ctx.request_repaint();
+    }
 }
 
 /// Textes d'egui_dock en français. Le menu d'un onglet propose « Détacher
@@ -497,6 +589,7 @@ impl App {
             .hidable_tab_bars(true)
             .show_leaf_collapse_buttons(false)
             .show_inside(ui, &mut viewer);
+        animate_drop_preview(ui.ctx());
         let detach = viewer.detach;
 
         // Un onglet tiré hors de la disposition devient une vraie fenêtre.
@@ -629,6 +722,55 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rectangle dessiné à la place de l'aperçu, pour une image où egui_dock
+    /// montre `target` (ou rien).
+    fn frame(ctx: &egui::Context, target: Option<egui::Rect>) -> Option<(egui::Rect, u8)> {
+        let raw = egui::RawInput { predicted_dt: 1.0 / 60.0, ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| {
+            let layer = egui::LayerId::new(egui::Order::Foreground, Id::unique("overlay"));
+            if let Some(t) = target {
+                ui.ctx().layer_painter(layer).rect_filled(t, 0.0, DROP_SENTINEL);
+            }
+            animate_drop_preview(ui.ctx());
+        });
+        out.textures_delta.clear();
+        out.shapes.iter().find_map(|c| match &c.shape {
+            egui::epaint::Shape::Rect(r) if r.corner_radius == CornerRadius::same(4) => Some((r.rect, r.fill.a())),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn apercu_de_depot_anime() {
+        let ctx = egui::Context::default();
+        let a = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 300.0));
+        let b = egui::Rect::from_min_size(egui::pos2(400.0, 0.0), egui::vec2(200.0, 300.0));
+        // Apparition : plus petit et transparent, puis en place.
+        let (r, alpha) = frame(&ctx, Some(a)).unwrap();
+        assert!(r.width() < a.width() && alpha == 0);
+        let mut last = (r, alpha);
+        for _ in 0..40 {
+            last = frame(&ctx, Some(a)).unwrap();
+        }
+        assert!((last.0.min - a.min).length() < 0.5 && last.1 > 0);
+        // Autre zone : il glisse au lieu de sauter.
+        let (r, _) = frame(&ctx, Some(b)).unwrap();
+        assert!(r.min.x > a.min.x && r.min.x < b.min.x);
+        for _ in 0..40 {
+            last = frame(&ctx, Some(b)).unwrap();
+        }
+        assert!((last.0.min - b.min).length() < 0.5);
+        // Déposé : il s'efface sur place puis disparaît.
+        frame(&ctx, None);
+        frame(&ctx, None);
+        let (r, fading) = frame(&ctx, None).unwrap();
+        assert!((r.min - b.min).length() < 0.5 && fading < last.1);
+        for _ in 0..20 {
+            frame(&ctx, None);
+        }
+        assert!(frame(&ctx, None).is_none());
+    }
 
     fn tabs(s: &DockState<Dock>) -> Vec<Dock> {
         s.iter_all_tabs().map(|(_, t)| *t).collect()

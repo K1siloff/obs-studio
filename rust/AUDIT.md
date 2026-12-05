@@ -293,7 +293,7 @@ ralentir (60 images/s, aucune animation qui retarde une action).
 | Ajout, suppression et déplacement d'une ligne animés dans les listes | Fait | Scènes et Sources (filtres et contenu des groupes compris) : chaque ligne glisse de sa position dessinée vers la nouvelle (ajout, suppression, déplacement, groupe replié), une ligne nouvelle entre en glissé et en fondu ; seule l'image bouge, les zones cliquables restent en place |
 | Glisser-déposer des lignes avec aperçu de la place | Fait | fantôme soulevé qui suit le pointeur, barre d'insertion qui glisse, défilement automatique près des bords |
 | Poignées de l'aperçu qui grossissent au survol, curseurs adaptés | Fait | redimensionner, tourner, déplacer |
-| Blocs : survol des bords, aperçu de l'endroit où un bloc va se poser | Partiel | aperçu d'egui_dock, sans animation |
+| Blocs : survol des bords, aperçu de l'endroit où un bloc va se poser | Fait | aperçu d'egui_dock animé (`animate_drop_preview`) : il apparaît en fondu en grandissant depuis 92 %, glisse d'une zone à l'autre au lieu de sauter, et s'efface sur place après le dépôt ; aux couleurs du thème ; le réglage « réduire les animations » le rend immédiat. Test `apercu_de_depot_anime` |
 | Vumètres : montée et retombée fluides | Fait | décroissance d'OBS, crête maintenue |
 | Faders : poignée qui suit la souris en douceur, molette animée | Fait | le volume change aussitôt, la poignée dessinée le rejoint en 0,15 s (clic, molette, fondus de scène) et en 0,05 s au glisser ; elle grossit un peu au survol |
 | Nouveaux messages du chat qui glissent en place | Fait | chaque message arrivé pendant la session glisse de 14 points depuis la gauche en fondu (0,22 s) |
@@ -322,10 +322,10 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
-| 14. Motion design | 15 | 1 | 2 | 18 |
-| **Ensemble** | **106** | **24** | **75** | **205** |
+| 14. Motion design | 16 | 0 | 2 | 18 |
+| **Ensemble** | **107** | **23** | **75** | **205** |
 
-Sur 205 fonctions : 106 faites (52 %), 24 partielles (12 %), 75 absentes (37 %).
+Sur 205 fonctions : 107 faites (52 %), 23 partielles (11 %), 75 absentes (37 %).
 
 ## Ordre de travail
 
