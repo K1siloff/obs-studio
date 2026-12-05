@@ -43,7 +43,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Scènes en grille ou en liste | Fait | Afficher > Mode d'affichage des scènes (Liste / Grille), rangé dans user.ini (`gridMode`) ; en grille, cases de 154 px au plus qui se partagent la largeur (`recalculateGridSize`), pastille de la scène au programme, sélection et survol en fondu, double-clic, menu contextuel, renommage sur place, glisser-déposer en deux dimensions |
 | Projecteurs (aperçu, programme, source, scène, multivue) | Fait | `projector.rs` : menus d'OBS (clic droit de l'aperçu, du programme en mode studio, d'une scène, d'une source ; Afficher > Ouvrir la Vue Multiple ; zone de notification), chacun avec les écrans « nom : L×H @ x,y » puis « Nouvelle fenêtre » ; fenêtre « Projecteur - … » de 480 × 270 ou plein écran sur l'écran choisi ; clic droit Plein écran / Fenêtré / Ajuster la fenêtre au contenu / Toujours au premier plan / Fermer, Échap ferme ; `ProjectorAlwaysOnTop`, `HideProjectorCursor`, `CloseExistingProjectors`, 10 écrans au plus ; `saved_projectors` rangé dans la collection comme OBS (géométrie `QWidget::saveGeometry` en base64) et rouvert avec `SaveProjectors`. Vérifié sur le vrai programme (fenêtres rouvertes aux positions rangées, liste réécrite à la fermeture). Le contenu suit l'aperçu : images et couleurs, cadres nommés pour les sources que le moteur vidéo rendra |
 | Menu Docks : afficher / masquer, réinitialiser, verrouiller | Fait | menu Disposition, mieux : dispositions toutes prêtes, détachement en vraies fenêtres |
-| Docks navigateur personnalisés | Absent | |
+| Docks navigateur personnalisés | Fait | `browser_docks.rs` : Docks > « Docks Internet personnalisés... », tableau d'OBS (nom du dock, URL, corbeille, ligne vide pour en ajouter ; Appliquer ou Fermer), réglage `ExtraBrowserDocks` de user.ini écrit comme `SaveExtraBrowserDocks` (`{title, url, uuid}`) ; un dock créé s'ouvre dans sa fenêtre (460 × 600), ceux d'OBS arrivent à droite ; affichés, cachés et détachés comme les autres blocs ; script `document.referrer` des tableaux de bord Twitch. Navigateur WebView2 (moteur d'Edge) au lieu du CEF d'OBS, cookies dans `%APPDATA%\obs-rs-studio\navigateur` ; la page est cachée sous les menus et fenêtres de l'interface. Vérifié sur le vrai programme (page affichée dans le bloc) |
 | Menu Outils : assistant de configuration auto | Absent | |
 | Outils : sous-titres, minuteur de sortie, scripts, sélecteur de scène auto, caméra virtuelle, WebSocket | Absent | |
 | Gestionnaire de plugins | Absent | |
@@ -198,7 +198,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | À propos, mises à jour, nouveautés | Fait | À propos : version, liens de soutien, auteurs (AUTHORS) et licence (COPYING) ; mises à jour (releases `rust-vX.Y.Z` du dépôt : recherche manuelle et au démarrage tous les 4 jours selon `EnableAutoUpdates`, « Me le rappeler ultérieurement », « Ignorer la version », téléchargement vérifié par SHA-256, programme remplacé et relancé), « Vérifier l'intégrité du fichier » (empreinte du programme comparée à la version publiée, retéléchargé s'il diffère), « Nouveautés » (notes de la version, montrées une fois après une mise à jour) et « Notes de version » (`updates.rs`) |
 | Gestionnaire de plugins | Absent | |
 | Caméra virtuelle (réglages) | Absent | |
-| Docks navigateur personnalisés | Absent | |
+| Docks navigateur personnalisés | Fait | le dialogue « Docks Internet personnalisés » (voir la ligne de la section 1) |
 | Actions YouTube (titre, planification) | Absent | |
 
 ## 10. Types de sources (plugins Windows d'OBS)
@@ -310,7 +310,7 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 
 | Domaine | Fait | Partiel | Absent | Total |
 |---|---|---|---|---|
-| 1. Fenêtre principale et menus | 24 | 2 | 5 | 31 |
+| 1. Fenêtre principale et menus | 25 | 2 | 4 | 31 |
 | 2. Bloc Scènes | 10 | 0 | 0 | 10 |
 | 3. Bloc Sources | 14 | 1 | 2 | 17 |
 | 4. Aperçu et éditeur | 12 | 1 | 3 | 16 |
@@ -318,15 +318,15 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 6. Transitions | 1 | 0 | 4 | 5 |
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
 | 8. Paramètres | 10 | 0 | 0 | 10 |
-| 9. Fenêtres et dialogues d'OBS | 9 | 1 | 7 | 17 |
+| 9. Fenêtres et dialogues d'OBS | 10 | 1 | 6 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 1 | 13 | 2 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 6 | 0 | 5 | 11 |
 | 14. Motion design | 16 | 0 | 2 | 18 |
-| **Ensemble** | **116** | **20** | **70** | **206** |
+| **Ensemble** | **118** | **20** | **68** | **206** |
 
-Sur 206 fonctions : 116 faites (56 %), 20 partielles (10 %), 70 absentes (34 %).
+Sur 206 fonctions : 118 faites (57 %), 20 partielles (10 %), 68 absentes (33 %).
 
 ## Ordre de travail
 
