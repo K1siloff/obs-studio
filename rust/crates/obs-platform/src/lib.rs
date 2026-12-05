@@ -4,6 +4,8 @@
 //! Seul Windows est pris en charge pour l'instant ; ailleurs, [`is_pressed`]
 //! n'existe pas.
 
+pub mod capture;
+
 use obs_hotkey::{Hotkeys, Key, KeyCombination, modifiers};
 
 #[cfg(windows)]

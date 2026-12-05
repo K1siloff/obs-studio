@@ -79,11 +79,11 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Sélection, synchronisée avec l'aperçu | Fait | |
 | Afficher / masquer un élément (œil) | Fait | enregistré dans la collection |
 | Verrouiller un élément | Fait | |
-| Ajouter une source (menu des types, existante ou nouvelle) | Partiel | 13 types d'OBS et sources existantes ; la fenêtre Propriétés s'ouvre ensuite (8 types) ; captures vidéo et audio d'application sans propriétés pour l'instant |
+| Ajouter une source (menu des types, existante ou nouvelle) | Partiel | 13 types d'OBS et sources existantes ; la fenêtre Propriétés s'ouvre ensuite (12 types sur 13) ; webcam sans propriétés pour l'instant |
 | Supprimer, renommer, dupliquer | Fait | dupliquer = Copier puis Coller (Dupliquer), comme OBS |
 | Réordonner (glisser, flèches) | Fait | glisser-déposer animé (dans la scène ou le groupe), flèches, menu |
 | Grouper, dégrouper | Absent | |
-| Propriétés d'une source | Partiel | fenêtre d'OBS (aperçu, Valeurs par défaut, OK, Annuler, une étape d'annulation) ; couleur, image, diaporama, texte GDI+, média, navigateur, capture audio d'entrée et de sortie (périphérique rouvert aussitôt) avec les listes d'OBS ; captures d'écran, de fenêtre, de jeu, webcam et audio d'application à faire |
+| Propriétés d'une source | Partiel | fenêtre d'OBS (aperçu, Valeurs par défaut, OK, Annuler, une étape d'annulation) ; couleur, image, diaporama, texte GDI+, média, navigateur, capture audio d'entrée et de sortie (périphérique rouvert aussitôt), captures d'écran, de fenêtre, de jeu et audio d'application (vraies listes de fenêtres et d'écrans, base de compatibilité d'OBS) avec les listes d'OBS ; webcam à faire |
 | Filtres d'une source | Partiel | filtres audio seulement (fenêtre Filtres audio) |
 | Interagir (navigateur, fenêtre) | Absent | |
 | Transition d'affichage / de masquage | Absent | |
@@ -180,7 +180,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 
 | Fenêtre | Statut | Remarque |
 |---|---|---|
-| Propriétés d'une source | Partiel | 8 types sur 13 ; double-clic, clic droit, roue de la barre, double-clic dans l'aperçu, menu d'une tranche du mixeur |
+| Propriétés d'une source | Partiel | 12 types sur 13 (webcam à faire) ; double-clic, clic droit, roue de la barre, double-clic dans l'aperçu, menu d'une tranche du mixeur |
 | Filtres (audio et vidéo) | Partiel | audio seulement |
 | Transformer | Fait | voir Aperçu et éditeur |
 | Interagir | Absent | |
@@ -202,12 +202,12 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 
 | Source | Statut | Remarque |
 |---|---|---|
-| Capture d'écran | Absent | |
-| Capture de fenêtre | Absent | |
-| Capture de jeu | Absent | |
+| Capture d'écran | Partiel | propriétés d'OBS (écrans réels et leur nom) ; pas de capture (moteur vidéo) |
+| Capture de fenêtre | Partiel | propriétés d'OBS (fenêtres réelles, méthode, compatibilité) ; pas de capture (moteur vidéo) |
+| Capture de jeu | Partiel | propriétés d'OBS (modes, fenêtres, compatibilité) ; pas d'injection (moteur vidéo) |
 | Périphérique de capture vidéo (webcam, carte) | Absent | |
 | Capture audio d'entrée / de sortie | Fait | mesure, filtres, propriétés (choix du périphérique) ; pas de mixage vers une sortie |
-| Capture audio d'une application | Absent | |
+| Capture audio d'une application | Partiel | propriétés d'OBS (fenêtre, critères) ; pas de capture |
 | Image | Partiel | affichée dans l'aperçu, propriétés modifiables ; pas de moteur |
 | Diaporama | Partiel | propriétés d'OBS modifiables (fichiers, transitions, durées) ; pas de rendu |
 | Couleur | Partiel | affichée dans l'aperçu, propriétés modifiables ; pas de moteur |
@@ -315,14 +315,14 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
 | 8. Paramètres | 0 | 3 | 7 | 10 |
 | 9. Fenêtres et dialogues d'OBS | 1 | 4 | 12 | 17 |
-| 10. Types de sources (plugins Windows d'OBS) | 1 | 7 | 8 | 16 |
+| 10. Types de sources (plugins Windows d'OBS) | 1 | 11 | 4 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 2 | 0 | 11 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 6 | 3 | 9 | 18 |
-| **Ensemble** | **48** | **29** | **125** | **202** |
+| **Ensemble** | **48** | **33** | **121** | **202** |
 
-Sur 202 fonctions : 48 faites (24 %), 29 partielles (14 %), 125 absentes (62 %).
+Sur 202 fonctions : 48 faites (24 %), 33 partielles (16 %), 121 absentes (60 %).
 
 ## Ordre de travail
 

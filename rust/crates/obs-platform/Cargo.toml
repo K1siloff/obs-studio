@@ -9,8 +9,20 @@ rust-version.workspace = true
 [dependencies]
 obs-hotkey.workspace = true
 
-# Appels à l'API Windows : le seul crate du moteur qui a besoin de `unsafe`,
-# limité aux trois fonctions de user32 ci-dessous.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Devices_Display",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# Appels à l'API Windows : le seul crate du moteur qui a besoin de `unsafe`
+# (clavier, fenêtres et écrans à capturer).
 [lints.rust]
 unsafe_code = "allow"
 unsafe_op_in_unsafe_fn = "deny"

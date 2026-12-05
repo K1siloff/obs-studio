@@ -17,6 +17,7 @@ use crate::theme::*;
 use eframe::egui::{self, Color32, RichText};
 use egui_phosphor::regular as icon;
 use obs_data::{Data, DataArray};
+use obs_platform::capture::{MonitorInfo, SearchMode, WindowInfo};
 use obs_properties::{
     ComboFormat, ComboType, EditableListType, ListValue, NumberType, PathType, Properties, PropertyContainer,
     PropertyKind, TextInfoType, TextType,
@@ -122,6 +123,33 @@ pub fn defaults(versioned_id: &str, base: (u32, u32), s: &mut Data) {
             s.set_default_int("buffering_mb", 2);
             s.set_default_int("speed_percent", 100);
             s.set_default_bool("log_changes", true);
+        }
+        "monitor_capture" => {
+            s.set_default_int("method", 0);
+            s.set_default_string("monitor_id", INVALID_DISPLAY);
+            s.set_default_int("monitor_wgc", 0);
+            s.set_default_bool("capture_cursor", true);
+            s.set_default_bool("force_sdr", false);
+        }
+        "window_capture" => {
+            s.set_default_int("method", 0);
+            s.set_default_bool("cursor", true);
+            s.set_default_bool("force_sdr", false);
+            s.set_default_bool("compatibility", false);
+            s.set_default_bool("client_area", true);
+        }
+        "game_capture" => {
+            s.set_default_string("capture_mode", "any_fullscreen");
+            s.set_default_int("priority", 2);
+            s.set_default_bool("sli_compatibility", false);
+            s.set_default_bool("capture_cursor", true);
+            s.set_default_bool("allow_transparency", false);
+            s.set_default_bool("premultiplied_alpha", false);
+            s.set_default_bool("limit_framerate", false);
+            s.set_default_bool("capture_overlays", false);
+            s.set_default_bool("anti_cheat_hook", true);
+            s.set_default_int("hook_rate", 1);
+            s.set_default_string("rgb10a2_space", "srgb");
         }
         "wasapi_input_capture" | "wasapi_output_capture" => {
             s.set_default_string("device_id", "default");
@@ -396,6 +424,144 @@ rtsp_transport=tcp rtsp_flags=prefer_tcp",
             // « Rafraîchir le cache de cette page » viendra avec le moteur
             // du navigateur : sans lui, le bouton n'aurait rien à faire.
         }
+        "monitor_capture" => {
+            let build = windows_build();
+            if let Some(l) = p.add_list("method", "Méthode de capture", ComboType::List, ComboFormat::Int) {
+                l.list_add_int("Automatique", 0);
+                l.list_add_int("Moderne (WGC)", 2);
+                l.list_add_int("Hérité (DXGI)", 1);
+                l.list_item_disable(1, build < WGC_BUILD);
+                // `display_capture_method_changed` cherche « cursor », qui
+                // n'existe pas ici (« capture_cursor ») : rien ne bouge, comme
+                // dans OBS.
+            }
+            if let Some(l) = p.add_list("monitor_id", "Écran", ComboType::List, ComboFormat::String) {
+                if s.get_string("monitor_id") == INVALID_DISPLAY {
+                    l.list_add_string("[Sélectionnez un écran à capturer]", INVALID_DISPLAY);
+                    l.list_item_disable(0, true);
+                }
+                for m in cached_monitors() {
+                    l.list_add_string(&m.description("Écran principal"), &m.id);
+                }
+            }
+            p.add_bool("capture_cursor", "Capturer le curseur");
+            p.add_bool("force_sdr", "Forcer le SDR");
+        }
+        "window_capture" => {
+            let build = windows_build();
+            if let Some(l) = p.add_list("window", "Fenêtre", ComboType::List, ComboFormat::String) {
+                if WindowInfo::decode(s.get_string("window")).is_none() {
+                    l.list_add_string("[Sélectionnez une fenêtre à capturer]", "");
+                    l.list_item_disable(0, true);
+                }
+                for w in cached_windows(SearchMode::ExcludeMinimized) {
+                    l.list_add_string(&w.description(), &w.encoded());
+                }
+                l.set_modified_callback(|props, _, s| {
+                    wc_visibility(props, s);
+                    keep_window_setting(props, s, "window", 0);
+                    true
+                });
+            }
+            if let Some(l) = p.add_list("method", "Méthode de capture", ComboType::List, ComboFormat::Int) {
+                l.list_add_int("Automatique", 0);
+                l.list_add_int("Moderne (WGC)", 2);
+                l.list_add_int("Hérité (BitBlt)", 1);
+                l.list_item_disable(1, build < WGC_BUILD);
+                l.set_modified_callback(|props, _, s| {
+                    wc_visibility(props, s);
+                    true
+                });
+            }
+            priority_list(&mut p);
+            add_compat_info(&mut p);
+            if build >= PROCESS_AUDIO_BUILD
+                && let Some(b) = p.add_bool("capture_audio", "Capture audio (BÊTA)")
+            {
+                b.set_long_description(Some(CAPTURE_AUDIO_TT));
+            }
+            p.add_bool("cursor", "Capturer le curseur");
+            p.add_bool("compatibility", "Compatibilité multi-cartes graphiques");
+            p.add_bool("client_area", "Zone cliente");
+            p.add_bool("force_sdr", "Forcer le SDR");
+        }
+        "game_capture" => {
+            if let Some(l) = p.add_list("capture_mode", "Mode", ComboType::List, ComboFormat::String) {
+                l.list_add_string("Capturer les applications en plein écran", "any_fullscreen");
+                l.list_add_string("Capturer une fenêtre spécifique", "window");
+                l.list_add_string("Capturer la fenêtre au premier plan via un raccourci clavier", "hotkey");
+                l.set_modified_callback(|props, _, s| {
+                    let window = if older_game_format(s) {
+                        !s.get_bool("capture_any_fullscreen")
+                    } else {
+                        s.get_string("capture_mode") == "window"
+                    };
+                    vis(props, "window", window);
+                    vis(props, "priority", window);
+                    true
+                });
+            }
+            if let Some(l) = p.add_list("window", "Fenêtre", ComboType::List, ComboFormat::String) {
+                l.list_add_string("", "");
+                for w in cached_windows(SearchMode::IncludeMinimized) {
+                    if !game_blacklisted(&w.exe) {
+                        l.list_add_string(&w.description(), &w.encoded());
+                    }
+                }
+                l.set_modified_callback(|props, _, s| {
+                    let modified = keep_window_setting(props, s, "window", 1);
+                    let any = if older_game_format(s) {
+                        s.get_bool("capture_any_fullscreen")
+                    } else {
+                        matches!(s.get_string("capture_mode"), "any_fullscreen" | "hotkey")
+                    };
+                    if any {
+                        return modified;
+                    }
+                    let w = WindowInfo::decode(s.get_string("window"));
+                    set_compat(props, check_compat(w.as_ref(), CompatKind::Game));
+                    true
+                });
+            }
+            priority_list(&mut p);
+            add_compat_info(&mut p);
+            if windows_build() >= PROCESS_AUDIO_BUILD
+                && let Some(b) = p.add_bool("capture_audio", "Capture audio (BÊTA)")
+            {
+                b.set_long_description(Some(CAPTURE_AUDIO_TT));
+            }
+            p.add_bool("sli_compatibility", "Mode de capture SLI/Crossfire (Lent)");
+            p.add_bool("allow_transparency", "Autoriser la transparence");
+            p.add_bool("premultiplied_alpha", "Valeurs alpha prémultipliées");
+            p.add_bool("limit_framerate", "Limiter la fréquence d'images de la capture");
+            p.add_bool("capture_cursor", "Capturer le curseur");
+            p.add_bool("anti_cheat_hook", "Utiliser la méthode de capture compatible anti-triche");
+            p.add_bool("capture_overlays", "Capturer les surcouches tierces (comme Steam)");
+            if let Some(l) = p.add_list("hook_rate", "Vitesse de capture", ComboType::List, ComboFormat::Int) {
+                l.list_add_int("Lente", 0);
+                l.list_add_int("Normal (recommandé)", 1);
+                l.list_add_int("Rapide", 2);
+                l.list_add_int("La plus rapide", 3);
+            }
+            if let Some(l) =
+                p.add_list("rgb10a2_space", "Espace de couleurs RGB10A2", ComboType::List, ComboFormat::String)
+            {
+                l.list_add_string("sRGB", "srgb");
+                l.list_add_string("Rec. 2100 (PQ)", "2100pq");
+            }
+        }
+        "wasapi_process_output_capture" => {
+            if let Some(l) = p.add_list("window", "Fenêtre", ComboType::List, ComboFormat::String) {
+                for w in cached_windows(SearchMode::IncludeMinimized) {
+                    l.list_add_string(&w.description(), &w.encoded());
+                }
+                l.set_modified_callback(|props, _, s| {
+                    keep_window_setting(props, s, "window", 0);
+                    true
+                });
+            }
+            priority_list(&mut p);
+        }
         "wasapi_input_capture" | "wasapi_output_capture" => {
             let devices = audio_devices(versioned_id == "wasapi_input_capture");
             if let Some(l) = p.add_list("device_id", "Périphérique", ComboType::List, ComboFormat::String) {
@@ -523,6 +689,330 @@ fn file_dialog(filter: Option<&str>, start: Option<&str>) -> rfd::FileDialog {
         d = d.set_directory(dir);
     }
     d
+}
+
+// ------------------------------------------------------------ captures
+
+/// `INVALID_DISPLAY` de la capture d'écran.
+const INVALID_DISPLAY: &str = "DUMMY";
+/// Windows 10 1903 : Windows Graphics Capture (`wgc_supported`).
+const WGC_BUILD: u32 = 18362;
+/// Windows 10 2004 : curseur WGC réglable et audio d'une application.
+const PROCESS_AUDIO_BUILD: u32 = 19041;
+
+const CAPTURE_AUDIO_TT: &str = "Lorsque cette option est activée, elle crée une source \"Capture audio de \
+l'application\" qui se met automatiquement à jour en fonction de la fenêtre/application capturée.\nNotez que si \
+l'audio du bureau est configuré, cela pourrait entraîner un écho.";
+
+#[cfg(windows)]
+fn windows_build() -> u32 {
+    static BUILD: OnceLock<u32> = OnceLock::new();
+    *BUILD.get_or_init(obs_platform::capture::windows_build)
+}
+
+#[cfg(not(windows))]
+fn windows_build() -> u32 {
+    0
+}
+
+/// Listes relues au plus toutes les deux secondes (la fenêtre se redessine
+/// à chaque image).
+struct Lists {
+    at: std::time::Instant,
+    visible: Vec<WindowInfo>,
+    all: Vec<WindowInfo>,
+    monitors: Vec<MonitorInfo>,
+}
+
+fn lists<R>(f: impl FnOnce(&Lists) -> R) -> R {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<Lists>> = Mutex::new(None);
+    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if c.as_ref().is_none_or(|l| l.at.elapsed() > std::time::Duration::from_secs(2)) {
+        #[cfg(windows)]
+        let (visible, all, monitors) = (
+            obs_platform::capture::windows(SearchMode::ExcludeMinimized, |_| true),
+            obs_platform::capture::windows(SearchMode::IncludeMinimized, |_| true),
+            obs_platform::capture::monitors(),
+        );
+        #[cfg(not(windows))]
+        let (visible, all, monitors) = (Vec::new(), Vec::new(), Vec::new());
+        *c = Some(Lists { at: std::time::Instant::now(), visible, all, monitors });
+    }
+    f(c.as_ref().expect("rempli juste avant"))
+}
+
+fn cached_windows(mode: SearchMode) -> Vec<WindowInfo> {
+    lists(|l| if mode == SearchMode::ExcludeMinimized { l.visible.clone() } else { l.all.clone() })
+}
+
+fn cached_monitors() -> Vec<MonitorInfo> {
+    lists(|l| l.monitors.clone())
+}
+
+/// Liste « Critères d'association de fenêtre » (`window_priority`).
+fn priority_list(p: &mut Properties) {
+    if let Some(l) = p.add_list("priority", "Critères d'association de fenêtre", ComboType::List, ComboFormat::Int) {
+        l.list_add_int("Le nom de fenêtre doit correspondre", 1);
+        l.list_add_int("Titre correspondant, sinon trouver une fenêtre de même type", 0);
+        l.list_add_int("Titre correspondant, sinon trouver une fenêtre du même exécutable", 2);
+    }
+}
+
+/// `obs_properties_add_text(…, "compat_info", NULL, OBS_TEXT_INFO)`, inactif.
+fn add_compat_info(p: &mut Properties) {
+    let d = obs_properties::TextData {
+        text_type: TextType::Info,
+        monospace: false,
+        info_type: TextInfoType::Normal,
+        info_word_wrap: true,
+    };
+    if let Some(t) = p.add(obs_properties::Property::new("compat_info", None, PropertyKind::Text(d))) {
+        t.set_enabled(false);
+    }
+}
+
+/// `ms_check_window_property_setting` : une fenêtre enregistrée absente de
+/// la liste y est remise, grisée, au rang `idx`.
+fn keep_window_setting(props: &mut Properties, s: &Data, key: &str, idx: usize) -> bool {
+    let cur = s.get_string(key);
+    let Some(p) = props.get_mut(key) else { return false };
+    let listed = p.list().is_some_and(|l| {
+        l.items.iter().any(|i| matches!(&i.value, ListValue::String(Some(v)) if v.as_str() == cur))
+    });
+    if cur.is_empty() || listed {
+        return false;
+    }
+    let w = WindowInfo::decode(cur).unwrap_or_default();
+    p.list_insert(idx, Some(&format!("[{}]: {}", w.exe, w.title)), ListValue::String(Some(cur.into())));
+    p.list_item_disable(idx, true);
+    true
+}
+
+/// `choose_method` de la capture de fenêtre : 1 BitBlt, 2 WGC.
+fn wc_method(method: i64, class: Option<&str>) -> i64 {
+    const PARTIAL: [&str; 2] = ["chrome", "mozilla"];
+    const WHOLE: [&str; 17] = [
+        "ApplicationFrameWindow",
+        "Windows.UI.Core.CoreWindow",
+        "WinUIDesktopWin32WindowClass",
+        "GAMINGSERVICESUI_HOSTING_WINDOW_CLASS",
+        "XLMAIN",
+        "PPTFrameClass",
+        "screenClass",
+        "PodiumParent",
+        "OpusApp",
+        "OMain",
+        "Framework::CFrame",
+        "rctrl_renwnd32",
+        "MSWinPub",
+        "OfficeApp-Frame",
+        "WindowsWebview2Wrapper",
+        "SDL_app",
+        "WINDOWSCLIENT",
+    ];
+    if windows_build() < WGC_BUILD {
+        return 1;
+    }
+    if method != 0 {
+        return method;
+    }
+    let Some(class) = class else { return 1 };
+    let low = class.to_lowercase();
+    if PARTIAL.iter().any(|c| low.contains(c)) || WHOLE.iter().any(|c| c.eq_ignore_ascii_case(class)) {
+        2
+    } else {
+        1
+    }
+}
+
+/// `update_settings_visibility` puis `wc_check_compatibility`.
+fn wc_visibility(props: &mut Properties, s: &Data) {
+    let w = WindowInfo::decode(s.get_string("window"));
+    let method = wc_method(s.get_int("method"), w.as_ref().map(|w| w.class.as_str()));
+    let (bitblt, wgc) = (method == 1, method == 2);
+    let cursor_toggle = wgc && windows_build() >= PROCESS_AUDIO_BUILD;
+    vis(props, "cursor", bitblt || cursor_toggle);
+    vis(props, "compatibility", bitblt);
+    vis(props, "client_area", wgc);
+    vis(props, "force_sdr", wgc);
+    let kind = if wgc { CompatKind::WindowWgc } else { CompatKind::WindowBitblt };
+    set_compat(props, check_compat(w.as_ref(), kind));
+}
+
+fn set_compat(props: &mut Properties, compat: Option<(i64, String)>) {
+    let Some(p) = props.get_mut("compat_info") else { return };
+    match compat {
+        Some((severity, message)) => {
+            p.set_long_description(Some(&message));
+            p.text_set_info_type(match severity {
+                1 => TextInfoType::Warning,
+                2 => TextInfoType::Error,
+                _ => TextInfoType::Normal,
+            });
+            p.set_visible(true);
+        }
+        None => {
+            p.set_visible(false);
+        }
+    }
+}
+
+/// `using_older_non_mode_format`
+fn older_game_format(s: &Data) -> bool {
+    s.has_user_value("capture_any_fullscreen") && !s.has_user_value("capture_mode")
+}
+
+/// `is_blacklisted_exe` de la capture de jeu.
+fn game_blacklisted(exe: &str) -> bool {
+    const LIST: [&str; 20] = [
+        "explorer",
+        "steam",
+        "battle.net",
+        "galaxyclient",
+        "skype",
+        "uplay",
+        "origin",
+        "devenv",
+        "taskmgr",
+        "chrome",
+        "discord",
+        "firefox",
+        "systemsettings",
+        "applicationframehost",
+        "cmd",
+        "shellexperiencehost",
+        "winstore.app",
+        "searchui",
+        "lockapp",
+        "windowsinternal.composableshell.experiences.textinput.inputapp",
+    ];
+    LIST.iter().any(|b| format!("{b}.exe").eq_ignore_ascii_case(exe))
+}
+
+/// Type de capture pour la base de compatibilité (`source_type`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CompatKind {
+    Game,
+    WindowBitblt,
+    WindowWgc,
+}
+
+/// Libellés français des messages de la base (`win-capture/fr-FR.ini`).
+fn compat_text(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "Compatibility.GameCapture.Admin" => {
+            "%name% peut nécessiter qu'OBS soit exécuté en tant qu'administrateur pour utiliser la capture de jeu."
+        }
+        "Compatibility.GameCapture.Blocked" => {
+            "%name% ne peut pas être capturé via la capture de jeu. Utilisez plutôt la capture de fenêtre ou la capture d'écran."
+        }
+        "Compatibility.GameCapture.Blocked.Applications" => {
+            "Les applications %name% ne peuvent pas être capturées via la capture de jeu. Utilisez plutôt la capture de fenêtre ou la capture d'écran."
+        }
+        "Compatibility.GameCapture.Blocked.Applications.Built" => {
+            "Les jeux créés avec %name% ne peuvent pas être capturés via la capture de jeu. Utilisez plutôt la capture de fenêtre ou la capture d'écran."
+        }
+        "Compatibility.GameCapture.WrongGPU" => {
+            "Si l'aperçu est vide, assurez-vous que %name% s'exécute sur le même GPU qu'OBS."
+        }
+        "Compatibility.WindowCapture.BitBlt" => {
+            "%name% peut ne pas être capturable en utilisant la méthode de capture sélectionnée (BitBlt)."
+        }
+        "Compatibility.WindowCapture.BitBlt.Applications" => {
+            "Les applications %name% pourraient ne pas être capturées en utilisant la méthode de capture sélectionnée (BitBlt)."
+        }
+        "Compatibility.WindowCapture.BitBlt.Applications.Based" => {
+            "Les applications basées sur %name% pourraient ne pas être capturées en utilisant la méthode de capture sélectionnée (BitBlt)."
+        }
+        "Compatibility.Application.CSGO" => {
+            "%name% peut nécessiter l'option de lancement -allow_third_party_software pour utiliser la capture de jeu."
+        }
+        "Compatibility.Application.Minecraft" => {
+            "Si vous rencontrez des problèmes pour capturer Minecraft: Édition Java, consultez notre guide de dépannage."
+        }
+        _ => return None,
+    })
+}
+
+/// Entrées de `compatibility.json` (`open_compat_file`) : celui mis à jour
+/// par OBS dans sa configuration, sinon celui de son installation.
+fn compat_entries() -> &'static [serde_json::Value] {
+    static ENTRIES: OnceLock<Vec<serde_json::Value>> = OnceLock::new();
+    ENTRIES.get_or_init(|| {
+        let mut files = Vec::new();
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            files.push(std::path::PathBuf::from(appdata).join("obs-studio/plugin_config/win-capture/compatibility.json"));
+        }
+        #[cfg(windows)]
+        if let Ok(k) = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey("SOFTWARE\\OBS Studio")
+            && let Ok(dir) = k.get_value::<String, _>("")
+        {
+            files.push(std::path::PathBuf::from(dir).join("data/obs-plugins/win-capture/compatibility.json"));
+        }
+        files
+            .iter()
+            .find_map(|f| {
+                let root: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(f).ok()?).ok()?;
+                // `COMPAT_FORMAT_VERSION`
+                (root.get("format_version")?.as_i64()? == 1).then_some(())?;
+                root.get("entries")?.as_array().cloned()
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// `check_compatibility` : premier message de la base qui correspond.
+fn check_compat(w: Option<&WindowInfo>, kind: CompatKind) -> Option<(i64, String)> {
+    compat_match(compat_entries(), w, kind)
+}
+
+fn compat_match(entries: &[serde_json::Value], w: Option<&WindowInfo>, kind: CompatKind) -> Option<(i64, String)> {
+    let text = |e: &serde_json::Value, k: &str| e.get(k).and_then(|v| v.as_str()).map(str::to_owned);
+    let flag = |e: &serde_json::Value, k: &str| e.get(k).and_then(serde_json::Value::as_bool).unwrap_or(false);
+    for e in entries {
+        let applies = match kind {
+            CompatKind::Game => flag(e, "game_capture"),
+            CompatKind::WindowWgc => flag(e, "window_capture_wgc"),
+            CompatKind::WindowBitblt => flag(e, "window_capture"),
+        };
+        if !applies {
+            continue;
+        }
+        let m = e.get("match_flags").and_then(serde_json::Value::as_i64).unwrap_or(0);
+        let (j_exe, j_title, j_class) =
+            (text(e, "executable").unwrap_or_default(), text(e, "window_title").unwrap_or_default(), text(e, "window_class").unwrap_or_default());
+        if m & 4 != 0 && w.is_none_or(|w| w.class != j_class) {
+            continue;
+        }
+        if m & 1 != 0 && w.is_none_or(|w| !w.exe.eq_ignore_ascii_case(&j_exe)) {
+            continue;
+        }
+        // Titre : début seulement (« Minecraft 1.18 »).
+        if m & 2 != 0
+            && w.is_none_or(|w| {
+                let t = w.title.to_lowercase();
+                !t.starts_with(&j_title.to_lowercase())
+            })
+        {
+            continue;
+        }
+        let key = text(e, "translation_key").unwrap_or_default();
+        let mut msg = compat_text(&key).map(str::to_owned).or_else(|| text(e, "message")).unwrap_or_default();
+        msg = msg.replace("<code>", "").replace("</code>", "");
+        if let Some(name) = text(e, "name")
+            && msg.contains('%')
+        {
+            msg = msg.replace("%name%", &name);
+        }
+        if let Some(url) = text(e, "url").filter(|u| u.starts_with("https://")) {
+            msg.push('\n');
+            msg.push_str(&url);
+        }
+        let severity = e.get("severity").and_then(serde_json::Value::as_i64).unwrap_or(0);
+        return Some((severity, msg));
+    }
+    None
 }
 
 // ------------------------------------------------------------ polices
@@ -681,15 +1171,35 @@ fn rows(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edi
                 }
             }
             PropertyKind::Text(d) => {
-                label_cell(ui, p, true);
                 if d.text_type == TextType::Info {
-                    let c = match d.info_type {
-                        TextInfoType::Warning => INFO,
-                        TextInfoType::Error => WARNING,
-                        TextInfoType::Normal => PARAGRAPH,
+                    // Message (avertissement de compatibilité…) : texte long,
+                    // sinon description, avec ses liens.
+                    ui.label(RichText::new(p.description().unwrap_or("")).color(PARAGRAPH));
+                    let (glyph, c) = match d.info_type {
+                        TextInfoType::Warning => (icon::WARNING, INFO),
+                        TextInfoType::Error => (icon::WARNING_OCTAGON, WARNING),
+                        TextInfoType::Normal => (icon::INFO, PARAGRAPH),
                     };
-                    ui.label(RichText::new(s.get_string(&key)).color(c));
+                    let text = p.long_description().unwrap_or(s.get_string(&key)).to_owned();
+                    if text.is_empty() {
+                        ui.label("");
+                    } else {
+                        ui.horizontal_top(|ui| {
+                            ui.label(RichText::new(glyph).color(c));
+                            ui.vertical(|ui| {
+                                ui.set_max_width(360.0);
+                                for line in text.lines() {
+                                    if line.starts_with("https://") {
+                                        ui.hyperlink_to(line.trim_start_matches("https://"), line);
+                                    } else {
+                                        ui.label(RichText::new(line).color(c));
+                                    }
+                                }
+                            });
+                        });
+                    }
                 } else {
+                    label_cell(ui, p, true);
                     let mut v = s.get_string(&key).to_owned();
                     let r = ui
                         .add_enabled_ui(p.enabled(), |ui| match d.text_type {
@@ -1405,11 +1915,82 @@ mod tests {
         assert_eq!(items, vec!["2560x1440".to_owned()]);
         assert_eq!(eff.get_string("playback_mode"), "loop");
         assert_eq!(effective("browser_source", &s, (1, 1)).get_int("webpage_control_level"), 1);
-        assert!(properties("window_capture", &s, (1, 1)).is_none());
+        assert!(properties("dshow_input", &s, (1, 1)).is_none());
         // `GetWASAPIDefaultsInput` / `GetWASAPIDefaultsDeviceOutput`.
         assert!(!effective("wasapi_input_capture", &s, (1, 1)).get_bool("use_device_timing"));
         assert!(effective("wasapi_output_capture", &s, (1, 1)).get_bool("use_device_timing"));
         assert_eq!(effective("wasapi_input_capture", &s, (1, 1)).get_string("device_id"), "default");
+    }
+
+    #[test]
+    fn base_de_compatibilite_d_obs() {
+        let entries: Vec<serde_json::Value> = serde_json::from_str(
+            r#"[
+            {"name": "CS:GO", "translation_key": "Compatibility.Application.CSGO", "severity": 1, "executable": "csgo.exe",
+             "window_class": "", "window_title": "", "match_flags": 1, "game_capture": true, "window_capture": false,
+             "window_capture_wgc": false, "message": "en", "url": "https://help.example/faq"},
+            {"name": "Minecraft", "translation_key": "Inconnue", "severity": 2, "executable": "", "window_class": "",
+             "window_title": "Minecraft", "match_flags": 2, "game_capture": false, "window_capture": true,
+             "window_capture_wgc": false, "message": "%name% message brut"}
+        ]"#,
+        )
+        .unwrap();
+        let w = |t: &str, e: &str| WindowInfo { title: t.into(), class: "c".into(), exe: e.into() };
+        let (sev, msg) = compat_match(&entries, Some(&w("x", "CSGO.EXE")), CompatKind::Game).unwrap();
+        assert_eq!(sev, 1);
+        assert!(msg.starts_with("CS:GO peut nécessiter l'option de lancement -allow_third_party_software"));
+        assert!(msg.ends_with("\nhttps://help.example/faq"));
+        assert!(compat_match(&entries, Some(&w("x", "csgo.exe")), CompatKind::WindowBitblt).is_none());
+        let (sev, msg) = compat_match(&entries, Some(&w("minecraft 1.18", "javaw.exe")), CompatKind::WindowBitblt).unwrap();
+        assert_eq!((sev, msg.as_str()), (2, "Minecraft message brut"));
+        assert!(compat_match(&entries, None, CompatKind::Game).is_none());
+    }
+
+    #[test]
+    fn captures_methode_et_fenetre_gardee() {
+        if windows_build() >= WGC_BUILD {
+            assert_eq!(wc_method(0, Some("Chrome_WidgetWin_1")), 2);
+            assert_eq!(wc_method(0, Some("sdl_app")), 2);
+            assert_eq!(wc_method(0, Some("Notepad")), 1);
+            assert_eq!(wc_method(0, None), 1);
+            assert_eq!(wc_method(1, Some("Chrome")), 1);
+        }
+        assert!(game_blacklisted("Discord.exe") && !game_blacklisted("FiveM.exe"));
+        // Fenêtre enregistrée qui n'existe plus : remise en tête, grisée.
+        let mut s = Data::new();
+        s.set_string("window", "Absente#3A 1:Classe:absente.exe");
+        let (p, _) = build("wasapi_process_output_capture", &s, (1920, 1080)).unwrap();
+        let first = &p.get("window").unwrap().list().unwrap().items[0];
+        assert_eq!(first.name.as_deref(), Some("[absente.exe]: Absente: 1"));
+        assert!(first.disabled);
+    }
+
+    #[test]
+    fn captures_lignes_visibles() {
+        let s = Data::new();
+        let (p, _) = build("game_capture", &s, (1920, 1080)).unwrap();
+        assert!(!p.get("window").unwrap().visible() && !p.get("priority").unwrap().visible());
+        let mut s = Data::new();
+        s.set_string("capture_mode", "window");
+        let (p, _) = build("game_capture", &s, (1920, 1080)).unwrap();
+        assert!(p.get("window").unwrap().visible());
+        // Ancien format : `capture_any_fullscreen` sans `capture_mode`.
+        let mut s = Data::new();
+        s.set_bool("capture_any_fullscreen", false);
+        let (p, _) = build("game_capture", &s, (1920, 1080)).unwrap();
+        assert!(p.get("window").unwrap().visible());
+
+        let (p, eff) = build("monitor_capture", &Data::new(), (1920, 1080)).unwrap();
+        let first = &p.get("monitor_id").unwrap().list().unwrap().items[0];
+        assert_eq!(first.name.as_deref(), Some("[Sélectionnez un écran à capturer]"));
+        assert!(first.disabled && eff.get_bool("capture_cursor"));
+
+        let (p, _) = build("window_capture", &Data::new(), (1920, 1080)).unwrap();
+        let first = &p.get("window").unwrap().list().unwrap().items[0];
+        assert_eq!(first.name.as_deref(), Some("[Sélectionnez une fenêtre à capturer]"));
+        // Sans fenêtre : BitBlt, donc curseur et compatibilité, pas la zone cliente.
+        assert!(p.get("cursor").unwrap().visible() && p.get("compatibility").unwrap().visible());
+        assert!(!p.get("client_area").unwrap().visible() && !p.get("compat_info").unwrap().visible());
     }
 
     struct ObsList(Vec<String>);

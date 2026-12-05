@@ -2915,6 +2915,7 @@ dependencies = [
  "obs-chat",
  "obs-config",
  "obs-data",
+ "obs-platform",
  "obs-properties",
  "obs-scene",
  "rfd",
@@ -3032,6 +3033,7 @@ name = "obs-platform"
 version = "0.1.0"
 dependencies = [
  "obs-hotkey",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
