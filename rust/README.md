@@ -164,6 +164,11 @@ cargo run --release -p obs-app      # ou target/release/obs-rs-studio.exe
 `obs-rs-studio` ouvre la collection et le profil en cours d'OBS
 (`%APPDATA%\obs-studio`) sans rien y écrire.
 
+Le style est celui d'OBS : couleurs du thème Yami
+(`frontend/data/themes/Yami.obt`), police Open Sans d'OBS (licence OFL),
+barres de titre des docks, vumètres et curseurs d'OBS. Seule la barre
+latérale repliable vient de Streamlabs Desktop.
+
 - **Barre latérale** repliable (50 ou 200 px, bouton sur toute la hauteur) :
   Éditeur, Mode studio, Statistiques, Disposition ; en bas Réglages, dossier
   d'OBS, code source.
@@ -177,7 +182,9 @@ cargo run --release -p obs-app      # ou target/release/obs-rs-studio.exe
     aller sur un autre écran. La fermer remet le bloc dans la
     fenêtre principale.
   - Le menu **Disposition** propose trois dispositions toutes prêtes :
-    Streamlabs, OBS classique avec 5 blocs en bas, et grand mixeur à droite.
+    OBS classique avec 5 blocs en bas (par défaut), Streamlabs, et grand
+    mixeur à droite. L'aperçu, seul, n'a pas de barre de titre (clic droit
+    pour la réafficher).
     Il permet aussi d'afficher ou masquer chaque bloc, et de **verrouiller**
     les blocs pour ne plus rien déplacer par erreur.
   - La disposition, avec la position et la taille des fenêtres détachées,
@@ -198,7 +205,10 @@ cargo run --release -p obs-app      # ou target/release/obs-rs-studio.exe
   transitions.
 - **Sources** : groupes repliables avec leur contenu, filtres de la source
   choisie, visibilité et verrou.
-- **Mixeur** : disposition horizontale ou verticale comme dans OBS. Le
+- **Mixeur** : disposition horizontale ou verticale, au choix dans la
+  barre d'outils du mixeur (bouton ou menu Options), comme dans OBS 32,
+  avec l'étiquette « Global » ou « Actif » de chaque source et le menu du
+  nom (Filtres audio, Propriétés audio avancées). Le
   vumètre reprend les repères d'OBS (graduations tous les 6 dB, crête
   maintenue 20 s, repère de la moyenne, témoin d'entrée maintenu 1 s,
   écrêtage d'une seconde, gris en sourdine) avec des barres fines ; il suit

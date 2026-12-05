@@ -73,7 +73,7 @@ impl App {
             textures: &mut self.textures,
             screen,
             selected: if interactive { self.selected.as_deref() } else { None },
-            accent: TEAL,
+            accent: ACCENT,
             labels: Vec::new(),
             hits: Vec::new(),
             selected_frame: None,
@@ -91,7 +91,7 @@ impl App {
             && let Some((uuid, q)) = top(pos)
             && self.selected.as_deref() != Some(uuid.as_str())
         {
-            clipped.add(Shape::closed_line(q.to_vec(), Stroke::new(1.0, TEAL.linear_multiply(0.6))));
+            clipped.add(Shape::closed_line(q.to_vec(), Stroke::new(1.0, ACCENT.linear_multiply(0.6))));
         }
         if resp.clicked() {
             self.selected = resp.interact_pointer_pos().and_then(top).map(|(u, _)| u.clone());
@@ -143,9 +143,9 @@ impl App {
             let fill = if same {
                 BORDER
             } else if resp.hovered() {
-                TEAL
+                ACCENT
             } else {
-                TEAL.linear_multiply(0.85)
+                ACCENT.linear_multiply(0.85)
             };
             p.rect_filled(br, 4.0, fill);
             let ink = if same { ICON } else { SECTION };
@@ -206,7 +206,7 @@ impl App {
         p.rect_filled(r, 4.0, SECTION);
         let y = r.center().y;
         let mut x = r.left() + 14.0;
-        p.text(Pos2::new(x, y), Align2::LEFT_CENTER, source_icon(&src.id), FontId::proportional(16.0), TEAL);
+        p.text(Pos2::new(x, y), Align2::LEFT_CENTER, source_icon(&src.id), FontId::proportional(16.0), ACCENT);
         x += 26.0;
         let g = p.layout_no_wrap(item.name.clone(), medium(14.0), TITLE);
         let w = g.size().x;

@@ -11,7 +11,7 @@
 use crate::App;
 use crate::theme::*;
 use eframe::egui::{self, Color32, CornerRadius, Id, Margin, Pos2, Stroke, Vec2, WidgetText};
-use egui_dock::{DockArea, DockState, NodeIndex, NodePath, Style, Surface, TabViewer};
+use egui_dock::{DockArea, DockState, NodeIndex, Style, Surface, TabViewer, Translations};
 use egui_phosphor::regular as icon;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -80,7 +80,7 @@ pub enum Preset {
 }
 
 impl Preset {
-    pub const ALL: [Preset; 3] = [Preset::Streamlabs, Preset::Classic, Preset::BigMixer];
+    pub const ALL: [Preset; 3] = [Preset::Classic, Preset::Streamlabs, Preset::BigMixer];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -112,6 +112,7 @@ impl Preset {
                 t.split_right(bottom, 0.5, vec![Dock::Sources]);
             }
         }
+        hide_preview_title(&mut s);
         s
     }
 }
@@ -297,41 +298,93 @@ impl Layout {
 /// Style des onglets : barre sombre des blocs, onglet actif clair, liseré
 /// turquoise comme la navigation.
 pub fn dock_style(ui: &egui::Ui) -> Style {
+    // Docks d'OBS (Yami) : barre de titre grey5 bordée de grey4, coins du
+    // haut arrondis ; contenu grey6 bordé, coins du bas arrondis.
     let mut s = Style::from_egui(ui.style());
-    s.dock_area_padding = Some(Margin::same(6));
+    let top = CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 };
+    let bottom = CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 };
+    s.dock_area_padding = Some(Margin::same(4));
     s.main_surface_border_stroke = Stroke::NONE;
     s.main_surface_border_rounding = CornerRadius::ZERO;
-    s.separator.width = 6.0;
+    s.separator.width = 4.0;
     s.separator.color_idle = BACKGROUND;
-    s.separator.color_hovered = BORDER;
-    s.separator.color_dragged = TEAL;
-    s.tab_bar.bg_fill = BACKGROUND;
-    s.tab_bar.height = 30.0;
-    s.tab_bar.hline_color = Color32::TRANSPARENT;
-    s.tab_bar.corner_radius = CornerRadius::ZERO;
-    s.tab.tab_body.bg_fill = BACKGROUND;
-    s.tab.tab_body.stroke = Stroke::NONE;
+    s.separator.color_hovered = PARAGRAPH;
+    s.separator.color_dragged = ACCENT;
+    s.tab_bar.bg_fill = TITLE_BAR;
+    s.tab_bar.height = 26.0;
+    s.tab_bar.hline_color = BORDER;
+    s.tab_bar.corner_radius = top;
+    s.tab_bar.fill_tab_bar = false;
+    s.tab.tab_body.bg_fill = SECTION;
+    s.tab.tab_body.stroke = Stroke::new(1.0, BORDER);
+    s.tab.tab_body.corner_radius = bottom;
     s.tab.tab_body.inner_margin = Margin::ZERO;
-    s.tab.hline_below_active_tab_name = true;
-    s.tab.active.bg_fill = SECTION;
-    s.tab.active.text_color = TITLE;
-    s.tab.active.outline_color = Color32::TRANSPARENT;
-    s.tab.focused.bg_fill = SECTION;
-    s.tab.focused.text_color = TITLE;
-    s.tab.focused.outline_color = Color32::TRANSPARENT;
-    s.tab.inactive.bg_fill = BACKGROUND;
-    s.tab.inactive.text_color = ICON;
-    s.tab.inactive.outline_color = Color32::TRANSPARENT;
-    s.tab.hovered.bg_fill = BORDER;
-    s.tab.hovered.text_color = TITLE;
-    s.tab.hovered.outline_color = Color32::TRANSPARENT;
-    s.overlay.selection_color = TEAL.linear_multiply(0.35);
-    s.overlay.button_color = TEAL;
-    s.overlay.button_border_stroke = Stroke::new(1.0, TEAL);
+    s.tab.hline_below_active_tab_name = false;
+    for (st, text) in [
+        (&mut s.tab.active, TITLE),
+        (&mut s.tab.focused, TITLE),
+        (&mut s.tab.inactive, ICON),
+        (&mut s.tab.hovered, TITLE),
+    ] {
+        st.bg_fill = TITLE_BAR;
+        st.text_color = text;
+        st.outline_color = Color32::TRANSPARENT;
+        st.corner_radius = top;
+    }
+    s.tab.hovered.bg_fill = BUTTON;
+    s.overlay.selection_color = ACCENT.linear_multiply(0.35);
+    s.overlay.button_color = ACCENT;
+    s.overlay.button_border_stroke = Stroke::new(1.0, ACCENT_LIGHT);
     s.buttons.close_tab_color = ICON;
     s.buttons.close_tab_active_color = TITLE;
-    s.buttons.close_tab_bg_fill = BORDER;
+    s.buttons.close_tab_bg_fill = BUTTON;
+    s.buttons.close_all_tabs_color = PARAGRAPH;
+    s.buttons.close_all_tabs_active_color = TITLE;
+    s.buttons.close_all_tabs_bg_fill = BUTTON;
+    s.buttons.close_all_tabs_border_color = Color32::TRANSPARENT;
+    s.buttons.close_all_tabs_disabled_color = ICON;
     s
+}
+
+/// Textes d'egui_dock en français. Le menu d'un onglet propose « Détacher
+/// dans une fenêtre » (la fenêtre flottante devient ensuite une vraie
+/// fenêtre du système) et le masquage de la barre de titre.
+fn translations() -> Translations {
+    let mut t = Translations::english();
+    let m = &mut t.tab_context_menu;
+    m.close_button = "Fermer".into();
+    m.eject_button = "Détacher dans une fenêtre".into();
+    m.hide_tab_bar_button = "Masquer la barre de titre".into();
+    m.show_tab_bar_button = "Afficher la barre de titre".into();
+    let l = &mut t.leaf;
+    l.close_button_disabled_tooltip = "Ce bloc ne peut pas être fermé.".into();
+    l.close_all_button = "Fermer le bloc".into();
+    l.close_all_button_menu_hint = "Clic droit pour fermer ce bloc.".into();
+    l.close_all_button_modifier_hint = "Maintenir Maj pour fermer ce bloc.".into();
+    l.close_all_button_modifier_menu_hint = "Maintenir Maj ou clic droit pour fermer ce bloc.".into();
+    l.close_all_button_disabled_tooltip = "Ce bloc ne peut pas être fermé.".into();
+    l.minimize_button = "Réduire".into();
+    l.minimize_button_menu_hint = "Clic droit pour réduire.".into();
+    l.minimize_button_modifier_hint = "Maintenir Maj pour réduire.".into();
+    l.minimize_button_modifier_menu_hint = "Maintenir Maj ou clic droit pour réduire.".into();
+    let a = &mut t.accessibility;
+    a.close_button = "Fermer l'onglet".into();
+    a.add_button = "Ajouter un onglet".into();
+    a.close_all_button = "Fermer le bloc".into();
+    a.collapse_button = "Replier".into();
+    a.expand_button = "Déplier".into();
+    a.expand_window_button = "Déplier la fenêtre".into();
+    t
+}
+
+/// L'aperçu, seul dans son emplacement, n'a pas de barre de titre, comme
+/// la zone centrale d'OBS (clic droit pour la réafficher).
+fn hide_preview_title(s: &mut DockState<Dock>) {
+    for node in s.main_surface_mut().iter_mut() {
+        if node.is_leaf() && node.tabs().is_some_and(|t| t == [Dock::Preview]) {
+            node.set_tab_bar_hidden(true);
+        }
+    }
 }
 
 /// Affiche les onglets d'un bloc, en dehors de la disposition.
@@ -349,18 +402,12 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn title(&mut self, tab: &mut Dock) -> WidgetText {
-        format!("{}  {}", tab.glyph(), tab.title()).into()
+        // Titre de dock d'OBS : petit, gras, sans icône.
+        egui::RichText::new(tab.title()).font(medium(12.0)).into()
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Dock) {
         self.app.dock_ui(ui, *tab);
-    }
-
-    fn context_menu(&mut self, ui: &mut egui::Ui, tab: &mut Dock, _path: NodePath) {
-        if ui.button(format!("{}  Détacher dans une fenêtre", icon::ARROW_SQUARE_OUT)).clicked() {
-            self.detach.push(*tab);
-            ui.close();
-        }
     }
 
     fn on_tab_button(&mut self, tab: &mut Dock, response: &egui::Response) {
@@ -396,8 +443,8 @@ pub(crate) fn viewport_id(dock: Dock) -> egui::ViewportId {
 impl App {
     /// Le contenu d'un bloc, docké ou détaché.
     pub(crate) fn dock_ui(&mut self, ui: &mut egui::Ui, dock: Dock) {
-        let margin = if dock == Dock::Preview { Margin::same(10) } else { Margin::same(8) };
-        egui::Frame::new().fill(BACKGROUND).inner_margin(margin).show(ui, |ui| {
+        let margin = if dock == Dock::Preview { Margin::ZERO } else { Margin::same(4) };
+        egui::Frame::new().fill(SECTION).inner_margin(margin).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             match dock {
                 Dock::Preview => self.editor(ui),
@@ -415,15 +462,17 @@ impl App {
     pub(crate) fn dock_area(&mut self, ui: &mut egui::Ui) {
         let Some(mut state) = self.layout.dock.take() else { return };
         let locked = self.layout.locked;
+        state.translations = translations();
         let style = dock_style(ui);
         let mut viewer = Viewer { app: self, detach: Vec::new(), locked };
         DockArea::new(&mut state)
             .id(Id::unique("disposition"))
             .style(style)
             .draggable_tabs(!locked)
-            .show_close_buttons(!locked)
+            .show_close_buttons(false)
             .show_add_buttons(false)
-            .show_leaf_close_all_buttons(false)
+            .show_leaf_close_all_buttons(!locked)
+            .hidable_tab_bars(true)
             .show_leaf_collapse_buttons(false)
             .show_inside(ui, &mut viewer);
         let detach = viewer.detach;
@@ -512,7 +561,8 @@ impl App {
         for p in Preset::ALL {
             if ui.add(egui::Button::new(p.label()).frame(false)).clicked() {
                 self.layout.apply(p);
-                self.mixer_vertical = false;
+                // OBS classique : mixeur vertical, comme dans OBS 32.
+                self.mixer_vertical = p == Preset::Classic;
                 self.page = crate::Page::Editor;
                 ui.close();
             }
@@ -520,23 +570,32 @@ impl App {
         ui.separator();
         ui.label(egui::RichText::new("Blocs").small().color(ICON));
         for d in Dock::ALL {
-            let mut on = self.layout.is_shown(d);
-            if ui.checkbox(&mut on, format!("{}  {}", d.glyph(), d.title())).changed() {
-                if on {
-                    self.layout.show(d);
-                } else {
-                    self.layout.hide(d);
+            ui.horizontal(|ui| {
+                let mut on = self.layout.is_shown(d);
+                if ui.checkbox(&mut on, format!("{}  {}", d.glyph(), d.title())).changed() {
+                    if on {
+                        self.layout.show(d);
+                    } else {
+                        self.layout.hide(d);
+                    }
                 }
-            }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let detached = self.layout.detached.iter().any(|x| x.dock == d);
+                    let b = egui::Button::new(icon::ARROW_SQUARE_OUT).frame(false);
+                    if ui.add_enabled(!detached, b).on_hover_text("Détacher dans une fenêtre").clicked() {
+                        self.layout.detach(d, None);
+                    }
+                });
+            });
         }
         ui.separator();
         ui.checkbox(&mut self.layout.locked, format!("{}  Verrouiller les blocs", icon::LOCK_SIMPLE));
         ui.add_space(4.0);
         ui.label(
             egui::RichText::new(
-                "Glisser un onglet pour le déplacer ; le lâcher hors des blocs, \
-                 double-cliquer dessus ou clic droit, « Détacher », l'ouvre dans sa propre fenêtre. \
-                 Fermer cette fenêtre le remet en place.",
+                "Glisser la barre de titre d'un bloc pour le déplacer ; la lâcher hors des blocs, \
+                 double-cliquer dessus, clic droit « Détacher » ou l'icône ci-dessus ouvre le bloc dans \
+                 sa propre fenêtre. Fermer cette fenêtre le remet en place.",
             )
             .small()
             .color(ICON),

@@ -25,12 +25,13 @@ pub fn row_ex(
     right: &[(&str, Color32, &str)],
     dim: bool,
 ) -> (egui::Response, bool) {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::click());
     let p = ui.painter();
+    // Sélection et survol des listes d'OBS.
     if selected {
-        p.rect_filled(rect, 4.0, BORDER);
+        p.rect(rect, 2.0, PRIMARY, Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
     } else if resp.hovered() {
-        p.rect_filled(rect, 4.0, HOVER);
+        p.rect(rect, 2.0, HOVER, Stroke::new(1.0, BUTTON), egui::StrokeKind::Inside);
     }
     let text_color = if dim {
         ICON
@@ -54,7 +55,7 @@ pub fn row_ex(
         Align2::LEFT_CENTER,
         glyph,
         FontId::proportional(15.0),
-        if selected { TEAL } else { ICON },
+        if selected { TITLE } else { PARAGRAPH },
     );
     let mut x = rect.right() - 10.0;
     let mut hover_tip = None;
@@ -66,7 +67,7 @@ pub fn row_ex(
         }
         x -= 22.0;
     }
-    let galley = p.layout_no_wrap(text.to_owned(), FontId::proportional(14.0), text_color);
+    let galley = p.layout_no_wrap(text.to_owned(), FontId::proportional(13.0), text_color);
     let start = left + 24.0;
     let clip = Rect::from_min_max(Pos2::new(start, rect.top()), Pos2::new(x - 4.0, rect.bottom()));
     p.with_clip_rect(clip).galley(Pos2::new(start, rect.center().y - galley.size().y / 2.0), galley, text_color);
@@ -148,21 +149,22 @@ struct MeterColors {
     clip: Color32,
 }
 
+/// Couleurs du vumètre d'OBS (Yami) ; en sourdine, ses couleurs
+/// « désactivées ».
 fn meter_colors(muted: bool) -> MeterColors {
+    let rgb = Color32::from_rgb;
     if muted {
-        // Gris de la sourdine, comme les couleurs « désactivées » d'OBS.
-        let g = |v: u8| Color32::from_rgb(v, v, v);
         MeterColors {
-            fg: [g(163), g(217), g(113)],
-            bg: [g(90).linear_multiply(0.35), g(117).linear_multiply(0.35), g(65).linear_multiply(0.35)],
-            magnitude: WRAPPER,
+            fg: [rgb(0xd2, 0xd2, 0xd2), rgb(0xd2, 0xd2, 0xd2), rgb(0xb4, 0xb4, 0xb4)],
+            bg: [rgb(0x64, 0x64, 0x64), rgb(0x82, 0x82, 0x82), rgb(0x41, 0x41, 0x41)],
+            magnitude: Color32::BLACK,
             clip: Color32::WHITE,
         }
     } else {
         MeterColors {
             fg: [METER_GREEN, METER_YELLOW, METER_RED],
-            bg: [METER_GREEN.linear_multiply(0.2), METER_YELLOW.linear_multiply(0.2), METER_RED.linear_multiply(0.2)],
-            magnitude: WRAPPER,
+            bg: METER_BG,
+            magnitude: Color32::BLACK,
             clip: Color32::WHITE,
         }
     }
@@ -271,7 +273,7 @@ pub fn meter(p: &egui::Painter, rect: Rect, d: &Display, n: usize, muted: bool, 
 
     if ticks {
         // Graduations tous les 6 dB, ou tous les 12 si la place manque.
-        let font = FontId::proportional(9.5);
+        let font = FontId::proportional(9.0);
         let step = if len / 10.0 >= if vertical { 13.0 } else { 26.0 } { 6 } else { 12 };
         let mut db = 0;
         while db >= MINIMUM_LEVEL as i32 {
@@ -280,12 +282,12 @@ pub fn meter(p: &egui::Painter, rect: Rect, d: &Display, n: usize, muted: bool, 
             if vertical {
                 let x = rect.left() + extent + 2.0;
                 let y = (origin - pos).round() + 0.5;
-                p.line_segment([Pos2::new(x, y), Pos2::new(x + 3.0, y)], Stroke::new(1.0, BUTTON));
+                p.line_segment([Pos2::new(x, y), Pos2::new(x + 3.0, y)], Stroke::new(1.0, ICON));
                 p.text(Pos2::new(x + 6.0, y), Align2::LEFT_CENTER, text, font.clone(), ICON);
             } else {
                 let x = (origin + pos).round() - 0.5;
                 let y = rect.top() + extent + 1.0;
-                p.line_segment([Pos2::new(x, y), Pos2::new(x, y + 3.0)], Stroke::new(1.0, BUTTON));
+                p.line_segment([Pos2::new(x, y), Pos2::new(x, y + 3.0)], Stroke::new(1.0, ICON));
                 let align = if db == 0 {
                     Align2::RIGHT_TOP
                 } else if db == MINIMUM_LEVEL as i32 {
@@ -328,23 +330,31 @@ fn wheel(ui: &egui::Ui, resp: &egui::Response) -> f32 {
 pub fn fader(ui: &mut egui::Ui, def: f32, size: Vec2, muted: bool, vertical: bool, tip: &str) -> Option<f32> {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let p = ui.painter();
-    let a = if muted { 0.4 } else { 1.0 };
+    let a = if muted { 0.5 } else { 1.0 };
     let d = def.clamp(0.0, 1.0);
-    let (track, knob) = if vertical {
-        let track = Rect::from_center_size(rect.center(), egui::vec2(4.0, rect.height() - 12.0));
+    // Rainure sombre de 4 px, partie remplie en bleu, poignée blanche
+    // rectangulaire de 20 × 10 px (QSlider du thème Yami).
+    let (track, handle) = if vertical {
+        let track = Rect::from_center_size(rect.center(), egui::vec2(4.0, rect.height() - 20.0));
         let y = track.bottom() - track.height() * d;
-        p.rect_filled(track, 2.0, BUTTON.linear_multiply(a));
-        p.rect_filled(Rect::from_x_y_ranges(track.x_range(), y..=track.bottom()), 2.0, TEAL.linear_multiply(a));
-        (track, Pos2::new(rect.center().x, y))
+        p.rect_filled(track, 2.0, BACKGROUND);
+        p.rect_filled(Rect::from_x_y_ranges(track.x_range(), y..=track.bottom()), 2.0, ACCENT.linear_multiply(a));
+        (track, Rect::from_center_size(Pos2::new(rect.center().x, y), egui::vec2(10.0, 20.0)))
     } else {
-        let track = Rect::from_center_size(rect.center(), egui::vec2(rect.width() - 12.0, 4.0));
+        let track = Rect::from_center_size(rect.center(), egui::vec2(rect.width() - 20.0, 4.0));
         let x = track.left() + track.width() * d;
-        p.rect_filled(track, 2.0, BUTTON.linear_multiply(a));
-        p.rect_filled(Rect::from_x_y_ranges(track.left()..=x, track.y_range()), 2.0, TEAL.linear_multiply(a));
-        (track, Pos2::new(x, rect.center().y))
+        p.rect_filled(track, 2.0, BACKGROUND);
+        p.rect_filled(Rect::from_x_y_ranges(track.left()..=x, track.y_range()), 2.0, ACCENT.linear_multiply(a));
+        (track, Rect::from_center_size(Pos2::new(x, rect.center().y), egui::vec2(20.0, 10.0)))
     };
-    let r = if resp.hovered() || resp.dragged() { 7.0 } else { 6.0 };
-    p.circle(knob, r, Color32::WHITE.linear_multiply(a), Stroke::new(2.0, TEAL.linear_multiply(a)));
+    let knob = if resp.dragged() {
+        Color32::from_rgb(0xd2, 0xd2, 0xd2)
+    } else if resp.hovered() {
+        Color32::from_rgb(0xb4, 0xb4, 0xb4)
+    } else {
+        Color32::WHITE
+    };
+    p.rect_filled(handle, 4.0, knob);
     let mut out = match resp.interact_pointer_pos() {
         Some(pos) if resp.dragged() || resp.clicked() => Some(if vertical {
             ((track.bottom() - pos.y) / track.height()).clamp(0.0, 1.0)
@@ -369,14 +379,14 @@ pub fn nav_item(ui: &mut egui::Ui, open: f32, glyph: &str, label: &str, active: 
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 42.0), Sense::click());
     let p = ui.painter();
     let color = if active {
-        TEAL
+        ACCENT
     } else if resp.hovered() {
         TITLE
     } else {
         PARAGRAPH
     };
     if active {
-        p.rect_filled(Rect::from_min_size(rect.left_top() + egui::vec2(0.0, 8.0), egui::vec2(3.0, 26.0)), 1.5, TEAL);
+        p.rect_filled(Rect::from_min_size(rect.left_top() + egui::vec2(0.0, 8.0), egui::vec2(3.0, 26.0)), 1.5, ACCENT);
     }
     let size = if resp.hovered() && open < 0.5 { 21.0 } else { 18.0 };
     let icon_center = Pos2::new(rect.left() + 25.0, rect.center().y);

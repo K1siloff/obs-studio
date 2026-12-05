@@ -25,7 +25,7 @@ fn card<R>(ui: &mut egui::Ui, glyph: &str, title: &str, add: impl FnOnce(&mut eg
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new(glyph).font(FontId::proportional(16.0)).color(TEAL));
+                ui.label(RichText::new(glyph).font(FontId::proportional(16.0)).color(ACCENT));
                 ui.label(RichText::new(title).font(medium(15.0)).color(TITLE));
             });
             ui.add_space(8.0);
@@ -39,7 +39,7 @@ fn tile(ui: &mut egui::Ui, width: f32, glyph: &str, value: &str, label: &str, ti
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 86.0), Sense::hover());
     let p = ui.painter();
     p.rect(rect, 4.0, SECTION, Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
-    p.text(rect.left_top() + Vec2::new(16.0, 16.0), Align2::LEFT_TOP, glyph, FontId::proportional(18.0), TEAL);
+    p.text(rect.left_top() + Vec2::new(16.0, 16.0), Align2::LEFT_TOP, glyph, FontId::proportional(18.0), ACCENT);
     p.text(rect.left_top() + Vec2::new(16.0, 40.0), Align2::LEFT_TOP, value, medium(22.0), TITLE);
     p.text(rect.right_top() + Vec2::new(-16.0, 18.0), Align2::RIGHT_TOP, label, FontId::proportional(12.0), ICON);
     resp.on_hover_text(tip);
@@ -117,7 +117,7 @@ impl App {
                         let used = 1.0 - d.free as f32 / d.total as f32;
                         let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), Sense::hover());
                         ui.painter().rect_filled(r, 3.0, BORDER);
-                        let c = if used > 0.9 { WARNING } else { TEAL };
+                        let c = if used > 0.9 { WARNING } else { ACCENT };
                         ui.painter().rect_filled(
                             egui::Rect::from_min_size(r.min, Vec2::new(r.width() * used, r.height())),
                             3.0,

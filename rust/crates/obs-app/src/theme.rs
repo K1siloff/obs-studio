@@ -1,39 +1,56 @@
-//! Thème sombre : fonds bleu nuit, blocs plus sombres, accent turquoise,
-//! polices de Windows (Segoe UI) et icônes Phosphor.
+//! Thème Yami d'OBS (couleurs, police Open Sans), icônes Phosphor.
 
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke};
-use std::path::PathBuf;
 use std::sync::Arc;
 
-pub const WRAPPER: Color32 = Color32::from_rgb(0x05, 0x0d, 0x12);
-pub const SECTION: Color32 = Color32::from_rgb(0x09, 0x16, 0x1d);
-pub const BACKGROUND: Color32 = Color32::from_rgb(0x17, 0x24, 0x2d);
-pub const BORDER: Color32 = Color32::from_rgb(0x2b, 0x38, 0x3f);
-pub const BUTTON: Color32 = Color32::from_rgb(0x4f, 0x5e, 0x65);
-pub const HOVER: Color32 = Color32::from_rgb(0x12, 0x21, 0x2a);
+// Palette du thème Yami d'OBS (frontend/data/themes/Yami.obt).
+/// Fond de l'aperçu (`--bg_preview`, grey8).
+pub const WRAPPER: Color32 = Color32::from_rgb(0x13, 0x14, 0x1a);
+/// Fond des blocs et des listes (`--bg_base`, grey6).
+pub const SECTION: Color32 = Color32::from_rgb(0x27, 0x2a, 0x33);
+/// Fond de la fenêtre (`--bg_window`, grey7).
+pub const BACKGROUND: Color32 = Color32::from_rgb(0x1d, 0x1f, 0x26);
+/// Bordures et boutons (`--border_color`, `--button_bg`, grey4).
+pub const BORDER: Color32 = Color32::from_rgb(0x3c, 0x40, 0x4d);
+/// Survol des boutons (`--button_bg_hover`, grey3).
+pub const BUTTON: Color32 = Color32::from_rgb(0x46, 0x4b, 0x59);
+/// Barre de titre des blocs (grey5).
+pub const TITLE_BAR: Color32 = Color32::from_rgb(0x32, 0x35, 0x40);
+/// Survol d'une ligne de liste (grey4).
+pub const HOVER: Color32 = Color32::from_rgb(0x3c, 0x40, 0x4d);
+/// Bordure des champs (grey1).
+pub const INPUT_BORDER: Color32 = Color32::from_rgb(0x5b, 0x62, 0x73);
 pub const TITLE: Color32 = Color32::WHITE;
-pub const PARAGRAPH: Color32 = Color32::from_rgb(0xbd, 0xc2, 0xc4);
-pub const ICON: Color32 = Color32::from_rgb(0x91, 0x97, 0x9a);
-pub const TEAL: Color32 = Color32::from_rgb(0x80, 0xf5, 0xd2);
-pub const WARNING: Color32 = Color32::from_rgb(0xf8, 0x56, 0x40);
-pub const INFO: Color32 = Color32::from_rgb(0xe3, 0x97, 0x3e);
-pub const METER_GREEN: Color32 = Color32::from_rgb(49, 195, 162);
-pub const METER_YELLOW: Color32 = Color32::from_rgb(255, 205, 71);
-pub const METER_RED: Color32 = Color32::from_rgb(252, 62, 63);
+pub const PARAGRAPH: Color32 = Color32::from_rgb(0xe1, 0xe1, 0xe1);
+/// Texte atténué (`--text_muted`, white5).
+pub const ICON: Color32 = Color32::from_rgb(0x96, 0x96, 0x96);
+/// Bleu d'OBS (`--primary`, blue3) : sélection, boutons actifs.
+pub const PRIMARY: Color32 = Color32::from_rgb(0x28, 0x4c, 0xb8);
+/// Bleu clair (`--primary_light`, blue2) : curseurs, repères.
+pub const ACCENT: Color32 = Color32::from_rgb(0x47, 0x6b, 0xd7);
+/// Bleu le plus clair (blue1).
+pub const ACCENT_LIGHT: Color32 = Color32::from_rgb(0x71, 0x8c, 0xdc);
+pub const BLUE5: Color32 = Color32::from_rgb(0x1a, 0x32, 0x78);
+pub const BLUE6: Color32 = Color32::from_rgb(0x16, 0x2a, 0x64);
+pub const WARNING: Color32 = Color32::from_rgb(0xe3, 0x3b, 0x57);
+pub const INFO: Color32 = Color32::from_rgb(0xe5, 0xaf, 0x24);
+/// Vumètre : avant-plan vert, jaune, rouge (green2, yellow2, red2).
+pub const METER_GREEN: Color32 = Color32::from_rgb(0x37, 0xd2, 0x47);
+pub const METER_YELLOW: Color32 = Color32::from_rgb(0xe5, 0xaf, 0x24);
+pub const METER_RED: Color32 = Color32::from_rgb(0xe3, 0x3b, 0x57);
+/// Vumètre : fonds (green5, yellow5, red5).
+pub const METER_BG: [Color32; 3] =
+    [Color32::from_rgb(0x17, 0x64, 0x1e), Color32::from_rgb(0x6e, 0x52, 0x0d), Color32::from_rgb(0x7d, 0x12, 0x24)];
 
+/// Open Sans, la police d'OBS (`frontend/forms/fonts`, licence OFL).
 pub fn setup_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    let windows = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:/Windows"));
-    let read = |name: &str| std::fs::read(windows.join("Fonts").join(name)).ok();
-    if let Some(bytes) = read("segoeui.ttf") {
-        fonts.font_data.insert("segoe".into(), Arc::new(FontData::from_owned(bytes)));
-        fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "segoe".into());
-    }
-    let mut medium = Vec::new();
-    if let Some(bytes) = read("seguisb.ttf") {
-        fonts.font_data.insert("segoe-sb".into(), Arc::new(FontData::from_owned(bytes)));
-        medium.push("segoe-sb".to_owned());
-    }
+    let regular = include_bytes!("../../../../frontend/forms/fonts/OpenSans-Regular.ttf");
+    let bold = include_bytes!("../../../../frontend/forms/fonts/OpenSans-Bold.ttf");
+    fonts.font_data.insert("open-sans".into(), Arc::new(FontData::from_static(regular)));
+    fonts.font_data.insert("open-sans-bold".into(), Arc::new(FontData::from_static(bold)));
+    fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "open-sans".into());
+    let mut medium = vec!["open-sans-bold".to_owned()];
     medium.extend(fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
     fonts.families.insert(FontFamily::Name("medium".into()), medium);
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
@@ -46,40 +63,46 @@ pub fn setup_fonts(ctx: &egui::Context) {
 pub fn setup_style(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
     v.panel_fill = BACKGROUND;
-    v.window_fill = SECTION;
-    v.extreme_bg_color = SECTION;
+    v.window_fill = BACKGROUND;
+    v.extreme_bg_color = BACKGROUND;
     v.faint_bg_color = SECTION;
     v.override_text_color = Some(PARAGRAPH);
-    v.selection.bg_fill = BORDER;
-    v.selection.stroke = Stroke::new(1.0, TEAL);
+    v.selection.bg_fill = PRIMARY;
+    v.selection.stroke = Stroke::new(1.0, ACCENT_LIGHT);
+    v.hyperlink_color = ACCENT_LIGHT;
     v.window_stroke = Stroke::new(1.0, BORDER);
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, PARAGRAPH);
     for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
         w.corner_radius = CornerRadius::same(4);
     }
+    // Boutons d'OBS : grey4, survol grey3 bordé de grey1, appui grey7.
     v.widgets.inactive.bg_fill = BORDER;
     v.widgets.inactive.weak_bg_fill = BORDER;
-    v.widgets.inactive.bg_stroke = Stroke::NONE;
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0, TITLE);
     v.widgets.hovered.bg_fill = BUTTON;
     v.widgets.hovered.weak_bg_fill = BUTTON;
-    v.widgets.hovered.bg_stroke = Stroke::NONE;
-    v.widgets.active.bg_fill = BUTTON;
-    v.widgets.active.weak_bg_fill = BUTTON;
-    v.widgets.open.weak_bg_fill = BORDER;
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, INPUT_BORDER);
+    v.widgets.hovered.fg_stroke = Stroke::new(1.0, TITLE);
+    v.widgets.active.bg_fill = BACKGROUND;
+    v.widgets.active.weak_bg_fill = BACKGROUND;
+    v.widgets.active.bg_stroke = Stroke::new(1.0, INPUT_BORDER);
+    v.widgets.open.weak_bg_fill = BUTTON;
     v.window_corner_radius = CornerRadius::same(4);
     v.menu_corner_radius = CornerRadius::same(4);
     ctx.set_visuals(v);
     ctx.global_style_mut(|s| {
-        s.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        s.spacing.button_padding = egui::vec2(10.0, 5.0);
-        s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(14.0));
-        s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(14.0));
-        s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(12.0));
+        s.spacing.item_spacing = egui::vec2(6.0, 4.0);
+        s.spacing.button_padding = egui::vec2(10.0, 4.0);
+        s.spacing.interact_size.y = 26.0;
+        s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(13.0));
+        s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(13.0));
+        s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(11.0));
     });
 }
 
-/// Police semi-grasse des titres.
+/// Police grasse des titres (Open Sans Bold).
 pub fn medium(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("medium".into()))
 }

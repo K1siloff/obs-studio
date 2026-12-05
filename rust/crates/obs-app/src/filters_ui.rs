@@ -38,10 +38,9 @@ pub(crate) enum StripAction {
     Advanced,
 }
 
-/// La roue d'une tranche et son menu.
-pub(crate) fn strip_menu(ui: &mut egui::Ui, uuid: &str, action: &mut Option<StripAction>) {
-    let resp = icon_button(ui, icon::GEAR_SIX, ICON, "Filtres et propriétés audio");
-    egui::Popup::menu(&resp).show(|ui| {
+/// Le menu d'une tranche (nom à flèche, comme `VolumeName` d'OBS).
+pub(crate) fn strip_menu(resp: &egui::Response, uuid: &str, action: &mut Option<StripAction>) {
+    egui::Popup::menu(resp).show(|ui| {
         ui.set_min_width(230.0);
         let item = |ui: &mut egui::Ui, g: &str, t: &str| {
             ui.add(egui::Button::new(RichText::new(format!("{g}  {t}")).color(PARAGRAPH)).frame(false)).clicked()
@@ -182,11 +181,15 @@ impl App {
                             for t in 0..6 {
                                 let on = p.mixers & (1 << t) != 0;
                                 let (r, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::hover());
-                                ui.painter().rect_filled(r, 3.0, if on { TEAL.linear_multiply(0.3) } else { SECTION });
+                                ui.painter().rect_filled(
+                                    r,
+                                    3.0,
+                                    if on { ACCENT.linear_multiply(0.3) } else { SECTION },
+                                );
                                 ui.painter().rect_stroke(
                                     r,
                                     3.0,
-                                    Stroke::new(1.0, if on { TEAL } else { BORDER }),
+                                    Stroke::new(1.0, if on { ACCENT } else { BORDER }),
                                     egui::StrokeKind::Inside,
                                 );
                                 ui.painter().text(
@@ -277,7 +280,7 @@ fn filter_list(ui: &mut egui::Ui, c: &mut Chain, selected: &mut usize) {
         ui.set_height(30.0);
         ui.label(RichText::new("Filtres").font(medium(15.0)).color(TITLE));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let resp = icon_button(ui, icon::PLUS, TEAL, "Ajouter un filtre");
+            let resp = icon_button(ui, icon::PLUS, ACCENT, "Ajouter un filtre");
             egui::Popup::menu(&resp).show(|ui| {
                 ui.set_min_width(220.0);
                 ui.label(RichText::new("Filtres portés").small().color(ICON));
@@ -310,12 +313,12 @@ fn filter_list(ui: &mut egui::Ui, c: &mut Chain, selected: &mut usize) {
             let sel = i == *selected;
             let p = ui.painter();
             if sel {
-                p.rect_filled(rect, 4.0, BORDER);
+                p.rect(rect, 2.0, PRIMARY, Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
             } else if resp.hovered() {
-                p.rect_filled(rect, 4.0, HOVER);
+                p.rect(rect, 2.0, HOVER, Stroke::new(1.0, BUTTON), egui::StrokeKind::Inside);
             }
             let dim = !slot.enabled;
-            let glyph_c = if sel { TEAL } else { ICON };
+            let glyph_c = if sel { TITLE } else { PARAGRAPH };
             p.text(
                 Pos2::new(rect.left() + 12.0, rect.center().y),
                 Align2::LEFT_CENTER,

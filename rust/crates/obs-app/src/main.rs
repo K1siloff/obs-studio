@@ -246,12 +246,13 @@ impl App {
             _ => Page::Editor,
         };
         // Disposition : celle de la dernière fois, ou celle demandée pour une
-        // capture de vérification (`OBS_RS_LAYOUT` : classique, mixeur, ou
+        // capture de vérification (`OBS_RS_LAYOUT` : streamlabs, mixeur, ou
         // enregistree pour capturer la disposition gardée sans la modifier).
         let preset = match env("OBS_RS_LAYOUT").as_deref() {
-            Some("classique") => layout::Preset::Classic,
+            Some("streamlabs") => layout::Preset::Streamlabs,
             Some("mixeur") => layout::Preset::BigMixer,
-            _ => layout::Preset::Streamlabs,
+            // Par défaut, la disposition d'OBS.
+            _ => layout::Preset::Classic,
         };
         let ephemeral = shot.is_some();
         let keep_saved = env("OBS_RS_LAYOUT").as_deref() == Some("enregistree");
@@ -264,7 +265,8 @@ impl App {
                 }
             }
         }
-        let (saved_mixer, saved_nav) = saved.unwrap_or((false, false));
+        // Sans disposition gardée : mixeur vertical dans celle d'OBS.
+        let (saved_mixer, saved_nav) = saved.unwrap_or((preset == layout::Preset::Classic, false));
         let mut app = App {
             dir,
             collections,
@@ -448,62 +450,53 @@ impl App {
 
     // ----------------------------------------------------------- pied de page
 
+    /// Barre d'état d'OBS : petites mesures alignées à droite. Les
+    /// commandes de diffusion et d'enregistrement sont dans le bloc
+    /// Commandes, comme dans OBS.
     fn footer(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
-            ui.add_space(8.0);
-            let metric = |ui: &mut egui::Ui, glyph: &str, text: String, tip: &str| {
-                ui.label(RichText::new(glyph).font(FontId::proportional(15.0)).color(ICON)).on_hover_text(tip);
-                ui.label(RichText::new(text).color(PARAGRAPH)).on_hover_text(tip);
-                ui.add_space(14.0);
-            };
-            let cpu = self.metrics.cpu.map_or("…".into(), |c| format!("{c:.1} %").replace('.', ","));
-            metric(ui, icon::CPU, format!("Processeur {cpu}"), "Processeur utilisé par ce programme (tous les cœurs)");
-            if let Some(m) = self.metrics.memory {
-                metric(ui, icon::MEMORY, format!("{} Mo", m / (1024 * 1024)), "Mémoire utilisée par ce programme");
-            }
-            metric(
-                ui,
-                icon::MONITOR,
-                format!("{:.0} i/s", self.metrics.fps),
-                "Passes de l'interface par seconde (chaque fenêtre ouverte en ajoute)",
-            );
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.add_space(6.0);
             if let Ok(l) = &self.loaded {
                 let ms = format!("{:.1}", self.load_time.as_secs_f64() * 1000.0).replace('.', ",");
-                metric(
-                    ui,
-                    icon::LIGHTNING,
-                    format!("Collection lue en {ms} ms"),
-                    &format!("« {} » lue par le moteur Rust", l.name),
-                );
+                ui.label(RichText::new(format!("« {} » lue en {ms} ms", l.name)).small().color(ICON))
+                    .on_hover_text("Collection lue par le moteur Rust, sans rien écrire");
             }
-            if let Some(p) = &self.profile {
-                let rate = format!("{} kHz", p.sample_rate as f32 / 1000.0).replace('.', ",");
-                metric(
-                    ui,
-                    icon::FRAME_CORNERS,
-                    format!("{}×{} · {} · {rate}", p.base.0, p.base.1, p.fps),
-                    &format!(
-                        "Profil « {} » : canevas {}×{}, sortie {}×{}",
-                        p.name, p.base.0, p.base.1, p.output.0, p.output.1
-                    ),
-                );
-            }
-
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(8.0);
-                // Les sorties (enregistrement, diffusion) arrivent en phase 5 :
-                // les commandes sont visibles mais désactivées.
-                let tip = "Les sorties (encodeurs, enregistrement, diffusion) arrivent en phase 5";
-                let golive = egui::Button::new(RichText::new("Passer en direct").font(medium(14.0)).color(SECTION))
-                    .fill(TEAL)
-                    .corner_radius(4.0)
-                    .min_size(egui::vec2(150.0, 34.0));
-                ui.add_enabled(false, golive).on_disabled_hover_text(tip);
-                ui.add_space(10.0);
-                let (r, resp) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), Sense::hover());
-                ui.painter().circle_filled(r.center(), 17.0, BUTTON.linear_multiply(0.6));
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, "REC", medium(10.0), WARNING.linear_multiply(0.6));
-                resp.on_hover_text(tip);
+                let metric = |ui: &mut egui::Ui, glyph: &str, text: String, tip: &str| {
+                    ui.label(RichText::new(text).small().color(PARAGRAPH)).on_hover_text(tip);
+                    ui.label(RichText::new(glyph).font(FontId::proportional(13.0)).color(ICON)).on_hover_text(tip);
+                    ui.add_space(14.0);
+                };
+                if let Some(p) = &self.profile {
+                    let rate = format!("{} kHz", p.sample_rate as f32 / 1000.0).replace('.', ",");
+                    metric(
+                        ui,
+                        icon::FRAME_CORNERS,
+                        format!("{}×{} · {} · {rate}", p.base.0, p.base.1, p.fps),
+                        &format!(
+                            "Profil « {} » : canevas {}×{}, sortie {}×{}",
+                            p.name, p.base.0, p.base.1, p.output.0, p.output.1
+                        ),
+                    );
+                }
+                metric(
+                    ui,
+                    icon::MONITOR,
+                    format!("Interface : {:.0} passes/s", self.metrics.fps),
+                    "Passes de l'interface par seconde (chaque fenêtre ouverte en ajoute)",
+                );
+                if let Some(m) = self.metrics.memory {
+                    metric(ui, icon::MEMORY, format!("{} Mo", m / (1024 * 1024)), "Mémoire utilisée par ce programme");
+                }
+                let cpu = self.metrics.cpu.map_or("…".into(), |c| format!("{c:.1} %").replace('.', ","));
+                metric(
+                    ui,
+                    icon::CPU,
+                    format!("Processeur : {cpu}"),
+                    "Processeur utilisé par ce programme (tous les cœurs)",
+                );
             });
         });
     }
@@ -552,11 +545,9 @@ impl eframe::App for App {
                 }
             });
         egui::Panel::bottom("pied")
-            .exact_size(54.0)
+            .exact_size(26.0)
             .resizable(false)
-            .frame(
-                egui::Frame::new().fill(SECTION).stroke(Stroke::new(1.0, BORDER)).inner_margin(Margin::symmetric(8, 0)),
-            )
+            .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(Margin::symmetric(4, 0)))
             .show(ui, |ui| self.footer(ui));
 
         match self.page {
