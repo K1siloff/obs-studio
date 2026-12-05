@@ -818,6 +818,17 @@ impl App {
                         self.set_studio(on);
                     }
                 }
+                crate::scene_hotkeys::Action::Record(on) => {
+                    if on != self.recording_active() {
+                        if on { self.start_recording() } else { self.stop_recording() }
+                    }
+                }
+                crate::scene_hotkeys::Action::Pause(on) => {
+                    if self.rec_ui.rec.as_ref().is_some_and(|r| r.is_paused() != on) {
+                        self.toggle_pause();
+                    }
+                }
+                crate::scene_hotkeys::Action::SplitFile => self.split_recording(),
                 crate::scene_hotkeys::Action::Transition => {
                     if self.studio {
                         self.transition();

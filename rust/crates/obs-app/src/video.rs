@@ -256,6 +256,8 @@ pub struct Video {
     /// `None` : périphérique à part, images relues et envoyées à egui.
     render_state: Option<eframe::egui_wgpu::RenderState>,
     targets: HashMap<String, Target>,
+    /// Cible de l'image des sorties, à la taille de sortie.
+    outputs_target: Option<obs_video::Texture>,
     /// Images par chemin (`None` : illisible).
     images: HashMap<String, Option<Img>>,
     /// Textes par source.
@@ -569,6 +571,7 @@ impl Video {
             engine,
             render_state,
             targets: HashMap::new(),
+            outputs_target: None,
             images: HashMap::new(),
             texts: HashMap::new(),
             next_id: 1,
@@ -1094,11 +1097,54 @@ impl Video {
             return Some(id);
         }
         let size = (l.base.width, l.base.height);
+        let nodes = self.program_nodes(l);
+        self.draw(ctx, KEY, size, &nodes)
+    }
+
+    /// Image du programme pour les sorties (`render_output_texture`) :
+    /// rendue à la taille de sortie avec l'effet de mise à l'échelle du
+    /// profil (`get_scale_effect`), puis relue sans attendre le GPU.
+    pub fn output_frame(&mut self, l: &Loaded, out: (u32, u32), scale_type: i64) -> obs_video::Readback {
+        let base = (l.base.width, l.base.height);
+        let mut nodes = self.program_nodes(l);
+        if out != base {
+            nodes = vec![Node::Filter(Box::new(obs_video::Filter {
+                xf: Affine2::IDENTITY,
+                width: out.0,
+                height: out.1,
+                in_width: base.0,
+                in_height: base.1,
+                input: nodes,
+                fx: obs_video::FilterFx::Scale { kind: output_scale_kind(scale_type, base, out), undistort: None },
+                srgb: true,
+                premultiplied: true,
+                hdr_in: false,
+                tonemap: false,
+            }))];
+        }
+        let (w, h) = (out.0.max(1), out.1.max(1));
+        if self.outputs_target.as_ref().is_none_or(|t| t.width != w || t.height != h) {
+            self.outputs_target = Some(self.engine.create_target(w, h));
+        }
+        let t = self.outputs_target.as_ref().expect("cible des sorties");
+        self.engine.render(t, &nodes);
+        self.engine.read_start(t)
+    }
+
+    /// Relecture des sorties terminée ? (`wait` : attendre le GPU).
+    pub fn output_read(&self, r: &obs_video::Readback, wait: bool) -> Option<Vec<u8>> {
+        self.engine.read_finish(r, wait)
+    }
+
+    /// Ce que le programme dessine : la scène au programme ou la transition
+    /// en cours, au format du canevas.
+    fn program_nodes(&mut self, l: &Loaded) -> Vec<Node> {
+        let size = (l.base.width, l.base.height);
         let now = std::time::Instant::now();
         let a_src = self.program.clone().flatten();
         let a = self.prog_nodes(l, &a_src);
         let next = self.program_next.as_ref().map(|(b, r)| (b.clone(), r.id.clone(), r.settings.clone(), r.time(now)));
-        let nodes = match next {
+        match next {
             Some((b_src, id, settings, t)) => {
                 let b = self.prog_nodes(l, &b_src);
                 match self.transition_fx(&id, &settings, t.min(1.0)) {
@@ -1116,8 +1162,7 @@ impl Video {
                 }
             }
             None => a.unwrap_or_default(),
-        };
-        self.draw(ctx, KEY, size, &nodes)
+        }
     }
 
     /// Oublie ce qui est au programme, les transitions et les visibilités
@@ -1546,6 +1591,28 @@ impl Video {
     pub fn read(&self, name: &str) -> Option<(u32, u32, Vec<u8>)> {
         let t = self.targets.get(name)?;
         Some((t.tex.width, t.tex.height, self.engine.read(&t.tex)))
+    }
+}
+
+/// `get_scale_effect` : bilinéaire si la sortie est à 16 pixels près du
+/// canevas, bilinéaire basse résolution sous la moitié des deux côtés,
+/// sinon l'effet choisi (`enum obs_scale_type` : 3 bilinéaire, 4 Lanczos,
+/// 5 zone, bicubique sinon).
+pub fn output_scale_kind(scale_type: i64, base: (u32, u32), out: (u32, u32)) -> obs_video::ScaleKind {
+    use obs_video::ScaleKind;
+    let close =
+        (i64::from(base.0) - i64::from(out.0)).abs() <= 16 && (i64::from(base.1) - i64::from(out.1)).abs() <= 16;
+    if close {
+        return ScaleKind::Bilinear;
+    }
+    if out.0 < base.0 / 2 && out.1 < base.1 / 2 {
+        return ScaleKind::Lowres;
+    }
+    match scale_type {
+        3 => ScaleKind::Bilinear,
+        4 => ScaleKind::Lanczos,
+        5 => ScaleKind::Area,
+        _ => ScaleKind::Bicubic,
     }
 }
 

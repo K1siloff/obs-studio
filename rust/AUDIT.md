@@ -1,6 +1,6 @@
 # Audit : ce que la version Rust fait, comparée à OBS, Streamlabs et StreamElements
 
-État au 5 décembre 2026 (commit `5ed6f6643`). Référence OBS : le code de ce
+État au 6 décembre 2026 (commit `d11623eae`). Référence OBS : le code de ce
 dépôt (`frontend/forms/*.ui`, `frontend/dialogs`, `frontend/settings`,
 `plugins/`). Chaque ligne est vérifiée dans le code de `rust/crates/obs-app`.
 
@@ -10,8 +10,8 @@ fichier sont comptés à partir des tableaux.
 
 Constat d'ensemble : les fondations de libobs (réglages, collections, audio,
 filtres audio, raccourcis, modules) sont portées et testées contre le C, mais
-**l'application ne sait encore ni afficher de vidéo, ni capturer, ni
-enregistrer, ni diffuser** ; la modification des collections a commencé (lot 1). L'interface
+**l'application enregistre (vidéo et pistes audio) mais ne diffuse pas
+encore** ; la modification des collections a commencé (lot 1). L'interface
 est une vitrine fidèle de la configuration d'OBS, pas encore un logiciel de
 stream.
 
@@ -49,7 +49,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Gestionnaire de plugins | Absent | |
 | Menu Aide : journaux (voir, envoyer), plantages, mises à jour, à propos, nouveautés | Fait | portail d'aide, site, Discord ; Fichiers journaux (dossier, envoi du journal actuel et précédent, journal actuel) ; Rapports d'erreurs (dossier, envoi du dernier rapport) ; mises à jour (releases `rust-vX.Y.Z` du dépôt : recherche manuelle et au démarrage tous les 4 jours selon `EnableAutoUpdates`, « Me le rappeler ultérieurement », « Ignorer la version », téléchargement vérifié par SHA-256, programme remplacé et relancé), « Vérifier l'intégrité du fichier » (empreinte du programme comparée à la version publiée, retéléchargé s'il diffère), « Nouveautés » (notes de la version, montrées une fois après une mise à jour) et « Notes de version » (`updates.rs`) ; À propos |
 | Mode sans échec, réparation | Partiel | réparation faite (« Vérifier l'intégrité du fichier ») ; le mode sans échec désactive plugins tiers, scripts et WebSocket ; le WebSocket existe désormais, plugins et scripts pas encore (lignes Absent plus bas) : le mode viendra avec eux |
-| Barre d'état : enregistrement, diffusion, images perdues, débit, processeur | Partiel | processeur, mémoire, passes, format ; pas de sorties |
+| Barre d'état : enregistrement, diffusion, images perdues, débit, processeur | Partiel | processeur, mémoire, passes, format ; enregistrement : « REC hh:mm:ss », « (en pause) », point rouge, chemin et Mo écrits au survol ; la diffusion manque |
 | Icône dans la zone de notification | Fait | `tray.rs` : icône et info-bulle d'OBS, clic pour afficher ou cacher, menu Restaurer / Réduire et « Quitter OBS » ; réglages d'OBS appliqués (`SysTrayEnabled`, `SysTrayWhenStarted`, `SysTrayMinimizeToTray` par les messages de la fenêtre) ; vérifié sur le vrai programme. Sous-menus des projecteurs de l'aperçu et du programme (écrans, « Nouvelle fenêtre »). Les entrées de sortie sont grisées comme le dock Commandes (ligne de la sortie) |
 | Traductions (choix de la langue) | Absent | interface en français seulement |
 | Thèmes (Yami, Classique, Acri, Rachni, Grey, Light, Dark) | Fait | fichiers .obt/.ovt d'OBS lus (`ParseThemeMeta`, `ParseThemeVariables`, alias résolus, dépendances `FindThemes`), thèmes de l'utilisateur (`obs-studio/themes`), ancienne clé `CurrentTheme3` migrée ; Yami et ses six styles (Default, Acri, Classic, Grey, Light, Rachni) donnent la palette et le rayon des coins de l'interface ; System caché comme dans OBS ; les règles QSS propres à Qt ne s'appliquent pas à egui |
@@ -131,7 +131,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Propriétés audio avancées | Fait | tout modifiable et enregistré avec les libellés d'annulation d'OBS ; balance (loi du sinus) et mono forcé appliqués au son capté comme libobs ; décalage, écoute et pistes agiront avec les sorties (lignes dédiées) |
 | Écoute (monitoring) vers un casque | Absent | |
 | Appuyer pour parler / pour couper | Fait | `source_muted` porté (délais compris) et appliqué au son capté ; raccourcis audio de libobs (couper/restaurer, surveillance, appuyer pour couper/parler) chargés depuis la collection et lus par le fil clavier toutes les 25 ms ; activation et délais dans Paramètres > Audio, touches dans Paramètres > Raccourcis |
-| Pistes 1 à 6 vers les sorties | Absent | pas de sortie |
+| Pistes 1 à 6 vers les sorties | Fait | chaque capture va dans un bus à six pistes (volume, sourdine, appuyer-pour-parler, pistes de la tranche, « écoute seulement » exclue) ; chaque piste choisie dans le profil devient un flux audio du fichier (test : deux pistes AAC) |
 | Mixeur par scène avec fondu (demandé) | Fait | bouton « lier » sur chaque tranche : la scène au programme retient le volume de la source (rangé dans « private_settings » de la scène, qu'OBS garde sans le lire) ; quand une autre scène passe au programme (clic, raccourci, transition du mode studio), ses sources liées glissent vers leur volume en fondu (courbe du curseur, accélère puis ralentit), sans étape d'annulation ; durée du fondu par scène dans Options du mixeur (par défaut celle de la transition) ; toucher le curseur pendant un fondu l'arrête, et une source liée garde le nouveau volume |
 | Volumes et sourdines enregistrés dans la collection | Fait | annulables |
 
@@ -150,12 +150,12 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Fonction | Statut | Remarque |
 |---|---|---|
 | Démarrer / arrêter le streaming | Absent | bouton grisé (phase 5) |
-| Démarrer / arrêter l'enregistrement, pause | Absent | bouton grisé |
+| Démarrer / arrêter l'enregistrement, pause | Fait | bouton du dock Commandes et bouton pause quand l'enregistrement est pausable (`UpdateIsRecordingPausable`) ; confirmation d'arrêt (`WarnBeforeStoppingRecord`) ; raccourcis d'OBS (démarrer/arrêter, pause/reprise, fractionner) ; nom par `os_generate_formatted_filename` et `GetOutputFilename` ; arrêt sous 50 Mo libres (`CheckDiskSpaceRemaining`) ; avis « Enregistrement sauvegardé » ; images en retard comptées et dupliquées comme libobs ; vérifié par un vrai fichier décodé (test `enregistrement_reel`) |
 | Tampon de relecture, sauvegarde | Absent | |
 | Caméra virtuelle | Absent | |
-| Encodeurs x264, NVENC, AMF, QuickSync, AV1 | Absent | |
+| Encodeurs x264, NVENC, AMF, QuickSync, AV1 | Partiel | x264, NVENC (H.264, HEVC, AV1), AMF (H.264, HEVC, AV1), SVT-AV1 et AOM AV1 par le FFmpeg livré avec OBS, réglages du profil traduits (débit, CRF/CQP, préréglage, profil, images clés, images B, x264opts) ; QuickSync manque (plugin `obs-qsv11` non repris, refusé avec un message) |
 | RTMP, RTMPS, SRT, RIST, WHIP | Absent | |
-| Enregistrement MP4 / MKV / MOV / FLV, hybride, découpage, remux | Absent | |
+| Enregistrement MP4 / MKV / MOV / FLV, hybride, découpage, remux | Fait | MKV, MP4, MOV, FLV, MPEG-TS, HLS, fragmentés ; hybride écrit en fragments puis réécrit en fichier ordinaire à la fermeture ; découpage par durée, taille ou à la main (nouveau fichier qui commence sur une image clé) ; remux automatique en MP4 (`SetupAutoRemux`) ; mode FFmpeg personnalisé (fichier) ; sans perte (UT Video + PCM en AVI) |
 | Multipiste vidéo (Twitch Enhanced Broadcasting) | Absent | |
 | Délai de diffusion, reconnexion | Absent | |
 | Statistiques de diffusion (images perdues, rendu, encodage) | Absent | |
@@ -189,7 +189,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Interagir | Absent | |
 | Ajouter une source | Absent | |
 | Propriétés audio avancées | Fait | voir Audio |
-| Statistiques | Partiel | interface et disque ; pas de sorties |
+| Statistiques | Partiel | interface, disque (durée restante pendant l'enregistrement), carte « Sorties » d'OBS : état, données écrites, débit de l'enregistrement, images manquées ; la ligne de diffusion reste inactive |
 | Journal (voir, envoyer) | Fait | visionneuse du journal actuel (relu en direct) ; envoi du journal actuel, du précédent et du dernier rapport de plantage sur le service d'OBS (`LogUploadDialog` : confidentialité, attente, adresse à copier, analyseur, réessayer ; adresse du rapport gardée comme `[CrashHandler]`) |
 | Remux | Fait | Fichier > Convertir des enregistrements (`OBSRemux`) : file d'OBS (ligne d'insertion, chemins saisis ou choisis, plusieurs fichiers d'un coup, X pour retirer), cible proposée comme `checkInputPath` (`.mp4`, ou `.remuxed.<ext>` pour MP4 / MOV), dépôt de fichiers et de dossiers (vidéos des sous-dossiers), remplacement confirmé, progression, arrêt confirmé (conversion en pause pendant la question), états terminé / erreur / chemin introuvable, effacer terminés / tout ; conversion de `media-remux.c` portée sur le FFmpeg d'OBS (copie des flux, étiquette `hvc1` du HEVC, 5 canaux en 4.1, paquets non valides sautés), vérifiée sur H.264 / AAC et HEVC 5 canaux |
 | Fichiers manquants | Fait | au chargement et par Collection de scènes > Vérifier les fichiers manquants : détection des greffons d'OBS (image, média local, diaporama, VLC, textes lus d'un fichier, masque, LUT, stinger), nouveau fichier par ligne (les voisins du même dossier proposés), recherche dans un dossier (trois niveaux sans trouvaille), effacement, Appliquer en une étape d'annulation ; `--disable-missing-files-check` |
@@ -300,7 +300,7 @@ ralentir (60 images/s, aucune animation qui retarde une action).
 | Nouveaux messages du chat qui glissent en place | Fait | chaque message arrivé pendant la session glisse de 14 points depuis la gauche en fondu (0,22 s) |
 | Nouvel événement de l'activité mis en valeur | Fait | il glisse en place, puis garde 4 s un fond et un repère à gauche de la couleur de sa famille qui s'éteignent ; fixe si les animations sont réduites |
 | Barre d'état : changement d'état (enregistrement, erreurs) en fondu | Fait | « Enregistrement… », « Enregistrée », erreurs et notifications : le nouveau texte monte en fondu, l'ancien s'efface |
-| Indicateur « en direct » / « enregistrement » animé | Absent | arrive avec les sorties |
+| Indicateur « en direct » / « enregistrement » animé | Partiel | point rouge qui pulse pendant l'enregistrement (fixe en pause ou avec « réduire les animations ») ; l'indicateur « en direct » attend la diffusion |
 | Transitions de scène animées dans l'aperçu | Fait | transitions rendues au programme et dans les propriétés |
 | Réglage « réduire les animations » (accessibilité) | Fait | Paramètres > Accessibilité > Animations : fondus, glissés, apparitions, barre de navigation et animations d'egui deviennent instantanés ; rangé dans `%APPDATA%\obs-rs-studio\interface.json` (OBS n'a pas ce réglage) |
 
@@ -314,19 +314,19 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 2. Bloc Scènes | 10 | 0 | 0 | 10 |
 | 3. Bloc Sources | 14 | 1 | 2 | 17 |
 | 4. Aperçu et éditeur | 15 | 0 | 1 | 16 |
-| 5. Audio | 9 | 0 | 8 | 17 |
+| 5. Audio | 10 | 0 | 7 | 17 |
 | 6. Transitions | 4 | 0 | 1 | 5 |
-| 7. Commandes et sorties | 0 | 0 | 10 | 10 |
+| 7. Commandes et sorties | 2 | 1 | 7 | 10 |
 | 8. Paramètres | 10 | 0 | 0 | 10 |
 | 9. Fenêtres et dialogues d'OBS | 10 | 1 | 6 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 7 | 7 | 2 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 7 | 0 | 4 | 11 |
-| 14. Motion design | 17 | 0 | 1 | 18 |
-| **Ensemble** | **132** | **14** | **60** | **206** |
+| 14. Motion design | 17 | 1 | 0 | 18 |
+| **Ensemble** | **135** | **16** | **55** | **206** |
 
-Sur 206 fonctions : 132 faites (64 %), 14 partielles (7 %), 60 absentes (29 %).
+Sur 206 fonctions : 135 faites (66 %), 16 partielles (8 %), 55 absentes (27 %).
 
 ## Ordre de travail
 

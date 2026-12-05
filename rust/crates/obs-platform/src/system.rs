@@ -200,6 +200,33 @@ pub fn preferred_ui_languages() -> Vec<String> {
     }
 }
 
+/// Nom du fuseau horaire (`_tzname` de la bibliothèque C, que `strftime`
+/// rend pour `%Z`) : nom d'été pendant l'heure d'été, sinon nom d'hiver.
+pub fn time_zone_name() -> String {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+        // SAFETY : structure remplie par Windows.
+        let (tz, id) = unsafe {
+            let mut tz: TIME_ZONE_INFORMATION = std::mem::zeroed();
+            let id = GetTimeZoneInformation(&mut tz);
+            if id == u32::MAX {
+                return String::new();
+            }
+            (tz, id)
+        };
+        // TIME_ZONE_ID_DAYLIGHT
+        let dst = id == 2;
+        let name: &[u16] = if dst { &tz.DaylightName } else { &tz.StandardName };
+        let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+        String::from_utf16_lossy(&name[..end])
+    }
+    #[cfg(not(windows))]
+    {
+        String::new()
+    }
+}
+
 /// `netif_get_addrs` : adresses IPv4 et IPv6 des cartes actives (hors
 /// boucle locale), en (nom affiché, adresse) : `[Carte] adresse`.
 pub fn network_addresses() -> Vec<(String, String)> {

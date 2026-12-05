@@ -1,0 +1,1207 @@
+//! Encodage et écriture d'un enregistrement ou d'un flux avec le FFmpeg
+//! livré avec OBS (`avcodec`, `avformat`, `avutil`, `swscale` de
+//! `bin/64bit`) : les encodeurs d'OBS (x264, NVENC, AMF, SVT-AV1, AOM, AAC,
+//! Opus, PCM) sont ceux qu'avcodec contient, le conteneur celui
+//! d'avformat (MKV, MP4, MOV, FLV, TS, RTMP…).
+//!
+//! L'image arrive en RGBA 8 bits (valeurs sRGB, comme la sortie d'OBS
+//! avant sa conversion) ; swscale la convertit en YUV 4:2:0 avec la matrice
+//! et la plage du profil (`ColorSpace`, `ColorRange`). Le son arrive en
+//! plans de flottants et part par blocs de la taille de trame de
+//! l'encodeur.
+//!
+//! Les champs d'`AVFrame` et d'`AVPacket` sont lus et écrits à leurs
+//! positions publiques de FFmpeg 8 (`avutil-60`) ; les réglages des
+//! contextes d'encodage passent par `av_opt_set`, sans position.
+
+use std::path::Path;
+
+/// Matrice YUV (`enum video_colorspace` d'OBS).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorSpace {
+    Bt601,
+    Bt709,
+    /// sRGB : matrice 709, transfert sRGB.
+    Srgb,
+}
+
+/// Flux vidéo à encoder.
+#[derive(Clone, Debug)]
+pub struct VideoSpec {
+    /// Nom de l'encodeur d'avcodec (`libx264`, `h264_nvenc`…).
+    pub codec: String,
+    pub width: u32,
+    pub height: u32,
+    /// Images par seconde (numérateur, dénominateur).
+    pub fps: (u32, u32),
+    /// Réglages : ceux du contexte (`b`, `g`, `bf`, `maxrate`…) et ceux de
+    /// l'encodeur (`preset`, `tune`, `x264-params`…).
+    pub options: Vec<(String, String)>,
+    pub color: ColorSpace,
+    pub full_range: bool,
+    /// Format de pixels d'avcodec (`yuv420p`, `yuv444p`, `yuv420p10le`).
+    pub pix_fmt: String,
+}
+
+/// Piste audio à encoder.
+#[derive(Clone, Debug)]
+pub struct AudioSpec {
+    /// Nom de l'encodeur d'avcodec (`aac`, `libopus`, `pcm_s16le`…).
+    pub codec: String,
+    pub sample_rate: u32,
+    pub channels: u32,
+    /// Débit en kb/s (0 : celui de l'encodeur).
+    pub bitrate: u32,
+    /// Nom de la piste (`title` du flux), vide pour aucun.
+    pub title: String,
+    pub options: Vec<(String, String)>,
+}
+
+/// Une sortie : fichier ou adresse, conteneur, flux.
+#[derive(Clone, Debug)]
+pub struct Spec {
+    /// Chemin du fichier ou adresse (`rtmp://…`).
+    pub url: String,
+    /// Conteneur d'avformat (`None` : deviné d'après l'extension).
+    pub format: Option<String>,
+    /// Réglages du conteneur, « clé=valeur » séparés par des espaces
+    /// (`muxer_settings` d'OBS).
+    pub muxer: String,
+    pub video: Option<VideoSpec>,
+    pub audio: Vec<AudioSpec>,
+}
+
+/// Rend le libellé d'avcodec de la disposition des haut-parleurs d'OBS.
+pub fn layout_name(channels: u32) -> &'static str {
+    match channels {
+        1 => "mono",
+        3 => "2.1",
+        4 => "4.0",
+        5 => "4.1",
+        6 => "5.1",
+        8 => "7.1",
+        _ => "stereo",
+    }
+}
+
+/// Encodeurs d'avcodec présents parmi `names`.
+pub fn encoders_available(bin_dir: &Path, names: &[&str]) -> Vec<String> {
+    #[cfg(windows)]
+    {
+        imp::available(bin_dir, names)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (bin_dir, names);
+        Vec::new()
+    }
+}
+
+/// Sortie ouverte : en-tête écrit, encodeurs prêts.
+pub struct Writer {
+    #[cfg(windows)]
+    inner: imp::Writer,
+}
+
+impl Writer {
+    /// Ouvre la sortie : encodeurs, conteneur, fichier ou connexion.
+    pub fn open(bin_dir: &Path, spec: &Spec) -> Result<Self, String> {
+        #[cfg(windows)]
+        {
+            imp::Writer::open(bin_dir, spec).map(|inner| Self { inner })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (bin_dir, spec);
+            Err("sorties disponibles sous Windows seulement".into())
+        }
+    }
+
+    /// Encode une image RGBA (`width` × `height`, lignes de `4 * width`
+    /// octets) au rang `pts` (en images depuis le début).
+    pub fn video(&mut self, rgba: &[u8], width: u32, height: u32, pts: i64) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            self.inner.video(rgba, width, height, pts)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (rgba, width, height, pts);
+            Ok(())
+        }
+    }
+
+    /// Ajoute des échantillons à une piste (un plan par canal). `pts` est
+    /// la position du premier, en échantillons depuis le début ; un trou
+    /// est comblé de silence.
+    pub fn audio(&mut self, track: usize, planes: &[&[f32]], pts: i64) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            self.inner.audio(track, planes, pts)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (track, planes, pts);
+            Ok(())
+        }
+    }
+
+    /// Octets envoyés au conteneur (débit affiché, taille du fichier).
+    pub fn bytes(&self) -> u64 {
+        #[cfg(windows)]
+        {
+            self.inner.bytes
+        }
+        #[cfg(not(windows))]
+        {
+            0
+        }
+    }
+
+    /// Vide les encodeurs, écrit la fin du conteneur et ferme.
+    pub fn finish(self) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            self.inner.finish()
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(())
+        }
+    }
+}
+
+/// Relit un fichier écrit : (nom du conteneur, nombre de flux, paquets de
+/// chaque flux). Pour les tests et la vérification d'un enregistrement.
+pub fn probe(bin_dir: &Path, path: &str) -> Option<(String, Vec<(String, u64)>)> {
+    #[cfg(windows)]
+    {
+        imp::probe(bin_dir, path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (bin_dir, path);
+        None
+    }
+}
+
+/// Première image vidéo d'un fichier, décodée en RGBA (largeur, hauteur,
+/// pixels) : vérification d'un enregistrement.
+pub fn first_frame(bin_dir: &Path, path: &str) -> Option<(u32, u32, Vec<u8>)> {
+    #[cfg(windows)]
+    {
+        imp::first_frame(bin_dir, path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (bin_dir, path);
+        None
+    }
+}
+
+#[cfg(windows)]
+mod imp {
+    use super::{AudioSpec, ColorSpace, Spec, VideoSpec};
+    use crate::ffmpeg::imp::Lib;
+    use std::ffi::{CStr, CString, c_char, c_int, c_void};
+    use std::path::Path;
+
+    type Ptr = *mut c_void;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Rational {
+        num: c_int,
+        den: c_int,
+    }
+
+    // AVFrame (FFmpeg 8, avutil-60).
+    const FR_DATA: usize = 0;
+    const FR_LINESIZE: usize = 64;
+    const FR_WIDTH: usize = 104;
+    const FR_HEIGHT: usize = 108;
+    const FR_NB_SAMPLES: usize = 112;
+    const FR_FORMAT: usize = 116;
+    const FR_PTS: usize = 136;
+    const FR_COLOR_RANGE: usize = 280;
+    const FR_COLORSPACE: usize = 292;
+    const FR_CH_LAYOUT: usize = 384;
+    // AVPacket.
+    const PKT_SIZE: usize = 32;
+    const PKT_STREAM_INDEX: usize = 36;
+    // AVFormatContext, AVOutputFormat, AVStream.
+    const FMT_OFORMAT: usize = 16;
+    const FMT_PB: usize = 32;
+    const FMT_NB_STREAMS: usize = 44;
+    const FMT_STREAMS: usize = 48;
+    const FMT_IFORMAT: usize = 8;
+    const IFMT_NAME: usize = 0;
+    const OFMT_FLAGS: usize = 44;
+    const ST_CODECPAR: usize = 16;
+    const ST_TIME_BASE: usize = 32;
+    const ST_METADATA: usize = 80;
+    const PAR_CODEC_ID: usize = 4;
+
+    const AVFMT_NOFILE: c_int = 1;
+    const AVFMT_GLOBALHEADER: c_int = 0x40;
+    const AVIO_FLAG_WRITE: c_int = 2;
+    const AV_OPT_SEARCH_CHILDREN: c_int = 1;
+    const AV_PIX_FMT_YUV420P: c_int = 0;
+    const AV_PIX_FMT_RGBA: c_int = 26;
+    const AV_SAMPLE_FMT_S16: c_int = 1;
+    const AV_SAMPLE_FMT_S32: c_int = 2;
+    const AV_SAMPLE_FMT_FLT: c_int = 3;
+    const AV_SAMPLE_FMT_S16P: c_int = 6;
+    const AV_SAMPLE_FMT_S32P: c_int = 7;
+    const AV_SAMPLE_FMT_FLTP: c_int = 8;
+    const SWS_BICUBIC: c_int = 4;
+    const SWS_ACCURATE_RND: c_int = 1 << 18;
+    const SWS_FULL_CHR_H_INP: c_int = 1 << 14;
+    const SWS_CS_ITU709: c_int = 1;
+    const SWS_CS_ITU601: c_int = 5;
+    const EAGAIN: c_int = 11;
+    const AV_LOG_ERROR: c_int = 16;
+    const fn mktag(a: u8, b: u8, c: u8, d: u8) -> u32 {
+        a as u32 | (b as u32) << 8 | (c as u32) << 16 | (d as u32) << 24
+    }
+    const AVERROR_EOF: c_int = -(mktag(b'E', b'O', b'F', b' ') as c_int);
+
+    /// # Safety
+    /// `p + off` désigne un champ de type `T` d'une structure vivante.
+    unsafe fn get<T: Copy>(p: Ptr, off: usize) -> T {
+        // SAFETY : garanti par l'appelant.
+        unsafe { p.cast::<u8>().add(off).cast::<T>().read_unaligned() }
+    }
+
+    /// # Safety
+    /// Comme `get`.
+    unsafe fn set<T>(p: Ptr, off: usize, v: T) {
+        // SAFETY : garanti par l'appelant.
+        unsafe { p.cast::<u8>().add(off).cast::<T>().write_unaligned(v) }
+    }
+
+    fn field(p: Ptr, off: usize) -> Ptr {
+        p.cast::<u8>().wrapping_add(off).cast()
+    }
+
+    fn cstr(s: &str) -> Result<CString, String> {
+        CString::new(s).map_err(|_| format!("caractère nul dans « {s} »"))
+    }
+
+    macro_rules! api {
+        ($($name:ident : $lib:ident => fn($($arg:ty),*) $(-> $ret:ty)?;)*) => {
+            #[allow(non_snake_case)]
+            pub(super) struct Api {
+                _libs: [Lib; 4],
+                $($name: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)*
+            }
+
+            impl Api {
+                fn load(dir: &Path) -> Option<Self> {
+                    let names = ["avformat-62.dll", "avcodec-62.dll", "avutil-60.dll", "swscale-9.dll"];
+                    if !names.iter().all(|n| dir.join(n).is_file()) {
+                        return None;
+                    }
+                    let avutil = Lib::open(&dir.join(names[2]))?;
+                    let swscale = Lib::open(&dir.join(names[3]))?;
+                    let avcodec = Lib::open(&dir.join(names[1]))?;
+                    let avformat = Lib::open(&dir.join(names[0]))?;
+                    let sym = |lib: &str, name: &str| {
+                        let l = match lib {
+                            "avformat" => &avformat,
+                            "avcodec" => &avcodec,
+                            "swscale" => &swscale,
+                            _ => &avutil,
+                        };
+                        l.sym(&CString::new(name).ok()?)
+                    };
+                    // SAFETY : signatures publiques de FFmpeg 8 pour ces symboles.
+                    unsafe {
+                        Some(Self {
+                            $($name: std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($arg),*) $(-> $ret)?>(
+                                sym(stringify!($lib), stringify!($name))?,
+                            ),)*
+                            _libs: [avformat, avcodec, swscale, avutil],
+                        })
+                    }
+                }
+            }
+        };
+    }
+
+    api! {
+        avutil_version: avutil => fn() -> u32;
+        av_log_set_level: avutil => fn(c_int);
+        av_strerror: avutil => fn(c_int, *mut c_char, usize) -> c_int;
+        av_opt_set: avutil => fn(Ptr, *const c_char, *const c_char, c_int) -> c_int;
+        av_dict_set: avutil => fn(*mut Ptr, *const c_char, *const c_char, c_int) -> c_int;
+        av_dict_get: avutil => fn(Ptr, *const c_char, Ptr, c_int) -> Ptr;
+        av_dict_free: avutil => fn(*mut Ptr);
+        av_dict_parse_string: avutil => fn(*mut Ptr, *const c_char, *const c_char, *const c_char, c_int) -> c_int;
+        av_frame_alloc: avutil => fn() -> Ptr;
+        av_get_pix_fmt: avutil => fn(*const c_char) -> c_int;
+        av_frame_free: avutil => fn(*mut Ptr);
+        av_frame_get_buffer: avutil => fn(Ptr, c_int) -> c_int;
+        av_channel_layout_from_string: avutil => fn(Ptr, *const c_char) -> c_int;
+        av_opt_get_int: avutil => fn(Ptr, *const c_char, c_int, *mut i64) -> c_int;
+        avcodec_find_encoder_by_name: avcodec => fn(*const c_char) -> Ptr;
+        avcodec_alloc_context3: avcodec => fn(Ptr) -> Ptr;
+        avcodec_free_context: avcodec => fn(*mut Ptr);
+        avcodec_open2: avcodec => fn(Ptr, Ptr, *mut Ptr) -> c_int;
+        avcodec_parameters_from_context: avcodec => fn(Ptr, Ptr) -> c_int;
+        avcodec_send_frame: avcodec => fn(Ptr, Ptr) -> c_int;
+        avcodec_receive_packet: avcodec => fn(Ptr, Ptr) -> c_int;
+        av_packet_alloc: avcodec => fn() -> Ptr;
+        av_packet_free: avcodec => fn(*mut Ptr);
+        av_packet_unref: avcodec => fn(Ptr);
+        av_packet_rescale_ts: avcodec => fn(Ptr, Rational, Rational);
+        avcodec_get_name: avcodec => fn(c_int) -> *const c_char;
+        avcodec_find_decoder: avcodec => fn(c_int) -> Ptr;
+        avcodec_parameters_to_context: avcodec => fn(Ptr, Ptr) -> c_int;
+        avcodec_send_packet: avcodec => fn(Ptr, Ptr) -> c_int;
+        avcodec_receive_frame: avcodec => fn(Ptr, Ptr) -> c_int;
+        avformat_alloc_output_context2: avformat => fn(*mut Ptr, Ptr, *const c_char, *const c_char) -> c_int;
+        avformat_new_stream: avformat => fn(Ptr, Ptr) -> Ptr;
+        avio_open2: avformat => fn(*mut Ptr, *const c_char, c_int, Ptr, *mut Ptr) -> c_int;
+        avio_closep: avformat => fn(*mut Ptr) -> c_int;
+        avformat_write_header: avformat => fn(Ptr, *mut Ptr) -> c_int;
+        av_interleaved_write_frame: avformat => fn(Ptr, Ptr) -> c_int;
+        av_write_trailer: avformat => fn(Ptr) -> c_int;
+        avformat_free_context: avformat => fn(Ptr);
+        avformat_network_init: avformat => fn() -> c_int;
+        avformat_open_input: avformat => fn(*mut Ptr, *const c_char, Ptr, Ptr) -> c_int;
+        avformat_find_stream_info: avformat => fn(Ptr, Ptr) -> c_int;
+        av_read_frame: avformat => fn(Ptr, Ptr) -> c_int;
+        avformat_close_input: avformat => fn(*mut Ptr);
+        sws_getContext: swscale => fn(c_int, c_int, c_int, c_int, c_int, c_int, c_int, Ptr, Ptr, Ptr) -> Ptr;
+        sws_freeContext: swscale => fn(Ptr);
+        sws_scale: swscale => fn(Ptr, *const *const u8, *const c_int, c_int, c_int, *const *mut u8, *const c_int) -> c_int;
+        sws_getCoefficients: swscale => fn(c_int) -> *const c_int;
+        sws_setColorspaceDetails: swscale => fn(Ptr, *const c_int, c_int, *const c_int, c_int, c_int, c_int, c_int) -> c_int;
+    }
+
+    impl Api {
+        /// FFmpeg 8 chargé (positions d'`AVFrame` connues).
+        fn get(dir: &Path) -> Result<Self, String> {
+            let api = Self::load(dir).ok_or("FFmpeg 8 d'OBS introuvable (avcodec-62, avformat-62, swscale-9)")?;
+            // SAFETY : fonctions sans argument ou à argument entier.
+            unsafe {
+                if (api.avutil_version)() >> 16 != 60 {
+                    return Err("version d'avutil inattendue".into());
+                }
+                (api.av_log_set_level)(AV_LOG_ERROR);
+            }
+            Ok(api)
+        }
+
+        fn err(&self, what: &str, code: c_int) -> String {
+            let mut buf = [0 as c_char; 256];
+            // SAFETY : tampon de 256 octets, terminé par FFmpeg.
+            let msg = unsafe {
+                (self.av_strerror)(code, buf.as_mut_ptr(), buf.len());
+                CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned()
+            };
+            format!("{what} : {msg}")
+        }
+
+        /// `av_opt_set` (contexte puis encodeur).
+        fn opt(&self, obj: Ptr, k: &str, v: &str) -> Result<(), String> {
+            let (ck, cv) = (cstr(k)?, cstr(v)?);
+            // SAFETY : objet à AVClass vivant, chaînes terminées.
+            let r = unsafe { (self.av_opt_set)(obj, ck.as_ptr(), cv.as_ptr(), AV_OPT_SEARCH_CHILDREN) };
+            if r < 0 { Err(self.err(&format!("réglage « {k}={v} »"), r)) } else { Ok(()) }
+        }
+    }
+
+    pub(super) fn available(dir: &Path, names: &[&str]) -> Vec<String> {
+        let Ok(api) = Api::get(dir) else { return Vec::new() };
+        names
+            .iter()
+            .filter(|n| {
+                let Ok(c) = cstr(n) else { return false };
+                // SAFETY : nom terminé par un zéro.
+                !unsafe { (api.avcodec_find_encoder_by_name)(c.as_ptr()) }.is_null()
+            })
+            .map(|n| (*n).to_owned())
+            .collect()
+    }
+
+    /// Une piste audio : encodeur et échantillons en attente.
+    struct Track {
+        ctx: Ptr,
+        stream: usize,
+        tb: Rational,
+        frame_size: usize,
+        sample_fmt: c_int,
+        layout: CString,
+        channels: usize,
+        fifo: Vec<Vec<f32>>,
+        /// Position du premier échantillon en attente.
+        next_pts: Option<i64>,
+    }
+
+    pub(super) struct Writer {
+        api: Api,
+        fmt: Ptr,
+        video: Option<(Ptr, usize, Rational)>,
+        pix_fmt: c_int,
+        sws: Ptr,
+        sws_size: (u32, u32),
+        color: (ColorSpace, bool),
+        out_size: (u32, u32),
+        tracks: Vec<Track>,
+        pkt: Ptr,
+        pub(super) bytes: u64,
+        header: bool,
+    }
+
+    // SAFETY : le contexte n'est utilisé que par le fil qui possède le
+    // `Writer` ; FFmpeg ne garde aucun état lié au fil appelant.
+    unsafe impl Send for Writer {}
+
+    impl Drop for Writer {
+        fn drop(&mut self) {
+            let a = &self.api;
+            // SAFETY : pointeurs alloués par FFmpeg, libérés une fois.
+            unsafe {
+                if let Some((mut c, ..)) = self.video.take() {
+                    (a.avcodec_free_context)(&mut c);
+                }
+                for t in &mut self.tracks {
+                    (a.avcodec_free_context)(&mut t.ctx);
+                }
+                if !self.sws.is_null() {
+                    (a.sws_freeContext)(self.sws);
+                }
+                if !self.pkt.is_null() {
+                    (a.av_packet_free)(&mut self.pkt);
+                }
+                if !self.fmt.is_null() {
+                    let ofmt = get::<Ptr>(self.fmt, FMT_OFORMAT);
+                    if get::<c_int>(ofmt, OFMT_FLAGS) & AVFMT_NOFILE == 0 {
+                        (a.avio_closep)(field(self.fmt, FMT_PB).cast());
+                    }
+                    (a.avformat_free_context)(self.fmt);
+                }
+            }
+        }
+    }
+
+    fn color_names(c: ColorSpace) -> (&'static str, &'static str, &'static str) {
+        match c {
+            ColorSpace::Bt601 => ("smpte170m", "smpte170m", "smpte170m"),
+            ColorSpace::Bt709 => ("bt709", "bt709", "bt709"),
+            ColorSpace::Srgb => ("bt709", "iec61966-2-1", "bt709"),
+        }
+    }
+
+    impl Writer {
+        pub(super) fn open(dir: &Path, spec: &Spec) -> Result<Self, String> {
+            let api = Api::get(dir)?;
+            let url = cstr(&spec.url)?;
+            let mut me = Self {
+                api,
+                fmt: std::ptr::null_mut(),
+                video: None,
+                pix_fmt: AV_PIX_FMT_YUV420P,
+                sws: std::ptr::null_mut(),
+                sws_size: (0, 0),
+                color: (ColorSpace::Bt709, false),
+                out_size: (0, 0),
+                tracks: Vec::new(),
+                pkt: std::ptr::null_mut(),
+                bytes: 0,
+                header: false,
+            };
+            let a = &me.api;
+            let format = spec.format.as_deref().map(cstr).transpose()?;
+            // SAFETY : appels de FFmpeg sur des contextes qu'il alloue ;
+            // champs aux positions de FFmpeg 8.
+            unsafe {
+                if spec.url.contains("://") {
+                    (a.avformat_network_init)();
+                }
+                let r = (a.avformat_alloc_output_context2)(
+                    &mut me.fmt,
+                    std::ptr::null_mut(),
+                    format.as_ref().map_or(std::ptr::null(), |f| f.as_ptr()),
+                    url.as_ptr(),
+                );
+                if r < 0 || me.fmt.is_null() {
+                    me.fmt = std::ptr::null_mut();
+                    return Err(a.err("conteneur inconnu", r));
+                }
+                let ofmt = get::<Ptr>(me.fmt, FMT_OFORMAT);
+                let global = get::<c_int>(ofmt, OFMT_FLAGS) & AVFMT_GLOBALHEADER != 0;
+                me.pkt = (a.av_packet_alloc)();
+                if let Some(v) = &spec.video {
+                    let ctx = me.open_video(v, global)?;
+                    let st = me.add_stream(ctx, "")?;
+                    me.video = Some((ctx, st, Rational { num: v.fps.1 as c_int, den: v.fps.0 as c_int }));
+                    me.color = (v.color, v.full_range);
+                    me.out_size = (v.width, v.height);
+                    let name = cstr(&v.pix_fmt)?;
+                    me.pix_fmt = (me.api.av_get_pix_fmt)(name.as_ptr());
+                }
+                for t in &spec.audio {
+                    let track = me.open_audio(t, global)?;
+                    me.tracks.push(track);
+                }
+                if get::<c_int>(ofmt, OFMT_FLAGS) & AVFMT_NOFILE == 0 {
+                    let r = (me.api.avio_open2)(
+                        field(me.fmt, FMT_PB).cast(),
+                        url.as_ptr(),
+                        AVIO_FLAG_WRITE,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                    );
+                    if r < 0 {
+                        return Err(me.api.err("ouverture de la sortie", r));
+                    }
+                }
+                let mut dict: Ptr = std::ptr::null_mut();
+                if !spec.muxer.trim().is_empty() {
+                    let m = cstr(spec.muxer.trim())?;
+                    let (eq, sp) = (c"=", c" ");
+                    (me.api.av_dict_parse_string)(&mut dict, m.as_ptr(), eq.as_ptr(), sp.as_ptr(), 0);
+                }
+                let r = (me.api.avformat_write_header)(me.fmt, &mut dict);
+                (me.api.av_dict_free)(&mut dict);
+                if r < 0 {
+                    return Err(me.api.err("en-tête du conteneur", r));
+                }
+                me.header = true;
+            }
+            Ok(me)
+        }
+
+        /// Réglages communs puis ouverture ; les réglages restés sans
+        /// preneur sont signalés.
+        ///
+        /// # Safety
+        /// `ctx` est un contexte d'encodage alloué pour `codec`.
+        unsafe fn open_codec(&self, ctx: Ptr, codec: Ptr, opts: &[(String, String)]) -> Result<(), String> {
+            let a = &self.api;
+            let mut dict: Ptr = std::ptr::null_mut();
+            for (k, v) in opts {
+                let (ck, cv) = (cstr(k)?, cstr(v)?);
+                // SAFETY : dictionnaire géré par FFmpeg.
+                unsafe { (a.av_dict_set)(&mut dict, ck.as_ptr(), cv.as_ptr(), 0) };
+            }
+            // SAFETY : garanti par l'appelant.
+            let r = unsafe { (a.avcodec_open2)(ctx, codec, &mut dict) };
+            let mut left = Vec::new();
+            let mut e: Ptr = std::ptr::null_mut();
+            loop {
+                // SAFETY : parcours du dictionnaire restant (`AV_DICT_IGNORE_SUFFIX`).
+                e = unsafe { (a.av_dict_get)(dict, c"".as_ptr(), e, 2) };
+                if e.is_null() {
+                    break;
+                }
+                // SAFETY : `AVDictionaryEntry { char *key; char *value; }`.
+                left.push(unsafe { CStr::from_ptr(get::<*const c_char>(e, 0)) }.to_string_lossy().into_owned());
+            }
+            // SAFETY : dictionnaire alloué par `av_dict_set`.
+            unsafe { (a.av_dict_free)(&mut dict) };
+            if r < 0 {
+                return Err(a.err("ouverture de l'encodeur", r));
+            }
+            if !left.is_empty() {
+                return Err(format!("réglages inconnus de l'encodeur : {}", left.join(", ")));
+            }
+            Ok(())
+        }
+
+        fn find(&self, name: &str) -> Result<Ptr, String> {
+            let c = cstr(name)?;
+            // SAFETY : nom terminé par un zéro.
+            let codec = unsafe { (self.api.avcodec_find_encoder_by_name)(c.as_ptr()) };
+            if codec.is_null() { Err(format!("encodeur « {name} » absent du FFmpeg d'OBS")) } else { Ok(codec) }
+        }
+
+        fn open_video(&self, v: &VideoSpec, global: bool) -> Result<Ptr, String> {
+            let a = &self.api;
+            let codec = self.find(&v.codec)?;
+            // SAFETY : encodeur trouvé.
+            let mut ctx = unsafe { (a.avcodec_alloc_context3)(codec) };
+            if ctx.is_null() {
+                return Err("contexte d'encodage".into());
+            }
+            let (prim, trc, matrix) = color_names(v.color);
+            let mut base = vec![
+                ("video_size", format!("{}x{}", v.width, v.height)),
+                ("pixel_format", v.pix_fmt.clone()),
+                ("time_base", format!("{}/{}", v.fps.1, v.fps.0)),
+                ("color_primaries", prim.to_owned()),
+                ("color_trc", trc.to_owned()),
+                ("colorspace", matrix.to_owned()),
+                ("color_range", if v.full_range { "pc" } else { "tv" }.to_owned()),
+            ];
+            if global {
+                base.push(("flags", "+global_header".to_owned()));
+            }
+            let res = (|| {
+                for (k, val) in &base {
+                    a.opt(ctx, k, val)?;
+                }
+                // `framerate` n'existe que pour certains encodeurs : facultatif.
+                let _ = a.opt(ctx, "framerate", &format!("{}/{}", v.fps.0, v.fps.1));
+                // SAFETY : contexte alloué pour cet encodeur.
+                unsafe { self.open_codec(ctx, codec, &v.options) }
+            })();
+            if let Err(e) = res {
+                // SAFETY : contexte alloué ci-dessus.
+                unsafe { (a.avcodec_free_context)(&mut ctx) };
+                return Err(e);
+            }
+            Ok(ctx)
+        }
+
+        fn open_audio(&self, t: &AudioSpec, global: bool) -> Result<Track, String> {
+            let a = &self.api;
+            let codec = self.find(&t.codec)?;
+            let layout = cstr(super::layout_name(t.channels))?;
+            let mut last = String::new();
+            // Le premier format d'échantillons accepté par l'encodeur.
+            for fmt in [
+                AV_SAMPLE_FMT_FLTP,
+                AV_SAMPLE_FMT_FLT,
+                AV_SAMPLE_FMT_S16,
+                AV_SAMPLE_FMT_S16P,
+                AV_SAMPLE_FMT_S32,
+                AV_SAMPLE_FMT_S32P,
+            ] {
+                // SAFETY : encodeur trouvé.
+                let mut ctx = unsafe { (a.avcodec_alloc_context3)(codec) };
+                if ctx.is_null() {
+                    return Err("contexte d'encodage".into());
+                }
+                let res = (|| {
+                    // `sample_fmt` n'est pas une option : il suit
+                    // `sample_rate` dans `AVCodecContext`, repéré par une
+                    // valeur témoin.
+                    const MARK: i32 = 0x3A5B_7C1D;
+                    a.opt(ctx, "ar", &MARK.to_string())?;
+                    // SAFETY : lecture dans les 1024 premiers octets du
+                    // contexte, plus petit que `sizeof(AVCodecContext)`.
+                    let at = (0..256usize)
+                        .map(|i| i * 4)
+                        .find(|&o| unsafe { get::<i32>(ctx, o) } == MARK)
+                        .ok_or("position de sample_fmt introuvable")?;
+                    // SAFETY : champ `sample_fmt` (entier) juste après.
+                    unsafe { set::<c_int>(ctx, at + 4, fmt) };
+                    a.opt(ctx, "ar", &t.sample_rate.to_string())?;
+                    a.opt(ctx, "ch_layout", super::layout_name(t.channels))?;
+                    a.opt(ctx, "time_base", &format!("1/{}", t.sample_rate))?;
+                    if t.bitrate > 0 {
+                        a.opt(ctx, "b", &(u64::from(t.bitrate) * 1000).to_string())?;
+                    }
+                    if global {
+                        a.opt(ctx, "flags", "+global_header")?;
+                    }
+                    // SAFETY : contexte alloué pour cet encodeur.
+                    unsafe { self.open_codec(ctx, codec, &t.options) }
+                })();
+                match res {
+                    Ok(()) => {
+                        let mut fs = 0i64;
+                        // SAFETY : contexte ouvert ; `frame_size` est une option.
+                        unsafe { (a.av_opt_get_int)(ctx, c"frame_size".as_ptr(), 0, &mut fs) };
+                        let stream = self.add_stream(ctx, &t.title)?;
+                        return Ok(Track {
+                            ctx,
+                            stream,
+                            tb: Rational { num: 1, den: t.sample_rate as c_int },
+                            // PCM : pas de taille imposée.
+                            frame_size: if fs > 0 { fs as usize } else { 1024 },
+                            sample_fmt: fmt,
+                            layout,
+                            channels: t.channels as usize,
+                            fifo: vec![Vec::new(); t.channels as usize],
+                            next_pts: None,
+                        });
+                    }
+                    Err(e) => {
+                        // SAFETY : contexte alloué ci-dessus.
+                        unsafe { (a.avcodec_free_context)(&mut ctx) };
+                        last = e;
+                    }
+                }
+            }
+            Err(last)
+        }
+
+        /// Nouveau flux du conteneur, paramètres pris de l'encodeur ouvert.
+        fn add_stream(&self, ctx: Ptr, title: &str) -> Result<usize, String> {
+            let a = &self.api;
+            // SAFETY : contexte de sortie et encodeur ouverts.
+            unsafe {
+                let st = (a.avformat_new_stream)(self.fmt, std::ptr::null_mut());
+                if st.is_null() {
+                    return Err("nouveau flux".into());
+                }
+                let r = (a.avcodec_parameters_from_context)(get::<Ptr>(st, ST_CODECPAR), ctx);
+                if r < 0 {
+                    return Err(a.err("paramètres du flux", r));
+                }
+                if !title.is_empty() {
+                    let v = cstr(title)?;
+                    (a.av_dict_set)(field(st, ST_METADATA).cast(), c"title".as_ptr(), v.as_ptr(), 0);
+                }
+                Ok(get::<c_int>(self.fmt, FMT_NB_STREAMS) as usize - 1)
+            }
+        }
+
+        fn stream_tb(&self, i: usize) -> Rational {
+            // SAFETY : `i < nb_streams`.
+            unsafe { get::<Rational>(*get::<*const Ptr>(self.fmt, FMT_STREAMS).add(i), ST_TIME_BASE) }
+        }
+
+        /// Envoie une image (ou la fin, `frame` nul) et écrit les paquets.
+        fn drain(&mut self, ctx: Ptr, stream: usize, tb: Rational, frame: Ptr) -> Result<(), String> {
+            let a = &self.api;
+            // SAFETY : encodeur ouvert, image prête ou nulle.
+            let r = unsafe { (a.avcodec_send_frame)(ctx, frame) };
+            if r < 0 && r != AVERROR_EOF {
+                return Err(a.err("encodage", r));
+            }
+            let st_tb = self.stream_tb(stream);
+            loop {
+                // SAFETY : paquet alloué.
+                let r = unsafe { (a.avcodec_receive_packet)(ctx, self.pkt) };
+                if r == -EAGAIN || r == AVERROR_EOF {
+                    return Ok(());
+                }
+                if r < 0 {
+                    return Err(a.err("encodage", r));
+                }
+                // SAFETY : paquet reçu de l'encodeur.
+                unsafe {
+                    set::<c_int>(self.pkt, PKT_STREAM_INDEX, stream as c_int);
+                    (a.av_packet_rescale_ts)(self.pkt, tb, st_tb);
+                    self.bytes += get::<c_int>(self.pkt, PKT_SIZE).max(0) as u64;
+                    let w = (a.av_interleaved_write_frame)(self.fmt, self.pkt);
+                    (a.av_packet_unref)(self.pkt);
+                    if w < 0 {
+                        return Err(a.err("écriture", w));
+                    }
+                }
+            }
+        }
+
+        pub(super) fn video(&mut self, rgba: &[u8], w: u32, h: u32, pts: i64) -> Result<(), String> {
+            let Some((ctx, stream, tb)) = self.video else { return Ok(()) };
+            if rgba.len() < (4 * w * h) as usize || w == 0 || h == 0 {
+                return Err("image incomplète".into());
+            }
+            let a = &self.api;
+            // SAFETY : contexte de conversion recréé à la taille reçue ;
+            // image allouée par FFmpeg aux dimensions de l'encodeur.
+            unsafe {
+                if self.sws.is_null() || self.sws_size != (w, h) {
+                    if !self.sws.is_null() {
+                        (a.sws_freeContext)(self.sws);
+                    }
+                    let (ow, oh) = self.out_size;
+                    self.sws = (a.sws_getContext)(
+                        w as c_int,
+                        h as c_int,
+                        AV_PIX_FMT_RGBA,
+                        ow as c_int,
+                        oh as c_int,
+                        self.pix_fmt,
+                        SWS_BICUBIC | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INP,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                    );
+                    if self.sws.is_null() {
+                        return Err("conversion des couleurs".into());
+                    }
+                    let cs = if self.color.0 == ColorSpace::Bt601 { SWS_CS_ITU601 } else { SWS_CS_ITU709 };
+                    let table = (a.sws_getCoefficients)(cs);
+                    (a.sws_setColorspaceDetails)(
+                        self.sws,
+                        table,
+                        1,
+                        table,
+                        c_int::from(self.color.1),
+                        0,
+                        1 << 16,
+                        1 << 16,
+                    );
+                    self.sws_size = (w, h);
+                }
+                let mut frame = (a.av_frame_alloc)();
+                if frame.is_null() {
+                    return Err("image".into());
+                }
+                set::<c_int>(frame, FR_WIDTH, self.out_size.0 as c_int);
+                set::<c_int>(frame, FR_HEIGHT, self.out_size.1 as c_int);
+                set::<c_int>(frame, FR_FORMAT, self.pix_fmt);
+                let r = (a.av_frame_get_buffer)(frame, 0);
+                if r < 0 {
+                    (a.av_frame_free)(&mut frame);
+                    return Err(a.err("image", r));
+                }
+                let src = [rgba.as_ptr()];
+                let stride = [(4 * w) as c_int];
+                (a.sws_scale)(
+                    self.sws,
+                    src.as_ptr(),
+                    stride.as_ptr(),
+                    0,
+                    h as c_int,
+                    field(frame, FR_DATA).cast(),
+                    field(frame, FR_LINESIZE).cast(),
+                );
+                set::<i64>(frame, FR_PTS, pts);
+                let res = self.drain(ctx, stream, tb, frame);
+                (self.api.av_frame_free)(&mut frame);
+                res
+            }
+        }
+
+        pub(super) fn audio(&mut self, track: usize, planes: &[&[f32]], pts: i64) -> Result<(), String> {
+            let Some(t) = self.tracks.get_mut(track) else { return Ok(()) };
+            let frames = planes.first().map_or(0, |p| p.len());
+            let queued = t.fifo.first().map_or(0, Vec::len) as i64;
+            match t.next_pts {
+                None => t.next_pts = Some(pts),
+                Some(start) => {
+                    // Trou : silence jusqu'à la position reçue.
+                    let gap = pts - (start + queued);
+                    if gap > 0 {
+                        for p in &mut t.fifo {
+                            p.extend(std::iter::repeat_n(0.0, gap as usize));
+                        }
+                    }
+                }
+            }
+            for (ch, p) in t.fifo.iter_mut().enumerate() {
+                match planes.get(ch).or(planes.first()) {
+                    Some(src) => p.extend_from_slice(&src[..frames.min(src.len())]),
+                    None => p.extend(std::iter::repeat_n(0.0, frames)),
+                }
+            }
+            self.flush_track(track, false)
+        }
+
+        /// Encode les blocs complets (tous, avec la fin, si `last`).
+        fn flush_track(&mut self, track: usize, last: bool) -> Result<(), String> {
+            loop {
+                let t = &mut self.tracks[track];
+                let have = t.fifo.first().map_or(0, Vec::len);
+                let n = if have >= t.frame_size {
+                    t.frame_size
+                } else if last && have > 0 {
+                    have
+                } else {
+                    return Ok(());
+                };
+                let pts = t.next_pts.unwrap_or(0);
+                let chunk: Vec<Vec<f32>> = t.fifo.iter_mut().map(|p| p.drain(..n).collect()).collect();
+                t.next_pts = Some(pts + n as i64);
+                let (ctx, stream, tb, fmt, channels) = (t.ctx, t.stream, t.tb, t.sample_fmt, t.channels);
+                let layout = t.layout.clone();
+                let a = &self.api;
+                // SAFETY : image audio allouée par FFmpeg au format de
+                // l'encodeur ; écritures dans ses plans à leur taille.
+                unsafe {
+                    let mut frame = (a.av_frame_alloc)();
+                    if frame.is_null() {
+                        return Err("image audio".into());
+                    }
+                    set::<c_int>(frame, FR_NB_SAMPLES, n as c_int);
+                    set::<c_int>(frame, FR_FORMAT, fmt);
+                    (a.av_channel_layout_from_string)(field(frame, FR_CH_LAYOUT), layout.as_ptr());
+                    let r = (a.av_frame_get_buffer)(frame, 0);
+                    if r < 0 {
+                        (a.av_frame_free)(&mut frame);
+                        return Err(a.err("image audio", r));
+                    }
+                    let data = |i: usize| get::<*mut u8>(frame, FR_DATA + 8 * i);
+                    match fmt {
+                        AV_SAMPLE_FMT_FLTP | AV_SAMPLE_FMT_S16P | AV_SAMPLE_FMT_S32P => {
+                            for (ch, p) in chunk.iter().enumerate().take(channels.min(8)) {
+                                write_samples(fmt, data(ch), p.iter().copied());
+                            }
+                        }
+                        _ => {
+                            let inter = (0..n).flat_map(|i| chunk.iter().map(move |p| p[i]));
+                            write_samples(fmt, data(0), inter);
+                        }
+                    }
+                    set::<i64>(frame, FR_PTS, pts);
+                    let res = self.drain(ctx, stream, tb, frame);
+                    (self.api.av_frame_free)(&mut frame);
+                    res?;
+                }
+            }
+        }
+
+        pub(super) fn finish(mut self) -> Result<(), String> {
+            let mut first_err = None;
+            for i in 0..self.tracks.len() {
+                if let Err(e) = self.flush_track(i, true) {
+                    first_err.get_or_insert(e);
+                }
+            }
+            if let Some((ctx, st, tb)) = self.video
+                && let Err(e) = self.drain(ctx, st, tb, std::ptr::null_mut())
+            {
+                first_err.get_or_insert(e);
+            }
+            for i in 0..self.tracks.len() {
+                let (ctx, st, tb) = (self.tracks[i].ctx, self.tracks[i].stream, self.tracks[i].tb);
+                if let Err(e) = self.drain(ctx, st, tb, std::ptr::null_mut()) {
+                    first_err.get_or_insert(e);
+                }
+            }
+            if self.header {
+                // SAFETY : en-tête écrit.
+                let r = unsafe { (self.api.av_write_trailer)(self.fmt) };
+                if r < 0 {
+                    first_err.get_or_insert(self.api.err("fin du conteneur", r));
+                }
+            }
+            first_err.map_or(Ok(()), Err)
+        }
+    }
+
+    /// Écrit des échantillons flottants au format d'avcodec.
+    ///
+    /// # Safety
+    /// `dst` peut recevoir autant d'échantillons que `it` en donne.
+    unsafe fn write_samples(fmt: c_int, dst: *mut u8, it: impl Iterator<Item = f32>) {
+        for (i, s) in it.enumerate() {
+            let s = s.clamp(-1.0, 1.0);
+            // SAFETY : garanti par l'appelant.
+            unsafe {
+                match fmt {
+                    AV_SAMPLE_FMT_S16 | AV_SAMPLE_FMT_S16P => {
+                        dst.cast::<i16>().add(i).write_unaligned((s * 32767.0).round() as i16)
+                    }
+                    AV_SAMPLE_FMT_S32 | AV_SAMPLE_FMT_S32P => {
+                        dst.cast::<i32>().add(i).write_unaligned((f64::from(s) * 2147483647.0).round() as i32)
+                    }
+                    _ => dst.cast::<f32>().add(i).write_unaligned(s),
+                }
+            }
+        }
+    }
+
+    pub(super) fn first_frame(dir: &Path, path: &str) -> Option<(u32, u32, Vec<u8>)> {
+        let a = Api::get(dir).ok()?;
+        let p = cstr(path).ok()?;
+        // SAFETY : lecture et décodage par FFmpeg ; champs aux positions de
+        // FFmpeg 8 ; image convertie dans un tampon à sa taille.
+        unsafe {
+            let mut fmt: Ptr = std::ptr::null_mut();
+            if (a.avformat_open_input)(&mut fmt, p.as_ptr(), std::ptr::null_mut(), std::ptr::null_mut()) < 0 {
+                return None;
+            }
+            (a.avformat_find_stream_info)(fmt, std::ptr::null_mut());
+            let par = get::<Ptr>(*get::<*const Ptr>(fmt, FMT_STREAMS), ST_CODECPAR);
+            let codec = (a.avcodec_find_decoder)(get::<c_int>(par, PAR_CODEC_ID));
+            let mut ctx = (a.avcodec_alloc_context3)(codec);
+            let mut out = None;
+            if !codec.is_null()
+                && (a.avcodec_parameters_to_context)(ctx, par) >= 0
+                && (a.avcodec_open2)(ctx, codec, std::ptr::null_mut()) >= 0
+            {
+                let mut pkt = (a.av_packet_alloc)();
+                let mut frame = (a.av_frame_alloc)();
+                while out.is_none() && (a.av_read_frame)(fmt, pkt) >= 0 {
+                    if get::<c_int>(pkt, PKT_STREAM_INDEX) == 0 {
+                        (a.avcodec_send_packet)(ctx, pkt);
+                    }
+                    (a.av_packet_unref)(pkt);
+                    if (a.avcodec_receive_frame)(ctx, frame) >= 0 {
+                        let (w, h) = (get::<c_int>(frame, FR_WIDTH), get::<c_int>(frame, FR_HEIGHT));
+                        let sws = (a.sws_getContext)(
+                            w,
+                            h,
+                            get::<c_int>(frame, FR_FORMAT),
+                            w,
+                            h,
+                            AV_PIX_FMT_RGBA,
+                            SWS_BICUBIC | SWS_ACCURATE_RND,
+                            std::ptr::null_mut(),
+                            std::ptr::null_mut(),
+                            std::ptr::null_mut(),
+                        );
+                        if !sws.is_null() {
+                            // Matrice et plage de l'image (`colorspace`, `color_range`).
+                            let cs =
+                                if get::<c_int>(frame, FR_COLORSPACE) == 1 { SWS_CS_ITU709 } else { SWS_CS_ITU601 };
+                            let full = c_int::from(get::<c_int>(frame, FR_COLOR_RANGE) == 2);
+                            let table = (a.sws_getCoefficients)(cs);
+                            (a.sws_setColorspaceDetails)(sws, table, full, table, 1, 0, 1 << 16, 1 << 16);
+                            let mut rgba = vec![0u8; (w * h * 4) as usize];
+                            let dst = [rgba.as_mut_ptr()];
+                            let stride = [w * 4];
+                            (a.sws_scale)(
+                                sws,
+                                field(frame, FR_DATA).cast(),
+                                field(frame, FR_LINESIZE).cast(),
+                                0,
+                                h,
+                                dst.as_ptr(),
+                                stride.as_ptr(),
+                            );
+                            (a.sws_freeContext)(sws);
+                            out = Some((w as u32, h as u32, rgba));
+                        }
+                    }
+                }
+                (a.av_frame_free)(&mut frame);
+                (a.av_packet_free)(&mut pkt);
+            }
+            (a.avcodec_free_context)(&mut ctx);
+            (a.avformat_close_input)(&mut fmt);
+            out
+        }
+    }
+
+    pub(super) fn probe(dir: &Path, path: &str) -> Option<(String, Vec<(String, u64)>)> {
+        let a = Api::get(dir).ok()?;
+        let p = cstr(path).ok()?;
+        // SAFETY : lecture d'un fichier par FFmpeg ; champs aux positions
+        // de FFmpeg 8.
+        unsafe {
+            let mut ctx: Ptr = std::ptr::null_mut();
+            if (a.avformat_open_input)(&mut ctx, p.as_ptr(), std::ptr::null_mut(), std::ptr::null_mut()) < 0 {
+                return None;
+            }
+            (a.avformat_find_stream_info)(ctx, std::ptr::null_mut());
+            let ifmt = get::<Ptr>(ctx, FMT_IFORMAT);
+            let name = CStr::from_ptr(get::<*const c_char>(ifmt, IFMT_NAME)).to_string_lossy().into_owned();
+            let n = get::<c_int>(ctx, FMT_NB_STREAMS) as usize;
+            let streams = get::<*const Ptr>(ctx, FMT_STREAMS);
+            let mut out: Vec<(String, u64)> = (0..n)
+                .map(|i| {
+                    let par = get::<Ptr>(*streams.add(i), ST_CODECPAR);
+                    let id = get::<c_int>(par, PAR_CODEC_ID);
+                    (CStr::from_ptr((a.avcodec_get_name)(id)).to_string_lossy().into_owned(), 0)
+                })
+                .collect();
+            let mut pkt = (a.av_packet_alloc)();
+            while (a.av_read_frame)(ctx, pkt) >= 0 {
+                let i = get::<c_int>(pkt, PKT_STREAM_INDEX) as usize;
+                if let Some(s) = out.get_mut(i) {
+                    s.1 += 1;
+                }
+                (a.av_packet_unref)(pkt);
+            }
+            (a.av_packet_free)(&mut pkt);
+            (a.avformat_close_input)(&mut ctx);
+            Some((name, out))
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    fn bin() -> Option<std::path::PathBuf> {
+        let p = std::path::PathBuf::from(r"C:\Program Files\obs-studio\bin\64bit");
+        p.join("avcodec-62.dll").is_file().then_some(p)
+    }
+
+    /// Une seconde d'images et de son en x264 + AAC dans un MKV, relue.
+    #[test]
+    fn enregistre_x264_aac_en_mkv() {
+        let Some(dir) = bin() else { return };
+        let tmp = std::env::temp_dir().join(format!("obs-rs-enc-{}.mkv", std::process::id()));
+        let spec = Spec {
+            url: tmp.to_string_lossy().into_owned(),
+            format: None,
+            muxer: String::new(),
+            video: Some(VideoSpec {
+                codec: "libx264".into(),
+                width: 64,
+                height: 48,
+                fps: (30, 1),
+                options: vec![("preset".into(), "veryfast".into()), ("crf".into(), "23".into())],
+                color: ColorSpace::Bt709,
+                full_range: false,
+                pix_fmt: "yuv420p".into(),
+            }),
+            audio: vec![AudioSpec {
+                codec: "aac".into(),
+                sample_rate: 48000,
+                channels: 2,
+                bitrate: 160,
+                title: "Piste 1".into(),
+                options: Vec::new(),
+            }],
+        };
+        let mut w = Writer::open(&dir, &spec).expect("ouverture");
+        let mut rgba = vec![0u8; 64 * 48 * 4];
+        for f in 0..30i64 {
+            for (i, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                px.copy_from_slice(&[(i as i64 + f * 8) as u8, 128, 64, 255]);
+            }
+            w.video(&rgba, 64, 48, f).expect("image");
+        }
+        let tone: Vec<f32> = (0..48000).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+        for k in 0..10 {
+            let part = &tone[k * 4800..(k + 1) * 4800];
+            w.audio(0, &[part, part], (k * 4800) as i64).expect("son");
+        }
+        assert!(w.bytes() > 0);
+        w.finish().expect("fin");
+        let (name, streams) = probe(&dir, &tmp.to_string_lossy()).expect("relecture");
+        let _ = std::fs::remove_file(&tmp);
+        assert!(name.contains("matroska"), "{name}");
+        assert_eq!(streams[0], ("h264".to_owned(), 30));
+        assert_eq!(streams[1].0, "aac");
+        // 48000 échantillons par blocs de 1024 : 47 blocs pleins + la fin.
+        assert!(streams[1].1 >= 47, "{:?}", streams[1]);
+        let tmp2 = std::env::temp_dir().join(format!("obs-rs-enc-c-{}.mkv", std::process::id()));
+        let mut spec2 = spec.clone();
+        spec2.url = tmp2.to_string_lossy().into_owned();
+        spec2.audio.clear();
+        let mut w = Writer::open(&dir, &spec2).expect("ouverture");
+        let px: Vec<u8> = [200u8, 40, 90, 255].repeat(64 * 48);
+        for f in 0..3 {
+            w.video(&px, 64, 48, f).expect("image");
+        }
+        w.finish().expect("fin");
+        let (fw, fh, img) = first_frame(&dir, &tmp2.to_string_lossy()).expect("décodée");
+        let _ = std::fs::remove_file(&tmp2);
+        assert_eq!((fw, fh), (64, 48));
+        let c = &img[(24 * 64 + 32) * 4..][..3];
+        for (got, want) in c.iter().zip([200u8, 40, 90]) {
+            assert!(got.abs_diff(want) <= 4, "{c:?}");
+        }
+    }
+
+    /// Réglage inconnu : refusé avec son nom, rien n'est écrit.
+    #[test]
+    fn reglage_inconnu_refuse() {
+        let Some(dir) = bin() else { return };
+        let tmp = std::env::temp_dir().join(format!("obs-rs-enc-bad-{}.mp4", std::process::id()));
+        let spec = Spec {
+            url: tmp.to_string_lossy().into_owned(),
+            format: None,
+            muxer: String::new(),
+            video: Some(VideoSpec {
+                codec: "libx264".into(),
+                width: 32,
+                height: 32,
+                fps: (30, 1),
+                options: vec![("pas_un_reglage".into(), "1".into())],
+                color: ColorSpace::Bt709,
+                full_range: false,
+                pix_fmt: "yuv420p".into(),
+            }),
+            audio: Vec::new(),
+        };
+        let e = Writer::open(&dir, &spec).err().expect("refus");
+        assert!(e.contains("pas_un_reglage"), "{e}");
+        let _ = std::fs::remove_file(&tmp);
+    }
+}

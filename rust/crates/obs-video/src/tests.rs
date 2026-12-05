@@ -624,3 +624,33 @@ fn espace_etendu_et_mappage_tonal() {
     let p = hdr_chain(&mut e, gray, power, crop, false);
     assert!((p[0] as i32 - 121).abs() <= 1, "{p:?}");
 }
+
+/// Relecture sans attente : l'image arrive après la copie du GPU, identique
+/// à la relecture bloquante.
+#[test]
+fn relecture_sans_attente() {
+    let Some(mut e) = engine() else { return };
+    let t = e.create_target(300, 7);
+    e.render(
+        &t,
+        &[Node::Solid {
+            xf: translate(100.0, 0.0),
+            width: 50.0,
+            height: 7.0,
+            color: color_srgb(0xFF00FF00),
+            blend: Blend::Straight,
+            srgb: true,
+        }],
+    );
+    let r = e.read_start(&t);
+    let img = loop {
+        if let Some(img) = e.read_finish(&r, false) {
+            break img;
+        }
+        std::thread::yield_now();
+    };
+    assert_eq!((r.width, r.height), (300, 7));
+    assert_eq!(img, e.read(&t));
+    assert_eq!(px(&img, 300, 120, 3), [0, 255, 0, 255]);
+    assert_eq!(px(&img, 300, 99, 3), [0, 0, 0, 0]);
+}

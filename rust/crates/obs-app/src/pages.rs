@@ -59,12 +59,7 @@ fn size_text(bytes: u64) -> String {
 impl App {
     pub(crate) fn stats_page(&mut self, ui: &mut egui::Ui) {
         egui::ScrollArea::vertical().id_salt("stats").auto_shrink(false).show(ui, |ui| {
-            page_title(
-                ui,
-                "Statistiques",
-                "Mesures en direct de ce programme. Les statistiques de diffusion et d'enregistrement \
-                 (images perdues, débit) viendront avec les sorties (phase 5).",
-            );
+            page_title(ui, "Statistiques", "Mesures en direct de ce programme et de ses sorties.");
             let m = &self.metrics;
             let w = ((ui.available_width() - 3.0 * 12.0) / 4.0).max(150.0);
             ui.horizontal(|ui| {
@@ -102,6 +97,12 @@ impl App {
                                 kv(ui, "Dossier", p.display().to_string());
                                 kv(ui, "Disque", d.mount.clone());
                                 kv(ui, "Espace libre", format!("{} sur {}", size_text(d.free), size_text(d.total)));
+                                // `Basic.Stats.DiskFullIn` : au débit de l'enregistrement.
+                                if self.recording_active() && self.rec_ui.kbps > 0.0 {
+                                    let secs = d.free as f64 / (self.rec_ui.kbps * 1000.0 / 8.0);
+                                    let (h, m) = ((secs / 3600.0) as u64, ((secs / 60.0) as u64) % 60);
+                                    kv(ui, "Disque plein dans (env.)", format!("{h} heures, {m} minutes"));
+                                }
                             }
                             (Some(p), None) => {
                                 kv(ui, "Dossier", p.display().to_string());
@@ -145,6 +146,58 @@ impl App {
                         Err(e) => kv(ui, "Collection", format!("illisible : {e}")),
                     });
                 });
+            });
+            ui.add_space(12.0);
+
+            // Tableau des sorties (`OBSBasicStats::OutputLabels`).
+            card(ui, icon::RECORD, "Sorties", |ui| {
+                egui::Grid::new("sorties").num_columns(5).spacing([28.0, 8.0]).show(ui, |ui| {
+                    for h in ["Sortie", "État", "Trames perdues (réseau)", "Données transmises (total)", "Débit"] {
+                        ui.label(RichText::new(h).small().color(ICON()));
+                    }
+                    ui.end_row();
+                    ui.label(RichText::new("Diffusion (Streaming)").color(TITLE()));
+                    ui.label(RichText::new("Inactif").color(ICON()));
+                    for _ in 0..3 {
+                        ui.label(RichText::new("—").color(PARAGRAPH()));
+                    }
+                    ui.end_row();
+                    ui.label(RichText::new("Enregistrement").color(TITLE()));
+                    match &self.rec_ui.rec {
+                        Some(r) => {
+                            let (t, c) = if r.is_paused() {
+                                ("En pause", INFO())
+                            } else {
+                                ("Enregistrement en cours", METER_GREEN())
+                            };
+                            ui.label(RichText::new(t).color(c));
+                            ui.label(RichText::new("—").color(PARAGRAPH()));
+                            let mb = self.rec_ui.total_bytes() as f64 / (1024.0 * 1024.0);
+                            ui.label(RichText::new(format!("{mb:.1} Mo").replace('.', ",")).color(PARAGRAPH()));
+                            ui.label(RichText::new(format!("{:.0} kb/s", self.rec_ui.kbps)).color(PARAGRAPH()));
+                        }
+                        None => {
+                            ui.label(RichText::new("Inactif").color(ICON()));
+                            for _ in 0..3 {
+                                ui.label(RichText::new("—").color(PARAGRAPH()));
+                            }
+                        }
+                    }
+                    ui.end_row();
+                });
+                if let Some(r) = &self.rec_ui.rec {
+                    use std::sync::atomic::Ordering::Relaxed;
+                    let (lag, total) = (r.stats.lagged.load(Relaxed), r.stats.frames.load(Relaxed));
+                    let pct = if total > 0 { lag as f64 * 100.0 / total as f64 } else { 0.0 };
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Images manquées (à cause d'un retard de rendu) : {lag} / {total} ({})",
+                            format!("{pct:.1} %").replace('.', ",")
+                        ))
+                        .color(if lag > 0 { WARNING() } else { PARAGRAPH() }),
+                    );
+                }
             });
             ui.add_space(12.0);
 

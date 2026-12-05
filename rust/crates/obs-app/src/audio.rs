@@ -804,6 +804,7 @@ fn open(
     let chain = chain.clone();
 
     let meter = meter.clone();
+    let uuid = source.uuid.clone();
     let mut planes: Vec<Vec<f32>> = vec![Vec::new(); n];
     // Horodatage des paquets, au fil des échantillons (la suppression du
     // bruit s'en sert pour repérer les coupures).
@@ -844,6 +845,9 @@ fn open(
                 None => levels,
             });
             m.last_update = Some(Instant::now());
+            drop(m);
+            // Vers les pistes des sorties (enregistrement, diffusion).
+            crate::mixbus::global().push(&uuid, &planes, packet.frames, rate, silenced);
         },
         |_| {},
         None,

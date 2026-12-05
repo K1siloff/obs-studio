@@ -207,7 +207,7 @@ fn closest(list: &[i64], bitrate: i64) -> i64 {
 
 /// Valeur chargée puis limitée comme OBS (`FindClosest…` puis
 /// `RestrictResetBitrates`).
-fn fit_bitrate(raw: i64, surround: bool) -> i64 {
+pub(crate) fn fit_bitrate(raw: i64, surround: bool) -> i64 {
     let b = closest(&audio_bitrates(true), raw);
     let list = audio_bitrates(surround);
     if list.contains(&b) { b } else { closest(&list, 160) }
@@ -460,7 +460,7 @@ impl EncEdit {
     }
 
     /// Réglages effectifs : valeurs de l'utilisateur sur les défauts.
-    fn effective(&self, caps: &NvCaps) -> Data {
+    pub(crate) fn effective(&self, caps: &NvCaps) -> Data {
         let mut s = self.data.clone();
         encoder_props::defaults(&self.id, caps, &mut s);
         s

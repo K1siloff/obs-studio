@@ -820,12 +820,43 @@ impl App {
             ui.vertical_centered(|ui| {
                 let w = ui.available_width();
                 let size = egui::vec2(w, 28.0);
-                let tip = "Les sorties (encodeurs, enregistrement, diffusion) arrivent en phase 5";
+                let tip = "La diffusion arrive avec les sorties réseau";
                 // Texte centré, comme les boutons d'OBS.
-                for t in ["Démarrer le streaming", "Démarrer l'enregistrement"] {
-                    ui.add_enabled_ui(false, |ui| ui.add_sized(size, egui::Button::new(t)))
-                        .inner
-                        .on_disabled_hover_text(tip);
+                ui.add_enabled_ui(false, |ui| ui.add_sized(size, egui::Button::new("Démarrer le streaming")))
+                    .inner
+                    .on_disabled_hover_text(tip);
+                // « Démarrer l'enregistrement », coché pendant l'enregistrement,
+                // et le bouton de pause à côté quand la sortie le permet.
+                let active = self.recording_active();
+                let pausable = self.rec_ui.rec.as_ref().is_some_and(|r| r.plan.pausable);
+                let paused = self.rec_ui.rec.as_ref().is_some_and(|r| r.is_paused());
+                // Rangée de la largeur des autres boutons : le bouton principal,
+                // puis la pause collée à droite.
+                let (row, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                let pause_w = if pausable { 32.0 } else { 0.0 };
+                let gap = if pausable { 4.0 } else { 0.0 };
+                let main = egui::Rect::from_min_size(row.min, egui::vec2(row.width() - pause_w - gap, row.height()));
+                let label = if active { "Arrêter l'enregistrement" } else { "Démarrer l'enregistrement" };
+                let b = egui::Button::new(label)
+                    .fill(if active { PRIMARY() } else { BORDER() })
+                    .stroke(Stroke::new(1.0, if active { ACCENT() } else { BORDER() }))
+                    .wrap_mode(egui::TextWrapMode::Truncate);
+                if ui.put(main, b).on_hover_text(label).clicked() {
+                    self.record_clicked();
+                }
+                if pausable {
+                    let (glyph, hint) = if paused {
+                        (icon::PLAY, "Reprendre l'enregistrement")
+                    } else {
+                        (icon::PAUSE, "Mettre en pause l'enregistrement")
+                    };
+                    let pr = egui::Rect::from_min_size(
+                        egui::pos2(main.right() + gap, row.top()),
+                        egui::vec2(pause_w, row.height()),
+                    );
+                    if ui.put(pr, egui::Button::new(glyph)).on_hover_text(hint).clicked() {
+                        self.toggle_pause();
+                    }
                 }
                 // Bouton coché en bleu, comme `QPushButton:checked` d'OBS.
                 let studio = egui::Button::new("Mode studio")

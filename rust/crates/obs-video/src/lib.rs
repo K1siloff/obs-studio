@@ -901,6 +901,63 @@ impl Engine {
         self.queue.submit([encoder.finish()]);
     }
 
+    /// Lance la relecture d'une cible sans attendre le GPU (sorties) :
+    /// [`Engine::read_finish`] rend l'image une fois la copie faite.
+    pub fn read_start(&self, t: &Texture) -> Readback {
+        let row = (4 * t.width).div_ceil(256) * 256;
+        let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("obs-video relecture"),
+            size: (row * t.height) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &t.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(t.height),
+                },
+            },
+            wgpu::Extent3d { width: t.width, height: t.height, depth_or_array_layers: 1 },
+        );
+        self.queue.submit([encoder.finish()]);
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = done.clone();
+        buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            if r.is_ok() {
+                flag.store(true, std::sync::atomic::Ordering::Release);
+            }
+        });
+        Readback { buf, width: t.width, height: t.height, row, done }
+    }
+
+    /// L'image d'une relecture lancée, si le GPU l'a copiée (sans
+    /// attendre) ; `wait` attend la fin de la copie.
+    pub fn read_finish(&self, r: &Readback, wait: bool) -> Option<Vec<u8>> {
+        let poll = if wait { wgpu::PollType::wait_indefinitely() } else { wgpu::PollType::Poll };
+        let _ = self.device.poll(poll);
+        if !r.done.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        let mapped = r.buf.slice(..).get_mapped_range().ok()?;
+        let mut out = Vec::with_capacity((4 * r.width * r.height) as usize);
+        for y in 0..r.height as usize {
+            out.extend_from_slice(&mapped[y * r.row as usize..][..4 * r.width as usize]);
+        }
+        drop(mapped);
+        r.buf.unmap();
+        Some(out)
+    }
+
     /// Relit une cible en RGBA 8 bits (valeurs sRGB), pour les sorties et
     /// les tests.
     pub fn read(&self, t: &Texture) -> Vec<u8> {
@@ -940,6 +997,15 @@ impl Engine {
         }
         out
     }
+}
+
+/// Relecture en cours d'une cible ([`Engine::read_start`]).
+pub struct Readback {
+    buf: wgpu::Buffer,
+    pub width: u32,
+    pub height: u32,
+    row: u32,
+    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Parcourt l'arbre : les calques sont enregistrés (et rendus) avant la

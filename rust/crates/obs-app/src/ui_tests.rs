@@ -627,7 +627,19 @@ ProfileDir=Essai
     let rows = &h.state().settings.as_ref().unwrap().hotkeys.rows;
     // Interface d'abord, sans groupe.
     let front: Vec<&str> = rows.iter().take_while(|r| r.source.is_none()).map(|r| r.full_name.as_str()).collect();
-    assert_eq!(front, ["Activer le mode studio", "Désactiver le mode studio", "Transition"]);
+    assert_eq!(
+        front,
+        [
+            "Démarrer l'enregistrement",
+            "Arrêter l'enregistrement",
+            "Mettre en pause l'enregistrement",
+            "Reprendre l'enregistrement",
+            "Fractionner le fichier cible",
+            "Activer le mode studio",
+            "Désactiver le mode studio",
+            "Transition"
+        ]
+    );
     let order: Vec<(&str, &str)> =
         rows.iter().filter_map(|r| r.source.as_ref().map(|s| (s.1.as_str(), r.full_name.as_str()))).take(6).collect();
     assert_eq!(
@@ -4000,4 +4012,81 @@ fn filtre_delai_de_rendu() {
         h.run_steps(1);
     }
     assert_eq!(px(&h), [255, 0, 0, 255]);
+}
+
+/// Enregistrement réel : profil en sortie simple (x264 « Petite taille »,
+/// MKV), bouton « Démarrer l'enregistrement », une seconde de programme,
+/// arrêt ; le fichier écrit par le FFmpeg d'OBS est relu.
+#[test]
+fn enregistrement_reel() {
+    let Some(bin) = crate::outputs::bin_dir() else {
+        eprintln!("OBS introuvable : test sauté");
+        return;
+    };
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    let rec = dir.join("videos");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::create_dir_all(&rec).unwrap();
+    std::fs::write(
+        prof.join("basic.ini"),
+        format!(
+            "[General]\nName=Essai\n\n[Video]\nBaseCX=320\nBaseCY=180\nOutputCX=160\nOutputCY=90\nFPSCommon=30\n\
+             AutoRemux=false\n\n[Output]\nMode=Simple\nFilenameFormatting=essai %CCYY\n\n[SimpleOutput]\n\
+             FilePath={}\nRecQuality=Small\nRecEncoder=x264\nRecFormat2=mkv\nRecTracks=3\n",
+            rec.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n",
+    )
+    .unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    h.get_by_label("Démarrer l'enregistrement").click();
+    h.run_steps(1);
+    assert!(h.state().recording_active(), "{:?}", h.state().rec_ui.error);
+    // « Petite taille » se met en pause (encodeur à part).
+    assert!(h.state().rec_ui.rec.as_ref().unwrap().plan.pausable);
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        h.run_steps(1);
+    }
+    assert!(h.query_by_label_contains("REC 00:00:0").is_some());
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    let secs = h.state().rec_ui.rec.as_ref().unwrap().elapsed().as_secs_f64();
+    h.get_by_label("Arrêter l'enregistrement").click();
+    h.run_steps(1);
+    assert!(!h.state().recording_active());
+    assert!(h.state().rec_ui.error.is_none(), "{:?}", h.state().rec_ui.error);
+    let year = chrono::Local::now().format("%Y").to_string();
+    let file = rec.join(format!("essai {year}.mkv"));
+    assert!(file.exists(), "{file:?}");
+    let (name, streams) = obs_platform::encode::probe(&bin, &file.to_string_lossy()).expect("relu");
+    assert!(name.contains("matroska"));
+    assert_eq!(streams.len(), 3, "vidéo + pistes 1 et 2 : {streams:?}");
+    assert_eq!(streams[0].0, "h264");
+    // Une image par trentième de seconde enregistrée (horloge réelle ;
+    // les échéances manquées sont des répétitions).
+    let want = (secs * 30.0) as u64;
+    assert!(streams[0].1.abs_diff(want) <= 3, "{streams:?} pour {secs} s");
+    assert_eq!(streams[1].0, "aac");
+    assert!(streams[1].1 > 10, "{streams:?}");
+    assert!(h.state().save_state().is_some_and(|(_, t, _)| t.starts_with("Enregistrement sauvegardé dans")));
+    // Image décodée : taille de sortie, gris du fond (0xD1) de la scène A,
+    // converti en 709 limité puis relu.
+    let (w, hh, img) = obs_platform::encode::first_frame(&bin, &file.to_string_lossy()).expect("image");
+    assert_eq!((w, hh), (160, 90));
+    let c = &img[(45 * 160 + 80) * 4..][..3];
+    assert!(c.iter().all(|v| v.abs_diff(0xD1) <= 4), "{c:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -43,9 +43,11 @@ mod layout;
 mod list_motion;
 mod manage;
 mod missing;
+mod mixbus;
 mod model;
 mod motion;
 mod multiview;
+mod outputs;
 mod pages;
 mod preview;
 mod preview_guides;
@@ -54,6 +56,8 @@ mod projector;
 mod props;
 mod props_filters;
 mod props_transitions;
+mod rec_names;
+mod recording_ui;
 mod remux;
 mod scene_hotkeys;
 mod scene_mix;
@@ -465,6 +469,8 @@ struct App {
     /// Barre d'outils Sources : propriétés de la source choisie, boîte ouverte.
     ctx_cache: Option<context_bar::Cache>,
     ctx_dialog: Option<context_bar::Dialog>,
+    /// Enregistrement en cours et ses boîtes.
+    rec_ui: recording_ui::RecUi,
 }
 
 fn channels_of(setup: &str) -> usize {
@@ -712,6 +718,7 @@ impl App {
             missing: None,
             ctx_cache: None,
             ctx_dialog: None,
+            rec_ui: recording_ui::RecUi::default(),
         };
         app.snapping = xform::snapping(app.dir.as_deref());
         app.general = settings_general::General::read(app.dir.as_deref());
@@ -1187,6 +1194,10 @@ impl App {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(8.0);
+                if self.recording_active() {
+                    self.recording_status(ui);
+                    ui.add_space(14.0);
+                }
                 let metric = |ui: &mut egui::Ui, glyph: &str, text: String, tip: &str| {
                     ui.label(RichText::new(text).small().color(PARAGRAPH())).on_hover_text(tip);
                     ui.label(RichText::new(glyph).font(FontId::proportional(13.0)).color(ICON())).on_hover_text(tip);
@@ -1244,6 +1255,7 @@ impl eframe::App for App {
         self.follow_program_video();
         let decay = self.profile.as_ref().map_or(DECAY_FAST, |p| p.meter_decay);
         self.follow_program_mix();
+        self.recording_tick(&ctx);
         self.run_fades(now);
         self.hide_from_capture(now);
         self.scene_switcher_tick(&ctx, now);
@@ -1389,6 +1401,7 @@ impl eframe::App for App {
         }
         self.missing_window(&ctx);
         self.context_dialogs(&ctx);
+        self.recording_dialogs(&ctx);
         self.sync_audio();
         self.run_hotkey_actions();
         // Requêtes et événements d'obs-websocket.
