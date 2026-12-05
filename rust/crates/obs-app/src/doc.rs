@@ -427,6 +427,16 @@ impl Doc {
         })
     }
 
+    /// Modifie un élément sans étape d'annulation (durée d'une transition
+    /// d'élément, comme OBS).
+    pub fn edit_item_quiet(&mut self, scene: &str, id: i64, f: impl FnOnce(&mut SceneItem)) -> bool {
+        self.edit_scene_with(None, scene, |s, _| {
+            if let Some(item) = s.items.iter_mut().find(|i| i.id == id) {
+                f(item);
+            }
+        })
+    }
+
     fn set_top(&mut self, key: &str, value: &str) {
         self.coll.data.set_string(key, value);
     }

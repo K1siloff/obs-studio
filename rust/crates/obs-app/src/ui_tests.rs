@@ -1113,10 +1113,7 @@ fn rendu_des_elements() {
     assert_eq!(fond.blend_type, obs_scene::BlendType::Multiply);
     assert_eq!(fond.scale_filter, obs_scene::ScaleFilter::Lanczos);
     assert_eq!(fond.blend_method, obs_scene::BlendMethod::SrgbOff);
-    assert_eq!(
-        h.state().doc.as_ref().unwrap().undo_label(),
-        Some("Méthode de Fusion sur \"Fond\" dans \"A\"")
-    );
+    assert_eq!(h.state().doc.as_ref().unwrap().undo_label(), Some("Méthode de Fusion sur \"Fond\" dans \"A\""));
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     h.run_steps(3);
     let fond = item(&saved(&mut h, &dir), "A", "Fond");
@@ -1145,4 +1142,51 @@ fn rendu_des_elements() {
     let c = saved(&mut h, &dir);
     let fond = c.sources().into_iter().find(|s| s.name == "Fond").unwrap();
     assert_eq!(fond.deinterlace_mode, obs_scene::DeinterlaceMode::Yadif2x);
+}
+
+/// Transitions d'affichage et de masquage : Fondu choisi (nom et durée
+/// d'OBS), durée changée sans étape d'annulation, copier puis coller sur
+/// le masquage d'un autre élément, Aucune.
+#[test]
+fn transitions_des_elements() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let open = |h: &mut Harness<'static, App>, row: &str, menu: &str| {
+        h.get_by_label(row).click_secondary();
+        h.run_steps(2);
+        h.get_by_label_contains(menu).click();
+        h.run_steps(2);
+    };
+    open(&mut h, "Fond", "Transition à l'affichage");
+    h.get_by_label("Fondu").click();
+    h.run_steps(3);
+    let fond = item(&saved(&mut h, &dir), "A", "Fond");
+    let t = fond.show_transition.transition.clone().unwrap();
+    assert_eq!(t.id, "fade_transition");
+    assert_eq!(t.name, "Fond Transition à l'affichage");
+    assert_eq!(fond.show_transition.duration, 300);
+    assert_eq!(h.state().doc.as_ref().unwrap().undo_label(), Some("Afficher la transition pour 'Fond'"));
+    // Durée : champ du menu.
+    open(&mut h, "Fond", "Transition à l'affichage");
+    h.get_by_label("Durée de la transition à l'affichage").set_value_accesskit(1200.0);
+    h.run_steps(3);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Copier").click();
+    h.run_steps(3);
+    assert_eq!(item(&saved(&mut h, &dir), "A", "Fond").show_transition.duration, 1200);
+    assert_eq!(h.state().doc.as_ref().unwrap().undo_label(), Some("Afficher la transition pour 'Fond'"));
+    // Coller sur le masquage de Titre.
+    open(&mut h, "Titre", "Transition de masquage");
+    h.get_by_label("Coller").click();
+    h.run_steps(3);
+    let titre = item(&saved(&mut h, &dir), "A", "Titre");
+    assert_eq!(titre.hide_transition.duration, 1200);
+    assert_eq!(titre.hide_transition.transition.unwrap().name, "Fond Transition à l'affichage");
+    // Aucune.
+    open(&mut h, "Fond", "Transition à l'affichage");
+    h.get_by_label("Aucune").click();
+    h.run_steps(3);
+    assert_eq!(item(&saved(&mut h, &dir), "A", "Fond").show_transition, obs_scene::ItemTransition::default());
 }

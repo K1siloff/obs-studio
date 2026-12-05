@@ -90,6 +90,17 @@ pub enum Cmd {
         mode: Option<obs_scene::DeinterlaceMode>,
         order: Option<obs_scene::DeinterlaceFieldOrder>,
     },
+    /// Transition à l'affichage (`show`) ou de masquage d'un élément.
+    ItemTransition {
+        scene: String,
+        id: i64,
+        /// Nom de la source, pour la ligne d'annulation.
+        name: String,
+        show: bool,
+        op: crate::item_transition::TransOp,
+    },
+    /// Copier une transition d'affichage ou de masquage.
+    CopyTransition(obs_scene::ItemTransition),
     /// « Grouper les éléments sélectionnés ».
     Group {
         scene: String,
@@ -140,6 +151,8 @@ pub struct Clip {
     pub duplicate: bool,
     /// Source dont les filtres ont été copiés.
     pub filters: Option<String>,
+    /// Une transition d'affichage ou de masquage a été copiée.
+    pub transition: bool,
 }
 
 impl App {
@@ -170,7 +183,13 @@ impl App {
     pub(crate) fn clip(&self) -> Clip {
         let (reference, duplicate) =
             self.doc.as_ref().map_or((false, false), |d| crate::doc::paste_kinds(d, &self.clipboard));
-        Clip { transform: self.copied_transform.is_some(), reference, duplicate, filters: self.copied_filters.clone() }
+        Clip {
+            transform: self.copied_transform.is_some(),
+            reference,
+            duplicate,
+            filters: self.copied_filters.clone(),
+            transition: self.copied_transition.as_ref().is_some_and(|t| t.transition.is_some()),
+        }
     }
 
     pub(crate) fn notify(&mut self, text: impl Into<String>) {
@@ -204,6 +223,10 @@ impl App {
             }
             Cmd::Properties(uuid) => return self.open_properties(&uuid),
             Cmd::CustomColor { scene, id } => return self.open_color_dialog(scene, id),
+            Cmd::CopyTransition(t) => {
+                self.copied_transition = Some(t);
+                return;
+            }
             _ => {}
         }
         let clipboard = self.clipboard.clone();
@@ -297,6 +320,21 @@ impl App {
                     }
                 })
             }
+            Cmd::ItemTransition { scene, id, name, show, op } => {
+                use crate::item_transition::{TransOp, apply, undo_label};
+                let default_ms = crate::item_transition::frontend_ms(doc.coll.transition_duration());
+                let copied = self.copied_transition.clone();
+                let f = |i: &mut obs_scene::SceneItem| {
+                    let t = if show { &mut i.show_transition } else { &mut i.hide_transition };
+                    apply(t, &op, show, &name, default_ms, copied.as_ref());
+                };
+                if matches!(op, TransOp::Duration(_)) {
+                    doc.edit_item_quiet(&scene, id, f)
+                } else {
+                    doc.new_step();
+                    doc.edit_item(&undo_label(show, &name), &scene, id, |i, _| f(i))
+                }
+            }
             Cmd::Group { scene, id } => {
                 let sizes = &self.sizes;
                 let size = |i: &obs_scene::SceneItem| sizes.get(&i.source_uuid).copied().unwrap_or((0, 0));
@@ -357,6 +395,7 @@ impl App {
             | Cmd::CopySource { .. }
             | Cmd::CopyFilters(_)
             | Cmd::CustomColor { .. }
+            | Cmd::CopyTransition(_)
             | Cmd::Properties(_) => false,
         };
         if changed {
@@ -900,7 +939,8 @@ pub fn item_menu(
     group: (bool, bool),
     color: crate::item_color::ItemColor,
     // L'élément et sa source, pour les menus de rendu.
-    render: Option<(&obs_scene::SceneItem, &obs_scene::Source)>,
+    // et la durée de la transition de la scène.
+    render: Option<(&obs_scene::SceneItem, &obs_scene::Source, u32)>,
     clip: &Clip,
     filters: usize,
     cmd: &mut Option<Cmd>,
@@ -911,10 +951,12 @@ pub fn item_menu(
         crate::item_color::color_menu(ui, scene, id, color, cmd)
     });
     ui.separator();
-    if let Some((item, src)) = render
+    if let Some((item, src, ms)) = render
         && crate::item_render::has_video(&src.id)
     {
         crate::item_render::render_menus(ui, scene, item, src, cmd);
+        crate::item_transition::transition_menu(ui, scene, item, true, ms, clip, cmd);
+        crate::item_transition::transition_menu(ui, scene, item, false, ms, clip, cmd);
         ui.separator();
     }
     if ui.button(format!("{}  Renommer", icon::PENCIL_SIMPLE)).clicked() {

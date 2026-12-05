@@ -29,6 +29,7 @@ mod editor;
 mod filters_ui;
 mod item_color;
 mod item_render;
+mod item_transition;
 mod layout;
 mod manage;
 mod model;
@@ -239,6 +240,8 @@ struct App {
     confirm: Option<edit::Confirm>,
     /// Fenêtre « Couleur personnalisée » d'un élément.
     color_dialog: Option<item_color::ColorDialog>,
+    /// Transition d'affichage ou de masquage copiée.
+    copied_transition: Option<obs_scene::ItemTransition>,
     /// Ouverture de la confirmation, pour son fondu.
     confirm_at: Instant,
     /// Page affichée à l'image précédente, et moment du changement (fondu).
@@ -423,6 +426,7 @@ impl App {
             start_rename_scene: None,
             confirm: None,
             color_dialog: None,
+            copied_transition: None,
             confirm_at: Instant::now(),
             shown_page: page,
             page_at: Instant::now(),
