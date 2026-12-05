@@ -33,6 +33,7 @@ données. Détails, conditions et méthode : [BENCHMARKS.md](BENCHMARKS.md).
 | `obs-module` | `obs-module.c`, `get_plugin_info` | découverte des modules sur le disque (dossiers `%module%`, préfixe `lib`, dossier de données), reconnaissance des plugins par leur export `obs_module_load` (lecture du PE en Rust, sans charger la DLL), `manifest.json`, traductions des modules, listes sûre, désactivée et de base, décisions de chargement dans l'ordre du C ; les modules sont des types Rust, les plugins natifs sont recensés mais jamais exécutés |
 | `obs-audio` | `obs-audio.c`, `media-io/audio-io.c`, audio d'`obs-source.c` | moteur audio : réception des échantillons et recalage des horodatages (lissage sous 70 ms, sauts au-delà de 2 s), tampons d'entrée, mise en tampon globale jusqu'à 45 tics ou fixe, actions de volume datées à l'échantillon près, sourdine, appuyer-pour-parler et appuyer-pour-couper avec leurs délais, balance (loi du sinus), mono, six pistes, sorties bornées ou non, fil audio calé sur l'horloge |
 | `obs-audio::controls` | `obs-audio-controls.c` | faders (courbes cubique, CEI et logarithmique) et vumètres (moyenne quadratique, crête échantillon, crête vraie suréchantillonnée cinq fois, refaite voie par voie à partir du SSE du C) |
+| `obs-audio::filters` | `plugins/obs-filters` (gain, inversion de polarité, noise gate, compresseur, limiteur, expandeur) | filtres audio de base, réglages et valeurs par défaut compris ; la chaîne latérale du compresseur reste à brancher |
 | `obs-scene::transform` | `update_item_transform`, `calculate_bounds_data` | placement d'un élément dans le canevas : rognage, échelle, cadre (ajusté, couvrant, étiré…), rognage au cadre, alignement, rotation, cadre de sélection |
 | `obs-app` | interface | fenêtre `obs-rs-studio` (ci-dessous) |
 | `obs-cli` | — | outil `obs-rs` (ci-dessous) |
@@ -81,6 +82,11 @@ données. Détails, conditions et méthode : [BENCHMARKS.md](BENCHMARKS.md).
   (1 à 8 canaux, tailles quelconques, crête échantillon et crête vraie,
   valeurs extrêmes et NaN) donnent les mêmes bits qu'`obs-audio-controls.c`
   (`PARITY_CONTROLS`).
+- **Parité des filtres audio** : les fichiers C d'`obs-filters` sont compilés
+  tels quels (seuls les appels au reste du moteur sont remplacés) ; 28 000
+  scénarios (réglages tirés au hasard ou par défaut, de 22,05 à 96 kHz, 1 à
+  8 canaux, réglages changés en cours de route, NaN compris), 672 000 blocs
+  et 2 308 675 872 échantillons identiques au bit près (`PARITY_FILTERS`).
 - Aucun `unsafe` dans le moteur (interdit dans le workspace) ; seuls le banc
   d'essai (pour appeler le C) et `obs-platform` (appels Win32) en utilisent.
 
@@ -119,12 +125,19 @@ dépendent ou parce que le résultat visible doit rester le même :
 - `obs-module.c` prépare un essai en `.so` qu'il écrase aussitôt, sans effet ;
 - dans libobs, `M_PI` est un `float` (`graphics/math-defs.h`) : les gains de
   balance sont calculés en simple précision, et le Rust fait de même pour
-  sortir les mêmes bits.
+  sortir les mêmes bits ;
+- l'expandeur et le compresseur ascendant élèvent au carré avec
+  `powf(x, 2)` : la bibliothèque C de Windows s'écarte parfois d'une unité au
+  dernier chiffre de `x * x`, et ce chiffre ressort dans le son. Le Rust
+  appelle le même `powf` au lieu de multiplier.
 
 Ce qui change sans changer le résultat : le C efface, copie et mixe les six
 pistes de chaque source à chaque tic ; le Rust ne touche que les pistes
 actives (ajouter +0 à un mixage ne change aucun bit) et n'alloue rien pendant
-un tic.
+un tic. Les filtres sautent les calculs dont le résultat est connu
+d'avance (`powf(10, 0)` vaut exactement 1 ; une enveloppe nettement sous le
+seuil donne un gain de 1) et appliquent le gain d'un échantillon à tous les
+canaux d'un coup.
 
 ## Fenêtre
 
@@ -155,7 +168,9 @@ cargo run --release -p obs-app      # ou target/release/obs-rs-studio.exe
   vumètre reprend les repères d'OBS (graduations tous les 6 dB, crête
   maintenue 20 s, repère de la moyenne, témoin d'entrée maintenu 1 s,
   écrêtage d'une seconde, gris en sourdine) avec des barres fines ; il suit
-  la décroissance et le type de crête réglés dans le profil. Les entrées et
+  la décroissance et le type de crête réglés dans le profil ; les filtres
+  audio portés de chaque source (gain, noise gate, compresseur…) sont
+  appliqués avant lui, comme dans OBS, et l'infobulle dit lesquels. Les entrées et
   sorties de Windows sont mesurées pour de vrai (WASAPI, sortie en boucle)
   avec le vumètre porté au bit près ; le curseur (glisser ou molette) passe
   par le fader d'OBS ; la sourdine coupe le vumètre comme dans OBS.
@@ -193,7 +208,7 @@ lancer sur des fichiers qui contiennent une clé de stream.
 
 1. **Fondations de libobs** — réglages, `.ini`, collections de scènes, outil de vérification, bancs d'essai. *Fait.*
 2. **Moteur de sources** — signaux et procédures, propriétés (`obs-properties.c`), registre des types de sources et cycle de vie, raccourcis clavier (`obs-hotkey.c`), modules et traductions (`obs-module.c`, `text-lookup.c`). *Fait.*
-3. **Audio** — mixage par blocs de 1024 échantillons (`obs-audio.c`, `audio-io.c`), volumes, balance, pistes, faders et vumètres (`obs-audio-controls.c`) : *fait*. Restent les filtres audio de base, l'audio des scènes et le rééchantillonnage.
+3. **Audio** — mixage par blocs de 1024 échantillons (`obs-audio.c`, `audio-io.c`), volumes, balance, pistes, faders et vumètres (`obs-audio-controls.c`), filtres audio de base (`obs-filters`) : *fait*. Restent la chaîne latérale du compresseur, la suppression du bruit, l'égaliseur, l'audio des scènes et le rééchantillonnage.
 4. **Vidéo** — rendu des scènes sur GPU avec `wgpu` (transformations, rognage, cadres, modes de fusion, filtres de mise à l'échelle), plusieurs canevas (horizontal et vertical).
 5. **Sortie** — encodeurs (matériels et x264 via FFmpeg), enregistrement, streaming RTMP/SRT/WHIP, tampon de relecture.
 6. **Plugins intégrés** — captures (écran, fenêtre, jeu, webcam, audio), source navigateur, et des fonctions de diffusion prêtes à l'emploi inspirées de StreamElements (alertes, widgets, chat), recodées de zéro.

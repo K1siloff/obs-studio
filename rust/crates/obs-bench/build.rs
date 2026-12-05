@@ -126,6 +126,25 @@ fn main() {
     println!("cargo:rerun-if-changed={}", libobs.join("obs-audio-controls.c").display());
     build.file(manifest.join("c/controls_shim.c"));
 
+    // Filtres audio d'obs-filters : chaque fichier est inclus tel quel par
+    // une cale (c/filters_*.c), qui ne remplace que les appels au moteur.
+    let filters = root.join("plugins/obs-filters");
+    build.include(&filters);
+    for f in ["filters_simple.c", "filters_compressor.c", "filters_limiter.c", "filters_expander.c"] {
+        build.file(manifest.join("c").join(f));
+        println!("cargo:rerun-if-changed={}", manifest.join("c").join(f).display());
+    }
+    for f in [
+        "gain-filter.c",
+        "invert-audio-polarity.c",
+        "noise-gate-filter.c",
+        "compressor-filter.c",
+        "limiter-filter.c",
+        "expander-filter.c",
+    ] {
+        println!("cargo:rerun-if-changed={}", filters.join(f).display());
+    }
+
     if cfg!(windows) {
         // Table touche -> code virtuel Windows : la fonction get_virtual_key
         // d'obs-windows.c, recopiée telle quelle (le reste du fichier tire

@@ -12,6 +12,7 @@
 
 pub mod controls;
 pub mod engine;
+pub mod filters;
 pub mod format;
 pub mod source;
 

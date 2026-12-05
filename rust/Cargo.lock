@@ -2640,6 +2640,7 @@ name = "obs-audio"
 version = "0.1.0"
 dependencies = [
  "log",
+ "obs-data",
 ]
 
 [[package]]

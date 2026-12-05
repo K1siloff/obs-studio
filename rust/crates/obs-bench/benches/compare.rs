@@ -468,7 +468,10 @@ fn audio(cr: &mut Criterion) {
                 t += step;
             })
         });
-        assert_eq!(ca.capture(0, false).0, 1);
+        // Vérifié seulement si le banc a tourné (il peut être filtré par nom).
+        if t > t0 {
+            assert_eq!(ca.capture(0, false).0, 1);
+        }
     }
     {
         let clock = Arc::new(ManualClock::default());
@@ -507,9 +510,61 @@ fn audio(cr: &mut Criterion) {
                 t += step;
             })
         });
-        assert!(calls[0].lock().unwrap().0 > 0);
+        if t > t0 {
+            assert!(calls[0].lock().unwrap().0 > 0);
+        }
     }
     g.finish();
+}
+
+/// Filtres audio d'obs-filters : un bloc de 1024 échantillons stéréo à
+/// 48 kHz, avec leurs réglages par défaut (le bloc est recopié à chaque tour
+/// des deux côtés, puisque le filtre le modifie).
+fn filters(cr: &mut Criterion) {
+    use obs_audio::filters::{self as rf, AudioInfo};
+    let src: Vec<Vec<f32>> = (0..2)
+        .map(|c| {
+            (0..1024)
+                .map(|i| ((i * (c + 3)) as f32 * 0.003).sin() * 0.4 * if i % 300 < 150 { 1.0 } else { 0.01 })
+                .collect()
+        })
+        .collect();
+    for (id, name) in [
+        ("noise_gate_filter", "noise gate"),
+        ("compressor_filter", "compresseur"),
+        ("limiter_filter", "limiteur"),
+        ("expander_filter", "expandeur"),
+        ("upward_compressor_filter", "compresseur ascendant"),
+    ] {
+        let mut g = cr.benchmark_group(format!("audio/filtre {name} (1024 échantillons, stéréo)"));
+        g.throughput(Throughput::Elements(1024));
+        let mut cf = c::CFilter::new(id, "{}", 48_000, 2).expect("filtre C");
+        let mut work = src.clone();
+        g.bench_function(BenchmarkId::from_parameter(C_NAME), |b| {
+            b.iter(|| {
+                for (w, s) in work.iter_mut().zip(&src) {
+                    w.copy_from_slice(s);
+                }
+                cf.filter(&mut work, 1024);
+                black_box(&work);
+            })
+        });
+        let mut settings = obs_data::Data::new();
+        let mut rf_ =
+            rf::create(id, &mut settings, AudioInfo { sample_rate: 48_000, channels: 2 }).expect("filtre Rust");
+        let mut work = src.clone();
+        g.bench_function(BenchmarkId::from_parameter(RUST_NAME), |b| {
+            b.iter(|| {
+                for (w, s) in work.iter_mut().zip(&src) {
+                    w.copy_from_slice(s);
+                }
+                let mut refs: Vec<&mut [f32]> = work.iter_mut().map(|p| p.as_mut_slice()).collect();
+                rf_.filter_audio(&mut refs, 1024);
+                black_box(&work);
+            })
+        });
+        g.finish();
+    }
 }
 
 fn config() -> Criterion {
@@ -520,6 +575,6 @@ fn config() -> Criterion {
 criterion_group! {
     name = benches;
     config = config();
-    targets = json_parse, json_write, settings_set_get, settings_apply, ini, callbacks, properties, hotkeys, modules, audio
+    targets = json_parse, json_write, settings_set_get, settings_apply, ini, callbacks, properties, hotkeys, modules, audio, filters
 }
 criterion_main!(benches);

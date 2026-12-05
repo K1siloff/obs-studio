@@ -29,6 +29,11 @@ Les deux moteurs traitent **exactement les mêmes données**, et le test de pari
 | Chercher 40 modules sur le disque | 1.89 ms <sub>±1 %</sub> | 1.14 ms <sub>±2 %</sub> | **1.67×** |
 | Reconnaître un plugin (DLL, 500 exports) | 49.44 µs <sub>±3 %</sub> | 44.16 µs <sub>±3 %</sub> | **1.12×** |
 | Mixer un tic audio (8 sources, 2 sorties) | 17.78 µs <sub>±1 %</sub> | 6.81 µs <sub>±2 %</sub> | **2.61×** |
+| Filtre audio : noise gate (1024 échantillons, stéréo) | 8.14 µs <sub>±1 %</sub> | 3.57 µs <sub>±1 %</sub> | **2.28×** |
+| Filtre audio : compresseur (1024 échantillons, stéréo) | 17.82 µs <sub>±1 %</sub> | 17.79 µs <sub>±1 %</sub> | **1.00×** |
+| Filtre audio : limiteur (1024 échantillons, stéréo) | 10.66 µs <sub>±1 %</sub> | 6.40 µs <sub>±0 %</sub> | **1.66×** |
+| Filtre audio : expandeur (1024 échantillons, stéréo) | 88.35 µs <sub>±0 %</sub> | 86.52 µs <sub>±1 %</sub> | **1.02×** |
+| Filtre audio : compresseur ascendant (1024 échantillons, stéréo) | 75.37 µs <sub>±1 %</sub> | 74.83 µs <sub>±1 %</sub> | **1.01×** |
 
 Temps moyen par opération, avec la demi-largeur de l'intervalle de confiance à 95 % de Criterion. Accélération = temps C ÷ temps Rust.
 
@@ -39,7 +44,7 @@ Temps moyen par opération, avec la demi-largeur de l'intervalle de confiance à
 - Rust : rustc 1.99.1 (58cf8f9c3 2026-10-13)
 - C : MSVC (`cl.exe`), optimisation `/O2` via la crate `cc` (profil `bench`)
 - Mesure : Criterion 0.5, 1 s de chauffe et 4 s de mesure par cas
-- Commit : `60293fe9d` (2026-12-04)
+- Commit : `141c7e0c9` (2026-12-05)
 
 ## Données
 

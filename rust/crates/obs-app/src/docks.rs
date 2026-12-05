@@ -288,8 +288,14 @@ fn status(strip: &Strip) -> (String, Color32) {
         Capture::NotPorted(what) => format!("Pas encore de moteur pour : {what}"),
         Capture::Failed(e) => format!("Périphérique : {e}"),
     };
-    let text =
+    let mut text =
         if strip.global { format!("{text}\nPériphérique global : présent dans toutes les scènes") } else { text };
+    if !strip.applied_filters.is_empty() {
+        text.push_str(&format!("\nFiltres appliqués avant le vumètre : {}", strip.applied_filters.join(", ")));
+    }
+    if !strip.skipped_filters.is_empty() {
+        text.push_str(&format!("\nFiltres pas encore portés (ignorés) : {}", strip.skipped_filters.join(", ")));
+    }
     let dot = match strip.capture {
         Capture::Live { .. } => METER_GREEN,
         Capture::NotPorted(_) => BUTTON,

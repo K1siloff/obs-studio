@@ -8,6 +8,7 @@
 //! moteur : leur tranche le dit.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use obs_audio::filters::{self, AudioFilter, AudioInfo, FILTER_IDS};
 use obs_audio::{Fader, FaderType, Levels, MAX_AUDIO_CHANNELS, PeakMeterType, Volmeter};
 use obs_scene::Source;
 use std::sync::{Arc, Mutex};
@@ -143,6 +144,10 @@ impl Display {
     }
 }
 
+/// Filtres audio d'OBS qui ne sont pas encore portés.
+const UNPORTED_AUDIO_FILTERS: [&str; 5] =
+    ["noise_suppress_filter", "noise_suppress_filter_v2", "basic_eq_filter", "vst_filter", "async_delay_filter"];
+
 /// Une tranche du mixeur.
 pub struct Strip {
     pub name: String,
@@ -154,6 +159,10 @@ pub struct Strip {
     pub display: Display,
     pub channels: usize,
     pub capture: Capture,
+    /// Filtres audio actifs appliqués avant le vumètre (portés au bit près).
+    pub applied_filters: Vec<String>,
+    /// Filtres audio actifs que le moteur ne sait pas encore appliquer.
+    pub skipped_filters: Vec<String>,
     _stream: Option<cpal::Stream>,
 }
 
@@ -169,6 +178,15 @@ impl Strip {
         volmeter.set_peak_meter_type(if true_peak { PeakMeterType::True } else { PeakMeterType::Sample });
         let meter = Arc::new(Mutex::new(Meter { volmeter, pending: None, last_update: None, muted: source.muted }));
 
+        let mut applied_filters = Vec::new();
+        let mut skipped_filters = Vec::new();
+        for f in source.filters.iter().filter(|f| f.enabled) {
+            if FILTER_IDS.contains(&f.id.as_str()) {
+                applied_filters.push(f.name.clone());
+            } else if UNPORTED_AUDIO_FILTERS.contains(&f.id.as_str()) {
+                skipped_filters.push(f.name.clone());
+            }
+        }
         let (stream, capture, channels) = match source.id.as_str() {
             "wasapi_input_capture" => open(source, false, &meter, output_channels),
             "wasapi_output_capture" => open(source, true, &meter, output_channels),
@@ -187,6 +205,8 @@ impl Strip {
             display: Display::default(),
             channels,
             capture,
+            applied_filters,
+            skipped_filters,
             _stream: stream,
         }
     }
@@ -269,6 +289,16 @@ fn open(
     let n = (channels as usize).min(MAX_AUDIO_CHANNELS);
     let shown = n.min(output_channels).max(1);
 
+    // Les filtres audio actifs de la source, dans l'ordre d'OBS, au format
+    // du périphérique (le moteur n'a pas encore de rééchantillonnage).
+    let info = AudioInfo { sample_rate: rate, channels: n };
+    let mut chain: Vec<Box<dyn AudioFilter>> = source
+        .filters
+        .iter()
+        .filter(|f| f.enabled)
+        .filter_map(|f| filters::create(&f.id, &mut f.settings.clone(), info))
+        .collect();
+
     let meter = meter.clone();
     let mut planes: Vec<Vec<f32>> = vec![Vec::new(); n];
     let stream = device.build_input_stream(
@@ -278,6 +308,12 @@ fn open(
             for (ch, plane) in planes.iter_mut().enumerate() {
                 plane.clear();
                 plane.extend(data.chunks_exact(channels as usize).map(|f| f[ch]));
+            }
+            if !chain.is_empty() {
+                let mut refs: Vec<&mut [f32]> = planes.iter_mut().map(Vec::as_mut_slice).collect();
+                for f in &mut chain {
+                    f.filter_audio(&mut refs, frames);
+                }
             }
             let refs: Vec<&[f32]> = planes.iter().map(Vec::as_slice).collect();
             let mut m = meter.lock().unwrap_or_else(|e| e.into_inner());

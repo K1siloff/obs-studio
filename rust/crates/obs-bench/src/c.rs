@@ -1100,3 +1100,89 @@ impl Drop for CVolmeter {
         unsafe { ac_ffi::ac_c_vol_free(self.0) }
     }
 }
+
+// ------------------------------------------------------------ filtres audio
+
+mod flt_ffi {
+    use std::ffi::{c_char, c_void};
+    macro_rules! filter_fns {
+        ($($new:ident $update:ident $filter:ident $free:ident;)*) => {
+            unsafe extern "C" {
+                $(
+                    pub fn $new(json: *const c_char, rate: u32, channels: usize) -> *mut c_void;
+                    pub fn $update(f: *mut c_void, json: *const c_char, rate: u32, channels: usize);
+                    pub fn $filter(f: *mut c_void, planes: *mut *mut f32, nplanes: usize, frames: u32);
+                    pub fn $free(f: *mut c_void);
+                )*
+            }
+        };
+    }
+    filter_fns! {
+        flt_c_gain_new flt_c_gain_update flt_c_gain_filter flt_c_gain_free;
+        flt_c_invert_new flt_c_invert_update flt_c_invert_filter flt_c_invert_free;
+        flt_c_gate_new flt_c_gate_update flt_c_gate_filter flt_c_gate_free;
+        flt_c_compressor_new flt_c_compressor_update flt_c_compressor_filter flt_c_compressor_free;
+        flt_c_limiter_new flt_c_limiter_update flt_c_limiter_filter flt_c_limiter_free;
+        flt_c_expander_new flt_c_expander_update flt_c_expander_filter flt_c_expander_free;
+        flt_c_upward_new flt_c_upward_update flt_c_upward_filter flt_c_upward_free;
+    }
+}
+
+type FltNew = unsafe extern "C" fn(*const std::ffi::c_char, u32, usize) -> *mut std::ffi::c_void;
+type FltUpdate = unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, u32, usize);
+type FltFilter = unsafe extern "C" fn(*mut std::ffi::c_void, *mut *mut f32, usize, u32);
+type FltFree = unsafe extern "C" fn(*mut std::ffi::c_void);
+
+/// Un filtre audio d'obs-filters, compilé depuis le C d'OBS.
+pub struct CFilter {
+    ptr: *mut std::ffi::c_void,
+    update: FltUpdate,
+    filter: FltFilter,
+    free: FltFree,
+    rate: u32,
+    channels: usize,
+}
+
+impl CFilter {
+    /// `id` : identifiant OBS du filtre ; `json` : ses réglages enregistrés.
+    pub fn new(id: &str, json: &str, rate: u32, channels: usize) -> Option<Self> {
+        use flt_ffi::*;
+        let (new, update, filter, free): (FltNew, FltUpdate, FltFilter, FltFree) = match id {
+            "gain_filter" => (flt_c_gain_new, flt_c_gain_update, flt_c_gain_filter, flt_c_gain_free),
+            "invert_polarity_filter" => (flt_c_invert_new, flt_c_invert_update, flt_c_invert_filter, flt_c_invert_free),
+            "noise_gate_filter" => (flt_c_gate_new, flt_c_gate_update, flt_c_gate_filter, flt_c_gate_free),
+            "compressor_filter" => {
+                (flt_c_compressor_new, flt_c_compressor_update, flt_c_compressor_filter, flt_c_compressor_free)
+            }
+            "limiter_filter" => (flt_c_limiter_new, flt_c_limiter_update, flt_c_limiter_filter, flt_c_limiter_free),
+            "expander_filter" => {
+                (flt_c_expander_new, flt_c_expander_update, flt_c_expander_filter, flt_c_expander_free)
+            }
+            "upward_compressor_filter" => {
+                (flt_c_upward_new, flt_c_upward_update, flt_c_upward_filter, flt_c_upward_free)
+            }
+            _ => return None,
+        };
+        let json = std::ffi::CString::new(json).ok()?;
+        let ptr = unsafe { new(json.as_ptr(), rate, channels) };
+        Some(Self { ptr, update, filter, free, rate, channels })
+    }
+
+    pub fn update(&mut self, json: &str) {
+        let json = std::ffi::CString::new(json).expect("JSON sans octet nul");
+        unsafe { (self.update)(self.ptr, json.as_ptr(), self.rate, self.channels) }
+    }
+
+    /// Traite les plans en place (`frames` échantillons chacun).
+    pub fn filter(&mut self, planes: &mut [Vec<f32>], frames: u32) {
+        assert!(planes.len() <= 8 && planes.iter().all(|p| p.len() >= frames as usize));
+        let mut ptrs: Vec<*mut f32> = planes.iter_mut().map(|p| p.as_mut_ptr()).collect();
+        unsafe { (self.filter)(self.ptr, ptrs.as_mut_ptr(), ptrs.len(), frames) }
+    }
+}
+
+impl Drop for CFilter {
+    fn drop(&mut self) {
+        unsafe { (self.free)(self.ptr) }
+    }
+}
