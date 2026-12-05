@@ -10,6 +10,7 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use obs_audio::filters::{self, AudioFilter, AudioInfo, AudioPacket, FILTER_IDS};
 use obs_audio::{Fader, FaderType, Levels, MAX_AUDIO_CHANNELS, PeakMeterType, Volmeter};
+use obs_data::Data;
 use obs_scene::Source;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -152,21 +153,189 @@ fn is_noise_suppress(id: &str) -> bool {
     id == "noise_suppress_filter" || id == "noise_suppress_filter_v2"
 }
 
-/// Pourquoi un filtre audio connu n'est pas appliqué, ou `None` s'il n'est
-/// pas audio.
-fn skip_reason(f: &Source, rate: Option<u32>) -> Option<String> {
-    if is_noise_suppress(&f.id) {
-        let mut s = f.settings.clone();
-        filters::defaults(&f.id, &mut s);
-        return Some(if s.get_string("method") != "rnnoise" {
-            format!("{} (méthode Speex)", f.name)
-        } else if rate.is_some_and(|r| r != 48000) {
-            format!("{} (périphérique hors 48 kHz)", f.name)
-        } else {
-            f.name.clone()
-        });
+/// Filtres audio connus d'OBS, portés ou non ; les autres filtres d'une
+/// source agissent sur l'image.
+pub fn is_audio_filter(id: &str) -> bool {
+    FILTER_IDS.contains(&id) || is_noise_suppress(id) || UNPORTED_AUDIO_FILTERS.contains(&id)
+}
+
+/// Filtres qu'on peut ajouter depuis la fenêtre Filtres : ceux qui sont
+/// portés.
+pub const ADDABLE_FILTERS: [&str; 9] = [
+    "noise_suppress_filter_v2",
+    "noise_gate_filter",
+    "gain_filter",
+    "compressor_filter",
+    "limiter_filter",
+    "expander_filter",
+    "upward_compressor_filter",
+    "basic_eq_filter",
+    "invert_polarity_filter",
+];
+
+/// Un filtre audio de la source.
+pub struct FilterSlot {
+    pub name: String,
+    pub id: String,
+    pub enabled: bool,
+    /// Réglages, avec les valeurs par défaut du filtre.
+    pub settings: Data,
+    filter: Option<Box<dyn AudioFilter>>,
+}
+
+impl FilterSlot {
+    fn new(name: String, id: String, enabled: bool, mut settings: Data) -> Self {
+        filters::defaults(&id, &mut settings);
+        Self { name, id, enabled, settings, filter: None }
     }
-    UNPORTED_AUDIO_FILTERS.contains(&f.id.as_str()).then(|| f.name.clone())
+}
+
+/// Les filtres audio d'une tranche, dans l'ordre d'OBS. Partagés entre la
+/// fenêtre Filtres, qui les modifie, et le fil de capture, qui les applique
+/// avant le vumètre.
+#[derive(Default)]
+pub struct Chain {
+    /// Format du périphérique ouvert (`None` : pas de moteur).
+    info: Option<AudioInfo>,
+    pub slots: Vec<FilterSlot>,
+    /// Filtres vidéo de la source, laissés de côté.
+    pub video_filters: usize,
+    /// Modifiée depuis la lecture du fichier d'OBS.
+    pub edited: bool,
+}
+
+impl Chain {
+    pub fn from_source(source: &Source) -> Self {
+        let slots: Vec<FilterSlot> = source
+            .filters
+            .iter()
+            .filter(|f| is_audio_filter(&f.id))
+            .map(|f| FilterSlot::new(f.name.clone(), f.id.clone(), f.enabled, f.settings.clone()))
+            .collect();
+        let video_filters = source.filters.len() - slots.len();
+        Self { info: None, slots, video_filters, edited: false }
+    }
+
+    pub fn info(&self) -> Option<AudioInfo> {
+        self.info
+    }
+
+    /// Le périphérique est ouvert : chaque filtre est créé à son format.
+    pub fn set_info(&mut self, info: AudioInfo) {
+        self.info = Some(info);
+        for i in 0..self.slots.len() {
+            self.build(i);
+        }
+    }
+
+    fn build(&mut self, i: usize) {
+        let info = self.info;
+        let slot = &mut self.slots[i];
+        slot.filter = info.and_then(|info| filters::create(&slot.id, &mut slot.settings, info));
+    }
+
+    /// Les réglages d'un filtre ont changé : il les relit (`update` d'OBS),
+    /// ou il est recréé quand il n'existait pas ou que sa méthode change.
+    pub fn settings_changed(&mut self, i: usize) {
+        self.edited = true;
+        let slot = &mut self.slots[i];
+        let wants_rnnoise = slot.settings.get_string("method") == "rnnoise";
+        let method_changed = is_noise_suppress(&slot.id) && slot.filter.is_some() != wants_rnnoise;
+        match &mut slot.filter {
+            Some(f) if !method_changed => f.update(&mut slot.settings),
+            _ => self.build(i),
+        }
+    }
+
+    pub fn set_enabled(&mut self, i: usize, on: bool) {
+        self.slots[i].enabled = on;
+        self.edited = true;
+    }
+
+    /// Ajoute un filtre porté en fin de liste, avec un nom libre.
+    pub fn add(&mut self, id: &str, label: &str) -> usize {
+        let mut name = label.to_owned();
+        let mut n = 2;
+        while self.slots.iter().any(|s| s.name == name) {
+            name = format!("{label} {n}");
+            n += 1;
+        }
+        self.slots.push(FilterSlot::new(name, id.to_owned(), true, Data::new()));
+        let i = self.slots.len() - 1;
+        self.build(i);
+        self.edited = true;
+        i
+    }
+
+    pub fn remove(&mut self, i: usize) {
+        self.slots.remove(i);
+        self.edited = true;
+    }
+
+    /// Échange deux filtres voisins (`a` < `b`).
+    pub fn swap(&mut self, a: usize, b: usize) {
+        self.slots.swap(a, b);
+        self.edited = true;
+    }
+
+    /// Passe un paquet par les filtres actifs ; `false` quand l'un d'eux
+    /// le retient.
+    pub fn process(&mut self, packet: &mut AudioPacket) -> bool {
+        self.slots.iter_mut().filter(|s| s.enabled).filter_map(|s| s.filter.as_mut()).all(|f| f.filter_packet(packet))
+    }
+
+    /// Pourquoi un filtre actif ne passe pas par le moteur (`None` s'il y
+    /// passe, ou y passera dès qu'un périphérique est mesuré).
+    pub fn problem(&self, i: usize) -> Option<String> {
+        let slot = &self.slots[i];
+        if slot.filter.is_some() {
+            return None;
+        }
+        if UNPORTED_AUDIO_FILTERS.contains(&slot.id.as_str()) {
+            return Some("pas encore porté".into());
+        }
+        if is_noise_suppress(&slot.id) {
+            if slot.settings.get_string("method") != "rnnoise" {
+                return Some("méthode Speex pas encore portée".into());
+            }
+            if let Some(info) = self.info.filter(|i| i.sample_rate != 48000) {
+                return Some(format!(
+                    "périphérique à {} Hz : RNNoise demande 48 kHz (rééchantillonnage pas encore porté)",
+                    info.sample_rate
+                ));
+            }
+        }
+        None
+    }
+
+    /// Noms des filtres actifs appliqués avant le vumètre.
+    pub fn applied(&self) -> Vec<String> {
+        (0..self.slots.len())
+            .filter(|&i| self.slots[i].enabled && self.problem(i).is_none())
+            .map(|i| self.slots[i].name.clone())
+            .collect()
+    }
+
+    /// Filtres actifs ignorés, avec la raison.
+    pub fn skipped(&self) -> Vec<String> {
+        (0..self.slots.len())
+            .filter(|&i| self.slots[i].enabled)
+            .filter_map(|i| self.problem(i).map(|r| format!("{} ({r})", self.slots[i].name)))
+            .collect()
+    }
+}
+
+/// Propriétés audio avancées enregistrées par OBS pour la source.
+#[derive(Clone, Copy, Debug)]
+pub struct AudioProps {
+    pub balance: f32,
+    /// `OBS_SOURCE_FLAG_FORCE_MONO`.
+    pub mono: bool,
+    /// Décalage de synchronisation, en nanosecondes.
+    pub sync: i64,
+    pub monitoring: bool,
+    /// Pistes 1 à 6 (bits 0 à 5).
+    pub mixers: u32,
 }
 
 /// Une tranche du mixeur.
@@ -180,10 +349,9 @@ pub struct Strip {
     pub display: Display,
     pub channels: usize,
     pub capture: Capture,
-    /// Filtres audio actifs appliqués avant le vumètre (portés au bit près).
-    pub applied_filters: Vec<String>,
-    /// Filtres audio actifs que le moteur ne sait pas encore appliquer.
-    pub skipped_filters: Vec<String>,
+    /// Filtres audio, appliqués avant le vumètre (portés au bit près).
+    pub chain: Arc<Mutex<Chain>>,
+    pub props: AudioProps,
     _stream: Option<cpal::Stream>,
 }
 
@@ -199,22 +367,10 @@ impl Strip {
         volmeter.set_peak_meter_type(if true_peak { PeakMeterType::True } else { PeakMeterType::Sample });
         let meter = Arc::new(Mutex::new(Meter { volmeter, pending: None, last_update: None, muted: source.muted }));
 
-        // Sans périphérique ouvert, les filtres portés sont listés comme ils
-        // le seraient ; `open` refait la liste avec ce qui est vraiment créé.
-        let mut applied_filters = Vec::new();
-        let mut skipped_filters = Vec::new();
-        for f in source.filters.iter().filter(|f| f.enabled) {
-            let rnnoise = is_noise_suppress(&f.id) && skip_reason(f, None).as_deref() == Some(f.name.as_str());
-            if FILTER_IDS.contains(&f.id.as_str()) || rnnoise {
-                applied_filters.push(f.name.clone());
-            } else if let Some(r) = skip_reason(f, None) {
-                skipped_filters.push(r);
-            }
-        }
-        let mut lists = (&mut applied_filters, &mut skipped_filters);
+        let chain = Arc::new(Mutex::new(Chain::from_source(source)));
         let (stream, capture, channels) = match source.id.as_str() {
-            "wasapi_input_capture" => open(source, false, &meter, output_channels, &mut lists),
-            "wasapi_output_capture" => open(source, true, &meter, output_channels, &mut lists),
+            "wasapi_input_capture" => open(source, false, &meter, &chain, output_channels),
+            "wasapi_output_capture" => open(source, true, &meter, &chain, output_channels),
             "wasapi_process_output_capture" => (None, Capture::NotPorted("audio d'une application"), output_channels),
             "ffmpeg_source" | "vlc_source" => (None, Capture::NotPorted("lecture de médias"), output_channels),
             "browser_source" => (None, Capture::NotPorted("navigateur"), output_channels),
@@ -230,8 +386,14 @@ impl Strip {
             display: Display::default(),
             channels,
             capture,
-            applied_filters,
-            skipped_filters,
+            chain,
+            props: AudioProps {
+                balance: source.balance,
+                mono: source.flags & (1 << 1) != 0,
+                sync: source.sync,
+                monitoring: source.monitoring_enabled,
+                mixers: source.mixers,
+            },
             _stream: stream,
         }
     }
@@ -239,6 +401,13 @@ impl Strip {
     /// Règle le volume depuis le curseur (déflexion de 0 à 1).
     pub fn set_deflection(&mut self, def: f32) {
         self.fader.set_deflection(def);
+        let mul = self.fader.mul();
+        self.meter.lock().unwrap_or_else(|e| e.into_inner()).volmeter.set_volume(mul);
+    }
+
+    /// Règle le volume en dB (fenêtre des propriétés avancées).
+    pub fn set_db(&mut self, db: f32) {
+        self.fader.set_db(db);
         let mul = self.fader.mul();
         self.meter.lock().unwrap_or_else(|e| e.into_inner()).volmeter.set_volume(mul);
     }
@@ -267,6 +436,12 @@ impl Strip {
         self.display.step(now, dt, fresh, idle, decay);
     }
 
+    /// Noms des filtres appliqués, et des filtres ignorés avec la raison.
+    pub fn filter_lists(&self) -> (Vec<String>, Vec<String>) {
+        let c = self.chain.lock().unwrap_or_else(|e| e.into_inner());
+        (c.applied(), c.skipped())
+    }
+
     pub fn is_live(&self) -> bool {
         matches!(self.capture, Capture::Live { .. })
     }
@@ -287,8 +462,8 @@ fn open(
     source: &Source,
     loopback: bool,
     meter: &Arc<Mutex<Meter>>,
+    chain: &Arc<Mutex<Chain>>,
     output_channels: usize,
-    lists: &mut (&mut Vec<String>, &mut Vec<String>),
 ) -> (Option<cpal::Stream>, Capture, usize) {
     let fail = |msg: String| (None, Capture::Failed(msg), output_channels);
     let host = cpal::default_host();
@@ -315,22 +490,10 @@ fn open(
     let n = (channels as usize).min(MAX_AUDIO_CHANNELS);
     let shown = n.min(output_channels).max(1);
 
-    // Les filtres audio actifs de la source, dans l'ordre d'OBS, au format
-    // du périphérique (le moteur n'a pas encore de rééchantillonnage).
-    let info = AudioInfo { sample_rate: rate, channels: n };
-    let (applied, skipped) = lists;
-    applied.clear();
-    skipped.clear();
-    let mut chain: Vec<Box<dyn AudioFilter>> = Vec::new();
-    for f in source.filters.iter().filter(|f| f.enabled) {
-        match filters::create(&f.id, &mut f.settings.clone(), info) {
-            Some(c) => {
-                chain.push(c);
-                applied.push(f.name.clone());
-            }
-            None => skipped.extend(skip_reason(f, Some(rate))),
-        }
-    }
+    // Les filtres audio de la source, au format du périphérique (le moteur
+    // n'a pas encore de rééchantillonnage).
+    chain.lock().unwrap_or_else(|e| e.into_inner()).set_info(AudioInfo { sample_rate: rate, channels: n });
+    let chain = chain.clone();
 
     let meter = meter.clone();
     let mut planes: Vec<Vec<f32>> = vec![Vec::new(); n];
@@ -350,7 +513,7 @@ fn open(
             timestamp += frames as u64 * 1_000_000_000 / rate.max(1) as u64;
             // Un filtre qui retient l'audio (comme le C qui renvoie NULL) :
             // la source ne sort rien pour ce paquet.
-            let out = chain.iter_mut().all(|f| f.filter_packet(&mut packet));
+            let out = chain.lock().unwrap_or_else(|e| e.into_inner()).process(&mut packet);
             planes = packet.planes;
             if !out {
                 return;
@@ -383,6 +546,47 @@ mod tests {
 
     fn levels(peak: f32, input: f32) -> Levels {
         Levels { magnitude: [peak - 3.0; 8], peak: [peak; 8], input_peak: [input; 8] }
+    }
+
+    /// Les changements de la fenêtre Filtres s'appliquent au paquet suivant.
+    #[test]
+    fn chaine_modifiable_en_direct() {
+        let mut c = Chain::default();
+        let g = c.add("gain_filter", "Gain");
+        assert!(c.problem(g).is_none(), "sans périphérique, le gain attend sans erreur");
+        c.set_info(AudioInfo { sample_rate: 48000, channels: 1 });
+        let run = |c: &mut Chain| {
+            let mut p = AudioPacket { planes: vec![vec![0.1; 480]], frames: 480, timestamp: 1 };
+            assert!(c.process(&mut p));
+            p.planes[0][0]
+        };
+        assert_eq!(run(&mut c), 0.1);
+        c.slots[g].settings.set_double("db", 20.0);
+        c.settings_changed(g);
+        assert!((run(&mut c) - 1.0).abs() < 1e-6, "+20 dB multiplie par 10");
+        c.set_enabled(g, false);
+        assert_eq!(run(&mut c), 0.1, "désactivé, le son passe tel quel");
+
+        // Speex est ignoré avec sa raison ; revenir à RNNoise recrée le filtre.
+        let n = c.add("noise_suppress_filter_v2", "Suppression du bruit");
+        assert!(c.problem(n).is_none());
+        c.slots[n].settings.set_string("method", "speex");
+        c.settings_changed(n);
+        assert!(c.problem(n).is_some_and(|p| p.contains("Speex")));
+        assert_eq!(c.skipped().len(), 1);
+        c.slots[n].settings.set_string("method", "rnnoise");
+        c.settings_changed(n);
+        assert!(c.problem(n).is_none());
+        assert_eq!(c.applied(), vec!["Suppression du bruit".to_owned()]);
+
+        // Noms libres, ordre et suppression.
+        let g2 = c.add("gain_filter", "Gain");
+        assert_eq!(c.slots[g2].name, "Gain 2");
+        c.swap(0, 1);
+        assert_eq!(c.slots[0].id, "noise_suppress_filter_v2");
+        c.remove(2);
+        assert_eq!(c.slots.len(), 2);
+        assert!(c.edited);
     }
 
     #[test]

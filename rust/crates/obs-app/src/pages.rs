@@ -79,7 +79,7 @@ impl App {
                     icon::MONITOR,
                     &format!("{:.0} i/s", m.fps),
                     "Interface",
-                    "Images par seconde de l'interface",
+                    "Passes de l'interface par seconde (chaque fenêtre ouverte en ajoute)",
                 );
                 let ms = format!("{:.2} ms", m.ui_ms).replace('.', ",");
                 tile(
@@ -181,19 +181,18 @@ impl App {
                         ui.label(RichText::new(peak).color(PARAGRAPH));
                         let vol = if s.muted { "coupé".to_owned() } else { db_text(s.fader.db()) };
                         ui.label(RichText::new(vol).color(if s.muted { WARNING } else { PARAGRAPH }));
+                        let (applied, skipped) = s.filter_lists();
                         ui.vertical(|ui| {
-                            if s.applied_filters.is_empty() && s.skipped_filters.is_empty() {
+                            if applied.is_empty() && skipped.is_empty() {
                                 ui.label(RichText::new("—").color(PARAGRAPH));
                             }
-                            if !s.applied_filters.is_empty() {
-                                ui.label(RichText::new(s.applied_filters.join(", ")).color(PARAGRAPH))
+                            if !applied.is_empty() {
+                                ui.label(RichText::new(applied.join(", ")).color(PARAGRAPH))
                                     .on_hover_text("Appliqués avant le vumètre, au bit près comme OBS");
                             }
-                            if !s.skipped_filters.is_empty() {
-                                ui.label(
-                                    RichText::new(format!("Ignorés : {}", s.skipped_filters.join(", "))).color(WARNING),
-                                )
-                                .on_hover_text("Pas encore portés, ou pas avec ces réglages");
+                            if !skipped.is_empty() {
+                                ui.label(RichText::new(format!("Ignorés : {}", skipped.join(", "))).color(WARNING))
+                                    .on_hover_text("Pas encore portés, ou pas avec ces réglages");
                             }
                         });
                         ui.end_row();

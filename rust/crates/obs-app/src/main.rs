@@ -21,6 +21,7 @@
 mod audio;
 mod docks;
 mod editor;
+mod filters_ui;
 mod layout;
 mod model;
 mod pages;
@@ -77,6 +78,9 @@ struct Metrics {
     disk: Option<DiskSpace>,
     last: Instant,
     last_disk: Option<Instant>,
+    /// Passes de l'interface depuis la dernière mesure. Chaque fenêtre
+    /// ouverte (bloc détaché, filtres) en ajoute : elle se dessine pendant
+    /// la passe de la fenêtre principale.
     frames: u32,
     fps: f32,
     /// Temps moyen de construction d'une image de l'interface (ms).
@@ -187,6 +191,14 @@ struct App {
     metrics: Metrics,
     shot: Option<Shot>,
     layout: layout::Layout,
+    /// Fenêtres « Filtres audio » ouvertes.
+    filter_windows: Vec<filters_ui::FilterWindow>,
+    /// Fenêtre « Propriétés audio avancées » ouverte.
+    advanced_open: bool,
+    /// Fenêtre déjà ouverte à ramener devant.
+    focus_request: Option<egui::ViewportId>,
+    /// Fenêtre Filtres à ouvrir dès que la tranche existe (`OBS_RS_FILTERS`).
+    open_filters_for: Option<String>,
 }
 
 fn channels_of(setup: &str) -> usize {
@@ -277,6 +289,10 @@ impl App {
             metrics: Metrics::new(),
             shot,
             layout,
+            filter_windows: Vec::new(),
+            advanced_open: env("OBS_RS_ADVANCED").is_some(),
+            focus_request: None,
+            open_filters_for: env("OBS_RS_FILTERS"),
         };
         if let Some(p) = collection {
             app.open(p);
@@ -445,7 +461,12 @@ impl App {
             if let Some(m) = self.metrics.memory {
                 metric(ui, icon::MEMORY, format!("{} Mo", m / (1024 * 1024)), "Mémoire utilisée par ce programme");
             }
-            metric(ui, icon::MONITOR, format!("{:.0} i/s", self.metrics.fps), "Images par seconde de l'interface");
+            metric(
+                ui,
+                icon::MONITOR,
+                format!("{:.0} i/s", self.metrics.fps),
+                "Passes de l'interface par seconde (chaque fenêtre ouverte en ajoute)",
+            );
             if let Ok(l) = &self.loaded {
                 let ms = format!("{:.1}", self.load_time.as_secs_f64() * 1000.0).replace('.', ",");
                 metric(
@@ -558,6 +579,15 @@ impl eframe::App for App {
 
         // Blocs détachés : chacun dans sa fenêtre, quelle que soit la page.
         self.detached_windows(&ctx);
+        // Fenêtres des sources audio (roue du mixeur).
+        if let Some(name) = self.open_filters_for.clone()
+            && let Some(uuid) = self.strips.iter().find(|s| s.name == name).map(|s| s.uuid.clone())
+        {
+            self.open_filters_for = None;
+            self.strip_action(filters_ui::StripAction::Filters(uuid));
+        }
+        self.filter_windows(&ctx);
+        self.advanced_window(&ctx);
         self.layout.save_if_changed(self.mixer_vertical, self.nav_open);
 
         // Capture de vérification (OBS_RS_SCREENSHOT).
@@ -569,10 +599,22 @@ impl eframe::App for App {
                 // La fenêtre principale, puis chaque bloc détaché dans un
                 // fichier à part (« capture_Mixeur audio.png »).
                 let mut targets = vec![(egui::ViewportId::ROOT, shot.path.clone())];
-                for d in &self.layout.detached {
-                    let stem = shot.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                    let path = shot.path.with_file_name(format!("{stem}_{}.png", d.dock.title()));
-                    targets.push((crate::layout::viewport_id(d.dock), path));
+                let stem = shot.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                let mut others: Vec<(egui::ViewportId, String)> = self
+                    .layout
+                    .detached
+                    .iter()
+                    .map(|d| (layout::viewport_id(d.dock), d.dock.title().to_owned()))
+                    .collect();
+                for w in &self.filter_windows {
+                    let name = self.strips.iter().find(|s| s.uuid == w.uuid).map_or("?", |s| s.name.as_str());
+                    others.push((filters_ui::filters_viewport(&w.uuid), format!("Filtres {name}").replace('/', "-")));
+                }
+                if self.advanced_open {
+                    others.push((filters_ui::advanced_viewport(), "Propriétés avancées".to_owned()));
+                }
+                for (id, what) in others {
+                    targets.push((id, shot.path.with_file_name(format!("{stem}_{what}.png"))));
                 }
                 shot.pending.store(targets.len(), Ordering::Release);
                 for (id, path) in targets {

@@ -2,6 +2,7 @@
 
 use crate::App;
 use crate::audio::{Capture, Strip};
+use crate::filters_ui::StripAction;
 use crate::model::{self, Loaded};
 use crate::theme::*;
 use crate::widgets::{
@@ -31,7 +32,7 @@ pub fn source_icon(id: &str) -> &'static str {
     }
 }
 
-fn filter_label(id: &str) -> &str {
+pub(crate) fn filter_label(id: &str) -> &str {
     match id {
         "noise_suppress_filter" | "noise_suppress_filter_v2" => "Suppression du bruit",
         "noise_gate_filter" => "Noise gate",
@@ -186,6 +187,7 @@ impl App {
         });
         self.mixer_vertical = vertical;
         let strips = &mut self.strips;
+        let mut action = None;
         section_box(ui, "mixeur", vertical, |ui| {
             if strips.is_empty() {
                 ui.add_space(8.0);
@@ -201,7 +203,7 @@ impl App {
                             let (r, _) = ui.allocate_exact_size(egui::vec2(1.0, h), Sense::hover());
                             ui.painter().rect_filled(r.shrink2(egui::vec2(0.0, 8.0)), 0.0, BORDER);
                         }
-                        vertical_strip(ui, strip, h);
+                        vertical_strip(ui, strip, h, &mut action);
                     }
                 });
             } else {
@@ -214,10 +216,13 @@ impl App {
                             Stroke::new(1.0, BORDER),
                         );
                     }
-                    horizontal_strip(ui, strip);
+                    horizontal_strip(ui, strip, &mut action);
                 }
             }
         });
+        if let Some(a) = action {
+            self.strip_action(a);
+        }
     }
 }
 
@@ -290,11 +295,12 @@ fn status(strip: &Strip) -> (String, Color32) {
     };
     let mut text =
         if strip.global { format!("{text}\nPériphérique global : présent dans toutes les scènes") } else { text };
-    if !strip.applied_filters.is_empty() {
-        text.push_str(&format!("\nFiltres appliqués avant le vumètre : {}", strip.applied_filters.join(", ")));
+    let (applied, skipped) = strip.filter_lists();
+    if !applied.is_empty() {
+        text.push_str(&format!("\nFiltres appliqués avant le vumètre : {}", applied.join(", ")));
     }
-    if !strip.skipped_filters.is_empty() {
-        text.push_str(&format!("\nFiltres pas encore portés (ignorés) : {}", strip.skipped_filters.join(", ")));
+    if !skipped.is_empty() {
+        text.push_str(&format!("\nFiltres ignorés : {}", skipped.join(", ")));
     }
     let dot = match strip.capture {
         Capture::Live { .. } => METER_GREEN,
@@ -321,7 +327,7 @@ fn mute_button(ui: &mut egui::Ui, strip: &mut Strip) {
 }
 
 /// Tranche horizontale : nom et volume, vumètre gradué, curseur et sourdine.
-fn horizontal_strip(ui: &mut egui::Ui, strip: &mut Strip) {
+fn horizontal_strip(ui: &mut egui::Ui, strip: &mut Strip, action: &mut Option<StripAction>) {
     egui::Frame::new().inner_margin(Margin { left: 12, right: 18, top: 10, bottom: 6 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -339,19 +345,20 @@ fn horizontal_strip(ui: &mut egui::Ui, strip: &mut Strip) {
             ui.allocate_exact_size(egui::vec2(ui.available_width() - 4.0, meter_extent(n) + TICKS_H), Sense::hover());
         meter(ui.painter(), rect, &strip.display, n, strip.muted, false, true);
         ui.horizontal(|ui| {
-            let w = ui.available_width() - 40.0;
+            let w = ui.available_width() - 72.0;
             let tip = volume_tip(strip);
             if let Some(def) = fader(ui, strip.fader.deflection(), egui::vec2(w, 24.0), strip.muted, false, &tip) {
                 strip.set_deflection(def);
             }
             mute_button(ui, strip);
+            crate::filters_ui::strip_menu(ui, &strip.uuid, action);
         });
     });
 }
 
 /// Tranche verticale (disposition verticale du mixeur d'OBS) : nom et
 /// volume en haut, vumètre gradué et curseur côte à côte, sourdine en bas.
-fn vertical_strip(ui: &mut egui::Ui, strip: &mut Strip, height: f32) {
+fn vertical_strip(ui: &mut egui::Ui, strip: &mut Strip, height: f32, action: &mut Option<StripAction>) {
     let width = 104.0;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     let p = ui.painter().clone();
@@ -392,10 +399,14 @@ fn vertical_strip(ui: &mut egui::Ui, strip: &mut Strip, height: f32) {
         }
     }
 
-    // Sourdine.
-    let br = Rect::from_center_size(Pos2::new(rect.center().x, rect.bottom() - 20.0), egui::vec2(28.0, 28.0));
-    let mut child = ui.new_child(egui::UiBuilder::new().id_salt(("muet", &strip.uuid)).max_rect(br));
+    // Sourdine et roue, côte à côte.
+    let br = Rect::from_center_size(Pos2::new(rect.center().x, rect.bottom() - 20.0), egui::vec2(60.0, 28.0));
+    let mut child = ui.new_child(
+        egui::UiBuilder::new().id_salt(("muet", &strip.uuid)).max_rect(br).layout(Layout::left_to_right(Align::Center)),
+    );
+    child.spacing_mut().item_spacing.x = 4.0;
     mute_button(&mut child, strip);
+    crate::filters_ui::strip_menu(&mut child, &strip.uuid, action);
 }
 
 impl App {
