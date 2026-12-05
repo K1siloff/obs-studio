@@ -87,7 +87,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Filtres d'une source | Partiel | filtres audio seulement (fenêtre Filtres audio) |
 | Interagir (navigateur, fenêtre) | Absent | |
 | Transition d'affichage / de masquage | Absent | |
-| Mode de fusion, filtre de mise à l'échelle, désentrelacement | Absent | |
+| Mode de fusion, filtre de mise à l'échelle, désentrelacement | Fait | Clic droit d'une source à image : Filtre de mise à l'échelle (6), Mode de fusion (7), Méthode de fusion (2), Désentrelacement (9 modes et ordre des champs, vidéo asynchrone seulement), libellés et lignes d'annulation d'OBS ; rangés dans l'élément (`scale_filter`, `blend_type`, `blend_method`) et la source (`deinterlace_mode`, `deinterlace_field_order`). OBS les applique ; l'aperçu d'ici les appliquera avec le moteur de rendu (ligne « Rendu vidéo des scènes »). |
 | Couleur de l'élément | Fait | Clic droit d'une source > Définir la couleur : Effacer, Couleur personnalisée (sélecteur saturation/luminosité, teinte, opacité, code `#aarrggbb`, aperçu en direct sur la ligne, Annuler rend l'ancienne), 8 pastilles d'OBS à 33 %. Rangée dans `private_settings` (`color-preset`, `color`) comme OBS ; une étape d'annulation par choix. |
 | Barres d'outils contextuelles par type (média, texte, image, capture…) | Absent | |
 | Contrôles média (lecture, pause, avance) | Absent | |
@@ -308,7 +308,7 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 |---|---|---|---|---|
 | 1. Fenêtre principale et menus | 15 | 4 | 12 | 31 |
 | 2. Bloc Scènes | 7 | 0 | 3 | 10 |
-| 3. Bloc Sources | 11 | 1 | 5 | 17 |
+| 3. Bloc Sources | 12 | 1 | 4 | 17 |
 | 4. Aperçu et éditeur | 6 | 1 | 6 | 13 |
 | 5. Audio | 9 | 0 | 8 | 17 |
 | 6. Transitions | 1 | 0 | 4 | 5 |
@@ -320,9 +320,9 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 6 | 3 | 9 | 18 |
-| **Ensemble** | **69** | **29** | **104** | **202** |
+| **Ensemble** | **70** | **29** | **103** | **202** |
 
-Sur 202 fonctions : 69 faites (34 %), 29 partielles (14 %), 104 absentes (51 %).
+Sur 202 fonctions : 70 faites (35 %), 29 partielles (14 %), 103 absentes (51 %).
 
 ## Ordre de travail
 

@@ -1089,3 +1089,60 @@ fn grouper_et_dissocier() {
     h.run_steps(3);
     assert_eq!(items(&saved(&mut h, &dir), "A"), ["Groupe", "Titre"]);
 }
+
+/// Clic droit > Mode de fusion / Filtre de mise à l'échelle / Méthode de
+/// fusion : rangés dans l'élément comme OBS, chacun sa ligne d'annulation ;
+/// pas de désentrelacement pour une source qui n'est pas une vidéo
+/// asynchrone.
+#[test]
+fn rendu_des_elements() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let pick = |h: &mut Harness<'static, App>, menu: &str, choice: &str| {
+        h.get_by_label("Fond").click_secondary();
+        h.run_steps(2);
+        h.get_by_label_contains(menu).click();
+        h.run_steps(2);
+        h.get_by_label(choice).click();
+        h.run_steps(3);
+    };
+    pick(&mut h, "Mode de fusion", "Produit");
+    pick(&mut h, "Filtre de mise à l'échelle", "Lanczos");
+    pick(&mut h, "Méthode de fusion", "SRGB désactivé");
+    let fond = item(&saved(&mut h, &dir), "A", "Fond");
+    assert_eq!(fond.blend_type, obs_scene::BlendType::Multiply);
+    assert_eq!(fond.scale_filter, obs_scene::ScaleFilter::Lanczos);
+    assert_eq!(fond.blend_method, obs_scene::BlendMethod::SrgbOff);
+    assert_eq!(
+        h.state().doc.as_ref().unwrap().undo_label(),
+        Some("Méthode de Fusion sur \"Fond\" dans \"A\"")
+    );
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(3);
+    let fond = item(&saved(&mut h, &dir), "A", "Fond");
+    assert_eq!(fond.blend_method, obs_scene::BlendMethod::Default);
+    assert_eq!(fond.scale_filter, obs_scene::ScaleFilter::Lanczos);
+    // Une couleur n'est pas une vidéo asynchrone.
+    h.get_by_label("Fond").click_secondary();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Désentrelacement").is_none());
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.get_by_label_contains("Mode de fusion").hover();
+        h.run_steps(3);
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    // Désentrelacement d'une source : écrit dans la source.
+    let uuid = "00000000-0000-4000-8000-0000000000c1".to_owned();
+    let label = "Mode de Désentrelacement sur \"Fond\"".to_owned();
+    h.state_mut().run(crate::edit::Cmd::Deinterlace {
+        uuid,
+        label,
+        mode: Some(obs_scene::DeinterlaceMode::Yadif2x),
+        order: None,
+    });
+    let c = saved(&mut h, &dir);
+    let fond = c.sources().into_iter().find(|s| s.name == "Fond").unwrap();
+    assert_eq!(fond.deinterlace_mode, obs_scene::DeinterlaceMode::Yadif2x);
+}

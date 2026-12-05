@@ -563,6 +563,7 @@ fn source_row(
                 item.locked,
                 (item.is_group, item.in_group),
                 color,
+                src.map(|s| (item, s)),
                 &c.clip,
                 c.l.source(&item.source_uuid).map_or(0, |s| s.filters.len()),
                 &mut act.cmd,

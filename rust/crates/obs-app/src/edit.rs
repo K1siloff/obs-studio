@@ -76,6 +76,20 @@ pub enum Cmd {
         scene: String,
         id: i64,
     },
+    /// Filtre de mise à l'échelle, mode ou méthode de fusion d'un élément.
+    ItemRender {
+        scene: String,
+        id: i64,
+        label: String,
+        op: crate::item_render::RenderOp,
+    },
+    /// Désentrelacement d'une source : mode ou ordre des champs.
+    Deinterlace {
+        uuid: String,
+        label: String,
+        mode: Option<obs_scene::DeinterlaceMode>,
+        order: Option<obs_scene::DeinterlaceFieldOrder>,
+    },
     /// « Grouper les éléments sélectionnés ».
     Group {
         scene: String,
@@ -268,6 +282,21 @@ impl App {
             Cmd::MoveItemTo { scene, id, pos } => doc.move_item_to(&scene, id, pos),
             Cmd::Visible { scene, id, on } => doc.set_visible(&scene, id, on),
             Cmd::Locked { scene, id, on } => doc.set_locked(&scene, id, on),
+            Cmd::ItemRender { scene, id, label, op } => {
+                doc.new_step();
+                doc.edit_item(&label, &scene, id, |i, _| op.apply(i))
+            }
+            Cmd::Deinterlace { uuid, label, mode, order } => {
+                doc.new_step();
+                doc.edit_source(&label, &uuid, |s| {
+                    if let Some(m) = mode {
+                        s.deinterlace_mode = m;
+                    }
+                    if let Some(o) = order {
+                        s.deinterlace_field_order = o;
+                    }
+                })
+            }
             Cmd::Group { scene, id } => {
                 let sizes = &self.sizes;
                 let size = |i: &obs_scene::SceneItem| sizes.get(&i.source_uuid).copied().unwrap_or((0, 0));
@@ -870,6 +899,8 @@ pub fn item_menu(
     // Groupe, et élément rangé dans un groupe.
     group: (bool, bool),
     color: crate::item_color::ItemColor,
+    // L'élément et sa source, pour les menus de rendu.
+    render: Option<(&obs_scene::SceneItem, &obs_scene::Source)>,
     clip: &Clip,
     filters: usize,
     cmd: &mut Option<Cmd>,
@@ -880,6 +911,12 @@ pub fn item_menu(
         crate::item_color::color_menu(ui, scene, id, color, cmd)
     });
     ui.separator();
+    if let Some((item, src)) = render
+        && crate::item_render::has_video(&src.id)
+    {
+        crate::item_render::render_menus(ui, scene, item, src, cmd);
+        ui.separator();
+    }
     if ui.button(format!("{}  Renommer", icon::PENCIL_SIMPLE)).clicked() {
         *cmd = Some(Cmd::Rename(uuid.to_owned()));
     }

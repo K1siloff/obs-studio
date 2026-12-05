@@ -28,6 +28,7 @@ mod edit;
 mod editor;
 mod filters_ui;
 mod item_color;
+mod item_render;
 mod layout;
 mod manage;
 mod model;
