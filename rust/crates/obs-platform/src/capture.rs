@@ -78,6 +78,9 @@ pub struct MonitorInfo {
     /// Valeur enregistrée (`monitor_id`) : nom d'interface du périphérique,
     /// sinon `\\.\DISPLAYn`.
     pub id: String,
+    /// Nom du périphérique d'affichage (`szDevice`, `\\.\DISPLAYn`), que
+    /// Qt donne comme nom d'écran.
+    pub device: String,
     /// Nom réel (« DELL U2719D »), ou `[OBS: Unknown]`.
     pub name: String,
     pub x: i32,
@@ -425,6 +428,7 @@ mod imp {
                 };
                 out.push(MonitorInfo {
                     id,
+                    device: wide(&mi.szDevice),
                     name,
                     x: r.left,
                     y: r.top,
@@ -498,6 +502,7 @@ mod tests {
     fn description_d_un_ecran() {
         let m = MonitorInfo {
             id: "x".into(),
+            device: r"\\.\DISPLAY1".into(),
             name: "DELL".into(),
             x: -1920,
             y: 0,

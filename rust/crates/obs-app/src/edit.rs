@@ -777,6 +777,10 @@ impl App {
                     self.open_scene_switcher();
                     ui.close();
                 }
+                if ui.button("Paramètres du serveur WebSocket").clicked() {
+                    self.open_ws_dialog();
+                    ui.close();
+                }
             });
             ui.menu_button("Aide", |ui| self.help_menu(ui));
         });

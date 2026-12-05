@@ -227,7 +227,7 @@ pub struct Projector {
     frame: Option<Rect>,
     client: Option<Rect>,
     /// Géométrie rangée, pour la première ouverture.
-    restore: Option<QtGeometry>,
+    pub(crate) restore: Option<QtGeometry>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -244,7 +244,12 @@ impl App {
         self.open_projector_in(kind, monitor, screens().len());
     }
 
-    fn open_projector_in(&mut self, kind: ProjKind, monitor: Option<usize>, screens: usize) -> Option<&mut Projector> {
+    pub(crate) fn open_projector_in(
+        &mut self,
+        kind: ProjKind,
+        monitor: Option<usize>,
+        screens: usize,
+    ) -> Option<&mut Projector> {
         // « seriously?  10 monitors? »
         if monitor.is_some_and(|m| m > 9 || m >= screens) {
             return None;

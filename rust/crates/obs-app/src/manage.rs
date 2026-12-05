@@ -865,7 +865,7 @@ impl App {
 
     /// Supprime la collection ou le profil en cours, puis ouvre le premier
     /// qui reste (`on_actionRemove…_triggered`).
-    fn remove_current(&mut self, kind: Kind, name: &str) {
+    pub(crate) fn remove_current(&mut self, kind: Kind, name: &str) {
         let list = self.entries(kind);
         if list.len() < 2 {
             return;

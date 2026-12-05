@@ -78,6 +78,9 @@ mod ui_tests;
 mod updates;
 mod view;
 mod widgets;
+mod ws_dialog;
+mod ws_requests;
+mod ws_server;
 mod xform;
 
 use audio::{DECAY_FAST, Strip};
@@ -341,6 +344,18 @@ struct App {
     next_projector: u64,
     /// Projecteurs tels que rangés dans la collection (`saved_projectors`).
     projector_sig: String,
+    /// Serveur WebSocket (obs-websocket 5) et ses réglages.
+    ws: Option<ws_server::Server>,
+    ws_cfg: ws_server::Config,
+    /// État de l'image précédente, pour les événements.
+    ws_prev: Option<ws_requests::WsState>,
+    /// Images rendues depuis le démarrage (`GetStats`).
+    ws_frames: u64,
+    /// Dernier envoi d'`InputVolumeMeters` (toutes les 50 ms).
+    ws_meter_at: Option<Instant>,
+    /// UUID de Fondu et Coupure pour cette session.
+    ws_builtin_uuids: Option<[String; 2]>,
+    ws_dialog: Option<ws_dialog::Dialog>,
     /// Réglages de la vue multiple.
     mv_cfg: multiview::MvCfg,
     obs_check: Option<Instant>,
@@ -456,6 +471,10 @@ impl App {
                 app.main_hwnd = w.hwnd.get();
                 app.tray = tray::Tray::create(&cc.egui_ctx, w.hwnd.get());
             }
+        }
+        // obs-websocket : réglages partagés avec OBS, serveur s'il est activé.
+        if app.shot.is_none() {
+            app.ws_load();
         }
         app
     }
@@ -584,6 +603,13 @@ impl App {
             page_at: Instant::now(),
             notice: None,
             obs_open: false,
+            ws: None,
+            ws_cfg: ws_server::Config::default(),
+            ws_prev: None,
+            ws_frames: 0,
+            ws_meter_at: None,
+            ws_builtin_uuids: None,
+            ws_dialog: None,
             closing_obs: None,
             obs_launch: None,
             browser_docks: Vec::new(),
@@ -1096,6 +1122,7 @@ impl App {
 
 impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.ws_exit();
         log::info!("==== Shutting down ==================================================");
         log::logger().flush();
     }
@@ -1254,6 +1281,8 @@ impl eframe::App for App {
         self.context_dialogs(&ctx);
         self.sync_audio();
         self.run_hotkey_actions();
+        // Requêtes et événements d'obs-websocket.
+        self.ws_frame();
         if let Some(d) = self.doc.as_mut() {
             d.save_if_due();
         }
@@ -1277,6 +1306,7 @@ impl eframe::App for App {
         self.projector_windows(&ctx);
         self.browser_dialog_window(&ctx);
         self.scene_switcher_window(&ctx);
+        self.ws_dialog_window(&ctx);
         // Pages des docks Internet : cachées si leur bloc n'est plus dessiné.
         self.browser_end_frame(&ctx);
         // Propriétés audio avancées (roue du mixeur).

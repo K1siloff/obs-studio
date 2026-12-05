@@ -15,6 +15,13 @@ path = "src/main.rs"
 base64 = "0.23"
 # Commutateur de scène automatique (`regex_match`).
 regex = "1"
+# Serveur obs-websocket : WebSocket, MsgPack, écoute double pile, hasard
+# du sel et du mot de passe, QR code des informations de connexion.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+rmp-serde = "1.3"
+socket2 = "0.6"
+getrandom = "0.3"
+qrcodegen = "1.8"
 obs-data.workspace = true
 obs-config.workspace = true
 obs-scene.workspace = true

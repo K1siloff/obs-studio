@@ -179,6 +179,10 @@ impl App {
         }
         self.strips.clear();
         self.rebuild_strips();
+        // Le port d'obs-websocket est libre : réglages relus, serveur relancé.
+        if self.shot.is_none() {
+            self.ws_load();
+        }
         log::info!("OBS closed: scene collection and profile reloaded from disk");
         self.notify("OBS est fermé : collection et profil repris ici.");
     }

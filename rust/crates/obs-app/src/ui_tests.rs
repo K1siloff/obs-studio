@@ -3155,3 +3155,213 @@ fn commutateur_de_scene_automatique() {
     assert!(h.state().switcher.settings.active);
     assert_eq!(h.state().switcher.settings.switches[0].scene, b);
 }
+
+/// Client obs-websocket de test : connexion avec le sous-protocole JSON.
+type WsClient = tungstenite::WebSocket<std::net::TcpStream>;
+
+fn ws_connect(port: u16) -> WsClient {
+    use tungstenite::client::IntoClientRequest;
+    let mut req = format!("ws://127.0.0.1:{port}").into_client_request().unwrap();
+    req.headers_mut().insert("Sec-WebSocket-Protocol", "obswebsocket.json".parse().unwrap());
+    let stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
+    let (ws, resp) = tungstenite::client::client(req, stream).unwrap();
+    assert_eq!(resp.headers().get("Sec-WebSocket-Protocol").unwrap(), "obswebsocket.json");
+    ws
+}
+
+fn ws_read(ws: &mut WsClient) -> serde_json::Value {
+    loop {
+        match ws.read().unwrap() {
+            tungstenite::Message::Text(t) => return serde_json::from_str(t.as_str()).unwrap(),
+            tungstenite::Message::Close(f) => panic!("fermé : {f:?}"),
+            _ => {}
+        }
+    }
+}
+
+fn ws_send(ws: &mut WsClient, v: serde_json::Value) {
+    ws.send(tungstenite::Message::text(v.to_string())).unwrap();
+}
+
+/// Lit jusqu'au message d'opcode `op` (les événements passent).
+fn ws_until(ws: &mut WsClient, op: u64, seen: &mut Vec<serde_json::Value>) -> serde_json::Value {
+    loop {
+        let m = ws_read(ws);
+        if m["op"] == op {
+            return m;
+        }
+        seen.push(m);
+    }
+}
+
+/// Serveur obs-websocket de l'app, piloté par un vrai client : Hello et
+/// authentification, requêtes, événement, lot, mauvais mot de passe.
+#[test]
+fn serveur_websocket_avec_un_vrai_client() {
+    use crate::ws_server as ws;
+    use serde_json::json;
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let cfg = ws::Config {
+        server_enabled: true,
+        server_port: port,
+        auth_required: true,
+        server_password: "motdepasse-essai".into(),
+        ipv4_only: true,
+        ..ws::Config::default()
+    };
+    let server = ws::Server::start(&cfg, None).unwrap();
+    server.set_ready(true);
+    h.state_mut().ws = Some(server);
+
+    let client = std::thread::spawn(move || {
+        let mut c = ws_connect(port);
+        let hello = ws_read(&mut c);
+        assert_eq!(hello["op"], 0);
+        assert_eq!(hello["d"]["obsWebSocketVersion"], "5.7.6");
+        assert_eq!(hello["d"]["rpcVersion"], 1);
+        let salt = hello["d"]["authentication"]["salt"].as_str().unwrap().to_owned();
+        let challenge = hello["d"]["authentication"]["challenge"].as_str().unwrap().to_owned();
+        let auth = ws::generate_secret(&ws::generate_secret("motdepasse-essai", &salt), &challenge);
+        ws_send(&mut c, json!({"op": 1, "d": {"rpcVersion": 1, "authentication": auth}}));
+        let mut seen = Vec::new();
+        let ident = ws_until(&mut c, 2, &mut seen);
+        assert_eq!(ident["d"]["negotiatedRpcVersion"], 1);
+
+        ws_send(&mut c, json!({"op": 6, "d": {"requestType": "GetSceneList", "requestId": "liste"}}));
+        let r = ws_until(&mut c, 7, &mut seen);
+        assert_eq!(r["d"]["requestId"], "liste");
+        assert_eq!(r["d"]["requestStatus"], json!({"result": true, "code": 100}));
+        assert_eq!(r["d"]["responseData"]["currentProgramSceneName"], "A");
+        let names: Vec<&str> = r["d"]["responseData"]["scenes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["sceneName"].as_str().unwrap())
+            .collect();
+        // Liste inversée, comme obs-websocket (index 0 en bas).
+        assert_eq!(names, vec!["C", "B", "A"]);
+
+        // Requête inconnue et champ manquant.
+        ws_send(&mut c, json!({"op": 6, "d": {"requestType": "Inexistante", "requestId": "x"}}));
+        assert_eq!(ws_until(&mut c, 7, &mut seen)["d"]["requestStatus"]["code"], 204);
+        ws_send(
+            &mut c,
+            json!({"op": 6, "d": {"requestType": "SetCurrentProgramScene", "requestId": "y", "requestData": {}}}),
+        );
+        let r = ws_until(&mut c, 7, &mut seen);
+        assert_eq!(r["d"]["requestStatus"]["code"], 300);
+        assert_eq!(
+            r["d"]["requestStatus"]["comment"],
+            "Your request must contain at least one of the following fields: `sceneName` with optional `canvasUuid` or `sceneUuid`."
+        );
+
+        ws_send(
+            &mut c,
+            json!({"op": 6, "d": {"requestType": "SetCurrentProgramScene", "requestId": "b", "requestData": {"sceneName": "B"}}}),
+        );
+        // Comme les signaux d'OBS, l'événement part avant la réponse.
+        seen.clear();
+        assert_eq!(ws_until(&mut c, 7, &mut seen)["d"]["requestStatus"]["result"], true);
+        let event = seen
+            .iter()
+            .find(|m| m["op"] == 5 && m["d"]["eventType"] == "CurrentProgramSceneChanged")
+            .expect("événement avant la réponse")
+            .clone();
+        assert_eq!(event["d"]["eventData"]["sceneName"], "B");
+        assert_eq!(event["d"]["eventIntent"], 1 << 2);
+
+        // Lot en série, avec une variable de sortie.
+        ws_send(
+            &mut c,
+            json!({"op": 8, "d": {"requestId": "lot", "executionType": 0, "requests": [
+                {"requestType": "SetCurrentProgramScene", "requestData": {"sceneName": "C"}},
+                {"requestType": "Sleep", "requestData": {"sleepMillis": 10}},
+                {"requestType": "GetCurrentProgramScene", "outputVariables": {"nom": "sceneName"}},
+                {"requestType": "SetCurrentPreviewScene", "requestData": {"sceneName": "A"}}
+            ]}}),
+        );
+        let lot = ws_until(&mut c, 9, &mut seen);
+        let res = lot["d"]["results"].as_array().unwrap();
+        assert_eq!(res.len(), 4);
+        assert_eq!(res[2]["responseData"]["sceneName"], "C");
+        // Sans mode studio, pas d'aperçu séparé.
+        assert_eq!(res[3]["requestStatus"]["code"], 506);
+        c.close(None).ok();
+
+        // Mauvais mot de passe : fermeture 4009.
+        let mut c = ws_connect(port);
+        let _ = ws_read(&mut c);
+        ws_send(&mut c, json!({"op": 1, "d": {"rpcVersion": 1, "authentication": "faux"}}));
+        let code = loop {
+            match c.read() {
+                Ok(tungstenite::Message::Close(Some(f))) => break u16::from(f.code),
+                Ok(_) => {}
+                Err(e) => panic!("{e}"),
+            }
+        };
+        assert_eq!(code, 4009);
+    });
+    let start = std::time::Instant::now();
+    while !client.is_finished() {
+        assert!(start.elapsed().as_secs() < 60, "délai dépassé");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    client.join().unwrap();
+    assert_eq!(h.state().program, "C");
+    h.state_mut().ws.take().unwrap().stop();
+}
+
+/// Outils > Paramètres du serveur WebSocket : mot de passe trop court
+/// refusé, mot de passe saisi à la main confirmé, puis enregistré comme
+/// obs-websocket ; « Générer » donne seize caractères.
+#[test]
+fn reglages_du_serveur_websocket() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    h.get_by_label("Outils").click();
+    h.run_steps(3);
+    h.get_by_label("Paramètres du serveur WebSocket").click();
+    h.run_steps(3);
+    // Authentification activée par défaut, comme obs-websocket ; décocher
+    // puis recocher passe par la vraie case.
+    assert!(h.state().ws_dialog.as_ref().unwrap().auth);
+    h.get_by_label("Utiliser l'authentification").click();
+    h.run_steps(2);
+    assert!(!h.state().ws_dialog.as_ref().unwrap().auth);
+    h.get_by_label("Utiliser l'authentification").click();
+    h.run_steps(2);
+    assert!(h.state().ws_dialog.as_ref().unwrap().auth);
+    h.get_by_label("Générer un mot de passe").click();
+    h.run_steps(2);
+    let generated = h.state().ws_dialog.as_ref().unwrap().password.clone();
+    assert_eq!(generated.len(), 16);
+    assert!(generated.chars().all(|c| c.is_ascii_alphanumeric()));
+    {
+        let d = h.state_mut().ws_dialog.as_mut().unwrap();
+        d.password = "abc".into();
+        d.edited = true;
+    }
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    h.get_by_label("Vous devez utiliser un mot de passe de 6 caractères ou plus.");
+    // Le bouton OK de la boîte de message (dessinée par-dessus).
+    h.get_all_by_label("OK").last().unwrap().click();
+    h.run_steps(3);
+    h.state_mut().ws_dialog.as_mut().unwrap().password = "mon-mot-de-passe".into();
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    h.get_by_label("Êtes-vous sûr(e) de vouloir utiliser votre propre mot de passe ?");
+    h.get_by_label("Oui").click();
+    h.run_steps(3);
+    assert!(h.state().ws_dialog.is_none());
+    let cfg: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("plugin_config/obs-websocket/config.json")).unwrap())
+            .unwrap();
+    assert_eq!(cfg["server_password"], "mon-mot-de-passe");
+    assert_eq!(cfg["auth_required"], true);
+    assert_eq!(cfg["server_port"], 4455);
+}

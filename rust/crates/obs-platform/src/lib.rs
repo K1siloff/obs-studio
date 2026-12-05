@@ -229,6 +229,42 @@ pub fn window_visible(hwnd: isize) -> bool {
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd as _) != 0 }
 }
 
+/// `QSystemTrayIcon::showMessage` : bulle de dix secondes sur l'icône de
+/// la zone de notification portée par la fenêtre cachée `hwnd`. Son
+/// identifiant n'est pas public : la seule icône de cette fenêtre accepte
+/// `NIM_MODIFY`, les autres numéros échouent sans effet.
+#[cfg(windows)]
+pub fn tray_balloon(hwnd: isize, title: &str, body: &str, warning: bool) -> bool {
+    use windows_sys::Win32::UI::Shell::{
+        NIF_INFO, NIIF_INFO, NIIF_WARNING, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
+    };
+    fn fill(dst: &mut [u16], s: &str) {
+        let n = dst.len() - 1;
+        for (d, c) in dst.iter_mut().zip(s.encode_utf16().take(n).chain(std::iter::repeat(0))) {
+            *d = c;
+        }
+    }
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd as _,
+        uFlags: NIF_INFO,
+        dwInfoFlags: if warning { NIIF_WARNING } else { NIIF_INFO },
+        ..Default::default()
+    };
+    nid.Anonymous.uTimeout = 10_000;
+    fill(&mut nid.szInfoTitle, title);
+    fill(&mut nid.szInfo, body);
+    for id in 1..=64 {
+        nid.uID = id;
+        // SAFETY : structure complète et taille juste ; une poignée ou un
+        // numéro inconnus font seulement échouer l'appel.
+        if unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) } != 0 {
+            return true;
+        }
+    }
+    false
+}
+
 /// Fenêtre réduite dans la barre des tâches.
 #[cfg(windows)]
 pub fn window_minimized(hwnd: isize) -> bool {

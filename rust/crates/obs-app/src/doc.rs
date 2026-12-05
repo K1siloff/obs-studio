@@ -55,6 +55,12 @@ pub const ADDABLE: [(&str, &str, &str); 13] = [
 /// `LIBOBS_API_VER` de `obs-config.h` (33.0.1).
 const LIBOBS_API_VER: u32 = (33 << 24) | 1;
 
+/// Version de libobs dont ce moteur reprend le comportement et les
+/// fichiers (`obs_get_version_string`).
+pub fn libobs_version() -> String {
+    format!("{}.{}.{}", LIBOBS_API_VER >> 24, (LIBOBS_API_VER >> 16) & 0xff, LIBOBS_API_VER & 0xffff)
+}
+
 pub struct Doc {
     pub path: PathBuf,
     pub coll: SceneCollection,
@@ -407,6 +413,29 @@ impl Doc {
     /// Modifie une scène ou un groupe par son modèle typé.
     pub fn edit_scene(&mut self, label: &str, name: &str, f: impl FnOnce(&mut Scene, Canvas)) -> bool {
         self.edit_scene_with(Some(label), name, f)
+    }
+
+    /// Modifie une scène sans étape d'annulation (requête d'un client
+    /// WebSocket, comme une modification faite par libobs).
+    pub fn edit_scene_quiet(&mut self, name: &str, f: impl FnOnce(&mut Scene)) -> bool {
+        self.edit_scene_with(None, name, |s, _| f(s))
+    }
+
+    /// `obs_source_remove` : la source quitte toutes les scènes et la
+    /// collection (périphérique global compris).
+    pub fn remove_source(&mut self, uuid: &str) -> bool {
+        let Some(at) = self.locate(|d| d.get_string("uuid") == uuid, true) else { return false };
+        self.begin("Supprimer");
+        self.remove_items_of(uuid);
+        match at {
+            (key, Some(_)) => {
+                if let Some(a) = self.coll.data.get_array_mut(key) {
+                    a.retain(|d| d.get_string("uuid") != uuid);
+                }
+            }
+            (key, None) => self.coll.data.erase(key),
+        }
+        true
     }
 
     /// `label` : étape d'annulation ; `None` écrit sans étape.

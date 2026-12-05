@@ -303,6 +303,81 @@ fn sample_peak(previous: [f32; 4], samples: &[f32]) -> f32 {
     hmax(peak)
 }
 
+/// Vumètre d'obs-websocket (`Utils::Obs::VolumeMeter::Meter`) : niveaux du
+/// dernier paquet, sans le volume, relevés par la capture audio de la
+/// source et lus toutes les 50 ms pour l'événement `InputVolumeMeters`.
+#[derive(Clone, Debug, Default)]
+pub struct WsMeter {
+    channels: usize,
+    previous: [[f32; 4]; MAX_AUDIO_CHANNELS],
+    magnitude: [f32; MAX_AUDIO_CHANNELS],
+    peak: [f32; MAX_AUDIO_CHANNELS],
+    /// Heure du dernier paquet, en nanosecondes (0 : aucun).
+    last_update: u64,
+}
+
+impl WsMeter {
+    /// `ResetAudioLevels`
+    fn reset(&mut self) {
+        self.last_update = 0;
+        self.magnitude = [0.0; MAX_AUDIO_CHANNELS];
+        self.peak = [0.0; MAX_AUDIO_CHANNELS];
+    }
+
+    /// `InputAudioCaptureCallback` : `ProcessAudioChannels`, `ProcessPeak`
+    /// (crête échantillon : le max part des quatre échantillons précédents
+    /// bruts, comme `GetSamplePeak`), puis `ProcessMagnitude`.
+    pub fn process(&mut self, planes: &[&[f32]], frames: usize, now_ns: u64) {
+        let channels = planes.len().min(MAX_AUDIO_CHANNELS);
+        if channels != self.channels {
+            self.channels = channels;
+            self.reset();
+        }
+        for (ch, samples) in planes.iter().take(channels).enumerate() {
+            let samples = &samples[..frames.min(samples.len())];
+            let mut peak = self.previous[ch];
+            for chunk in samples.as_chunks::<4>().0 {
+                for i in 0..4 {
+                    peak[i] = peak[i].max(chunk[i].abs());
+                }
+            }
+            let p = &mut self.previous[ch];
+            let n = samples.len();
+            *p = match n {
+                0 => *p,
+                1 => [p[1], p[2], p[3], samples[0]],
+                2 => [p[2], p[3], samples[0], samples[1]],
+                3 => [p[3], samples[0], samples[1], samples[2]],
+                _ => [samples[n - 4], samples[n - 3], samples[n - 2], samples[n - 1]],
+            };
+            self.peak[ch] = peak[0].max(peak[1]).max(peak[2]).max(peak[3]);
+        }
+        for p in &mut self.peak[channels..] {
+            *p = 0.0;
+        }
+        for (ch, samples) in planes.iter().take(channels).enumerate() {
+            let samples = &samples[..frames.min(samples.len())];
+            let mut sum = 0.0f32;
+            for &s in samples {
+                sum += s * s;
+            }
+            self.magnitude[ch] = (sum / samples.len() as f32).sqrt();
+        }
+        self.last_update = now_ns;
+    }
+
+    /// `GetMeterData` : par canal, moyenne et crête multipliées par le
+    /// volume (0 en sourdine), puis la crête seule. Plus de 0,3 s sans
+    /// paquet : niveaux remis à zéro.
+    pub fn levels(&mut self, volume: f32, muted: bool, now_ns: u64) -> Vec<[f32; 3]> {
+        let volume = if muted { 0.0 } else { volume };
+        if self.last_update != 0 && now_ns.saturating_sub(self.last_update) as f64 * 0.000000001 > 0.3 {
+            self.reset();
+        }
+        (0..self.channels).map(|ch| [self.magnitude[ch] * volume, self.peak[ch] * volume, self.peak[ch]]).collect()
+    }
+}
+
 impl Volmeter {
     /// `obs_volmeter_create` : volume à 0 dB, crête échantillon.
     pub fn new(kind: FaderType) -> Self {
@@ -327,6 +402,11 @@ impl Volmeter {
     /// Le volume de la source (signal « volume », ou à l'attache).
     pub fn set_volume(&mut self, mul: f32) {
         self.cur_db = mul_to_db(mul);
+    }
+
+    /// Volume courant, en multiplicateur.
+    pub fn volume(&self) -> f32 {
+        db_to_mul(self.cur_db)
     }
 
     /// `volmeter_source_data_received` : `silenced` vaut vrai quand la source
@@ -379,5 +459,37 @@ impl Volmeter {
             levels.input_peak[ch] = mul_to_db(self.peak[ch]);
         }
         levels
+    }
+}
+
+#[cfg(test)]
+mod ws_meter_tests {
+    use super::WsMeter;
+
+    #[test]
+    fn vumetre_d_obs_websocket() {
+        let mut m = WsMeter::default();
+        let a = [0.5f32, -0.25, 0.0, 0.25, 0.1, 0.1, 0.1, 0.1];
+        let b = [0.0f32, 0.0, 0.0, 0.0, -0.9, -0.9, -0.9, -0.9];
+        m.process(&[&a, &b], 8, 1_000);
+        let mag = (a.iter().fold(0.0f32, |acc, s| acc + s * s) / 8.0).sqrt();
+        let l = m.levels(0.5, false, 1_000);
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0], [mag * 0.5, 0.25, 0.5]);
+        assert_eq!(l[1][2], 0.9);
+        // Sourdine : volume nul, la crête seule reste.
+        assert_eq!(m.levels(0.5, true, 1_000)[0], [0.0, 0.0, 0.5]);
+        // Les quatre échantillons précédents comptent bruts : 0,1 reste la
+        // crête, -0,9 est ignoré.
+        let c = [-0.05f32; 4];
+        m.process(&[&c, &c], 4, 2_000);
+        let l = m.levels(1.0, false, 2_000);
+        assert_eq!(l[0][2], 0.1);
+        assert_eq!(l[1][2], 0.05);
+        // Plus de 0,3 s sans paquet : remise à zéro.
+        assert_eq!(m.levels(1.0, false, 2_000 + 400_000_000), vec![[0.0; 3]; 2]);
+        // Changement du nombre de canaux : remise à zéro aussi.
+        m.process(&[&a], 8, 3_000);
+        assert_eq!(m.levels(1.0, false, 3_000).len(), 1);
     }
 }

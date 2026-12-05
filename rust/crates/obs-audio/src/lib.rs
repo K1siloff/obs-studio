@@ -19,7 +19,7 @@ pub mod format;
 pub mod rnnoise;
 pub mod source;
 
-pub use controls::{Fader, FaderType, Levels, PeakMeterType, Volmeter};
+pub use controls::{Fader, FaderType, Levels, PeakMeterType, Volmeter, WsMeter};
 pub use engine::{
     Audio, AudioInfo, AudioSource, AudioThread, BufferingState, Clock, ManualClock, OutputFn, SystemClock,
 };

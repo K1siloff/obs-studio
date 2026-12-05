@@ -215,6 +215,11 @@ mod imp {
             Some(Self { icon, hwnd, shown: true, started: false })
         }
 
+        /// Bulle de la zone de notification (alertes d'obs-websocket).
+        pub fn balloon(&self, title: &str, body: &str, warning: bool) -> bool {
+            obs_platform::tray_balloon(self.icon.window_handle() as isize, title, body, warning)
+        }
+
         /// À chaque image : réglages appliqués (icône affichée ou non,
         /// démarrage dans la zone de notification).
         pub fn update(&mut self, cfg: &TrayCfg) {

@@ -45,10 +45,10 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Menu Docks : afficher / masquer, réinitialiser, verrouiller | Fait | menu Disposition, mieux : dispositions toutes prêtes, détachement en vraies fenêtres |
 | Docks navigateur personnalisés | Fait | `browser_docks.rs` : Docks > « Docks Internet personnalisés... », tableau d'OBS (nom du dock, URL, corbeille, ligne vide pour en ajouter ; Appliquer ou Fermer), réglage `ExtraBrowserDocks` de user.ini écrit comme `SaveExtraBrowserDocks` (`{title, url, uuid}`) ; un dock créé s'ouvre dans sa fenêtre (460 × 600), ceux d'OBS arrivent à droite ; affichés, cachés et détachés comme les autres blocs ; script `document.referrer` des tableaux de bord Twitch. Navigateur WebView2 (moteur d'Edge) au lieu du CEF d'OBS, cookies dans `%APPDATA%\obs-rs-studio\navigateur` ; la page est cachée sous les menus et fenêtres de l'interface. Vérifié sur le vrai programme (page affichée dans le bloc) |
 | Menu Outils : assistant de configuration auto | Absent | |
-| Outils : sous-titres, minuteur de sortie, scripts, sélecteur de scène auto, caméra virtuelle, WebSocket | Partiel | menu Outils. Fait : Commutateur de scène automatique (`scene_switcher.rs`, dialogue d'OBS : règles fenêtre → scène, titre exact puis expression régulière sur tout le titre, « Passer à : » sinon, intervalle 50 à 20 000 ms, Démarrer / Arrêter ; rangé dans `modules` > `auto-scene-switcher` de la collection comme OBS ; scènes suivies par identifiant ; vérifié sur le vrai programme). Reste : sous-titres, minuteur de sortie et caméra virtuelle (moteur de sortie), scripts, WebSocket |
+| Outils : sous-titres, minuteur de sortie, scripts, sélecteur de scène auto, caméra virtuelle, WebSocket | Partiel | menu Outils. Fait : Commutateur de scène automatique (`scene_switcher.rs`, dialogue d'OBS : règles fenêtre → scène, titre exact puis expression régulière sur tout le titre, « Passer à : » sinon, intervalle 50 à 20 000 ms, Démarrer / Arrêter ; rangé dans `modules` > `auto-scene-switcher` de la collection comme OBS ; scènes suivies par identifiant ; vérifié sur le vrai programme). Paramètres du serveur WebSocket (voir « WebSocket » plus bas). Reste : sous-titres, minuteur de sortie et caméra virtuelle (moteur de sortie), scripts |
 | Gestionnaire de plugins | Absent | |
 | Menu Aide : journaux (voir, envoyer), plantages, mises à jour, à propos, nouveautés | Fait | portail d'aide, site, Discord ; Fichiers journaux (dossier, envoi du journal actuel et précédent, journal actuel) ; Rapports d'erreurs (dossier, envoi du dernier rapport) ; mises à jour (releases `rust-vX.Y.Z` du dépôt : recherche manuelle et au démarrage tous les 4 jours selon `EnableAutoUpdates`, « Me le rappeler ultérieurement », « Ignorer la version », téléchargement vérifié par SHA-256, programme remplacé et relancé), « Vérifier l'intégrité du fichier » (empreinte du programme comparée à la version publiée, retéléchargé s'il diffère), « Nouveautés » (notes de la version, montrées une fois après une mise à jour) et « Notes de version » (`updates.rs`) ; À propos |
-| Mode sans échec, réparation | Partiel | réparation faite (« Vérifier l'intégrité du fichier ») ; le mode sans échec désactive plugins tiers, scripts et WebSocket, que ce programme n'exécute pas encore (lignes Absent plus bas) : il viendra avec eux |
+| Mode sans échec, réparation | Partiel | réparation faite (« Vérifier l'intégrité du fichier ») ; le mode sans échec désactive plugins tiers, scripts et WebSocket ; le WebSocket existe désormais, plugins et scripts pas encore (lignes Absent plus bas) : le mode viendra avec eux |
 | Barre d'état : enregistrement, diffusion, images perdues, débit, processeur | Partiel | processeur, mémoire, passes, format ; pas de sorties |
 | Icône dans la zone de notification | Fait | `tray.rs` : icône et info-bulle d'OBS, clic pour afficher ou cacher, menu Restaurer / Réduire et « Quitter OBS » ; réglages d'OBS appliqués (`SysTrayEnabled`, `SysTrayWhenStarted`, `SysTrayMinimizeToTray` par les messages de la fenêtre) ; vérifié sur le vrai programme. Sous-menus des projecteurs de l'aperçu et du programme (écrans, « Nouvelle fenêtre »). Les entrées de sortie sont grisées comme le dock Commandes (ligne de la sortie) |
 | Traductions (choix de la langue) | Absent | interface en français seulement |
@@ -268,7 +268,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Écriture des collections et profils | Fait | collections écrites (sauvegarde avant la première écriture) ; profils : nouveau, dupliquer, renommer, supprimer, importer, exporter (`manage.rs`), `basic.ini`, `service.json` et encodeurs écrits par les Paramètres |
 | Bascule OBS ↔ ce programme | Fait | mêmes fichiers qu'OBS ; tant qu'OBS est ouvert, un bandeau le dit et « Fermer OBS et continuer ici » ferme sa fenêtre principale comme sa croix (vérifié sur un vrai OBS : une seule fenêtre trouvée, docks flottants épargnés) ; OBS fermé, collection, profil et réglages qu'il a réécrits sont relus ; « Ouvrir dans OBS » (menu Fichier) enregistre et lance OBS sur la même collection, le même profil et la même scène ; `--collection`, `--profile` et `--scene` acceptés comme dans OBS (`switch.rs`) |
 | Raccourcis clavier (moteur) | Fait | pas d'interface |
-| WebSocket (Stream Deck, Touch Portal) | Absent | |
+| WebSocket (Stream Deck, Touch Portal) | Fait | serveur obs-websocket 5.7.6, RPC 1 (`ws_server.rs`, `ws_requests.rs`) : sous-protocoles JSON et MsgPack, authentification SHA-256 d'OBS, codes de fermeture et d'état, lots (série temps réel, série par image, parallèle) avec variables, 98 requêtes (scènes, sources, réglages, audio, éléments et transformations, filtres, transitions, collections, profils, projecteurs…), événements d'OBS émis avant la réponse, `InputVolumeMeters` toutes les 50 ms calculé comme le plugin ; `config.json` du plugin lu et écrit au même endroit, options `--websocket_port`, `--websocket_password`, `--websocket_ipv4_only`, `--websocket_debug` ; fenêtre « Paramètres du serveur WebSocket » (menu Outils, textes français du plugin, sessions connectées, expulser, informations de connexion avec QR code) et bulles de la zone de notification ; OBS ouvert sur le même port : démarrage à sa fermeture. Vérifié par un vrai client (tests) et sur le vrai programme. Diffusion, enregistrement, caméra virtuelle et tampon de relecture répondent « inactif » ou « indisponible » tant que le moteur de sortie manque (section 7) |
 | Scripts Lua / Python | Absent | |
 | Plugins natifs | Absent | recensés, jamais exécutés |
 | Installateur, mises à jour | Absent | |
@@ -322,11 +322,11 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 10. Types de sources (plugins Windows d'OBS) | 1 | 13 | 2 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
-| 13. Fond (fiabilité, distribution) | 6 | 0 | 5 | 11 |
+| 13. Fond (fiabilité, distribution) | 7 | 0 | 4 | 11 |
 | 14. Motion design | 16 | 0 | 2 | 18 |
-| **Ensemble** | **118** | **21** | **67** | **206** |
+| **Ensemble** | **119** | **21** | **66** | **206** |
 
-Sur 206 fonctions : 118 faites (57 %), 21 partielles (10 %), 67 absentes (33 %).
+Sur 206 fonctions : 119 faites (58 %), 21 partielles (10 %), 66 absentes (32 %).
 
 ## Ordre de travail
 

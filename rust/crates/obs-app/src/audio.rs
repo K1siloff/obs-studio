@@ -46,6 +46,10 @@ pub struct Meter {
     /// Sourdine ou écoute changée par un raccourci : l'interface l'écrit
     /// dans la collection.
     pub hotkey_changed: bool,
+    /// Vumètre d'obs-websocket et état « coupé » du dernier paquet
+    /// (`muted` de `source_signal_audio_data`).
+    pub ws: obs_audio::WsMeter,
+    pub ws_muted: bool,
 }
 
 /// État « appuyer pour couper / parler » d'une source (champs de
@@ -159,6 +163,8 @@ impl Meter {
             push: push_of(source),
             monitoring: source.monitoring_enabled,
             hotkey_changed: false,
+            ws: obs_audio::WsMeter::default(),
+            ws_muted: false,
         }))
     }
 }
@@ -831,6 +837,8 @@ fn open(
             let user_muted = m.muted;
             let silenced = m.push.muted(now_ns(), user_muted);
             let levels = m.volmeter.process(&refs, packet.frames as u32, silenced);
+            m.ws_muted = silenced;
+            m.ws.process(&refs, packet.frames, now_ns());
             m.pending = Some(match m.pending {
                 Some(prev) => merge(prev, levels),
                 None => levels,
@@ -899,6 +907,8 @@ mod tests {
             push: push_of(&src),
             monitoring: false,
             hotkey_changed: false,
+            ws: obs_audio::WsMeter::default(),
+            ws_muted: false,
         }));
         let reg = register_hotkeys(&hk, &src, &meter);
         // Comme le fil des raccourcis : `query` lit les touches enfoncées.
