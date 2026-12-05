@@ -101,7 +101,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Cadres de sélection, placés au calcul près du C | Fait | |
 | Déplacer, redimensionner, tourner, rogner à la souris | Fait | huit poignées (proportions gardées, Maj les libère), poignée de rotation (aimantée à 45°, Maj : 15°, Ctrl : libre), Alt + poignée rogne, flèches (Maj : 10 px) ; une capture sans cadre n'a pas de taille avant le moteur vidéo |
 | Magnétisme (bords, centre, sources) | Fait | réglages `[BasicWindow]` de `user.ini`, guides en pointillés, Ctrl le coupe |
-| Guides d'espacement | Absent | |
+| Guides d'espacement | Fait | « Afficher les guides d'alignement des pixels » (`SpacingHelpersEnabled`, allumé par défaut) : quatre traits de l'élément choisi vers les bords du canevas avec « N px » en gras blanc cerné de noir ; côtés échangés selon le retournement et la rotation par pas de 90° à partir de 45° (rotation du groupe comprise), calcul flottant d'OBS (`previewCX` entier, troncature) ; masqués si l'élément ou son groupe est verrouillé |
 | Barre de l'élément (position, taille, rotation, rognage) | Fait | position, taille (ou cadre) et rotation modifiables ; rognage dans la fenêtre Transformer |
 | Fenêtre Transformer | Fait | position, rotation, taille, alignement, type et alignement du cadre, rognage, réinitialiser |
 | Mode studio : aperçu et programme côte à côte | Fait | |
@@ -110,7 +110,8 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Multivue | Absent | |
 | Zoom de l'aperçu | Fait | voir Mise à l'échelle de l'aperçu |
 | Clic droit dans l'aperçu, Activer l'aperçu | Fait | menu de `CreateSourcePopupMenu` : Ajouter une source, Activer l'aperçu (grisé en mode studio), Verrouiller la prévisualisation, Mise à l'échelle de l'aperçu, puis le menu de l'élément sous le clic (choisi au passage). Aperçu désactivé : message d'OBS, clic droit pour le rallumer, rangé dans `PreviewEnabled` de user.ini. Le projecteur de l'aperçu viendra avec les projecteurs. |
-| Zones de sécurité | Absent | |
+| Zones de sécurité | Fait | Paramètres > Général > Aperçu > « Afficher les zones sûres (EBU R 95) » (`ShowSafeAreas`) : marges d'action 3,5 %, de titres 5 %, zone 4:3 à 16,25 %, trois traits de 10 % au milieu des bords, gris D0D0D0 d'un pixel, comme `InitSafeAreas` |
+| Débordement des sources hors du canevas | Fait | motif rayé d'OBS (`overflow.png`, une répétition par 96 pixels du cadre) sous le canevas pour l'élément choisi, groupes compris ; « Masquer le débordement », « Débordement toujours visible », « …même si la source est invisible » (`OverflowHidden`, `OverflowAlwaysVisible`, `OverflowSelectionHidden`) ; rien quand l'aperçu est verrouillé, comme `DrawOverflow` |
 
 ## 5. Audio
 
@@ -167,7 +168,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 
 | Page | Statut | Remarque |
 |---|---|---|
-| Général (confirmations, projecteurs, magnétisme, zone de notification, multivue…) | Partiel | page Général dans user.ini, seulement ce qui change (`SaveGeneralSettings`) : masquer les fenêtres aux captures d'écran (`SetWindowDisplayAffinity`, fenêtres détachées comprises), alignement magnétique (activer, sensibilité, bords, autres sources, centre ; l'aperçu suit aussitôt), mode studio (transition au double-clic, disposition verticale, étiquettes « Aperçu : … » / « Programme : … ») ; les réglages de diffusion, d'enregistrement, de projecteurs, de multivue et de zone de notification attendent ces fonctions |
+| Général (confirmations, projecteurs, magnétisme, zone de notification, multivue…) | Partiel | page Général dans user.ini, seulement ce qui change (`SaveGeneralSettings`) : masquer les fenêtres aux captures d'écran (`SetWindowDisplayAffinity`, fenêtres détachées comprises), alignement magnétique (activer, sensibilité, bords, autres sources, centre ; l'aperçu suit aussitôt), aperçu (débordement ×3, zones sûres, guides d'alignement des pixels), mode studio (transition au double-clic, disposition verticale, étiquettes « Aperçu : … » / « Programme : … ») ; les réglages de diffusion, d'enregistrement, de projecteurs, de multivue et de zone de notification attendent ces fonctions |
 | Apparence (thème, densité, police) | Absent | |
 | Diffusion (service, serveur, clé, connexion du compte) | Absent | la clé n'est jamais lue, volontairement |
 | Sortie (simple / avancé, encodeurs, enregistrement, relecture) | Partiel | quelques valeurs lues |
@@ -311,7 +312,7 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 1. Fenêtre principale et menus | 16 | 4 | 11 | 31 |
 | 2. Bloc Scènes | 9 | 0 | 1 | 10 |
 | 3. Bloc Sources | 13 | 1 | 3 | 17 |
-| 4. Aperçu et éditeur | 8 | 1 | 6 | 15 |
+| 4. Aperçu et éditeur | 11 | 1 | 4 | 16 |
 | 5. Audio | 9 | 0 | 8 | 17 |
 | 6. Transitions | 1 | 0 | 4 | 5 |
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
@@ -322,9 +323,9 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 6 | 3 | 9 | 18 |
-| **Ensemble** | **76** | **29** | **99** | **204** |
+| **Ensemble** | **79** | **29** | **97** | **205** |
 
-Sur 204 fonctions : 76 faites (37 %), 29 partielles (14 %), 99 absentes (49 %).
+Sur 205 fonctions : 79 faites (39 %), 29 partielles (14 %), 97 absentes (47 %).
 
 ## Ordre de travail
 

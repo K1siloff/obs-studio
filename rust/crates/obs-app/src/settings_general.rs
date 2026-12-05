@@ -1,7 +1,8 @@
 //! Page Général des paramètres (`LoadGeneralSettings`,
 //! `SaveGeneralSettings`) : les réglages de user.ini qui agissent dans ce
 //! logiciel. Masquer les fenêtres aux captures, alignement magnétique des
-//! sources, options du mode studio. Les autres (diffusion, enregistrement,
+//! sources, aperçu (débordement, zones sûres, guides d'espacement),
+//! options du mode studio. Les autres (diffusion, enregistrement,
 //! projecteurs, multivue, zone de notification) arriveront avec ces
 //! fonctions.
 
@@ -31,6 +32,34 @@ impl Default for StudioOptions {
     }
 }
 
+/// Groupe « Aperçu » : débordement, zones sûres, guides d'espacement.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PreviewOptions {
+    /// `OverflowHidden` : pas de motif hors du canevas.
+    pub overflow_hidden: bool,
+    /// `OverflowAlwaysVisible` : pour toutes les sources, pas seulement
+    /// celle qui est choisie.
+    pub overflow_always: bool,
+    /// `OverflowSelectionHidden` : même pour une source masquée.
+    pub overflow_invisible: bool,
+    /// `ShowSafeAreas` (EBU R 95).
+    pub safe_areas: bool,
+    /// `SpacingHelpersEnabled` (vrai par défaut).
+    pub spacing: bool,
+}
+
+impl Default for PreviewOptions {
+    fn default() -> Self {
+        Self {
+            overflow_hidden: false,
+            overflow_always: false,
+            overflow_invisible: false,
+            safe_areas: false,
+            spacing: true,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct General {
     pub hide_capture: bool,
@@ -40,6 +69,7 @@ pub(crate) struct General {
     pub sources: bool,
     pub distance: f64,
     pub studio: StudioOptions,
+    pub preview: PreviewOptions,
 }
 
 impl Default for General {
@@ -52,6 +82,7 @@ impl Default for General {
             sources: true,
             distance: DEFAULT_SNAP_DISTANCE,
             studio: StudioOptions::default(),
+            preview: PreviewOptions::default(),
         }
     }
 }
@@ -79,6 +110,13 @@ impl General {
                 double_click: b("TransitionOnDoubleClick", d.studio.double_click),
                 labels: b("StudioModeLabels", d.studio.labels),
                 portrait: b("StudioPortraitLayout", d.studio.portrait),
+            },
+            preview: PreviewOptions {
+                overflow_hidden: b("OverflowHidden", d.preview.overflow_hidden),
+                overflow_always: b("OverflowAlwaysVisible", d.preview.overflow_always),
+                overflow_invisible: b("OverflowSelectionHidden", d.preview.overflow_invisible),
+                safe_areas: b("ShowSafeAreas", d.preview.safe_areas),
+                spacing: b("SpacingHelpersEnabled", d.preview.spacing),
             },
         }
     }
@@ -123,6 +161,12 @@ impl GeneralForm {
         b("TransitionOnDoubleClick", n.studio.double_click, o.studio.double_click);
         b("StudioModeLabels", n.studio.labels, o.studio.labels);
         b("StudioPortraitLayout", n.studio.portrait, o.studio.portrait);
+        let (np, op) = (n.preview, o.preview);
+        b("OverflowHidden", np.overflow_hidden, op.overflow_hidden);
+        b("OverflowAlwaysVisible", np.overflow_always, op.overflow_always);
+        b("OverflowSelectionHidden", np.overflow_invisible, op.overflow_invisible);
+        b("ShowSafeAreas", np.safe_areas, op.safe_areas);
+        b("SpacingHelpersEnabled", np.spacing, op.spacing);
         if n.distance != o.distance {
             u.set_double(SECTION, "SnapDistance", n.distance);
         }
@@ -176,6 +220,19 @@ pub(crate) fn general_page(ui: &mut egui::Ui, f: &mut GeneralForm) {
             check(ui, &mut n.center, o.center, "Déclencher avec le centre de l'écran");
         });
     });
+    group(ui, "Aperçu", |ui| {
+        let (p, op) = (&mut n.preview, o.preview);
+        check(ui, &mut p.overflow_hidden, op.overflow_hidden, "Masquer le débordement");
+        check(ui, &mut p.overflow_always, op.overflow_always, "Débordement toujours visible");
+        check(
+            ui,
+            &mut p.overflow_invisible,
+            op.overflow_invisible,
+            "Afficher le débordement même si la source est invisible",
+        );
+        check(ui, &mut p.safe_areas, op.safe_areas, "Afficher les zones sûres (EBU R 95)");
+        check(ui, &mut p.spacing, op.spacing, "Afficher les guides d'alignement des pixels");
+    });
     group(ui, "Mode studio", |ui| {
         check(
             ui,
@@ -211,5 +268,15 @@ mod tests {
         assert_eq!(out.get_string(SECTION, "SnappingEnabled"), None);
         assert_eq!(out.get_string(SECTION, "StudioModeLabels"), None);
         assert!(General::from_config(&out).studio.double_click);
+        // Groupe Aperçu : guides d'espacement allumés par défaut.
+        assert!(f.now.preview.spacing && !f.now.preview.safe_areas);
+        f.original = f.now;
+        f.now.preview.safe_areas = true;
+        f.now.preview.spacing = false;
+        let mut out = Config::parse("");
+        f.save(&mut out);
+        assert!(out.get_bool(SECTION, "ShowSafeAreas"));
+        assert!(!out.get_bool(SECTION, "SpacingHelpersEnabled"));
+        assert_eq!(out.get_string(SECTION, "OverflowHidden"), None);
     }
 }

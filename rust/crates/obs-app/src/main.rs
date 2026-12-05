@@ -35,6 +35,7 @@ mod manage;
 mod model;
 mod pages;
 mod preview;
+mod preview_guides;
 mod preview_zoom;
 mod props;
 mod props_transitions;
@@ -300,6 +301,8 @@ struct App {
     last_screen: Option<obs_scene::Affine2>,
     /// Mise à l'échelle et zoom de l'aperçu.
     zoom: preview_zoom::PreviewZoom,
+    /// Motif de débordement d'OBS, chargé au premier besoin.
+    overflow_tex: Option<eframe::egui::TextureHandle>,
     /// Sources copiées (Ctrl+C).
     clipboard: Vec<doc::Copied>,
     /// Source dont les filtres ont été copiés.
@@ -466,6 +469,7 @@ impl App {
             transform_open: env("OBS_RS_TRANSFORM").is_some(),
             last_screen: None,
             zoom: Default::default(),
+            overflow_tex: None,
             clipboard: Vec::new(),
             copied_filters: None,
             props_win: None,

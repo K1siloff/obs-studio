@@ -42,6 +42,8 @@ impl App {
             Rect::from_center_size(area.center(), size)
         };
         let painter = ui.painter_at(area);
+        // Le débordement passe sous le canevas (`DrawOverflow` avant le rendu).
+        let overflow_slot = painter.add(Shape::Noop);
         painter.rect_filled(canvas, 0.0, Color32::BLACK);
         let screen = Affine2 {
             a: canvas.width() / base.width as f32,
@@ -75,6 +77,7 @@ impl App {
         if !interactive {
             return None;
         }
+        self.preview_guides(ui, &painter, overflow_slot, &scene, canvas, screen, frame);
 
         // Survol : un contour fin. Clic : choisit l'élément du dessus ;
         // glisser : déplace, étire, rogne (Alt) ou tourne (xform.rs).
@@ -259,6 +262,75 @@ impl App {
             let br = Rect::from_min_max(Pos2::new(avail.left(), avail.bottom() - bar), avail.max);
             self.context_bar(ui, br, frame);
         }
+    }
+
+    /// Débordement, zones sûres et guides d'espacement (Paramètres >
+    /// Général > Aperçu), comme `RenderMain` : rien de tout ça quand
+    /// l'aperçu est verrouillé, sauf les zones sûres.
+    #[allow(clippy::too_many_arguments)]
+    fn preview_guides(
+        &mut self,
+        ui: &egui::Ui,
+        painter: &egui::Painter,
+        slot: egui::layers::ShapeIdx,
+        scene: &obs_scene::Scene,
+        canvas: Rect,
+        screen: Affine2,
+        frame: Option<Affine2>,
+    ) {
+        use crate::preview_guides as g;
+        let o = self.general.preview;
+        let locked = self.doc.as_ref().is_some_and(|d| d.preview_locked());
+        let Ok(l) = &self.loaded else { return };
+        if !locked && !o.overflow_hidden {
+            let mut frames = Vec::new();
+            let base = scene.canvas(l.base);
+            g::overflow_frames(
+                l,
+                scene,
+                base,
+                Affine2::IDENTITY,
+                self.selected.as_deref(),
+                &self.sizes,
+                o,
+                0,
+                &mut frames,
+            );
+            if !frames.is_empty() {
+                if self.overflow_tex.is_none() {
+                    self.overflow_tex = g::overflow_texture(ui.ctx());
+                }
+                if let Some(tex) = &self.overflow_tex {
+                    painter.set(slot, g::overflow_shape(tex, &frames, &screen));
+                }
+            }
+        }
+        if o.safe_areas {
+            g::safe_areas(painter, canvas, ui.ctx().pixels_per_point());
+        }
+        if locked || !o.spacing {
+            return;
+        }
+        let Some(frame) = frame else { return };
+        let Some((parent, id, _)) = self.selected_item() else { return };
+        let Some((item, _)) = self.item_at(&parent, id) else { return };
+        if item.locked {
+            return;
+        }
+        // L'élément d'un groupe : la rotation du groupe compte, et un
+        // groupe verrouillé coupe les guides.
+        let mut group_rot = 0.0;
+        if parent != self.scene
+            && let Some(g) = scene.items.iter().find(|i| i.is_group && i.name == parent)
+        {
+            if g.locked {
+                return;
+            }
+            group_rot = g.rot;
+        }
+        let base = (l.base.width, l.base.height);
+        let spacers = g::spacers(&item, &frame, group_rot, base, self.zoom.amount);
+        g::draw_spacers(painter, &spacers, canvas, ACCENT);
     }
 
     /// Aperçu désactivé : le message d'OBS, et son clic droit pour le

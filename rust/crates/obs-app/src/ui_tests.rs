@@ -1377,3 +1377,66 @@ fn mise_a_l_echelle_et_zoom_de_l_apercu() {
     assert!(h.state().view.preview);
     assert!(h.query_by_label("L'aperçu est actuellement désactivé").is_none());
 }
+
+/// Paramètres > Général > Aperçu : zones sûres, guides d'espacement et
+/// débordement de l'élément choisi.
+#[test]
+fn reperes_de_l_apercu() {
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(prof.join("basic.ini"), "[General]\nName=Essai\n").unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n",
+    )
+    .unwrap();
+    let mut h = harness(&dir);
+    h.set_size(egui::vec2(1500.0, 1400.0));
+    assert!(h.state().general.preview.spacing && !h.state().general.preview.safe_areas);
+    h.state_mut().page = crate::Page::Settings;
+    h.run_steps(4);
+    h.get_by_label("Général").click();
+    h.run_steps(3);
+    h.get_by_label("Afficher les zones sûres (EBU R 95)").click();
+    h.run_steps(2);
+    h.get_by_label("Appliquer").click();
+    h.run_steps(3);
+    let u = obs_config::Config::open(dir.join("user.ini"), obs_config::OpenType::Existing).unwrap();
+    assert!(u.get_bool("BasicWindow", "ShowSafeAreas"));
+    assert_eq!(u.get_string("BasicWindow", "SpacingHelpersEnabled"), None);
+    assert!(h.state().general.preview.safe_areas);
+    h.state_mut().page = crate::Page::Editor;
+    h.set_size(egui::vec2(1500.0, 920.0));
+    // « Fond » réduit de moitié et poussé hors du coin gauche : il déborde.
+    {
+        let s = h.state_mut();
+        let doc = s.doc.as_mut().unwrap();
+        doc.edit_item("Transformer", "A", 1, |it, c| {
+            let mut info = it.info(c);
+            info.pos.x = -200.0;
+            info.pos.y = 300.0;
+            info.scale.x = 0.5;
+            info.scale.y = 0.5;
+            it.set_info(&info, c);
+        });
+        s.refresh();
+        s.selected = Some("00000000-0000-4000-8000-0000000000c1".into());
+    }
+    h.run_steps(3);
+    // Les guides de « Fond » : haut et bas (la gauche sort du canevas).
+    let s = h.state();
+    let (scene, id, _) = s.selected_item().unwrap();
+    let (item, _) = s.item_at(&scene, id).unwrap();
+    let (w, hh) = s.sizes.get("00000000-0000-4000-8000-0000000000c1").copied().expect("taille de la couleur connue");
+    let base = s.loaded.as_ref().unwrap().base;
+    let frame = item.transform(base, w, hh).frame;
+    let sp = crate::preview_guides::spacers(&item, &frame, 0.0, (base.width, base.height), 1.0);
+    // Haut, bas, droite ; la gauche sort du canevas.
+    assert_eq!(sp.len(), 3);
+    assert_eq!((sp[0].px, sp[2].px), (300, 1160));
+    assert!(!sp[0].horizontal && !sp[1].horizontal && sp[2].horizontal);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+}
