@@ -78,10 +78,15 @@ impl SceneCollection {
 
     /// Lit toutes les scènes et tous les groupes avec leurs éléments.
     pub fn scenes(&self) -> Vec<(Source, Scene)> {
+        self.scenes_at(self.base_canvas())
+    }
+
+    /// Comme `scenes`, pour un canevas vidéo donné : libobs convertit les
+    /// coordonnées avec la résolution de base en cours (`obs_get_video_info`).
+    pub fn scenes_at(&self, base: Canvas) -> Vec<(Source, Scene)> {
         let sources = self.sources();
         let groups = self.groups();
         let all: Vec<&Source> = sources.iter().chain(groups.iter()).collect();
-        let base = self.base_canvas();
         let find = |uuid: &str, name: &str| -> Option<&Source> {
             if uuid.is_empty() {
                 all.iter().copied().find(|s| s.name == name)

@@ -37,6 +37,7 @@ mod theme;
 mod ui_tests;
 mod widgets;
 mod props;
+mod settings;
 mod xform;
 
 use audio::{DECAY_FAST, Strip};
@@ -187,6 +188,8 @@ struct App {
     collection: Option<PathBuf>,
     profile: Option<Profile>,
     profile_dir: Option<String>,
+    /// Page Paramètres chargée depuis le profil (valeurs en cours d'édition).
+    settings: Option<settings::SettingsState>,
     loaded: Result<Loaded, String>,
     load_time: Duration,
     /// Scène affichée (l'aperçu en mode studio).
@@ -360,6 +363,7 @@ impl App {
             collection: None,
             profile,
             profile_dir: current.profile_dir,
+            settings: None,
             loaded: Err("aucune collection".into()),
             load_time: Duration::ZERO,
             scene: String::new(),
@@ -427,7 +431,8 @@ impl App {
                 if self.test {
                     d.skip_backup();
                 }
-                self.loaded = Ok(Loaded::from_collection(&d.coll));
+                d.video_base = self.video_base();
+                self.loaded = Ok(Loaded::from_collection(&d.coll, d.base()));
                 self.doc = Some(d);
             }
             Err(e) => {
@@ -455,10 +460,19 @@ impl App {
         self.rebuild_strips();
     }
 
+    /// Canevas vidéo : résolution de base du profil.
+    pub(crate) fn video_base(&self) -> Option<obs_scene::Canvas> {
+        self.profile.as_ref().map(|p| obs_scene::Canvas::new(p.base.0, p.base.1))
+    }
+
     /// Relit la vue de l'interface après une modification de la collection.
     fn refresh(&mut self) {
+        let base = self.video_base();
+        if let Some(d) = self.doc.as_mut() {
+            d.video_base = base;
+        }
         let Some(d) = &self.doc else { return };
-        let l = Loaded::from_collection(&d.coll);
+        let l = Loaded::from_collection(&d.coll, d.base());
         if l.scene(&self.scene).is_none() {
             self.scene = l.order.first().cloned().unwrap_or_default();
         }

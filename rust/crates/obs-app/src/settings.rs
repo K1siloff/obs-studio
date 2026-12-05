@@ -1,0 +1,702 @@
+//! Paramètres modifiables (`OBSBasicSettings`) : la page Vidéo, portée avec
+//! sa logique (listes de résolutions, réductions proposées, filtre de mise à
+//! l'échelle, trois façons de régler les images par seconde) et son
+//! enregistrement dans `basic.ini` : seules les valeurs touchées sont
+//! écrites, comme les propriétés « changed » des widgets d'OBS.
+
+use crate::App;
+use crate::theme::*;
+use eframe::egui::{self, Margin, RichText, Stroke};
+use obs_config::{Config, OpenType};
+use std::path::{Path, PathBuf};
+
+/// Liste « Valeurs courantes » d'OBS (`fpsCommon`, `OBSBasicSettings.ui`).
+pub(crate) const FPS_COMMON: [&str; 10] = ["10", "20", "24 NTSC", "25 PAL", "29.97", "30", "48", "50 PAL", "59.94", "60"];
+
+/// Réductions proposées pour la résolution de sortie (`vals`).
+const VALS: [f64; 11] = [1.0, 1.25, 1.0 / 0.75, 1.5, 1.0 / 0.6, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0];
+
+/// Filtres de mise à l'échelle, dans l'ordre de la liste d'OBS.
+pub(crate) const SCALE_TYPES: [(&str, &str); 4] = [
+    ("bilinear", "Bilinéaire (le plus rapide, mais flou en cas de mise à l'échelle)"),
+    ("area", "Zone (somme pondérée, 4/6/9 échantillons)"),
+    ("bicubic", "Bicubique (mise à l'échelle avec netteté accentuée, 16 échantillons)"),
+    ("lanczos", "Lanczos (mise à l'échelle avec netteté accentuée, 36 échantillons)"),
+];
+const SCALE_UNAVAILABLE: &str = "[Les résolutions sont identiques, aucune réduction d'échelle n'est requise]";
+const INVALID_RES: &str =
+    "Valeurs de résolution non-valides. Elles doivent être au format [largeur]x[hauteur] (par exemple 1920x1080)";
+const FPS_TYPES: [&str; 3] = [
+    "Valeurs courantes pour le débit d'images (FPS)",
+    "Valeurs entières pour le débit d'images (FPS)",
+    "Débit d'images (FPS) sous forme de fraction",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tok {
+    Digit,
+    Alpha,
+    Other,
+}
+
+/// `lexer_getbasetoken` avec `IGNORE_WHITESPACE` : chiffres et lettres
+/// (ASCII) groupés, tout autre caractère seul.
+fn base_tokens(s: &str) -> Vec<(Tok, &str)> {
+    let b = s.as_bytes();
+    let kind = |c: u8| match c {
+        b' ' | b'\r' | b'\t' | b'\n' => None,
+        b'0'..=b'9' => Some(Tok::Digit),
+        b'a'..=b'z' | b'A'..=b'Z' => Some(Tok::Alpha),
+        _ => Some(Tok::Other),
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let Some(k) = kind(b[i]) else {
+            i += 1;
+            continue;
+        };
+        let start = i;
+        i += 1;
+        if k != Tok::Other {
+            while i < b.len() && kind(b[i]) == Some(k) {
+                i += 1;
+            }
+        } else {
+            // Un caractère « autre » forme un jeton à lui seul (octets UTF-8
+            // d'un même caractère compris).
+            while i < b.len() && !s.is_char_boundary(i) {
+                i += 1;
+            }
+        }
+        out.push((k, &s[start..i]));
+    }
+    out
+}
+
+/// `ConvertResText` : « 1920x1080 », bornes 32 à 16384 comprises.
+pub(crate) fn convert_res_text(s: &str) -> Option<(u32, u32)> {
+    let t = base_tokens(s);
+    let [(Tok::Digit, w), (Tok::Alpha, x), (Tok::Digit, h)] = t.as_slice() else { return None };
+    if !x.eq_ignore_ascii_case("x") {
+        return None;
+    }
+    // `std::stoul` (32 bits sous Windows) : un nombre trop grand échoue.
+    let cx: u32 = w.parse().ok()?;
+    let cy: u32 = h.parse().ok()?;
+    if cx > 16384 || cy > 16384 || cx < 32 || cy < 32 {
+        return None;
+    }
+    Some((cx, cy))
+}
+
+fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// `aspect_ratio` : 8:5 s'écrit 16:10.
+pub(crate) fn aspect_ratio(cx: u32, cy: u32) -> (u32, u32) {
+    let g = gcd(cx, cy).max(1);
+    match (cx / g, cy / g) {
+        (8, 5) => (16, 10),
+        r => r,
+    }
+}
+
+fn res_string(cx: u32, cy: u32) -> String {
+    format!("{cx}x{cy}")
+}
+
+fn aspect_text((cx, cy): (u32, u32)) -> String {
+    let (a, b) = aspect_ratio(cx, cy);
+    format!("Format d'image {a}:{b}")
+}
+
+/// Widgets modifiés depuis le chargement (propriété « changed » d'OBS).
+#[derive(Clone, Default, Debug, PartialEq)]
+pub(crate) struct Changed {
+    pub base: bool,
+    pub output: bool,
+    pub scale: bool,
+    pub fps_type: bool,
+    pub fps_common: bool,
+    pub fps_int: bool,
+    pub fps_num: bool,
+    pub fps_den: bool,
+}
+
+impl Changed {
+    fn any(&self) -> bool {
+        *self != Self::default()
+    }
+}
+
+/// Page Vidéo des paramètres.
+#[derive(Clone, Debug)]
+pub(crate) struct VideoForm {
+    pub base_text: String,
+    pub output_text: String,
+    pub base_list: Vec<String>,
+    pub output_list: Vec<String>,
+    /// `outputCX` / `outputCY` : dernière sortie valide saisie.
+    output_cx: u32,
+    output_cy: u32,
+    pub base_aspect: String,
+    pub scaled_aspect: String,
+    /// Valeur du filtre (`bilinear`…) et liste disponible ou non.
+    pub scale: String,
+    pub scale_enabled: bool,
+    pub fps_type: usize,
+    pub fps_common: String,
+    pub fps_int: i64,
+    pub fps_num: i64,
+    pub fps_den: i64,
+    pub changed: Changed,
+    /// `videoMsg` : résolution non valide.
+    pub msg: String,
+}
+
+impl VideoForm {
+    /// `LoadVideoSettings`. `screens` : tailles physiques des écrans ;
+    /// `primary` : taille par défaut de la base (écran principal).
+    pub fn load(c: &Config, screens: &[(u32, u32)], primary: (u32, u32)) -> Self {
+        let uint = |k: &str, d: u64| if c.has_user_value("Video", k) { c.get_uint("Video", k) } else { d };
+        let cx = uint("BaseCX", primary.0 as u64) as u32;
+        let cy = uint("BaseCY", primary.1 as u64) as u32;
+        let (dcx, dcy) = default_output(cx, cy);
+        let out_cx = uint("OutputCX", dcx as u64) as u32;
+        let out_cy = uint("OutputCY", dcy as u64) as u32;
+
+        let mut base_list: Vec<String> = Vec::new();
+        for &(w, h) in screens.iter().chain(&[(1920, 1080), (1280, 720)]) {
+            let r = res_string(w, h);
+            if !base_list.contains(&r) {
+                base_list.push(r);
+            }
+        }
+        let mut f = Self {
+            base_text: res_string(cx, cy),
+            output_text: String::new(),
+            base_list,
+            output_list: Vec::new(),
+            output_cx: 0,
+            output_cy: 0,
+            base_aspect: String::new(),
+            scaled_aspect: String::new(),
+            scale: c.get_string("Video", "ScaleType").unwrap_or("bicubic").to_owned(),
+            scale_enabled: false,
+            fps_type: 0,
+            fps_common: String::new(),
+            fps_int: 0,
+            fps_num: 0,
+            fps_den: 0,
+            changed: Changed::default(),
+            msg: String::new(),
+        };
+        // `LoadResolutionLists` (chargement : les signaux ne marquent rien).
+        let out = res_string(out_cx, out_cy);
+        f.recalc_output(&out);
+        f.reset_downscales(cx, cy, true);
+        f.output_text = out;
+        f.base_aspect = aspect_text((cx, cy));
+        // `LoadFPSData`
+        let common = c.get_string("Video", "FPSCommon").unwrap_or("30");
+        f.fps_common = FPS_COMMON.iter().find(|v| **v == common).unwrap_or(&FPS_COMMON[4]).to_string();
+        f.fps_int = uint("FPSInt", 30) as i64;
+        f.fps_num = uint("FPSNum", 30) as i64;
+        f.fps_den = uint("FPSDen", 1) as i64;
+        f.fps_type = match uint("FPSType", 0) {
+            t @ 0..=2 => t as usize,
+            _ => 0,
+        };
+        f.load_downscale_filters(true);
+        f
+    }
+
+    /// `RecalcOutputResPixels`
+    fn recalc_output(&mut self, text: &str) {
+        if let Some((cx, cy)) = convert_res_text(text) {
+            self.output_cx = cx;
+            self.output_cy = cy;
+            self.scaled_aspect = aspect_text((cx, cy));
+        }
+    }
+
+    /// `LoadDownscaleFilters` : la liste est refaite, ce qui la marque
+    /// modifiée hors chargement (signal de la liste dans OBS).
+    fn load_downscale_filters(&mut self, loading: bool) {
+        if self.base_text == self.output_text {
+            self.scale_enabled = false;
+        } else {
+            self.scale_enabled = true;
+            self.scale = match self.scale.as_str() {
+                "bilinear" | "lanczos" | "area" => self.scale.clone(),
+                _ => "bicubic".into(),
+            };
+        }
+        if !loading {
+            self.changed.scale = true;
+        }
+    }
+
+    /// `ResetDownscales` (partie résolution de sortie).
+    fn reset_downscales(&mut self, cx: u32, cy: u32, loading: bool) {
+        let (mut out_cx, mut out_cy) = (self.output_cx, self.output_cy);
+        let old = if out_cx == 0 || out_cy == 0 {
+            out_cx = cx;
+            out_cy = cy;
+            self.base_text.clone()
+        } else {
+            res_string(out_cx, out_cy)
+        };
+        self.output_list.clear();
+        let mut best = String::new();
+        let mut best_diff = i32::MAX;
+        for v in VALS {
+            let dcx = ((cx as f64 / v) as u32) & 0xFFFF_FFFC;
+            let dcy = ((cy as f64 / v) as u32) & 0xFFFF_FFFE;
+            let res = res_string(dcx, dcy);
+            self.output_list.push(res.clone());
+            // Calcul en `int` comme le C (débordement compris).
+            let new_px = dcx.wrapping_mul(dcy) as i32;
+            let old_px = out_cx.wrapping_mul(out_cy) as i32;
+            let diff = new_px.wrapping_sub(old_px).wrapping_abs();
+            if diff < best_diff {
+                best = res;
+                best_diff = diff;
+            }
+        }
+        let base_aspect = cx as f32 / cy as f32;
+        let out_aspect = out_cx as f32 / out_cy as f32;
+        let close = (base_aspect - out_aspect).abs() <= 0.01;
+        self.output_text = if close { old } else { best };
+        if !loading {
+            // `on_outputResolution_editTextChanged`
+            let t = self.output_text.clone();
+            self.recalc_output(&t);
+            self.load_downscale_filters(false);
+        }
+        if !close {
+            self.changed.output = true;
+        }
+    }
+
+    /// `ValidResolutions`
+    fn valid(&mut self) -> bool {
+        let ok = convert_res_text(&self.base_text).is_some() && convert_res_text(&self.output_text).is_some();
+        self.msg = if ok { String::new() } else { INVALID_RES.into() };
+        ok
+    }
+
+    /// Texte de la résolution de base modifié.
+    pub fn base_edited(&mut self) {
+        if self.valid() {
+            self.changed.base = true;
+            if let Some((cx, cy)) = convert_res_text(&self.base_text) {
+                self.base_aspect = aspect_text((cx, cy));
+                self.reset_downscales(cx, cy, false);
+            }
+        }
+    }
+
+    /// Texte de la résolution de sortie modifié.
+    pub fn output_edited(&mut self) {
+        if self.valid() {
+            self.changed.output = true;
+        }
+        let t = self.output_text.clone();
+        self.recalc_output(&t);
+        self.load_downscale_filters(false);
+    }
+
+    /// `SaveVideoSettings` : seules les valeurs modifiées sont écrites.
+    pub fn save(&self, c: &mut Config) {
+        if self.changed.base
+            && let Some((cx, cy)) = convert_res_text(&self.base_text)
+        {
+            c.set_uint("Video", "BaseCX", cx as u64);
+            c.set_uint("Video", "BaseCY", cy as u64);
+        }
+        if self.changed.output
+            && let Some((cx, cy)) = convert_res_text(&self.output_text)
+        {
+            c.set_uint("Video", "OutputCX", cx as u64);
+            c.set_uint("Video", "OutputCY", cy as u64);
+        }
+        if self.changed.fps_type {
+            c.set_uint("Video", "FPSType", self.fps_type as u64);
+        }
+        if self.changed.fps_common {
+            c.set_string("Video", "FPSCommon", &self.fps_common);
+        }
+        if self.changed.fps_int {
+            c.set_int("Video", "FPSInt", self.fps_int);
+        }
+        if self.changed.fps_num {
+            c.set_int("Video", "FPSNum", self.fps_num);
+        }
+        if self.changed.fps_den {
+            c.set_int("Video", "FPSDen", self.fps_den);
+        }
+        if self.changed.scale {
+            c.set_string("Video", "ScaleType", &self.scale);
+        }
+    }
+}
+
+/// Sortie par défaut d'OBS : pas plus de pixels que 1280x720
+/// (`InitBasicConfigDefaults`, `scaled_vals`).
+fn default_output(cx: u32, cy: u32) -> (u32, u32) {
+    const SCALED: [f64; 11] = [1.0, 1.25, 1.0 / 0.75, 1.5, 1.0 / 0.6, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0];
+    let (mut sx, mut sy) = (cx, cy);
+    let mut i = 0;
+    while (sx as u64 * sy as u64) > 1280 * 720 && i < SCALED.len() {
+        let s = SCALED[i];
+        i += 1;
+        sx = (cx as f64 / s) as u32;
+        sy = (cy as f64 / s) as u32;
+    }
+    (sx, sy)
+}
+
+/// Page des paramètres ouverte.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Tab {
+    Video,
+    Summary,
+}
+
+/// État de la fenêtre de paramètres : formulaire chargé depuis le profil.
+pub(crate) struct SettingsState {
+    pub tab: Tab,
+    pub video: VideoForm,
+    pub path: PathBuf,
+    pub error: Option<String>,
+}
+
+fn screens() -> (Vec<(u32, u32)>, (u32, u32)) {
+    let mons = obs_platform::capture::monitors();
+    let list: Vec<(u32, u32)> = mons.iter().map(|m| (m.width.max(0) as u32, m.height.max(0) as u32)).collect();
+    let primary = mons.iter().find(|m| m.primary).map_or((1920, 1080), |m| (m.width as u32, m.height as u32));
+    (list, primary)
+}
+
+impl SettingsState {
+    pub fn load(profile_ini: &Path, tab: Tab) -> Result<Self, String> {
+        let c = Config::open(profile_ini, OpenType::Always).map_err(|e| format!("{e:?}"))?;
+        let (list, primary) = screens();
+        Ok(Self { tab, video: VideoForm::load(&c, &list, primary), path: profile_ini.to_owned(), error: None })
+    }
+}
+
+/// Champ modifiable avec sa liste (`QComboBox` éditable).
+fn edit_combo(ui: &mut egui::Ui, id: &str, text: &mut String, items: &[String]) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let r = ui.add(egui::TextEdit::singleline(text).desired_width(200.0));
+        if r.changed() {
+            changed = true;
+        }
+        egui::ComboBox::from_id_salt(id).selected_text("").width(28.0).show_ui(ui, |ui| {
+            for it in items {
+                if ui.selectable_label(it == text, it).clicked() && it != text {
+                    *text = it.clone();
+                    changed = true;
+                }
+            }
+        });
+    });
+    changed
+}
+
+/// Libellé de formulaire aligné à droite (`QFormLayout` d'OBS).
+fn form_label(ui: &mut egui::Ui, text: &str) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(340.0, 24.0),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            ui.set_min_size(egui::vec2(340.0, 24.0));
+            ui.label(RichText::new(text).color(PARAGRAPH));
+        },
+    );
+}
+
+impl App {
+    fn profile_ini(&self) -> Option<PathBuf> {
+        Some(self.dir.as_ref()?.join("basic/profiles").join(self.profile_dir.as_ref()?).join("basic.ini"))
+    }
+
+    /// Charge le formulaire s'il ne l'est pas (premier affichage, profil
+    /// changé).
+    fn settings_state(&mut self) -> Option<&mut SettingsState> {
+        let path = self.profile_ini()?;
+        if self.settings.as_ref().is_none_or(|s| s.path != path) {
+            let tab = self.settings.as_ref().map_or(Tab::Video, |s| s.tab);
+            match SettingsState::load(&path, tab) {
+                Ok(s) => self.settings = Some(s),
+                Err(e) => {
+                    self.notify(format!("basic.ini illisible : {e}"));
+                    return None;
+                }
+            }
+        }
+        self.settings.as_mut()
+    }
+
+    /// Écrit la page dans `basic.ini`, puis relit le profil.
+    pub(crate) fn apply_settings(&mut self) {
+        let Some(s) = self.settings.as_mut() else { return };
+        let result = Config::open(&s.path, OpenType::Always).map_err(|e| format!("{e:?}")).and_then(|mut c| {
+            s.video.save(&mut c);
+            c.save_safe("tmp", None).map_err(|e| format!("{e:?}"))
+        });
+        if let Err(e) = result {
+            s.error = Some(format!("basic.ini non écrit : {e}"));
+            return;
+        }
+        let tab = s.tab;
+        let path = s.path.clone();
+        if let (Some(dir), Some(p)) = (self.dir.clone(), self.profile_dir.clone()) {
+            self.profile = crate::model::profile(&dir, &p);
+        }
+        self.settings = SettingsState::load(&path, tab).ok();
+        // Nouveau canevas : l'aperçu et les conversions de positions suivent.
+        self.refresh();
+    }
+
+    pub(crate) fn settings_editor(&mut self, ui: &mut egui::Ui) {
+        let can_write = self.can_manage();
+        let obs_open = self.obs_open;
+        let Some(s) = self.settings_state() else {
+            ui.label(RichText::new("Aucun profil d'OBS trouvé.").color(ICON));
+            return;
+        };
+        ui.horizontal(|ui| {
+            for (t, name) in [(Tab::Video, "Vidéo"), (Tab::Summary, "Résumé du profil")] {
+                let on = s.tab == t;
+                let b = egui::Button::new(RichText::new(name).color(if on { TITLE } else { ICON }))
+                    .fill(if on { BORDER } else { SECTION })
+                    .stroke(Stroke::new(1.0, if on { ACCENT } else { BORDER }));
+                if ui.add(b).clicked() {
+                    s.tab = t;
+                }
+            }
+        });
+        ui.add_space(12.0);
+        if s.tab == Tab::Summary {
+            return;
+        }
+        let v = &mut s.video;
+        egui::Frame::new()
+            .fill(SECTION)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(4.0)
+            .inner_margin(Margin::same(16))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                egui::Grid::new("video-form").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+                    form_label(ui, "Résolution de base (canevas)");
+                    ui.horizontal(|ui| {
+                        let list = v.base_list.clone();
+                        if edit_combo(ui, "base-res", &mut v.base_text, &list) {
+                            v.base_edited();
+                        }
+                        ui.label(RichText::new(&v.base_aspect).color(ICON));
+                    });
+                    ui.end_row();
+                    form_label(ui, "Résolution de Sortie (mise à l'échelle)");
+                    ui.horizontal(|ui| {
+                        let list = v.output_list.clone();
+                        if edit_combo(ui, "out-res", &mut v.output_text, &list) {
+                            v.output_edited();
+                        }
+                        ui.label(RichText::new(&v.scaled_aspect).color(ICON));
+                    });
+                    ui.end_row();
+                    form_label(ui, "Filtrage de la mise à l'échelle");
+                    ui.add_enabled_ui(v.scale_enabled, |ui| {
+                        let shown = if v.scale_enabled {
+                            SCALE_TYPES.iter().find(|(k, _)| *k == v.scale).map_or("", |(_, n)| n)
+                        } else {
+                            SCALE_UNAVAILABLE
+                        };
+                        egui::ComboBox::from_id_salt("scale").selected_text(shown).width(460.0).show_ui(ui, |ui| {
+                            for (k, n) in SCALE_TYPES {
+                                if ui.selectable_label(v.scale == k, n).clicked() && v.scale != k {
+                                    v.scale = k.into();
+                                    v.changed.scale = true;
+                                }
+                            }
+                        });
+                    });
+                    ui.end_row();
+                    ui.allocate_ui_with_layout(egui::vec2(340.0, 24.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.set_min_size(egui::vec2(340.0, 24.0));
+                        egui::ComboBox::from_id_salt("fps-type").selected_text(FPS_TYPES[v.fps_type]).width(300.0).show_ui(
+                            ui,
+                            |ui| {
+                                for (i, n) in FPS_TYPES.iter().enumerate() {
+                                    if ui.selectable_label(v.fps_type == i, *n).clicked() && v.fps_type != i {
+                                        v.fps_type = i;
+                                        v.changed.fps_type = true;
+                                    }
+                                }
+                            },
+                        );
+                    });
+                    ui.horizontal(|ui| match v.fps_type {
+                        0 => {
+                            egui::ComboBox::from_id_salt("fps-common").selected_text(&v.fps_common).width(120.0).show_ui(
+                                ui,
+                                |ui| {
+                                    for f in FPS_COMMON {
+                                        if ui.selectable_label(v.fps_common == f, f).clicked() && v.fps_common != f {
+                                            v.fps_common = f.into();
+                                            v.changed.fps_common = true;
+                                        }
+                                    }
+                                },
+                            );
+                        }
+                        1 => {
+                            if ui.add(egui::DragValue::new(&mut v.fps_int).range(1..=120)).changed() {
+                                v.changed.fps_int = true;
+                            }
+                        }
+                        _ => {
+                            ui.label(RichText::new("Numérateur").color(ICON));
+                            if ui.add(egui::DragValue::new(&mut v.fps_num).range(1..=1_000_000)).changed() {
+                                v.changed.fps_num = true;
+                            }
+                            ui.label(RichText::new("Dénominateur").color(ICON));
+                            if ui.add(egui::DragValue::new(&mut v.fps_den).range(1..=1_000_000)).changed() {
+                                v.changed.fps_den = true;
+                            }
+                        }
+                    });
+                    ui.end_row();
+                });
+                if !v.msg.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(&v.msg).color(WARNING));
+                }
+            });
+        ui.add_space(12.0);
+        let dirty = s.video.changed.any();
+        if let Some(e) = &s.error {
+            ui.label(RichText::new(e).color(WARNING));
+        }
+        let mut apply = false;
+        let mut cancel = false;
+        ui.horizontal(|ui| {
+            let ok = dirty && can_write && s.video.msg.is_empty();
+            if ui.add_enabled(ok, egui::Button::new(RichText::new("Appliquer").color(TITLE)).fill(ACCENT)).clicked() {
+                apply = true;
+            }
+            if ui.add_enabled(dirty, egui::Button::new(RichText::new("Annuler").color(TITLE)).fill(BORDER)).clicked() {
+                cancel = true;
+            }
+            if dirty && obs_open {
+                ui.label(
+                    RichText::new("OBS est ouvert : il réécrirait le profil en se fermant. Fermez-le pour appliquer.")
+                        .color(WARNING),
+                );
+            }
+        });
+        if cancel {
+            let (path, tab) = (s.path.clone(), s.tab);
+            self.settings = SettingsState::load(&path, tab).ok();
+        }
+        if apply {
+            self.apply_settings();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn texte_de_resolution_comme_obs() {
+        assert_eq!(convert_res_text("1920x1080"), Some((1920, 1080)));
+        assert_eq!(convert_res_text(" 1280 X 720 "), Some((1280, 720)));
+        assert_eq!(convert_res_text("1920x1080x"), None);
+        assert_eq!(convert_res_text("19.2x1080"), None);
+        assert_eq!(convert_res_text("31x1080"), None);
+        assert_eq!(convert_res_text("16385x1080"), None);
+        assert_eq!(convert_res_text("1920×1080"), None);
+        assert_eq!(convert_res_text("99999999999x1080"), None);
+        assert_eq!(aspect_ratio(1920, 1080), (16, 9));
+        assert_eq!(aspect_ratio(1440, 900), (16, 10));
+        assert_eq!(aspect_ratio(2560, 1080), (64, 27));
+    }
+
+    fn form(ini: &str) -> VideoForm {
+        let dir = std::env::temp_dir().join(format!("obs-rs-video-{}-{}", std::process::id(), ini.len()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("basic.ini");
+        std::fs::write(&p, ini).unwrap();
+        let c = Config::open(&p, OpenType::Existing).unwrap();
+        VideoForm::load(&c, &[(2560, 1440)], (2560, 1440))
+    }
+
+    #[test]
+    fn reductions_et_sortie_la_plus_proche() {
+        let mut f = form("[Video]\nBaseCX=1920\nBaseCY=1080\nOutputCX=1280\nOutputCY=720\n");
+        assert_eq!(f.base_list, vec!["2560x1440", "1920x1080", "1280x720"]);
+        assert_eq!(f.output_list[0], "1920x1080");
+        assert_eq!(f.output_list[1], "1536x864");
+        assert_eq!(f.output_list[2], "1440x810");
+        assert_eq!(f.output_text, "1280x720");
+        assert!(f.scale_enabled);
+        assert_eq!(f.scale, "bicubic");
+        assert_eq!(f.changed, Changed::default());
+        // Base 2560x1440 : même format, la sortie choisie reste 1280x720.
+        f.base_text = "2560x1440".into();
+        f.base_edited();
+        assert_eq!(f.output_text, "1280x720");
+        assert!(f.changed.base && f.changed.scale && !f.changed.output);
+        // Base 4:3 : la réduction la plus proche en pixels de 1280x720.
+        f.base_text = "1024x768".into();
+        f.base_edited();
+        assert!(f.changed.output);
+        assert!(f.output_list.contains(&f.output_text));
+        // Sortie égale à la base : filtre indisponible.
+        f.output_text = "1024x768".into();
+        f.output_edited();
+        assert!(!f.scale_enabled);
+        // Texte invalide : message d'OBS, rien de marqué en plus.
+        f.base_text = "abc".into();
+        f.base_edited();
+        assert_eq!(f.msg, INVALID_RES);
+    }
+
+    #[test]
+    fn fps_et_enregistrement_des_seules_valeurs_touchees() {
+        let mut f = form("[Video]\nFPSType=7\nFPSCommon=33\n");
+        assert_eq!(f.fps_type, 0);
+        assert_eq!(f.fps_common, "29.97");
+        assert_eq!(f.base_text, "2560x1440");
+        // Sortie par défaut : pas plus de pixels que 1280x720.
+        assert_eq!(f.output_text, "1280x720");
+        f.fps_type = 1;
+        f.changed.fps_type = true;
+        f.fps_int = 60;
+        f.changed.fps_int = true;
+        let dir = std::env::temp_dir().join(format!("obs-rs-video-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("basic.ini");
+        std::fs::write(&p, "[Video]\nFPSType=7\n[Twitch]\nToken=x\n").unwrap();
+        let mut c = Config::open(&p, OpenType::Existing).unwrap();
+        f.save(&mut c);
+        c.save_safe("tmp", None).unwrap();
+        let c = Config::open(&p, OpenType::Existing).unwrap();
+        assert_eq!(c.get_uint("Video", "FPSType"), 1);
+        assert_eq!(c.get_int("Video", "FPSInt"), 60);
+        assert!(!c.has_user_value("Video", "BaseCX"));
+        assert!(!c.has_user_value("Video", "ScaleType"));
+        assert!(c.has_user_value("Twitch", "Token"));
+    }
+}

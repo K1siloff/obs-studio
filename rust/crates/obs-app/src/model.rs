@@ -266,13 +266,13 @@ pub struct Loaded {
 
 impl Loaded {
     /// Vue de la collection pour l'interface.
-    pub fn from_collection(c: &SceneCollection) -> Self {
+    pub fn from_collection(c: &SceneCollection, base: Canvas) -> Self {
         let globals = GLOBAL_AUDIO
             .iter()
             .filter_map(|k| c.data.get_obj(k).map(|d: &Data| (k.to_string(), Source::from_data(d))))
             .collect();
         let mut order = c.scene_order();
-        let scenes = c.scenes();
+        let scenes = c.scenes_at(base);
         // Une scène absente de l'ordre enregistré reste affichée, à la fin.
         for (s, _) in &scenes {
             if s.is_scene() && !order.contains(&s.name) {
@@ -285,7 +285,7 @@ impl Loaded {
         sources.extend(c.groups());
         Self {
             name: c.name().to_owned(),
-            base: c.base_canvas(),
+            base,
             sources,
             current_scene: c.current_program_scene().to_owned(),
             transition: c.current_transition().to_owned(),

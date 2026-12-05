@@ -212,11 +212,15 @@ impl App {
                 ui,
                 "Réglages",
                 &format!(
-                    "Profil « {} », en lecture seule : les réglages se changent encore dans OBS. Les jetons de \
-                     compte et la clé de diffusion ne sont jamais lus.",
+                    "Profil « {} ». Les pages portées s'enregistrent dans basic.ini comme OBS ; le résumé montre \
+                     le reste en lecture seule. Les jetons de compte et la clé de diffusion ne sont jamais lus.",
                     p.name
                 ),
             );
+            self.settings_editor(ui);
+            if self.settings.as_ref().is_some_and(|s| s.tab != crate::settings::Tab::Summary) {
+                return;
+            }
             ui.columns(3, |cols| {
                 for (col, (group, glyph)) in cols.iter_mut().zip([
                     ("Vidéo", icon::MONITOR),

@@ -599,6 +599,7 @@ impl App {
         }
         self.profile = crate::model::profile(&dir, &folder);
         self.profile_dir = Some(folder);
+        self.settings = None;
         self.output_channels = self.profile.as_ref().map_or(2, |p| crate::channels_of(&p.channels));
         self.strips.clear();
         self.refresh();

@@ -70,6 +70,9 @@ pub struct Doc {
     /// Dernière erreur d'écriture.
     pub error: Option<String>,
     pub saved_at: Option<Instant>,
+    /// Résolution de base du profil (canevas vidéo), à défaut celle
+    /// enregistrée dans la collection.
+    pub video_base: Option<Canvas>,
 }
 
 impl Doc {
@@ -92,6 +95,7 @@ impl Doc {
             read_only,
             error: None,
             saved_at: None,
+            video_base: None,
         }
     }
 
@@ -219,8 +223,8 @@ impl Doc {
 
     // ------------------------------------------------------------- lecture
 
-    fn base(&self) -> Canvas {
-        self.coll.base_canvas()
+    pub fn base(&self) -> Canvas {
+        self.video_base.unwrap_or_else(|| self.coll.base_canvas())
     }
 
     /// Version de libobs à écrire dans une nouvelle source : celle des
@@ -303,7 +307,7 @@ impl Doc {
 
     /// Lit une scène (ou un groupe) par son nom.
     fn read_scene(&self, name: &str) -> Option<(Source, Scene)> {
-        self.coll.scenes().into_iter().find(|(s, _)| s.name == name)
+        self.coll.scenes_at(self.base()).into_iter().find(|(s, _)| s.name == name)
     }
 
     // --------------------------------------------------------- écriture
@@ -497,7 +501,7 @@ impl Doc {
     /// Retire de toutes les scènes et de tous les groupes les éléments de
     /// cette source.
     fn remove_items_of(&mut self, uuid: &str) {
-        let names: Vec<String> = self.coll.scenes().into_iter().map(|(s, _)| s.name).collect();
+        let names: Vec<String> = self.coll.scenes_at(self.base()).into_iter().map(|(s, _)| s.name).collect();
         for n in names {
             let Some((_, mut scene)) = self.read_scene(&n) else { continue };
             let before = scene.items.len();
@@ -519,7 +523,7 @@ impl Doc {
     fn prune(&mut self, candidates: &[String]) {
         let mut todo: Vec<String> = candidates.to_vec();
         while let Some(uuid) = todo.pop() {
-            let used = self.coll.scenes().iter().any(|(_, s)| s.items.iter().any(|i| i.source_uuid == uuid));
+            let used = self.coll.scenes_at(self.base()).iter().any(|(_, s)| s.items.iter().any(|i| i.source_uuid == uuid));
             let kinds = self.kinds();
             let Some((is_scene, is_group, name)) = kinds.get(&uuid).cloned() else { continue };
             if used || is_scene {
@@ -589,7 +593,7 @@ impl Doc {
         if let Some(d) = self.source_data_mut(uuid) {
             d.set_string("name", new_name);
         }
-        let names: Vec<String> = self.coll.scenes().into_iter().map(|(s, _)| s.name).collect();
+        let names: Vec<String> = self.coll.scenes_at(self.base()).into_iter().map(|(s, _)| s.name).collect();
         for n in names {
             let n = if n == old { new_name.to_owned() } else { n };
             let Some((_, mut scene)) = self.read_scene(&n) else { continue };

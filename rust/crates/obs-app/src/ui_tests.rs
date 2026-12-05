@@ -454,3 +454,48 @@ fn proprietes_audio_avancees() {
     assert!(s.meter.lock().unwrap().mono);
     assert_eq!(h.state().doc.as_ref().unwrap().undo_label(), Some("Activer le son mono forcé sur 'Musique'"));
 }
+
+/// Paramètres, page Vidéo : la base passe en 2560x1440, la sortie de même
+/// format reste, « Appliquer » n'écrit que les valeurs touchées dans
+/// basic.ini (le reste du fichier intact) et le canevas suit.
+#[test]
+fn parametres_video_appliques() {
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(
+        prof.join("basic.ini"),
+        "[General]\nName=Essai\n\n[Video]\nBaseCX=1920\nBaseCY=1080\nOutputCX=1280\nOutputCY=720\n\n[Twitch]\nRefreshToken=garde\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n",
+    )
+    .unwrap();
+    let mut h = harness(&dir);
+    h.state_mut().page = crate::Page::Settings;
+    h.run_steps(4);
+    // Le champ et son texte portent la même valeur : le premier nœud.
+    h.get_all_by_value("1920x1080").next().unwrap().click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_all_by_value("1920x1080").next().unwrap().type_text("2560x1440");
+    h.run_steps(3);
+    assert!(h.query_all_by_value("1280x720").next().is_some());
+    h.run_steps(30);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Appliquer").click();
+    h.run_steps(3);
+    let ini = std::fs::read_to_string(prof.join("basic.ini")).unwrap();
+    assert!(ini.contains("BaseCX=2560") && ini.contains("BaseCY=1440"), "{ini}");
+    assert!(ini.contains("OutputCX=1280") && ini.contains("ScaleType=bicubic"));
+    assert!(ini.contains("RefreshToken=garde"));
+    let app = h.state();
+    assert_eq!(app.profile.as_ref().unwrap().base, (2560, 1440));
+    let l = app.loaded.as_ref().unwrap();
+    assert_eq!((l.base.width, l.base.height), (2560, 1440));
+    assert!(!app.settings.as_ref().unwrap().video.changed.base);
+}
