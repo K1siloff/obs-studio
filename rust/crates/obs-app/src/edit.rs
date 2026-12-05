@@ -107,6 +107,17 @@ pub enum Cmd {
         id: i64,
         show: bool,
     },
+    /// « Forcer une transition » d'une scène : nom (vide : aucune) ou durée.
+    SceneTransition {
+        uuid: String,
+        transition: Option<String>,
+        duration: Option<i64>,
+    },
+    /// « Afficher dans la multivue ».
+    ShowInMultiview {
+        uuid: String,
+        on: bool,
+    },
     /// « Grouper les éléments sélectionnés ».
     Group {
         scene: String,
@@ -347,6 +358,18 @@ impl App {
                     doc.new_step();
                     doc.edit_item(&undo_label(show, &name), &scene, id, |i, _| f(i))
                 }
+            }
+            // Sans étape d'annulation, comme OBS.
+            Cmd::SceneTransition { uuid, transition, duration } => doc.edit_source_quiet(&uuid, |s| {
+                if let Some(t) = &transition {
+                    s.private_settings.set_string("transition", t);
+                }
+                if let Some(ms) = duration {
+                    s.private_settings.set_int("transition_duration", ms);
+                }
+            }),
+            Cmd::ShowInMultiview { uuid, on } => {
+                doc.edit_source_quiet(&uuid, |s| s.private_settings.set_bool("show_in_multiview", on))
             }
             Cmd::Group { scene, id } => {
                 let sizes = &self.sizes;
@@ -875,7 +898,15 @@ pub const ORDER: [(&str, Move); 4] =
     [("Monter", Move::Up), ("Descendre", Move::Down), ("Tout en haut", Move::Top), ("Tout en bas", Move::Bottom)];
 
 /// Menu contextuel d'une scène.
-pub fn scene_menu(ui: &mut egui::Ui, name: &str, uuid: &str, clip: &Clip, filters: usize, cmd: &mut Option<Cmd>) {
+pub fn scene_menu(
+    ui: &mut egui::Ui,
+    name: &str,
+    uuid: &str,
+    clip: &Clip,
+    filters: usize,
+    extras: &crate::scene_transition::SceneExtras,
+    cmd: &mut Option<Cmd>,
+) {
     ui.set_min_width(220.0);
     if ui.button(format!("{}  Renommer", icon::PENCIL_SIMPLE)).clicked() {
         *cmd = Some(Cmd::Rename(uuid.to_owned()));
@@ -896,6 +927,8 @@ pub fn scene_menu(ui: &mut egui::Ui, name: &str, uuid: &str, clip: &Clip, filter
             }
         }
     });
+    ui.separator();
+    crate::scene_transition::menu(ui, uuid, extras, cmd);
 }
 
 /// Copier les filtres de `uuid`, ou y coller ceux copiés.

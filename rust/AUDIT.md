@@ -64,8 +64,8 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Ajouter, supprimer, renommer, dupliquer une scène | Fait | renommage sur place, suppression confirmée, annulable |
 | Réordonner (glisser, flèches) | Fait | glisser-déposer animé, flèches, menu |
 | Filtres de scène | Absent | |
-| Transition propre à une scène, durée | Absent | |
-| Afficher dans la multivue | Absent | |
+| Transition propre à une scène, durée | Fait | Clic droit d'une scène > Forcer une transition (Aucune, les transitions de la collection, durée 50 à 20000 ms), rangée comme OBS dans `private_settings` (`transition`, `transition_duration`, 300 par défaut) sans étape d'annulation. OBS l'applique ; le passage au programme d'ici reste instantané tant qu'il n'y a pas de moteur de rendu. |
+| Afficher dans la multivue | Fait | Case du clic droit d'une scène, rangée comme OBS (`show_in_multiview`, vrai par défaut) ; la multivue elle-même est la ligne « Multivue ». |
 | Raccourcis de scène | Fait | « Passer à la scène » pour chaque scène (programme hors mode studio, aperçu en mode studio) et paire « Afficher / Cacher » pour chaque élément (`libobs.show_scene_item.<id>`), touches lues dans « hotkeys » de la scène ou du groupe, libellés suivis au renommage ; un appui ne crée pas d'étape d'annulation, comme OBS |
 | Double-clic : transition en mode studio | Fait | |
 | Mode grille | Fait | Afficher > Mode d'affichage des scènes (Liste / Grille), rangé dans user.ini (`gridMode`) ; en grille, cases de 154 px au plus qui se partagent la largeur (`recalculateGridSize`), pastille de la scène au programme, sélection et survol en fondu, double-clic, menu contextuel, renommage sur place, glisser-déposer en deux dimensions |
@@ -307,8 +307,8 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | Domaine | Fait | Partiel | Absent | Total |
 |---|---|---|---|---|
 | 1. Fenêtre principale et menus | 15 | 4 | 12 | 31 |
-| 2. Bloc Scènes | 7 | 0 | 3 | 10 |
-| 3. Bloc Sources | 12 | 1 | 4 | 17 |
+| 2. Bloc Scènes | 9 | 0 | 1 | 10 |
+| 3. Bloc Sources | 13 | 1 | 3 | 17 |
 | 4. Aperçu et éditeur | 6 | 1 | 6 | 13 |
 | 5. Audio | 9 | 0 | 8 | 17 |
 | 6. Transitions | 1 | 0 | 4 | 5 |
@@ -320,9 +320,9 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 6 | 3 | 9 | 18 |
-| **Ensemble** | **70** | **29** | **103** | **202** |
+| **Ensemble** | **73** | **29** | **100** | **202** |
 
-Sur 202 fonctions : 70 faites (35 %), 29 partielles (14 %), 103 absentes (51 %).
+Sur 202 fonctions : 73 faites (36 %), 29 partielles (14 %), 100 absentes (50 %).
 
 ## Ordre de travail
 

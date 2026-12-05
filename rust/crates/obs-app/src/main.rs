@@ -39,6 +39,7 @@ mod props;
 mod props_transitions;
 mod scene_hotkeys;
 mod scene_mix;
+mod scene_transition;
 mod settings;
 mod settings_audio;
 mod settings_general;

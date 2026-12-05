@@ -209,7 +209,19 @@ impl App {
                         }
                         if editable {
                             let filters = l.source(uuid).map_or(0, |s| s.filters.len());
-                            r.context_menu(|ui| scene_menu(ui, name, uuid, &clip, filters, &mut cmd));
+                            r.context_menu(|ui| {
+                                let names = crate::scene_transition::names(l);
+                                let extras = l
+                                    .scene(name)
+                                    .map(|(s, _)| crate::scene_transition::SceneExtras::of(s, names.clone()))
+                                    .unwrap_or(crate::scene_transition::SceneExtras {
+                                        names,
+                                        transition: String::new(),
+                                        duration: 300,
+                                        multiview: true,
+                                    });
+                                scene_menu(ui, name, uuid, &clip, filters, &extras, &mut cmd)
+                            });
                         }
                     }
                 });
@@ -816,8 +828,7 @@ impl App {
     pub(crate) fn transitions_dock(&mut self, ui: &mut egui::Ui) {
         let Ok(l) = &self.loaded else { return };
         // Les deux transitions toujours là dans OBS, puis celles de la collection.
-        let mut names = vec!["Fondu".to_owned(), "Coupure".to_owned()];
-        names.extend(l.transitions.iter().filter(|n| !names.contains(n)).cloned().collect::<Vec<_>>());
+        let mut names = crate::scene_transition::names(l);
         let mut name = if l.transition.is_empty() { "Fondu".to_owned() } else { l.transition.clone() };
         if !names.contains(&name) {
             names.push(name.clone());

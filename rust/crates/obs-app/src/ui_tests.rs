@@ -1229,3 +1229,41 @@ fn proprietes_des_transitions_d_element() {
     let t = item(&saved(&mut h, &dir), "A", "Fond").show_transition.transition.unwrap();
     assert!(t.settings.get_bool("swipe_in"));
 }
+
+/// Clic droit d'une scène : Forcer une transition (nom, durée) et
+/// Afficher dans la multivue, rangés dans la scène comme OBS.
+#[test]
+fn transition_forcee_et_multivue() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let open = |h: &mut Harness<'static, App>| {
+        h.get_by_role_and_label(egui::accesskit::Role::ListItem, "B").click_secondary();
+        h.run_steps(2);
+    };
+    open(&mut h);
+    h.get_by_label_contains("Forcer une transition").click();
+    h.run_steps(2);
+    h.get_by_label("Coupure").click();
+    h.run_steps(3);
+    open(&mut h);
+    h.get_by_label_contains("Forcer une transition").click();
+    h.run_steps(2);
+    h.get_by_label("Durée de la transition forcée").set_value_accesskit(800.0);
+    h.run_steps(3);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    open(&mut h);
+    h.get_by_label("Afficher dans la multivue").click();
+    h.run_steps(3);
+    let c = saved(&mut h, &dir);
+    let b = c.sources().into_iter().find(|s| s.name == "B").unwrap();
+    assert_eq!(b.private_settings.get_string("transition"), "Coupure");
+    assert_eq!(b.private_settings.get_int("transition_duration"), 800);
+    assert!(b.private_settings.has_user_value("show_in_multiview"));
+    assert!(!b.private_settings.get_bool("show_in_multiview"));
+    // Comme OBS, pas d'étape d'annulation.
+    assert_eq!(h.state().doc.as_ref().unwrap().undo_label(), None);
+}
