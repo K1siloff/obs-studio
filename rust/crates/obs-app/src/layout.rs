@@ -545,6 +545,7 @@ impl App {
             }
             let dock = d.dock;
             let closed = ctx.show_viewport_immediate(id, b, |ui, _| {
+                crate::motion::viewport_fade(ui);
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(BACKGROUND)).show(ui, |ui| {
                     self.dock_ui(ui, dock);
                 });

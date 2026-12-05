@@ -33,6 +33,7 @@ mod item_transition;
 mod layout;
 mod manage;
 mod model;
+mod motion;
 mod pages;
 mod preview;
 mod preview_guides;
@@ -1031,6 +1032,8 @@ impl eframe::App for App {
             }
         }
 
+        // Menus, listes et fenêtres qui viennent de s'ouvrir glissent en place.
+        motion::slide_in_layers(&ctx);
         let ui_ms = started.elapsed().as_secs_f32() * 1000.0;
         let rec = self.profile.as_ref().and_then(|p| p.rec_path.clone());
         self.metrics.frame(ui_ms, rec.as_deref());

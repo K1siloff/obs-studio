@@ -104,6 +104,7 @@ impl App {
                 .with_inner_size([860.0, 540.0])
                 .with_min_inner_size([640.0, 400.0]);
             let close = ctx.show_viewport_immediate(filters_viewport(&w.uuid), b, |ui, _| {
+                crate::motion::viewport_fade(ui);
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(Margin::same(16)))
                     .show(ui, |ui| filters_panel(ui, &chain, &mut w.selected, &name, &capture));
@@ -127,6 +128,7 @@ impl App {
             .with_inner_size([980.0, 360.0])
             .with_min_inner_size([760.0, 220.0]);
         let close = ctx.show_viewport_immediate(advanced_viewport(), b, |ui, _| {
+            crate::motion::viewport_fade(ui);
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(Margin::same(16)))
                 .show(ui, |ui| self.advanced_panel(ui));

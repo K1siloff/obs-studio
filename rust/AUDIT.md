@@ -287,8 +287,8 @@ ralentir (60 images/s, aucune animation qui retarde une action).
 | Barre latérale qui s'ouvre et se ferme en glissant | Fait | 0,3 s |
 | Survol des lignes, boutons et icônes en fondu | Fait | lignes, indicateurs, boutons-icônes (appui compris), barre latérale |
 | Sélection d'une ligne qui glisse d'une ligne à l'autre | Partiel | fondu de la sélection et repère de page qui grandit ; pas encore de glissé |
-| Menus et listes déroulantes qui s'ouvrent en fondu et en glissé | Absent | |
-| Fenêtres (Filtres, Propriétés, confirmation) qui apparaissent en fondu | Partiel | confirmation seulement |
+| Menus et listes déroulantes qui s'ouvrent en fondu et en glissé | Fait | toute zone flottante qui apparaît (menus, sous-menus, listes, menus contextuels, boîtes) descend de 8 points en 0,22 s avec sortie cubique, en plus du fondu d'egui (transformation de couche, la souris suit) |
+| Fenêtres (Filtres, Propriétés, confirmation) qui apparaissent en fondu | Fait | fenêtres internes (Propriétés, Transformer, confirmations) en fondu et glissé ; fenêtres séparées (Filtres audio, Propriétés audio avancées, docks détachés) : contenu en fondu à chaque ouverture |
 | Changement de page (Éditeur, Statistiques, Réglages) en fondu | Fait | 0,22 s, sortie en douceur |
 | Ajout, suppression et déplacement d'une ligne animés dans les listes | Absent | |
 | Glisser-déposer des lignes avec aperçu de la place | Fait | fantôme soulevé qui suit le pointeur, barre d'insertion qui glisse, défilement automatique près des bords |
@@ -322,10 +322,10 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
-| 14. Motion design | 6 | 3 | 9 | 18 |
-| **Ensemble** | **79** | **29** | **97** | **205** |
+| 14. Motion design | 8 | 2 | 8 | 18 |
+| **Ensemble** | **81** | **28** | **96** | **205** |
 
-Sur 205 fonctions : 79 faites (39 %), 29 partielles (14 %), 97 absentes (47 %).
+Sur 205 fonctions : 81 faites (40 %), 28 partielles (14 %), 96 absentes (47 %).
 
 ## Ordre de travail
 

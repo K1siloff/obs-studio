@@ -1440,3 +1440,29 @@ fn reperes_de_l_apercu() {
         h.render().expect("rendu wgpu").save(p).unwrap();
     }
 }
+
+/// Un menu qui s'ouvre glisse en place : décalé vers le haut aux premières
+/// images, à sa place ensuite.
+#[test]
+fn menus_qui_glissent_a_l_ouverture() {
+    let dir = fixture();
+    let mut h = harness_dt(&dir, 0.03);
+    h.get_by_label("Édition").click();
+    h.step();
+    h.step();
+    let offset = |h: &Harness<'static, App>| {
+        let ctx = h.ctx.clone();
+        let layers: Vec<egui::LayerId> = ctx.memory(|m| m.areas().visible_layer_ids().into_iter().collect());
+        layers
+            .into_iter()
+            .filter(|l| l.order == egui::Order::Foreground)
+            .filter_map(|l| ctx.layer_transform_to_global(l))
+            .map(|t| t.translation.y)
+            .fold(0.0_f32, f32::min)
+    };
+    let early = offset(&h);
+    assert!(early < -0.5, "menu déjà en place : {early}");
+    h.run_steps(12);
+    assert_eq!(offset(&h), 0.0);
+    assert!(h.query_by_label("Verrouiller la prévisualisation").is_some());
+}
