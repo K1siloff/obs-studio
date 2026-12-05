@@ -2914,6 +2914,7 @@ dependencies = [
  "egui-phosphor",
  "egui_dock",
  "egui_kittest",
+ "egui_system_font_provider",
  "image",
  "obs-audio",
  "obs-chat",

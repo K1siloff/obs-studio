@@ -170,7 +170,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 |---|---|---|
 | Général (confirmations, projecteurs, magnétisme, zone de notification, multivue…) | Partiel | page Général dans user.ini, seulement ce qui change (`SaveGeneralSettings`) : masquer les fenêtres aux captures d'écran (`SetWindowDisplayAffinity`, fenêtres détachées comprises), alignement magnétique (activer, sensibilité, bords, autres sources, centre ; l'aperçu suit aussitôt), aperçu (débordement ×3, zones sûres, guides d'alignement des pixels), mode studio (transition au double-clic, disposition verticale, étiquettes « Aperçu : … » / « Programme : … ») ; les réglages de diffusion, d'enregistrement, de projecteurs, de multivue et de zone de notification attendent ces fonctions |
 | Apparence (thème, densité, police) | Fait | page d'OBS : thème, style (« Aucun style disponible »), taille de la police 8 à 12, densité Classique / Compacte / Normale / Confortable, avertissement si le style ne s'en sert pas ; le thème s'applique dès qu'il est choisi et « Annuler » rend l'ancien ; `[Appearance]` de user.ini écrit comme `SaveAppearanceSettings` (Theme seulement s'il change) |
-| Diffusion (service, serveur, clé, connexion du compte) | Absent | la clé n'est jamais lue, volontairement |
+| Diffusion (service, serveur, clé, connexion du compte) | Partiel | page Stream (flux) d'OBS : services de rtmp-services (`services.json` à jour de `plugin_config` sinon celui d'OBS, anciens noms, « Afficher tout... », « Personnalisé... », WHIP), serveurs (Auto, cache des serveurs Twitch / Amazon IVS, serveur personnalisé), clé masquée avec Afficher / Masquer, liens « Récupérer la clé de stream » et « En savoir plus », authentification du serveur personnalisé, vidéo multipiste, couches WHIP, valeurs recommandées et confirmation pour les ignorer ; `service.json` écrit comme `SaveStream1Settings` + `rtmp_common_update`, `[Stream1]` seulement ce qui change. Reste : connexion d'un compte (OBS passe par son navigateur CEF), contrôle des codecs et résolutions avec la page Sortie |
 | Sortie (simple / avancé, encodeurs, enregistrement, relecture) | Partiel | quelques valeurs lues |
 | Audio (fréquence, canaux, périphériques globaux, vumètres) | Fait | page portée d'OBS : fréquence et canaux (message de redémarrage, confirmation du multicanal), tampon faible latence (user.ini), vumètres appliqués aux tranches ouvertes, six périphériques globaux (`ResetAudioDevice` : création « Mic/Aux (2) », changement, retrait), appuyer-pour-couper/parler et délais par source |
 | Vidéo (résolutions, filtre de réduction, images/s) | Fait | page portée d'OBS : écrans réels, réductions proposées et sortie la plus proche, format d'image, filtre indisponible à résolution égale, trois modes d'images/s ; seules les valeurs touchées sont écrites dans basic.ini ; le canevas suit la base comme libobs |
@@ -316,16 +316,16 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 5. Audio | 9 | 0 | 8 | 17 |
 | 6. Transitions | 1 | 0 | 4 | 5 |
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
-| 8. Paramètres | 5 | 3 | 2 | 10 |
+| 8. Paramètres | 5 | 4 | 1 | 10 |
 | 9. Fenêtres et dialogues d'OBS | 6 | 3 | 8 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 1 | 13 | 2 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 15 | 1 | 2 | 18 |
-| **Ensemble** | **99** | **28** | **78** | **205** |
+| **Ensemble** | **99** | **29** | **77** | **205** |
 
-Sur 205 fonctions : 99 faites (48 %), 28 partielles (14 %), 78 absentes (38 %).
+Sur 205 fonctions : 99 faites (48 %), 29 partielles (14 %), 77 absentes (38 %).
 
 ## Ordre de travail
 

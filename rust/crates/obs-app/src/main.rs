@@ -51,11 +51,13 @@ mod props_transitions;
 mod scene_hotkeys;
 mod scene_mix;
 mod scene_transition;
+mod services;
 mod settings;
 mod settings_appearance;
 mod settings_audio;
 mod settings_general;
 mod settings_hotkeys;
+mod settings_stream;
 mod theme;
 mod themes;
 #[cfg(test)]

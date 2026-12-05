@@ -42,3 +42,5 @@ workspace = true
 
 [dev-dependencies]
 egui_kittest = { version = "0.38", features = ["eframe", "wgpu"] }
+# Polices du système en repli, comme eframe dans l'application (CJK…).
+egui_system_font_provider = { version = "0.38", default-features = false }

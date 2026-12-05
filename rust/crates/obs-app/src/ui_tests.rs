@@ -53,7 +53,10 @@ fn harness_dt(dir: &Path, dt: f32) -> Harness<'static, App> {
         // Les séparateurs d'egui_dock n'ont pas de nom accessible (hors de
         // notre code) ; nos propres widgets en ont un.
         .with_accessibility_check(false)
-        .build_eframe(move |cc| App::build(&cc.egui_ctx, Some(dir), true));
+        .build_eframe(move |cc| {
+            cc.egui_ctx.add_font_provider(std::sync::Arc::new(egui_system_font_provider::SystemFontProvider::new()));
+            App::build(&cc.egui_ctx, Some(dir), true)
+        });
     h.run_steps(8);
     h
 }
@@ -826,6 +829,81 @@ fn mixeur_lie_a_la_scene() {
 /// Paramètres, Général : double-clic en mode studio, étiquettes masquées,
 /// disposition verticale, écrits dans user.ini (seulement ce qui change) ;
 /// le logiciel suit aussitôt.
+#[test]
+fn parametres_stream_appliques() {
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(
+        prof.join("basic.ini"),
+        "[General]
+Name=Essai
+[Video]
+OutputCX=1280
+OutputCY=720
+",
+    )
+    .unwrap();
+    std::fs::write(
+        prof.join("service.json"),
+        r#"{"type":"rtmp_common","settings":{"service":"Twitch","server":"auto","key":"cle-de-test"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]
+SceneCollection=Essai
+SceneCollectionFile=Essai
+Profile=Essai
+ProfileDir=Essai
+",
+    )
+    .unwrap();
+    let mut h = harness_dt(&dir, 0.05);
+    h.set_size(egui::vec2(1500.0, 1100.0));
+    h.state_mut().page = crate::Page::Settings;
+    h.run_steps(4);
+    h.get_by_label("Stream (flux)").click();
+    h.run_steps(3);
+    // Clé masquée tant qu'on ne demande pas à la voir.
+    let key = h.get_by_role_and_label(egui::accesskit::Role::PasswordInput, "Clé de stream");
+    assert_ne!(egui_kittest::kittest::NodeT::accesskit_node(&key).value().as_deref(), Some("cle-de-test"));
+    h.get_by_label("Afficher : Clé de stream").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Masquer : Clé de stream").is_some());
+    // « Afficher tout... » : la liste complète, un service peu courant.
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Service").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Lovecast").is_none());
+    h.get_by_label("Afficher tout...").click();
+    h.run_steps(4);
+    // Plus bas dans la liste : on y fait défiler la liste d'abord.
+    h.get_by_label("Lovecast").scroll_to_me();
+    h.run_steps(4);
+    h.get_by_label("Lovecast").click();
+    h.run_steps(3);
+    // Valeurs recommandées du service, puis l'avertissement à confirmer.
+    assert_eq!(h.state().settings.as_ref().unwrap().stream.now.service, "Lovecast");
+    assert!(h.query_by_label_contains("Débit vidéo maximal : 8000 kbps").is_some());
+    h.get_by_label("Ignorer les paramètres recommandés du service de streaming").click();
+    h.run_steps(3);
+    h.get_by_label("Oui").click();
+    h.run_steps(3);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Appliquer").click();
+    h.run_steps(3);
+    let saved = obs_data::Data::from_json_file(prof.join("service.json")).unwrap();
+    assert_eq!(saved.get_string("type"), "rtmp_common");
+    let st = saved.get_obj("settings").unwrap();
+    assert_eq!(st.get_string("service"), "Lovecast");
+    assert_eq!(st.get_string("server"), "rtmp://live-a.lovecastapp.com:5222/app");
+    assert_eq!(st.get_string("key"), "cle-de-test");
+    let c = obs_config::Config::open(prof.join("basic.ini"), obs_config::OpenType::Existing).unwrap();
+    assert!(c.get_bool("Stream1", "IgnoreRecommended"));
+}
+
 #[test]
 fn parametres_apparence_appliques() {
     use crate::theme;

@@ -190,7 +190,7 @@ const HIDE_MSG: &str = "L'activation de ce paramètre option permet de masquer t
                         distance, les captures d'écran et d'autres logiciels de capture.";
 
 /// Case cochée, en orange quand elle diffère de ce qui est enregistré.
-fn check(ui: &mut egui::Ui, v: &mut bool, original: bool, text: &str) -> egui::Response {
+pub(crate) fn check(ui: &mut egui::Ui, v: &mut bool, original: bool, text: &str) -> egui::Response {
     let color = if *v != original { WARNING() } else { PARAGRAPH() };
     ui.checkbox(v, RichText::new(text).color(color))
 }

@@ -212,8 +212,9 @@ impl App {
                 ui,
                 "Réglages",
                 &format!(
-                    "Profil « {} ». Les pages portées s'enregistrent dans basic.ini comme OBS ; le résumé montre \
-                     le reste en lecture seule. Les jetons de compte et la clé de diffusion ne sont jamais lus.",
+                    "Profil « {} ». Les réglages s'enregistrent comme dans OBS (basic.ini, service.json, \
+                     user.ini) ; la clé de stream reste masquée tant qu'on ne demande pas à la voir, et les jetons \
+                     de compte ne sont jamais lus.",
                     p.name
                 ),
             );

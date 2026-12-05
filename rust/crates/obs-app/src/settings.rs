@@ -368,6 +368,7 @@ fn default_output(cx: u32, cy: u32) -> (u32, u32) {
 pub(crate) enum Tab {
     General,
     Appearance,
+    Stream,
     Video,
     Audio,
     Hotkeys,
@@ -384,6 +385,7 @@ pub(crate) struct SettingsState {
     pub general: crate::settings_general::GeneralForm,
     pub a11y: crate::a11y::A11yForm,
     pub appearance: crate::settings_appearance::AppearanceForm,
+    pub stream: crate::settings_stream::StreamForm,
     /// `basic.ini` du profil.
     pub path: PathBuf,
     /// `user.ini` (réglages de l'application).
@@ -410,6 +412,21 @@ impl SettingsState {
         let c = Config::open(profile_ini, OpenType::Always).map_err(|e| format!("{e:?}"))?;
         let u = Config::open(user_ini, OpenType::Always).map_err(|e| format!("{e:?}"))?;
         let (list, primary) = screens();
+        let int = |k: &str, d: i64| if c.get_string("Video", k).is_some() { c.get_int("Video", k) } else { d };
+        let output = (int("OutputCX", 1920) as u32, int("OutputCY", 1080) as u32);
+        let (num, den) = match int("FPSType", 0) {
+            1 => (int("FPSInt", 30) as u32, 1),
+            2 => (int("FPSNum", 30) as u32, int("FPSDen", 1).max(1) as u32),
+            _ => crate::model::fps_common(c.get_string("Video", "FPSCommon").unwrap_or("30")),
+        };
+        let obs_dir = user_ini.parent().unwrap_or(Path::new("."));
+        let stream = crate::settings_stream::StreamForm::load(
+            profile_ini.parent().unwrap_or(Path::new(".")),
+            &c,
+            crate::services::Catalog::load(Some(&crate::services::config_dir(obs_dir))),
+            output,
+            num as f64 / den.max(1) as f64,
+        );
         Ok(Self {
             tab,
             video: VideoForm::load(&c, &list, primary),
@@ -421,6 +438,7 @@ impl SettingsState {
                 crate::themes::find(user_ini.parent().map(|d| d.join("themes")).as_deref()),
                 &u,
             ),
+            stream,
             path: profile_ini.to_owned(),
             user_path: user_ini.to_owned(),
             error: None,
@@ -434,6 +452,7 @@ impl SettingsState {
             || self.general.any()
             || self.a11y.any()
             || self.appearance.any()
+            || self.stream.any()
     }
 }
 
@@ -802,7 +821,14 @@ impl App {
             changes.iter().filter(|(_, _, u)| u.is_none()).map(|(id, _, _)| *id).collect();
         let frontend = &self.frontend_hk;
         let mut user_cfg = None;
+        let mut stream_err = None;
         let result = write(&s.path, &mut |c| {
+            // Page Stream : service.json puis [Stream1] (`SaveStream1Settings`).
+            if s.stream.any()
+                && let Err(e) = s.stream.save(c)
+            {
+                stream_err = Some(e);
+            }
             s.video.save(c);
             if let Some(f) = frontend {
                 f.save(c, &frontend_changed);
@@ -815,6 +841,10 @@ impl App {
         });
         if let Err(e) = result {
             s.error = Some(format!("basic.ini non écrit : {e}"));
+            return;
+        }
+        if let Some(e) = stream_err {
+            s.error = Some(format!("service.json non écrit : {e}"));
             return;
         }
         if s.audio.changed.low_latency
@@ -930,6 +960,7 @@ impl App {
             for (t, name) in [
                 (Tab::General, "Général"),
                 (Tab::Appearance, "Apparence"),
+                (Tab::Stream, "Stream (flux)"),
                 (Tab::Audio, "Audio"),
                 (Tab::Video, "Vidéo"),
                 (Tab::Hotkeys, "Raccourcis clavier"),
@@ -949,6 +980,7 @@ impl App {
         match s.tab {
             Tab::Summary => return,
             Tab::General => crate::settings_general::general_page(ui, &mut s.general),
+            Tab::Stream => crate::settings_stream::stream_page(ui, &mut s.stream),
             Tab::Appearance => {
                 crate::settings_appearance::appearance_page(ui, &mut s.appearance);
                 // Thème choisi : l'interface le prend aussitôt, avec la

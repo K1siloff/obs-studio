@@ -134,7 +134,7 @@ fn decay_label(v: f64) -> &'static str {
 }
 
 /// `GetFPSCommon`
-fn fps_common(v: &str) -> (u32, u32) {
+pub(crate) fn fps_common(v: &str) -> (u32, u32) {
     match v {
         "10" => (10, 1),
         "20" => (20, 1),
