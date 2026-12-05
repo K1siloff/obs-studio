@@ -204,7 +204,7 @@ impl StreamForm {
     }
 
     /// `FindProtocol`.
-    fn protocol(&self) -> String {
+    pub(crate) fn protocol(&self) -> String {
         match self.now.kind {
             Kind::Custom => custom_protocol(&self.now.custom_server).to_owned(),
             _ => self.catalog.protocol(&self.now.service),
@@ -238,6 +238,33 @@ impl StreamForm {
         if !self.multitrack_available() {
             self.now.multitrack = false;
         }
+    }
+
+    /// Service choisi, s'il vient de la liste (« Twitch » pour la piste de
+    /// VOD).
+    pub(crate) fn service_name(&self) -> Option<&str> {
+        (self.now.kind == Kind::Common).then_some(self.now.service.as_str())
+    }
+
+    pub(crate) fn is_custom(&self) -> bool {
+        self.now.kind == Kind::Custom
+    }
+
+    pub(crate) fn ignore_recommended(&self) -> bool {
+        self.now.ignore_recommended
+    }
+
+    /// Codecs vidéo et audio acceptés (`ResetEncoders`) : ceux du service
+    /// de la liste, sinon ceux de la sortie du protocole.
+    pub(crate) fn codecs(&self) -> (Vec<&'static str>, Vec<&'static str>) {
+        let from_output = || crate::services::output_codecs(&self.protocol());
+        if self.now.kind != Kind::Common {
+            return from_output();
+        }
+        let (ov, oa) = from_output();
+        let v = self.catalog.codecs(&self.now.service, "supported video codecs").unwrap_or(ov);
+        let a = self.catalog.codecs(&self.now.service, "supported audio codecs").unwrap_or(oa);
+        (v, a)
     }
 
     /// `UpdateServiceRecommendations`.

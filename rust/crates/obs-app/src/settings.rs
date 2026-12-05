@@ -369,6 +369,7 @@ pub(crate) enum Tab {
     General,
     Appearance,
     Stream,
+    Output,
     Video,
     Audio,
     Hotkeys,
@@ -386,6 +387,7 @@ pub(crate) struct SettingsState {
     pub a11y: crate::a11y::A11yForm,
     pub appearance: crate::settings_appearance::AppearanceForm,
     pub stream: crate::settings_stream::StreamForm,
+    pub output: crate::settings_output::OutputForm,
     /// `basic.ini` du profil.
     pub path: PathBuf,
     /// `user.ini` (réglages de l'application).
@@ -427,6 +429,15 @@ impl SettingsState {
             output,
             num as f64 / den.max(1) as f64,
         );
+        let base = (int("BaseCX", primary.0 as i64) as u32, int("BaseCY", primary.1 as i64) as u32);
+        let output_form = crate::settings_output::OutputForm::load(
+            &c,
+            profile_ini.parent().unwrap_or(Path::new(".")),
+            crate::encoders::Encoders::load(Some(obs_dir)),
+            base,
+            output,
+            u.get_bool("General", "EnableCustomServerVodTrack"),
+        );
         Ok(Self {
             tab,
             video: VideoForm::load(&c, &list, primary),
@@ -439,6 +450,7 @@ impl SettingsState {
                 &u,
             ),
             stream,
+            output: output_form,
             path: profile_ini.to_owned(),
             user_path: user_ini.to_owned(),
             error: None,
@@ -453,6 +465,7 @@ impl SettingsState {
             || self.a11y.any()
             || self.appearance.any()
             || self.stream.any()
+            || self.output.any()
     }
 }
 
@@ -829,6 +842,10 @@ impl App {
             {
                 stream_err = Some(e);
             }
+            // Page Sortie : [Output], [SimpleOutput], [AdvOut].
+            if s.output.any() {
+                s.output.save(c);
+            }
             s.video.save(c);
             if let Some(f) = frontend {
                 f.save(c, &frontend_changed);
@@ -845,6 +862,12 @@ impl App {
         }
         if let Some(e) = stream_err {
             s.error = Some(format!("service.json non écrit : {e}"));
+            return;
+        }
+        if s.output.any()
+            && let Err(e) = s.output.save_encoder_files()
+        {
+            s.error = Some(format!("réglages de l'encodeur non écrits : {e}"));
             return;
         }
         if s.audio.changed.low_latency
@@ -961,6 +984,7 @@ impl App {
                 (Tab::General, "Général"),
                 (Tab::Appearance, "Apparence"),
                 (Tab::Stream, "Stream (flux)"),
+                (Tab::Output, "Sortie"),
                 (Tab::Audio, "Audio"),
                 (Tab::Video, "Vidéo"),
                 (Tab::Hotkeys, "Raccourcis clavier"),
@@ -981,6 +1005,7 @@ impl App {
             Tab::Summary => return,
             Tab::General => crate::settings_general::general_page(ui, &mut s.general),
             Tab::Stream => crate::settings_stream::stream_page(ui, &mut s.stream),
+            Tab::Output => crate::settings_output::output_page(ui, &mut s.output, &s.stream),
             Tab::Appearance => {
                 crate::settings_appearance::appearance_page(ui, &mut s.appearance);
                 // Thème choisi : l'interface le prend aussitôt, avec la
@@ -1005,10 +1030,15 @@ impl App {
         if let Some(e) = &s.error {
             ui.label(RichText::new(e).color(WARNING()));
         }
+        // `QueryAllowedToClose` : encodeur, format ou pistes manquants.
+        let blocker = if s.output.any() { s.output.blocker(&s.stream) } else { None };
+        if let Some(b) = blocker {
+            ui.label(RichText::new(b).color(WARNING()));
+        }
         let mut apply = false;
         let mut cancel = false;
         ui.horizontal(|ui| {
-            let ok = dirty && can_write && s.video.msg.is_empty();
+            let ok = dirty && can_write && s.video.msg.is_empty() && blocker.is_none();
             if ui.add_enabled(ok, egui::Button::new(RichText::new("Appliquer").color(TITLE())).fill(ACCENT())).clicked()
             {
                 apply = true;

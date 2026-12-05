@@ -2158,3 +2158,85 @@ fn fenetre_filtres() {
     // Couleur-clé cachée tant que le type n'est pas « Couleur personnalisée ».
     assert!(h.query_by_label("Similitude (1-1000)").is_some() && h.query_by_label("Couleur-clé").is_none());
 }
+
+#[test]
+fn parametres_sortie_appliques() {
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(prof.join("basic.ini"), "[General]\nName=Essai\n[Video]\nBaseCX=1920\nBaseCY=1080\n").unwrap();
+    std::fs::write(prof.join("streamEncoder.json"), r#"{"bitrate":8000,"preset":"p5"}"#).unwrap();
+    std::fs::create_dir_all(dir.join("logs")).unwrap();
+    std::fs::write(
+        dir.join("logs/2026-12-05 10-00-00.txt"),
+        "10:00:00.000: Available Encoders:\n10:00:00.000:   Video Encoders:\n\
+         10:00:00.000: \t- obs_nvenc_h264_tex (NVIDIA NVENC H.264)\n10:00:00.000: \t- obs_x264 (x264)\n\
+         10:00:00.000:   Audio Encoders:\n10:00:00.000: \t- ffmpeg_aac (FFmpeg AAC)\n\
+         10:00:00.000: \t- ffmpeg_opus (FFmpeg Opus)\n10:00:01.000: ---\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n",
+    )
+    .unwrap();
+    let mut h = harness_dt(&dir, 0.05);
+    h.set_size(egui::vec2(1500.0, 1300.0));
+    h.state_mut().page = crate::Page::Settings;
+    h.run_steps(4);
+    h.get_by_label("Sortie").click();
+    h.run_steps(3);
+    // NVENC présent dans le journal : l'encodeur par défaut d'OBS.
+    {
+        let o = &h.state().settings.as_ref().unwrap().output;
+        assert!(o.encoders.from_log);
+        assert_eq!(o.now.simple.stream_enc, "nvenc");
+        assert_eq!(o.now.simple.nvenc_preset, "p5");
+    }
+    // Sans perte : confirmation, refusée.
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Qualité d'enregistrement").click();
+    h.run_steps(3);
+    h.get_by_label("Qualité sans perte, énorme taille de fichier").click();
+    h.run_steps(3);
+    h.get_by_label("Non").click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings.as_ref().unwrap().output.now.simple.quality, "Stream");
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Qualité d'enregistrement").click();
+    h.run_steps(3);
+    h.get_by_label("Haute qualité, taille de fichier moyenne").click();
+    h.run_steps(3);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    // Mode avancé : NVENC pour la diffusion, nom de la piste 1.
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Mode de Sortie").click();
+    h.run_steps(3);
+    h.get_by_label("Avancé").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Débit : 8000 Kbps").is_some());
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Encodeur vidéo").click();
+    h.run_steps(3);
+    h.get_by_label("NVIDIA NVENC H.264").click();
+    h.run_steps(3);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT2") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, "Audio").click();
+    h.run_steps(3);
+    h.get_by_label("Nom de la piste 1").click();
+    h.run_steps(2);
+    h.get_by_label("Nom de la piste 1").type_text("Micro");
+    h.run_steps(3);
+    h.get_by_label("Appliquer").click();
+    h.run_steps(3);
+    let c = obs_config::Config::open(prof.join("basic.ini"), obs_config::OpenType::Existing).unwrap();
+    assert_eq!(c.get_string("Output", "Mode"), Some("Advanced"));
+    assert_eq!(c.get_string("AdvOut", "Encoder"), Some("obs_nvenc_h264_tex"));
+    assert_eq!(c.get_string("AdvOut", "Track1Name"), Some("Micro"));
+    assert_eq!(c.get_string("SimpleOutput", "RecQuality"), Some("Small"));
+    assert_eq!(c.get_int("SimpleOutput", "RecTracks"), 1);
+    // Valeurs non touchées : pas écrites.
+    assert!(c.get_string("SimpleOutput", "VBitrate").is_none());
+    // Nouvel encodeur : ses réglages repartent de zéro.
+    assert_eq!(std::fs::read_to_string(prof.join("streamEncoder.json")).unwrap().trim(), "{}");
+}

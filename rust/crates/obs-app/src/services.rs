@@ -200,6 +200,13 @@ impl Catalog {
         out
     }
 
+    /// `rtmp_common_get_supported_video_codecs` / `…_audio_codecs` : liste
+    /// du service, s'il en donne une.
+    pub fn codecs(&self, name: &str, key: &str) -> Option<Vec<&'static str>> {
+        let list = self.find(name)?.0.get(key)?.as_array()?;
+        Some(list.iter().filter_map(|v| v.as_str()).filter_map(crate::encoders::known_codec).collect())
+    }
+
     pub fn link(&self, name: &str, key: &str) -> Option<String> {
         self.find(name).and_then(|(s, _)| str_val(s, key)).map(str::to_owned)
     }
@@ -295,6 +302,18 @@ impl Catalog {
         let (s, _) = self.find(name)?;
         let urls: Vec<&str> = s.get("servers")?.as_array()?.iter().filter_map(|v| str_val(v, "url")).collect();
         if urls.iter().any(|u| u.eq_ignore_ascii_case(server)) { None } else { urls.first().map(|u| (*u).to_owned()) }
+    }
+}
+
+/// Codecs de la sortie qui sert le protocole (`encoded_video_codecs`,
+/// `encoded_audio_codecs` de `rtmp_output`, `ffmpeg_hls_muxer`,
+/// `ffmpeg_mpegts_muxer`, `whip_output`).
+pub fn output_codecs(protocol: &str) -> (Vec<&'static str>, Vec<&'static str>) {
+    match protocol {
+        "HLS" => (vec!["h264", "hevc"], vec!["aac"]),
+        "SRT" | "RIST" => (vec!["h264", "hevc"], vec!["aac", "opus"]),
+        "WHIP" => (vec!["h264", "hevc", "av1"], vec!["opus"]),
+        _ => (vec!["h264", "hevc", "av1"], vec!["aac"]),
     }
 }
 
