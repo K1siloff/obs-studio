@@ -47,8 +47,8 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Menu Outils : assistant de configuration auto | Absent | |
 | Outils : sous-titres, minuteur de sortie, scripts, sélecteur de scène auto, caméra virtuelle, WebSocket | Absent | |
 | Gestionnaire de plugins | Absent | |
-| Menu Aide : journaux (voir, envoyer), plantages, mises à jour, à propos, nouveautés | Partiel | portail d'aide, site, Discord ; Fichiers journaux (dossier, envoi du journal actuel et précédent, journal actuel) ; Rapports d'erreurs (dossier, envoi du dernier rapport) ; À propos ; pas encore de mises à jour ni de nouveautés |
-| Mode sans échec, réparation | Absent | |
+| Menu Aide : journaux (voir, envoyer), plantages, mises à jour, à propos, nouveautés | Fait | portail d'aide, site, Discord ; Fichiers journaux (dossier, envoi du journal actuel et précédent, journal actuel) ; Rapports d'erreurs (dossier, envoi du dernier rapport) ; mises à jour (releases `rust-vX.Y.Z` du dépôt : recherche manuelle et au démarrage tous les 4 jours selon `EnableAutoUpdates`, « Me le rappeler ultérieurement », « Ignorer la version », téléchargement vérifié par SHA-256, programme remplacé et relancé), « Vérifier l'intégrité du fichier » (empreinte du programme comparée à la version publiée, retéléchargé s'il diffère), « Nouveautés » (notes de la version, montrées une fois après une mise à jour) et « Notes de version » (`updates.rs`) ; À propos |
+| Mode sans échec, réparation | Partiel | réparation faite (« Vérifier l'intégrité du fichier ») ; le mode sans échec désactive plugins tiers, scripts et WebSocket, que ce programme n'exécute pas encore (lignes Absent plus bas) : il viendra avec eux |
 | Barre d'état : enregistrement, diffusion, images perdues, débit, processeur | Partiel | processeur, mémoire, passes, format ; pas de sorties |
 | Icône dans la zone de notification | Absent | |
 | Traductions (choix de la langue) | Absent | interface en français seulement |
@@ -195,7 +195,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Fichiers manquants | Fait | au chargement et par Collection de scènes > Vérifier les fichiers manquants : détection des greffons d'OBS (image, média local, diaporama, VLC, textes lus d'un fichier, masque, LUT, stinger), nouveau fichier par ligne (les voisins du même dossier proposés), recherche dans un dossier (trois niveaux sans trouvaille), effacement, Appliquer en une étape d'annulation ; `--disable-missing-files-check` |
 | Importateur (OBS Studio, OBS Classic, Streamlabs, XSplit) | Fait | les quatre importateurs d'OBS portés à l'identique (détection dans l'ordre d'OBS, noms proposés, raccourcis et filtres Streamlabs, XML XSplit à la résolution de base, format `.xconfig` de Classic), `TranslateOSStudio` et chemins relatifs ; fenêtre d'OBS : recherche aux emplacements connus (question à la première ouverture, réglage dans Paramètres > Général > Importateurs), Parcourir, glisser-déposer de fichiers ou dossiers, application détectée, nom modifiable. OBS n'a pas d'importateur Twitch Studio |
 | Assistant de configuration automatique | Absent | |
-| À propos, mises à jour, nouveautés | Partiel | À propos : version, liens de soutien, auteurs (AUTHORS) et licence (COPYING) ; pas de mises à jour ni de nouveautés |
+| À propos, mises à jour, nouveautés | Fait | À propos : version, liens de soutien, auteurs (AUTHORS) et licence (COPYING) ; mises à jour (releases `rust-vX.Y.Z` du dépôt : recherche manuelle et au démarrage tous les 4 jours selon `EnableAutoUpdates`, « Me le rappeler ultérieurement », « Ignorer la version », téléchargement vérifié par SHA-256, programme remplacé et relancé), « Vérifier l'intégrité du fichier » (empreinte du programme comparée à la version publiée, retéléchargé s'il diffère), « Nouveautés » (notes de la version, montrées une fois après une mise à jour) et « Notes de version » (`updates.rs`) |
 | Gestionnaire de plugins | Absent | |
 | Caméra virtuelle (réglages) | Absent | |
 | Docks navigateur personnalisés | Absent | |
@@ -309,7 +309,7 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 
 | Domaine | Fait | Partiel | Absent | Total |
 |---|---|---|---|---|
-| 1. Fenêtre principale et menus | 21 | 2 | 8 | 31 |
+| 1. Fenêtre principale et menus | 22 | 2 | 7 | 31 |
 | 2. Bloc Scènes | 10 | 0 | 0 | 10 |
 | 3. Bloc Sources | 14 | 1 | 2 | 17 |
 | 4. Aperçu et éditeur | 11 | 1 | 4 | 16 |
@@ -317,15 +317,15 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 6. Transitions | 1 | 0 | 4 | 5 |
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
 | 8. Paramètres | 10 | 0 | 0 | 10 |
-| 9. Fenêtres et dialogues d'OBS | 8 | 2 | 7 | 17 |
+| 9. Fenêtres et dialogues d'OBS | 9 | 1 | 7 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 1 | 13 | 2 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 5 | 0 | 5 | 10 |
 | 14. Motion design | 16 | 0 | 2 | 18 |
-| **Ensemble** | **110** | **21** | **74** | **205** |
+| **Ensemble** | **112** | **20** | **73** | **205** |
 
-Sur 205 fonctions : 110 faites (54 %), 21 partielles (10 %), 74 absentes (36 %).
+Sur 205 fonctions : 112 faites (55 %), 20 partielles (10 %), 73 absentes (36 %).
 
 ## Ordre de travail
 

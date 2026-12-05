@@ -342,6 +342,27 @@ impl App {
             }
         });
         ui.separator();
+        // Mises à jour du programme (releases `rust-v…` de son dépôt).
+        let idle = !self.updater.busy();
+        if ui
+            .add_enabled(idle, egui::Button::new(format!("{}  Vérifier l'intégrité du fichier", icon::SHIELD_CHECK)))
+            .clicked()
+        {
+            self.updater.check(false, true);
+        }
+        if ui
+            .add_enabled(idle, egui::Button::new(format!("{}  Rechercher des mises à jour", icon::ARROWS_CLOCKWISE)))
+            .clicked()
+        {
+            self.updater.check(true, false);
+        }
+        ui.separator();
+        if ui.add_enabled(idle, egui::Button::new(format!("{}  Nouveautés", icon::SPARKLE))).clicked() {
+            self.updater.news();
+        }
+        if ui.add_enabled(idle, egui::Button::new(format!("{}  Notes de version", icon::NOTE))).clicked() {
+            self.updater.release_notes();
+        }
         if ui.button(format!("{}  À propos", icon::INFO)).clicked() {
             self.about = Some(AboutTab::Authors);
         }
@@ -349,6 +370,7 @@ impl App {
 
     /// Fenêtres du menu Aide : « À propos », « Voir les logs » et envoi.
     pub(crate) fn help_windows(&mut self, ctx: &egui::Context) {
+        self.updater.show(ctx);
         if let Some(d) = self.log_upload.as_mut()
             && !d.show(ctx)
         {

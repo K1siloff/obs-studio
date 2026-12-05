@@ -69,6 +69,7 @@ mod theme;
 mod themes;
 #[cfg(test)]
 mod ui_tests;
+mod updates;
 mod view;
 mod widgets;
 mod xform;
@@ -93,6 +94,7 @@ fn main() -> eframe::Result {
     {
         journal::install_crash_handlers();
     }
+    updates::cleanup_old();
     // Paramètres > Avancé > Rendu (`[Video] Renderer` de global.ini) :
     // « OpenGL » dessine l'interface en OpenGL, « Direct3D 11 » garde le
     // rendu wgpu par défaut (Direct3D 12 sous Windows).
@@ -367,6 +369,8 @@ struct App {
     log_upload: Option<help::UploadDialog>,
     /// Journaux et rapports de ce lancement (aucun pendant les tests).
     journal: Option<journal::Journal>,
+    /// Mises à jour (menu Aide, vérification au démarrage).
+    updater: updates::Updater,
     /// Fenêtre « Convertir des enregistrements ».
     remux: Option<remux::RemuxDialog>,
     /// Fenêtre « Fichiers manquants » ouverte.
@@ -554,6 +558,11 @@ impl App {
             log_view: None,
             log_upload: None,
             journal: if test { None } else { journal::get().cloned() },
+            updater: if test {
+                updates::Updater::new(None, "http://127.0.0.1:9/", None, false)
+            } else {
+                updates::Updater::for_app(journal::data_dir())
+            },
             remux: None,
             missing: None,
             ctx_cache: None,
@@ -605,6 +614,10 @@ impl App {
                 obs_platform::system::disable_audio_ducking(true);
             }
             app.ducking_off = off;
+        }
+        // `TimedCheckForUpdates` et nouveautés après une mise à jour.
+        if !test && app.shot.is_none() {
+            app.updater.on_startup(updates::auto_updates_enabled());
         }
         if let Some(p) = collection {
             app.open(p);

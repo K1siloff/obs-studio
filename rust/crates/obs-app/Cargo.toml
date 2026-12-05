@@ -35,6 +35,9 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 roxmltree = "0.21"
 log.workspace = true
+# Mises à jour : versions et empreinte des fichiers téléchargés.
+semver = "1"
+sha2 = "0.10"
 # Copie du rapport de plantage (question d'OBS).
 arboard = { version = "3", default-features = false }
 

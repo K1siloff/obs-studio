@@ -2831,3 +2831,86 @@ fn scenes_decrites_dans_le_journal() {
         ]
     );
 }
+
+/// Aide > Rechercher des mises à jour, contre un faux service de releases :
+/// version proposée, téléchargement vérifié, programme remplacé ; puis
+/// « Vérifier l'intégrité du fichier » sur le programme intact et
+/// « Nouveautés » de la version.
+#[test]
+fn mise_a_jour_du_programme() {
+    use sha2::Digest;
+    let dir = fixture();
+    let content = b"nouveau programme".to_vec();
+    let sha: String = sha2::Sha256::digest(&content).iter().map(|b| format!("{b:02x}")).collect();
+    let json = format!("[{}]", crate::updates::tests::release_json("rust-v9.0.0", "URL", &sha, false));
+    // Le service donne l'adresse du programme, qui dépend de son port.
+    let base = crate::updates::tests::serve_with(
+        |base| {
+            vec![
+                ("/releases".to_owned(), json.replace("URL", &format!("{base}/obs.exe")).into_bytes()),
+                ("/obs.exe".to_owned(), content.clone()),
+            ]
+        },
+        8,
+    );
+    let exe_dir = dir.join("programme");
+    std::fs::create_dir_all(&exe_dir).unwrap();
+    let exe = exe_dir.join("obs-rs-studio.exe");
+    std::fs::write(&exe, b"ancien").unwrap();
+
+    let mut h = harness(&dir);
+    h.state_mut().updater = crate::updates::Updater::new(None, &format!("{base}/releases"), Some(exe.clone()), false);
+    h.set_size(egui::vec2(1400.0, 900.0));
+    h.run_steps(2);
+    let wait = |h: &mut Harness<'static, App>| {
+        for _ in 0..100 {
+            h.run_steps(1);
+            if !h.state().updater.busy() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        h.run_steps(2);
+    };
+
+    h.get_by_label("Aide").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Rechercher des mises à jour").click();
+    wait(&mut h);
+    assert!(h.query_by_label("Nouvelle mise à jour disponible").is_some());
+    assert!(h.query_by_label_contains("- Nouveauté A").is_some());
+    // Recherche manuelle : pas d'« Ignorer la version ».
+    assert!(h.query_by_label("Ignorer la version").is_none());
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT_UPDATE") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Mettre à jour maintenant").click();
+    h.run_steps(2);
+    wait(&mut h);
+    assert!(h.query_by_label("Mise à jour installée").is_some());
+    assert_eq!(std::fs::read(&exe).unwrap(), content);
+    assert_eq!(std::fs::read(crate::updates::old_path(&exe)).unwrap(), b"ancien");
+    h.get_by_label("OK").click();
+    h.run_steps(2);
+
+    // Intégrité : ce programme est la version 9.0.0 publiée, intacte.
+    h.state_mut().updater.set_version(semver::Version::new(9, 0, 0));
+    h.get_by_label("Aide").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Vérifier l'intégrité du fichier").click();
+    wait(&mut h);
+    assert!(h.query_by_label("Confirmer la vérification d'intégrité").is_some());
+    h.get_by_label("Oui").click();
+    h.run_steps(2);
+    wait(&mut h);
+    assert!(h.query_by_label("Aucun fichier endommagé : le programme est intact.").is_some());
+    h.get_by_label("OK").click();
+    h.run_steps(2);
+
+    // Nouveautés de la version 9.0.0.
+    h.get_by_label("Aide").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Nouveautés").click();
+    wait(&mut h);
+    assert!(h.query_by_label("Version 9.0.0").is_some());
+}
