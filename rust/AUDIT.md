@@ -34,7 +34,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Mise à l'échelle de l'aperçu (fenêtre, canevas, sortie), zoom | Fait | Barre sous l'aperçu (Réduire, pourcentage, Agrandir, liste Adapter à la fenêtre / Canevas / Sortie, « Mise à l’échelle (LxH) » en zoom manuel, barres de défilement horizontale et verticale), sous-menu « Mise à l'échelle de l'aperçu » dans Édition et au clic droit de l'aperçu ; calculs d'OBS en pixels entiers (`GetScaleAndCenterPos`, `GetCenterPosFromFixedScale`, 8^(1/32) par cran, ±32 crans, `ClampScrollingOffsets`, décalage proportionnel au zoom). Espace maintenu : molette pour zoomer, glisser pour faire défiler, comme OBS. Non enregistré entre deux sessions, comme OBS. |
 | Verrouiller l'aperçu | Fait | Édition > Verrouiller la prévisualisation : ni choix ni déplacement à la souris dans l'aperçu ; rangé dans la collection (`preview_locked`) sans étape d'annulation, comme OBS |
 | Menu Profil : nouveau, dupliquer, renommer, supprimer, importer, exporter | Fait | comme OBS (dossier tiré du nom, `[General] Name`, `user.ini`) ; désactivé tant qu'OBS est ouvert ; sans l'assistant de configuration (absent) |
-| Menu Collection : nouvelle, dupliquer, renommer, supprimer, importer, exporter | Partiel | tout comme OBS (nom de fichier sûr, nouveaux uuid, export trié, `user.ini`) ; import des collections d'OBS Studio seulement (Streamlabs, XSplit, OBS Classic à porter) |
+| Menu Collection : nouvelle, dupliquer, renommer, supprimer, importer, exporter | Fait | tout comme OBS (nom de fichier sûr, nouveaux uuid, export trié, `user.ini`) ; import d'OBS Studio, OBS Classic, Streamlabs et XSplit (importateur ci-dessous) ; « Vérifier les fichiers manquants » |
 | Changer de collection | Fait | menu du bloc Scènes |
 | Changer de profil | Fait | menu Profil, résolution, FPS et audio du profil relus |
 | Fichiers manquants | Fait | au chargement et par Collection de scènes > Vérifier les fichiers manquants : détection des greffons d'OBS (image, média local, diaporama, VLC, textes lus d'un fichier, masque, LUT, stinger), nouveau fichier par ligne (les voisins du même dossier proposés), recherche dans un dossier (trois niveaux sans trouvaille), effacement, Appliquer en une étape d'annulation ; `--disable-missing-files-check` |
@@ -193,7 +193,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Journal (voir, envoyer) | Partiel | visionneuse du dernier journal d'OBS (menu Aide) ; pas d'envoi en ligne |
 | Remux | Absent | |
 | Fichiers manquants | Fait | au chargement et par Collection de scènes > Vérifier les fichiers manquants : détection des greffons d'OBS (image, média local, diaporama, VLC, textes lus d'un fichier, masque, LUT, stinger), nouveau fichier par ligne (les voisins du même dossier proposés), recherche dans un dossier (trois niveaux sans trouvaille), effacement, Appliquer en une étape d'annulation ; `--disable-missing-files-check` |
-| Importateur (Streamlabs, XSplit, Twitch Studio) | Absent | |
+| Importateur (OBS Studio, OBS Classic, Streamlabs, XSplit) | Fait | les quatre importateurs d'OBS portés à l'identique (détection dans l'ordre d'OBS, noms proposés, raccourcis et filtres Streamlabs, XML XSplit à la résolution de base, format `.xconfig` de Classic), `TranslateOSStudio` et chemins relatifs ; fenêtre d'OBS : recherche aux emplacements connus (question à la première ouverture, réglage dans Paramètres > Général > Importateurs), Parcourir, glisser-déposer de fichiers ou dossiers, application détectée, nom modifiable. OBS n'a pas d'importateur Twitch Studio |
 | Assistant de configuration automatique | Absent | |
 | À propos, mises à jour, nouveautés | Partiel | À propos : version, liens de soutien, auteurs (AUTHORS) et licence (COPYING) ; pas de mises à jour ni de nouveautés |
 | Gestionnaire de plugins | Absent | |
@@ -309,7 +309,7 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 
 | Domaine | Fait | Partiel | Absent | Total |
 |---|---|---|---|---|
-| 1. Fenêtre principale et menus | 17 | 6 | 8 | 31 |
+| 1. Fenêtre principale et menus | 18 | 5 | 8 | 31 |
 | 2. Bloc Scènes | 9 | 0 | 1 | 10 |
 | 3. Bloc Sources | 13 | 1 | 3 | 17 |
 | 4. Aperçu et éditeur | 11 | 1 | 4 | 16 |
@@ -317,15 +317,15 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 6. Transitions | 1 | 0 | 4 | 5 |
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
 | 8. Paramètres | 4 | 3 | 3 | 10 |
-| 9. Fenêtres et dialogues d'OBS | 4 | 4 | 9 | 17 |
+| 9. Fenêtres et dialogues d'OBS | 5 | 4 | 8 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 1 | 12 | 3 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 15 | 1 | 2 | 18 |
-| **Ensemble** | **91** | **31** | **83** | **205** |
+| **Ensemble** | **93** | **30** | **82** | **205** |
 
-Sur 205 fonctions : 91 faites (44 %), 31 partielles (15 %), 83 absentes (40 %).
+Sur 205 fonctions : 93 faites (45 %), 30 partielles (15 %), 82 absentes (40 %).
 
 ## Ordre de travail
 

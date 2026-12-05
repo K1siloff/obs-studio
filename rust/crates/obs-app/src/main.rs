@@ -29,6 +29,7 @@ mod edit;
 mod editor;
 mod filters_ui;
 mod help;
+mod importers;
 mod item_color;
 mod item_render;
 mod item_transition;

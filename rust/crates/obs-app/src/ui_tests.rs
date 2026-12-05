@@ -1749,3 +1749,51 @@ fn fichiers_manquants() {
     h.run_steps(2);
     assert!(h.state().missing.is_none());
 }
+
+/// Importateur : première ouverture, recherche automatique acceptée, la
+/// collection Streamlabs trouvée (non cochée) est cochée puis importée.
+#[test]
+fn importateur_de_collections() {
+    let dir = fixture();
+    let sl = dir.join("autres/roaming/slobs-client/SceneCollections");
+    std::fs::create_dir_all(&sl).unwrap();
+    std::fs::write(sl.join("manifest.json"), r#"{"collections": [{"id": "abc", "name": "Soirée SL"}]}"#).unwrap();
+    std::fs::write(
+        sl.join("abc.json"),
+        r#"{"nodeType": "RootNode", "sources": {"items": []},
+            "scenes": {"items": [{"id": "s", "name": "Jeu", "settings": {}, "sceneItems": {"items": []}}]},
+            "transitions": {"transitions": []}}"#,
+    )
+    .unwrap();
+    let mut h = harness(&dir);
+    h.set_size(egui::vec2(1400.0, 900.0));
+    h.run_steps(2);
+    h.get_by_label("Collection de scènes").click();
+    h.run_steps(3);
+    h.get_by_label("Importer...").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Recherche automatique de collections de scènes").is_some());
+    h.get_by_label("Oui").click();
+    h.run_steps(3);
+    let ini = std::fs::read_to_string(dir.join("user.ini")).unwrap();
+    assert!(ini.contains("AutomaticCollectionSearch=true") && ini.contains("AutoSearchPrompt=true"), "{ini}");
+    assert!(h.query_by_label("Streamlabs").is_some());
+    assert!(h.query_all_by_value("Soirée SL").next().is_some());
+    h.get_by_label("Importer : abc.json").click();
+    h.run_steps(2);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Importer").click();
+    h.run_steps(3);
+    // Nom de fichier sûr (`GetFileSafeName`) : on prend le nouveau fichier.
+    let out = std::fs::read_dir(dir.join("basic/scenes"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|x| x == "json") && !p.ends_with("Essai.json"))
+        .expect("collection importée");
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(v["name"], "Soirée SL");
+    assert_eq!(v["current_scene"], "Jeu");
+    assert_eq!(v["sources"][0]["id"], "scene");
+}

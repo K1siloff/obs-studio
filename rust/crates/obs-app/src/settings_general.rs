@@ -70,6 +70,8 @@ pub(crate) struct General {
     pub distance: f64,
     pub studio: StudioOptions,
     pub preview: PreviewOptions,
+    /// `[General] AutomaticCollectionSearch` (importateur).
+    pub auto_search: bool,
 }
 
 impl Default for General {
@@ -83,6 +85,7 @@ impl Default for General {
             distance: DEFAULT_SNAP_DISTANCE,
             studio: StudioOptions::default(),
             preview: PreviewOptions::default(),
+            auto_search: false,
         }
     }
 }
@@ -118,6 +121,7 @@ impl General {
                 safe_areas: b("ShowSafeAreas", d.preview.safe_areas),
                 spacing: b("SpacingHelpersEnabled", d.preview.spacing),
             },
+            auto_search: c.get_bool("General", "AutomaticCollectionSearch"),
         }
     }
 
@@ -167,6 +171,9 @@ impl GeneralForm {
         b("OverflowSelectionHidden", np.overflow_invisible, op.overflow_invisible);
         b("ShowSafeAreas", np.safe_areas, op.safe_areas);
         b("SpacingHelpersEnabled", np.spacing, op.spacing);
+        if n.auto_search != o.auto_search {
+            u.set_bool("General", "AutomaticCollectionSearch", n.auto_search);
+        }
         if n.distance != o.distance {
             u.set_double(SECTION, "SnapDistance", n.distance);
         }
@@ -232,6 +239,14 @@ pub(crate) fn general_page(ui: &mut egui::Ui, f: &mut GeneralForm) {
         );
         check(ui, &mut p.safe_areas, op.safe_areas, "Afficher les zones sûres (EBU R 95)");
         check(ui, &mut p.spacing, op.spacing, "Afficher les guides d'alignement des pixels");
+    });
+    group(ui, "Importateurs", |ui| {
+        check(
+            ui,
+            &mut n.auto_search,
+            o.auto_search,
+            "Rechercher des collections de scènes dans les emplacements connus",
+        );
     });
     group(ui, "Mode studio", |ui| {
         check(

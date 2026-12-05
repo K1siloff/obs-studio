@@ -2924,6 +2924,7 @@ dependencies = [
  "obs-properties",
  "obs-scene",
  "rfd",
+ "roxmltree",
  "serde",
  "serde_json",
  "sysinfo",

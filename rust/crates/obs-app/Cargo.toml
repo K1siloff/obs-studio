@@ -32,6 +32,7 @@ sysinfo = { version = "0.38", default-features = false, features = ["system", "d
 egui_dock = { version = "0.23", features = ["serde"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+roxmltree = "0.21"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"

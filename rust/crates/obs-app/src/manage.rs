@@ -237,14 +237,14 @@ fn astrcmpi(a: &str, b: &str) -> std::cmp::Ordering {
 // ------------------------------------------------------------ import
 
 /// `StudioImporter::Check` : JSON avec `sources`, `name` et `current_scene`.
-pub fn studio_check(text: &str) -> Option<serde_json::Value> {
+pub(crate) fn studio_check(text: &str) -> Option<serde_json::Value> {
     let v: serde_json::Value = serde_json::from_str(text).ok()?;
     let o = v.as_object()?;
     (["sources", "name", "current_scene"].iter().all(|k| o.get(*k).is_some_and(|x| !x.is_null()))).then_some(v)
 }
 
 /// `TranslateOSStudio` (branche Windows).
-fn translate_studio(v: &mut serde_json::Value) {
+pub(crate) fn translate_studio(v: &mut serde_json::Value) {
     use serde_json::{Map, Value};
     let Some(sources) = v.get_mut("sources").and_then(Value::as_array_mut) else { return };
     for s in sources {
@@ -300,7 +300,7 @@ fn check_path(path: &str, root: &str) -> String {
 }
 
 /// `TranslatePaths`
-fn translate_paths(v: &mut serde_json::Value, root: &str) {
+pub(crate) fn translate_paths(v: &mut serde_json::Value, root: &str) {
     use serde_json::Value;
     match v {
         Value::Object(o) => {
@@ -408,15 +408,12 @@ fn dump_json11(v: &serde_json::Value, out: &mut String) {
     }
 }
 
-/// `StudioImporter::ImportScenes` puis `OBSImporter::importCollections` :
-/// écrit la collection importée sous un nom libre ; renvoie son chemin.
-pub fn import_studio(dir: &Path, file: &Path, name: &str, taken: &[String]) -> Result<PathBuf, String> {
-    let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
-    let mut v = studio_check(&text).ok_or("fichier non reconnu")?;
-    translate_studio(&mut v);
-    let root = file.parent().map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
-    translate_paths(&mut v, &root);
-    let mut name = if name.is_empty() { "OBS Studio Import".to_owned() } else { name.to_owned() };
+/// `ImportSC` puis `OBSImporter::importCollections` : écrit la collection
+/// importée (OBS Studio, OBS Classic, Streamlabs, XSplit) sous un nom libre ;
+/// renvoie son chemin. `base` : résolution de base (positions de XSplit).
+pub fn import_file(dir: &Path, file: &Path, name: &str, taken: &[String], base: (u32, u32)) -> Result<PathBuf, String> {
+    let mut v = crate::importers::import(file, name, base)?;
+    let mut name = v.get("name").and_then(|n| n.as_str()).unwrap_or("").to_owned();
     // `GetUnusedName`
     if taken.contains(&name) {
         let base = name.clone();
@@ -431,6 +428,32 @@ pub fn import_studio(dir: &Path, file: &Path, name: &str, taken: &[String]) -> R
     dump_json11(&v, &mut out);
     std::fs::write(&path, out).map_err(|e| e.to_string())?;
     Ok(path)
+}
+
+/// Question de la recherche automatique (`Importer.AutomaticCollectionPrompt`).
+fn auto_search_question(ctx: &egui::Context) -> Option<bool> {
+    let mut answer = None;
+    egui::Modal::new(egui::Id::unique("import-recherche-auto")).show(ctx, |ui| {
+        ui.set_width(460.0);
+        ui.label(RichText::new("Recherche automatique de collections de scènes").font(medium(15.0)).color(TITLE));
+        ui.add_space(8.0);
+        ui.label(
+            "OBS peut automatiquement trouver des collections de scènes importables à partir de programmes \
+             tiers pris en charge. Voulez-vous que OBS trouve automatiquement ces collections pour vous?",
+        );
+        ui.add_space(6.0);
+        ui.label("Vous pourrez modifier cela plus tard dans Paramètres > Général > Importation.");
+        ui.add_space(12.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.button("Non").clicked() {
+                answer = Some(false);
+            }
+            if ui.add(egui::Button::new(RichText::new("Oui").color(TITLE)).fill(PRIMARY)).clicked() {
+                answer = Some(true);
+            }
+        });
+    });
+    answer
 }
 
 // ------------------------------------------------------------ profils
@@ -537,13 +560,34 @@ pub enum Action {
 }
 
 /// Fenêtre ouverte par les menus.
+/// Ligne de l'importateur (`ImporterEntry`).
+#[derive(Clone, Debug)]
+pub struct ImportRow {
+    pub path: PathBuf,
+    pub prog: Option<crate::importers::Prog>,
+    pub name: String,
+    pub selected: bool,
+}
+
+impl ImportRow {
+    /// `checkInputPath` : application et nom détectés ; une ligne trouvée
+    /// automatiquement n'est pas cochée.
+    pub fn new(path: PathBuf, automatic: bool) -> Self {
+        let prog = crate::importers::detect(&path);
+        let name = prog.map(|p| p.name(&path)).unwrap_or_default();
+        Self { path, prog, name, selected: prog.is_some() && !automatic }
+    }
+}
+
 pub enum Dialog {
     /// `PromptForName`
     Name { kind: Kind, action: Action, text: String, error: Option<(&'static str, &'static str)>, focus: bool },
     /// `ConfirmRemove`
     Remove { kind: Kind, name: String },
-    /// `OBSImporter` : fichiers choisis, nom modifiable, case à cocher.
-    Import { rows: Vec<(PathBuf, String, bool)>, ignored: usize },
+    /// `OBSImporter` : fichiers ajoutés, application détectée, nom
+    /// modifiable, case à cocher ; `ask` : question de la recherche
+    /// automatique (première ouverture).
+    Import { rows: Vec<ImportRow>, ask: bool },
 }
 
 impl App {
@@ -686,25 +730,11 @@ impl App {
         let Some(dir) = self.dir.clone() else { return };
         match kind {
             Kind::Collection => {
-                let Some(files) = rfd::FileDialog::new()
-                    .set_title("Importer une collection de scènes")
-                    .add_filter("Fichiers JSON", &["json"])
-                    .pick_files()
-                else {
-                    return;
-                };
-                let mut rows = Vec::new();
-                let mut ignored = 0;
-                for f in files {
-                    match std::fs::read_to_string(&f).ok().as_deref().and_then(studio_check) {
-                        Some(v) => {
-                            let name = v.get("name").and_then(|n| n.as_str()).unwrap_or("").to_owned();
-                            rows.push((f, name, true));
-                        }
-                        None => ignored += 1,
-                    }
-                }
-                self.manage = Some(Dialog::Import { rows, ignored });
+                let user = Config::open(dir.join("user.ini"), OpenType::Existing).ok();
+                let prompted = user.as_ref().is_some_and(|c| c.get_bool("General", "AutoSearchPrompt"));
+                let auto = user.as_ref().is_some_and(|c| c.get_bool("General", "AutomaticCollectionSearch"));
+                let rows = if prompted && auto { self.found_collections() } else { Vec::new() };
+                self.manage = Some(Dialog::Import { rows, ask: !prompted });
                 self.manage_at = Instant::now();
             }
             Kind::Profile => {
@@ -714,6 +744,45 @@ impl App {
                     Err(e) => self.notify(e),
                 }
             }
+        }
+    }
+
+    /// `ImportersFindFiles` aux emplacements habituels (dossier de test en
+    /// mode test, pour ne pas lire ceux de la machine).
+    fn found_collections(&self) -> Vec<ImportRow> {
+        let roots = if self.test {
+            self.dir.as_ref().map(|d| crate::importers::Roots {
+                config: d.join("autres/roaming"),
+                program_data: d.join("autres/programdata"),
+            })
+        } else {
+            crate::importers::Roots::system()
+        };
+        roots
+            .map(|r| crate::importers::find_files(&r))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| ImportRow::new(p, true))
+            .collect()
+    }
+
+    /// Réponse à la question de la recherche automatique : retenue dans
+    /// user.ini (`AutomaticCollectionSearch`, `AutoSearchPrompt`).
+    fn answer_auto_search(&mut self, yes: bool) {
+        if let Some(dir) = self.dir.clone() {
+            let res = Config::open(dir.join("user.ini"), OpenType::Always).and_then(|mut c| {
+                c.set_bool("General", "AutomaticCollectionSearch", yes);
+                c.set_bool("General", "AutoSearchPrompt", true);
+                c.save_safe("tmp", None)
+            });
+            if let Err(e) = res {
+                self.notify(format!("user.ini non écrit : {e:?}"));
+            }
+        }
+        let found = if yes { self.found_collections() } else { Vec::new() };
+        if let Some(Dialog::Import { rows, ask }) = self.manage.as_mut() {
+            *ask = false;
+            rows.extend(found);
         }
     }
 
@@ -824,6 +893,7 @@ impl App {
         let mut submit: Option<(Kind, Action, String)> = None;
         let mut remove: Option<(Kind, String)> = None;
         let mut import: Option<Vec<(PathBuf, String)>> = None;
+        let mut ask_answer: Option<bool> = None;
         egui::Modal::new(egui::Id::unique("gestion-collections-profils")).show(ctx, |ui| {
             ui.multiply_opacity(t);
             ui.set_width(380.0);
@@ -880,43 +950,129 @@ impl App {
                         }
                     });
                 }
-                Dialog::Import { rows, ignored } => {
-                    ui.label(RichText::new("Importer une collection de scènes").font(medium(15.0)).color(TITLE));
+                Dialog::Import { rows, ask } => {
+                    ui.set_width(760.0);
+                    ui.label(RichText::new("Importateur de Collections de Scènes").font(medium(15.0)).color(TITLE));
+                    ui.add_space(4.0);
+                    ui.label(
+                        "Ajoutez des fichiers à cette fenêtre pour importer des collections de scènes provenant \
+                         d'OBS ou d'autres programmes pris en charge.",
+                    );
                     ui.add_space(8.0);
-                    if rows.is_empty() {
-                        ui.label("Aucun fichier de collection d'OBS Studio parmi ceux choisis.");
-                    }
-                    egui::Grid::new("import-lignes").num_columns(3).spacing([10.0, 6.0]).show(ui, |ui| {
-                        for (path, name, on) in rows.iter_mut() {
-                            ui.checkbox(on, "");
-                            ui.add(egui::TextEdit::singleline(name).char_limit(MAX_NAME).desired_width(160.0));
-                            let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-                            ui.label(RichText::new(format!("{file} · OBS Studio")).small().color(ICON))
-                                .on_hover_text(path.display().to_string());
-                            ui.end_row();
+                    // Fichiers ou dossiers déposés sur la fenêtre (`dropEvent`).
+                    for f in ui.input(|i| i.raw.dropped_files.clone()) {
+                        let p = f.path().to_path_buf();
+                        if p.as_os_str().is_empty() {
+                            continue;
                         }
-                    });
-                    if *ignored > 0 {
-                        ui.label(
-                            RichText::new(format!(
-                                "{} fichier(s) non reconnu(s) : seuls les fichiers d'OBS Studio sont importés pour l'instant.",
-                                ignored
-                            ))
-                            .small()
-                            .color(INFO),
-                        );
+                        if p.is_dir() {
+                            let mut files: Vec<PathBuf> = std::fs::read_dir(&p)
+                                .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|x| x.is_file()).collect())
+                                .unwrap_or_default();
+                            files.sort();
+                            rows.extend(files.into_iter().map(|x| ImportRow::new(x, false)));
+                        } else {
+                            rows.push(ImportRow::new(p, false));
+                        }
                     }
+                    egui::Frame::new().fill(WRAPPER).corner_radius(4).inner_margin(6).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.set_min_height(120.0);
+                        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                            egui::Grid::new("import-lignes").num_columns(5).spacing([10.0, 6.0]).striped(true).show(
+                                ui,
+                                |ui| {
+                                    ui.label("");
+                                    for h in ["Chemin de la collection", "Application détectée", "Nom", ""] {
+                                        ui.label(RichText::new(h).color(ICON).font(medium(12.5)));
+                                    }
+                                    ui.end_row();
+                                    let mut drop_row = None;
+                                    for (i, r) in rows.iter_mut().enumerate() {
+                                        let path = r.path.to_string_lossy().replace('\\', "/");
+                                        let file = r
+                                            .path
+                                            .file_name()
+                                            .map(|f| f.to_string_lossy().into_owned())
+                                            .unwrap_or_default();
+                                        let c = ui.add_enabled(
+                                            r.prog.is_some(),
+                                            egui::Checkbox::without_text(&mut r.selected),
+                                        );
+                                        let on = r.selected;
+                                        c.widget_info(|| {
+                                            egui::WidgetInfo::selected(
+                                                egui::Role::CheckBox,
+                                                true,
+                                                on,
+                                                format!("Importer : {file}"),
+                                            )
+                                        });
+                                        ui.label(file).on_hover_text(&path);
+                                        match r.prog {
+                                            Some(p) => ui.label(p.label()),
+                                            None => ui.label(RichText::new("Non reconnu").color(WARNING)),
+                                        };
+                                        ui.add_enabled_ui(r.prog.is_some(), |ui| {
+                                            ui.add_sized(
+                                                [240.0, 22.0],
+                                                egui::TextEdit::singleline(&mut r.name).char_limit(MAX_NAME),
+                                            )
+                                        });
+                                        let x = ui.button(icon::X).on_hover_text("Retirer");
+                                        x.widget_info(|| {
+                                            egui::WidgetInfo::labeled(
+                                                egui::Role::Button,
+                                                true,
+                                                format!("Retirer : {path}"),
+                                            )
+                                        });
+                                        if x.clicked() {
+                                            drop_row = Some(i);
+                                        }
+                                        ui.end_row();
+                                    }
+                                    if let Some(i) = drop_row {
+                                        rows.remove(i);
+                                    }
+                                },
+                            );
+                        });
+                    });
                     ui.add_space(12.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let any = rows.iter().any(|r| r.2);
-                        let go = egui::Button::new(RichText::new("Importer").color(TITLE)).fill(PRIMARY);
-                        if ui.add_enabled(any, go).clicked() {
-                            import = Some(rows.iter().filter(|r| r.2).map(|r| (r.0.clone(), r.1.clone())).collect());
-                        }
-                        if ui.button("Fermer").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-                            done = true;
-                        }
-                    });
+                    let mut browse = false;
+                    egui::Sides::new().show(
+                        ui,
+                        |ui| {
+                            browse = ui.button(format!("{}  Parcourir...", icon::FOLDER_OPEN)).clicked();
+                        },
+                        |ui| {
+                            if ui.button("Annuler").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                                done = true;
+                            }
+                            let any = rows.iter().any(|r| r.selected && r.prog.is_some());
+                            let go = egui::Button::new(RichText::new("Importer").color(TITLE)).fill(PRIMARY);
+                            if ui.add_enabled(any, go).clicked() {
+                                import = Some(
+                                    rows.iter()
+                                        .filter(|r| r.selected && r.prog.is_some())
+                                        .map(|r| (r.path.clone(), r.name.clone()))
+                                        .collect(),
+                                );
+                            }
+                        },
+                    );
+                    if browse
+                        && let Some(files) = rfd::FileDialog::new()
+                            .set_title("Choisissez une Collection de Scènes")
+                            .add_filter("Collection de Scènes", &["json", "bpres", "xml", "xconfig"])
+                            .pick_files()
+                    {
+                        rows.extend(files.into_iter().map(|f| ImportRow::new(f, false)));
+                    }
+                    if *ask {
+                        ask_answer = auto_search_question(ui.ctx());
+                    }
                 }
             }
         });
@@ -934,14 +1090,23 @@ impl App {
             self.remove_current(kind, &name);
             done = true;
         }
+        if let Some(yes) = ask_answer {
+            self.answer_auto_search(yes);
+        }
         if let Some(rows) = import
             && let Some(dir) = self.dir.clone()
         {
+            let base = self.loaded.as_ref().map_or((1920, 1080), |l| (l.base.width, l.base.height));
+            let mut ok = 0;
             for (file, name) in rows {
                 let taken: Vec<String> = scan_collections(&dir).into_iter().map(|e| e.name).collect();
-                if let Err(e) = import_studio(&dir, &file, name.trim(), &taken) {
-                    self.notify(format!("Import impossible : {e}"));
+                match import_file(&dir, &file, name.trim(), &taken, base) {
+                    Ok(_) => ok += 1,
+                    Err(e) => self.notify(format!("Import impossible : {e}")),
                 }
+            }
+            if ok > 0 {
+                self.notify(format!("{ok} collection(s) importée(s)"));
             }
             self.reload_lists();
             done = true;
@@ -1025,7 +1190,7 @@ mod tests {
         )
         .unwrap();
         let taken = vec!["Live".to_owned()];
-        let out = import_studio(&d, &file, "Live", &taken).unwrap();
+        let out = import_file(&d, &file, "Live", &taken, (1920, 1080)).unwrap();
         let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
         assert_eq!(v["name"], "Live 2");
         assert_eq!(v["sources"][0]["id"], "wasapi_input_capture");
