@@ -1190,3 +1190,42 @@ fn transitions_des_elements() {
     h.run_steps(3);
     assert_eq!(item(&saved(&mut h, &dir), "A", "Fond").show_transition, obs_scene::ItemTransition::default());
 }
+
+/// Propriétés d'une transition d'élément : un type réglable choisi ouvre
+/// sa fenêtre (comme OBS) ; OK garde, Annuler reprend.
+#[test]
+fn proprietes_des_transitions_d_element() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let open = |h: &mut Harness<'static, App>| {
+        h.get_by_label("Fond").click_secondary();
+        h.run_steps(2);
+        h.get_by_label_contains("Transition à l'affichage").click();
+        h.run_steps(2);
+    };
+    open(&mut h);
+    h.get_by_label("Balayage").click();
+    h.run_steps(3);
+    assert!(h.state().trans_props.is_some());
+    h.get_by_label("Recouvrement").click();
+    h.run_steps(3);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(h.state().trans_props.is_none());
+    let t = item(&saved(&mut h, &dir), "A", "Fond").show_transition.transition.unwrap();
+    assert_eq!(t.id, "swipe_transition");
+    assert!(t.settings.get_bool("swipe_in"));
+    // Rouvert par le menu, changé puis Annuler : rien ne reste.
+    open(&mut h);
+    h.get_by_label("Propriétés").click();
+    h.run_steps(3);
+    h.get_by_label("Recouvrement").click();
+    h.run_steps(3);
+    h.get_by_label("Annuler").click();
+    h.run_steps(3);
+    let t = item(&saved(&mut h, &dir), "A", "Fond").show_transition.transition.unwrap();
+    assert!(t.settings.get_bool("swipe_in"));
+}

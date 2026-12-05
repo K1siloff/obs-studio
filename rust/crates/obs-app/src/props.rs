@@ -63,6 +63,9 @@ fn vis(props: &mut Properties, name: &str, on: bool) {
 /// `get_defaults` du type (versionné) : valeurs par défaut posées dans `s`.
 pub fn defaults(versioned_id: &str, base: (u32, u32), s: &mut Data) {
     let _ = base;
+    if crate::props_transitions::defaults(versioned_id, s) {
+        return;
+    }
     match versioned_id {
         "dshow_input" => dshow::defaults(s),
         "color_source" => {
@@ -182,6 +185,9 @@ pub fn defaults(versioned_id: &str, base: (u32, u32), s: &mut Data) {
 pub fn properties(versioned_id: &str, s: &Data, base: (u32, u32)) -> Option<Properties> {
     if versioned_id == "dshow_input" {
         return Some(dshow::properties(dshow::devices()));
+    }
+    if crate::props_transitions::configurable(versioned_id) {
+        return crate::props_transitions::properties(versioned_id, s);
     }
     let mut p = Properties::new();
     match versioned_id {

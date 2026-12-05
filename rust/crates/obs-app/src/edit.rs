@@ -101,6 +101,12 @@ pub enum Cmd {
     },
     /// Copier une transition d'affichage ou de masquage.
     CopyTransition(obs_scene::ItemTransition),
+    /// Propriétés d'une transition d'affichage ou de masquage.
+    TransitionProps {
+        scene: String,
+        id: i64,
+        show: bool,
+    },
     /// « Grouper les éléments sélectionnés ».
     Group {
         scene: String,
@@ -227,6 +233,7 @@ impl App {
                 self.copied_transition = Some(t);
                 return;
             }
+            Cmd::TransitionProps { scene, id, show } => return self.open_transition_props(scene, id, show),
             _ => {}
         }
         let clipboard = self.clipboard.clone();
@@ -328,6 +335,12 @@ impl App {
                     let t = if show { &mut i.show_transition } else { &mut i.hide_transition };
                     apply(t, &op, show, &name, default_ms, copied.as_ref());
                 };
+                // Un type réglable choisi : ses propriétés s'ouvrent, comme OBS.
+                if let TransOp::Set(Some(t)) = &op
+                    && crate::props_transitions::configurable(t)
+                {
+                    self.open_trans_props = Some((scene.clone(), id, show));
+                }
                 if matches!(op, TransOp::Duration(_)) {
                     doc.edit_item_quiet(&scene, id, f)
                 } else {
@@ -396,6 +409,7 @@ impl App {
             | Cmd::CopyFilters(_)
             | Cmd::CustomColor { .. }
             | Cmd::CopyTransition(_)
+            | Cmd::TransitionProps { .. }
             | Cmd::Properties(_) => false,
         };
         if changed {

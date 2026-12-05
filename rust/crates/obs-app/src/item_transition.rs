@@ -4,8 +4,11 @@
 //! comme OBS (`show_transition`, `hide_transition`). Ce logiciel n'a pas
 //! encore de moteur de rendu pour les jouer dans l'aperçu.
 
+use crate::App;
 use crate::edit::{Clip, Cmd};
-use eframe::egui;
+use crate::props::{Edit, ViewState, apply as apply_edit, build, view};
+use crate::theme::*;
+use eframe::egui::{self, RichText};
 use egui_phosphor::regular as icon;
 use obs_data::Data;
 use obs_scene::{ItemTransition, SceneItem, TransitionRef};
@@ -137,7 +140,141 @@ pub fn transition_menu(
             *cmd = Some(op(TransOp::Paste));
             ui.close();
         }
+        if cur.is_some_and(crate::props_transitions::configurable) {
+            ui.separator();
+            if ui.button("Propriétés").clicked() {
+                *cmd = Some(Cmd::TransitionProps { scene: scene.to_owned(), id: item.id, show });
+                ui.close();
+            }
+        }
     });
+}
+
+/// Fenêtre « Propriétés » de la transition d'un élément
+/// (`CreatePropertiesWindow` sur la transition privée).
+pub(crate) struct TransProps {
+    pub scene: String,
+    pub id: i64,
+    pub show: bool,
+    label: String,
+    title: String,
+    changed: bool,
+    view: ViewState,
+}
+
+impl App {
+    /// Ouvre les propriétés d'une transition d'élément réglable.
+    pub(crate) fn open_transition_props(&mut self, scene: String, id: i64, show: bool) {
+        let Some((item, _)) = self.item_at(&scene, id) else { return };
+        let t = if show { &item.show_transition } else { &item.hide_transition };
+        let Some(r) = t.transition.as_ref().filter(|r| crate::props_transitions::configurable(&r.id)) else { return };
+        self.close_transition_props(false);
+        let label = format!("Changement de propriété sur « {} »", r.name);
+        if let Some(doc) = self.doc.as_mut() {
+            doc.stick(Some(&label));
+        }
+        let title = format!("Propriétés pour « {} »", r.name);
+        self.trans_props =
+            Some(TransProps { scene, id, show, label, title, changed: false, view: ViewState::default() });
+    }
+
+    /// Ferme la fenêtre ; `revert` : Annuler, les changements sont repris.
+    fn close_transition_props(&mut self, revert: bool) {
+        let Some(w) = self.trans_props.take() else { return };
+        if let Some(doc) = self.doc.as_mut() {
+            if revert && w.changed && doc.drop_step(&w.label) {
+                self.refresh();
+            }
+            if let Some(doc) = self.doc.as_mut() {
+                doc.stick(None);
+            }
+        }
+    }
+
+    pub(crate) fn transition_props_window(&mut self, ctx: &egui::Context) {
+        if let Some((scene, id, show)) = self.open_trans_props.take() {
+            self.open_transition_props(scene, id, show);
+        }
+        let Some(w) = self.trans_props.as_ref() else { return };
+        let (scene, id, show) = (w.scene.clone(), w.id, w.show);
+        // L'élément ou sa transition a disparu : la fenêtre se ferme.
+        let current = self.item_at(&scene, id).and_then(|(item, _)| {
+            let t = if show { item.show_transition } else { item.hide_transition };
+            t.transition.filter(|r| crate::props_transitions::configurable(&r.id))
+        });
+        let Some(r) = current else {
+            self.close_transition_props(false);
+            return;
+        };
+        let base = self.loaded.as_ref().map_or((1920, 1080), |l| (l.base.width, l.base.height));
+        let built = build(&r.versioned_id, &r.settings, base);
+        let mut edits: Vec<(String, Edit)> = Vec::new();
+        let mut defaults = false;
+        let mut close = None;
+        let mut open = true;
+        let w = self.trans_props.as_mut().expect("fenêtre ouverte");
+        egui::Window::new(w.title.clone())
+            .id(egui::Id::unique("proprietes-transition-element"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size([560.0, 420.0])
+            .default_pos(ctx.content_rect().center())
+            .pivot(egui::Align2::CENTER_CENTER)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().max_height(ui.available_height() - 48.0).show(ui, |ui| {
+                    if let Some((props, eff)) = &built {
+                        view(ui, props, eff, &mut w.view, &mut edits);
+                    }
+                });
+                ui.add_space(8.0);
+                ui.separator();
+                egui::Sides::new().show(
+                    ui,
+                    |ui| {
+                        if ui.button("Valeurs par défaut").clicked() {
+                            defaults = true;
+                        }
+                    },
+                    |ui| {
+                        if ui.button("Annuler").clicked() {
+                            close = Some(true);
+                        }
+                        if ui.add(egui::Button::new(RichText::new("OK").color(TITLE)).fill(PRIMARY)).clicked() {
+                            close = Some(false);
+                        }
+                    },
+                );
+            });
+        let label = w.label.clone();
+        if !edits.is_empty() || defaults {
+            let changed = self.doc.as_mut().is_some_and(|doc| {
+                doc.edit_item(&label, &scene, id, |i, _| {
+                    let t = if show { &mut i.show_transition } else { &mut i.hide_transition };
+                    if let Some(r) = t.transition.as_mut() {
+                        if defaults {
+                            r.settings = obs_data::Data::new();
+                        }
+                        for (k, e) in edits {
+                            apply_edit(&mut r.settings, &k, e);
+                        }
+                    }
+                })
+            });
+            if let Some(w) = self.trans_props.as_mut() {
+                w.changed |= changed;
+            }
+            if changed {
+                self.refresh();
+            }
+        }
+        if !open {
+            close = Some(false);
+        }
+        if let Some(revert) = close {
+            self.close_transition_props(revert);
+        }
+    }
 }
 
 #[cfg(test)]

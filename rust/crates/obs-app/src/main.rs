@@ -36,6 +36,7 @@ mod model;
 mod pages;
 mod preview;
 mod props;
+mod props_transitions;
 mod scene_hotkeys;
 mod scene_mix;
 mod settings;
@@ -242,6 +243,10 @@ struct App {
     color_dialog: Option<item_color::ColorDialog>,
     /// Transition d'affichage ou de masquage copiée.
     copied_transition: Option<obs_scene::ItemTransition>,
+    /// Propriétés d'une transition d'élément : fenêtre ouverte, et
+    /// ouverture demandée (scène, élément, affichage).
+    trans_props: Option<item_transition::TransProps>,
+    open_trans_props: Option<(String, i64, bool)>,
     /// Ouverture de la confirmation, pour son fondu.
     confirm_at: Instant,
     /// Page affichée à l'image précédente, et moment du changement (fondu).
@@ -427,6 +432,8 @@ impl App {
             confirm: None,
             color_dialog: None,
             copied_transition: None,
+            trans_props: None,
+            open_trans_props: None,
             confirm_at: Instant::now(),
             shown_page: page,
             page_at: Instant::now(),
@@ -948,6 +955,7 @@ impl eframe::App for App {
         self.manage_window(&ctx);
         self.transform_window(&ctx);
         self.props_window(&ctx);
+        self.transition_props_window(&ctx);
         self.sync_audio();
         self.run_hotkey_actions();
         if let Some(d) = self.doc.as_mut() {
