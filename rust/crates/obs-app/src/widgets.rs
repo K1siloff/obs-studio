@@ -376,20 +376,26 @@ pub fn fader(ui: &mut egui::Ui, def: f32, size: Vec2, muted: bool, vertical: boo
     let p = ui.painter();
     let a = if muted { 0.5 } else { 1.0 };
     let d = def.clamp(0.0, 1.0);
+    // Le volume change aussitôt ; la poignée dessinée le rejoint en
+    // douceur (clic, molette, fondu de scène), presque collée au glisser.
+    let shown = smooth_value(ui.ctx(), resp.id.with("position"), d, resp.dragged());
+    let grow = fade(ui.ctx(), resp.id.with("survol"), resp.hovered() || resp.dragged(), HOVER_TIME);
     // Rainure sombre de 4 px, partie remplie en bleu, poignée blanche
     // rectangulaire de 20 × 10 px (QSlider du thème Yami).
     let (track, handle) = if vertical {
         let track = Rect::from_center_size(rect.center(), egui::vec2(4.0, rect.height() - 20.0));
-        let y = track.bottom() - track.height() * d;
+        let y = track.bottom() - track.height() * shown;
         p.rect_filled(track, 2.0, BACKGROUND);
         p.rect_filled(Rect::from_x_y_ranges(track.x_range(), y..=track.bottom()), 2.0, ACCENT.linear_multiply(a));
-        (track, Rect::from_center_size(Pos2::new(rect.center().x, y), egui::vec2(10.0, 20.0)))
+        let s = egui::vec2(10.0, 20.0) * (1.0 + 0.12 * grow);
+        (track, Rect::from_center_size(Pos2::new(rect.center().x, y), s))
     } else {
         let track = Rect::from_center_size(rect.center(), egui::vec2(rect.width() - 20.0, 4.0));
-        let x = track.left() + track.width() * d;
+        let x = track.left() + track.width() * shown;
         p.rect_filled(track, 2.0, BACKGROUND);
         p.rect_filled(Rect::from_x_y_ranges(track.left()..=x, track.y_range()), 2.0, ACCENT.linear_multiply(a));
-        (track, Rect::from_center_size(Pos2::new(x, rect.center().y), egui::vec2(20.0, 10.0)))
+        let s = egui::vec2(20.0, 10.0) * (1.0 + 0.12 * grow);
+        (track, Rect::from_center_size(Pos2::new(x, rect.center().y), s))
     };
     let knob = if resp.dragged() {
         Color32::from_rgb(0xd2, 0xd2, 0xd2)
@@ -413,6 +419,13 @@ pub fn fader(ui: &mut egui::Ui, def: f32, size: Vec2, muted: bool, vertical: boo
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
     out
+}
+
+/// Position dessinée d'une valeur qui change : elle rejoint `target` en
+/// 0,15 s (0,05 s quand on la tient à la souris), sortie en douceur.
+pub fn smooth_value(ctx: &egui::Context, id: egui::Id, target: f32, held: bool) -> f32 {
+    let secs = if held { 0.05 } else { 0.15 };
+    ctx.animate_value_with_time(id, target, motion_time(secs))
 }
 
 // --------------------------------------------------------------- navigation
@@ -455,7 +468,26 @@ pub fn nav_item(ui: &mut egui::Ui, open: f32, glyph: &str, label: &str, active: 
 
 #[cfg(test)]
 mod tests {
-    use super::level_pos;
+    use super::{level_pos, smooth_value};
+    use eframe::egui;
+
+    #[test]
+    fn poignee_qui_rejoint_sa_valeur() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("essai");
+        let mut seen = Vec::new();
+        for (i, target) in [0.2_f32, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8].into_iter().enumerate() {
+            let input = egui::RawInput { time: Some(i as f64 * 0.05), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| seen.push(smooth_value(ui.ctx(), id, target, false)));
+            out.textures_delta.clear();
+        }
+        // Première valeur posée telle quelle, puis un glissé qui monte sans
+        // dépasser et arrive au bout de 0,15 s.
+        assert_eq!(seen[0], 0.2);
+        assert!(seen[2] > 0.2 && seen[2] < 0.8, "{seen:?}");
+        assert!(seen.windows(2).all(|w| w[1] >= w[0]));
+        assert_eq!(*seen.last().unwrap(), 0.8);
+    }
 
     #[test]
     fn echelle_du_vumetre() {

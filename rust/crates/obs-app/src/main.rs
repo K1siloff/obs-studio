@@ -303,6 +303,8 @@ struct App {
     last_screen: Option<obs_scene::Affine2>,
     /// Mise à l'échelle et zoom de l'aperçu.
     zoom: preview_zoom::PreviewZoom,
+    /// Texte de la barre d'état qui change en fondu.
+    status_fade: motion::Crossfade<(egui::Color32, String, String)>,
     /// Réglages propres au logiciel (réduire les animations).
     interface: a11y::Interface,
     /// Motif de débordement d'OBS, chargé au premier besoin.
@@ -473,6 +475,7 @@ impl App {
             transform_open: env("OBS_RS_TRANSFORM").is_some(),
             last_screen: None,
             zoom: Default::default(),
+            status_fade: Default::default(),
             interface: Default::default(),
             overflow_tex: None,
             clipboard: Vec::new(),
@@ -812,12 +815,21 @@ impl App {
                 ui.label(RichText::new(format!("« {} » lue en {ms} ms", l.name)).small().color(ICON))
                     .on_hover_text("Collection lue par le moteur Rust");
             }
-            if let Some((c, text, tip)) = self.save_state() {
+            // L'état d'enregistrement (ou une notification) change en
+            // fondu : le nouveau monte en place, l'ancien s'efface.
+            let state = self.save_state();
+            let (enter, leave) = self.status_fade.update(state);
+            if let Some(((c, text, tip), t)) = enter {
                 ui.add_space(10.0);
-                let r = ui.label(RichText::new(text).small().color(c));
+                let r = crate::motion::shifted(ui, egui::vec2(0.0, 6.0 * (1.0 - t)), t, |ui| {
+                    ui.label(RichText::new(text).small().color(c))
+                });
                 if !tip.is_empty() {
                     r.on_hover_text(tip);
                 }
+            } else if let Some(((c, text, _), t)) = leave {
+                ui.add_space(10.0);
+                crate::motion::shifted(ui, egui::Vec2::ZERO, t, |ui| ui.label(RichText::new(text).small().color(c)));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(8.0);

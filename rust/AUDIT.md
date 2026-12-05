@@ -295,10 +295,10 @@ ralentir (60 images/s, aucune animation qui retarde une action).
 | Poignées de l'aperçu qui grossissent au survol, curseurs adaptés | Fait | redimensionner, tourner, déplacer |
 | Blocs : survol des bords, aperçu de l'endroit où un bloc va se poser | Partiel | aperçu d'egui_dock, sans animation |
 | Vumètres : montée et retombée fluides | Fait | décroissance d'OBS, crête maintenue |
-| Faders : poignée qui suit la souris en douceur, molette animée | Absent | |
-| Nouveaux messages du chat qui glissent en place | Absent | |
-| Nouvel événement de l'activité mis en valeur | Absent | |
-| Barre d'état : changement d'état (enregistrement, erreurs) en fondu | Absent | |
+| Faders : poignée qui suit la souris en douceur, molette animée | Fait | le volume change aussitôt, la poignée dessinée le rejoint en 0,15 s (clic, molette, fondus de scène) et en 0,05 s au glisser ; elle grossit un peu au survol |
+| Nouveaux messages du chat qui glissent en place | Fait | chaque message arrivé pendant la session glisse de 14 points depuis la gauche en fondu (0,22 s) |
+| Nouvel événement de l'activité mis en valeur | Fait | il glisse en place, puis garde 4 s un fond et un repère à gauche de la couleur de sa famille qui s'éteignent ; fixe si les animations sont réduites |
+| Barre d'état : changement d'état (enregistrement, erreurs) en fondu | Fait | « Enregistrement… », « Enregistrée », erreurs et notifications : le nouveau texte monte en fondu, l'ancien s'efface |
 | Indicateur « en direct » / « enregistrement » animé | Absent | arrive avec les sorties |
 | Transitions de scène animées dans l'aperçu | Absent | moteur vidéo |
 | Réglage « réduire les animations » (accessibilité) | Fait | Paramètres > Accessibilité > Animations : fondus, glissés, apparitions, barre de navigation et animations d'egui deviennent instantanés ; rangé dans `%APPDATA%\obs-rs-studio\interface.json` (OBS n'a pas ce réglage) |
@@ -322,10 +322,10 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
-| 14. Motion design | 9 | 2 | 7 | 18 |
-| **Ensemble** | **83** | **29** | **93** | **205** |
+| 14. Motion design | 13 | 2 | 3 | 18 |
+| **Ensemble** | **87** | **29** | **89** | **205** |
 
-Sur 205 fonctions : 83 faites (40 %), 29 partielles (14 %), 93 absentes (45 %).
+Sur 205 fonctions : 87 faites (42 %), 29 partielles (14 %), 89 absentes (43 %).
 
 ## Ordre de travail
 

@@ -1,10 +1,11 @@
 //! Motion design commun : ouverture des menus, listes déroulantes,
 //! fenêtres et boîtes en glissé (le fondu vient d'egui), apparition des
 //! fenêtres séparées (Filtres, Propriétés audio avancées, docks détachés)
-//! en fondu.
+//! en fondu, lignes nouvelles (chat, activité) qui glissent en place.
 
 use crate::theme::appear;
 use eframe::egui::{self, AreaState, Order, emath::TSTransform};
+use std::time::Instant;
 
 /// Distance du glissé d'ouverture (points) : le menu descend en place.
 const SLIDE: f32 = 8.0;
@@ -41,5 +42,113 @@ pub fn viewport_fade(ui: &mut egui::Ui) {
     if t < 1.0 {
         ui.multiply_opacity(t);
         ctx.request_repaint();
+    }
+}
+
+/// Dessine `add_contents` atténué de `opacity` puis décale ce qu'il a peint
+/// de `offset` ; la place prise dans la mise en page ne bouge pas.
+pub fn shifted<R>(
+    ui: &mut egui::Ui,
+    offset: egui::Vec2,
+    opacity: f32,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let layer = ui.layer_id();
+    let start = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
+    let r = ui
+        .scope(|ui| {
+            if opacity < 1.0 {
+                ui.multiply_opacity(opacity);
+            }
+            add_contents(ui)
+        })
+        .inner;
+    if offset != egui::Vec2::ZERO {
+        ui.ctx().graphics_mut(|g| {
+            let list = g.entry(layer);
+            let end = list.next_idx();
+            list.transform_range(start, end, TSTransform::from_translation(offset));
+        });
+    }
+    r
+}
+
+/// Arrivée d'une ligne il y a `age` secondes : décalage horizontal et
+/// opacité (glisse de 14 points depuis la gauche).
+pub fn arrival(age: Option<f32>) -> (egui::Vec2, f32) {
+    match age {
+        Some(a) => {
+            let t = appear(a);
+            (egui::vec2(-14.0 * (1.0 - t), 0.0), t)
+        }
+        None => (egui::Vec2::ZERO, 1.0),
+    }
+}
+
+/// Une valeur affichée qui change (texte de la barre d'état) : la nouvelle
+/// entre en fondu en montant, l'ancienne s'efface.
+#[derive(Debug)]
+pub struct Crossfade<T> {
+    shown: Option<T>,
+    at: Option<Instant>,
+    leaving: Option<(T, Instant)>,
+}
+
+impl<T> Default for Crossfade<T> {
+    fn default() -> Self {
+        Self { shown: None, at: None, leaving: None }
+    }
+}
+
+impl<T: Clone + PartialEq> Crossfade<T> {
+    /// Valeur présente et sa progression d'entrée, valeur qui part et son
+    /// opacité restante.
+    #[allow(clippy::type_complexity)]
+    pub fn update(&mut self, now: Option<T>) -> (Option<(T, f32)>, Option<(T, f32)>) {
+        // Au premier appel, ce qui est déjà là est posé sans animation.
+        let first = self.at.is_none();
+        if first {
+            self.at = Some(Instant::now() - std::time::Duration::from_secs(1));
+        }
+        if now != self.shown {
+            if let Some(old) = self.shown.take() {
+                self.leaving = Some((old, Instant::now()));
+            }
+            if !first {
+                self.at = Some(Instant::now());
+            }
+            self.shown = now;
+        }
+        let enter = self.shown.clone().map(|v| (v, appear(self.at.map_or(1.0, |a| a.elapsed().as_secs_f32()))));
+        let leave = self.leaving.as_ref().and_then(|(v, at)| {
+            let t = 1.0 - appear(at.elapsed().as_secs_f32());
+            (t > 0.0).then(|| (v.clone(), t))
+        });
+        if leave.is_none() {
+            self.leaving = None;
+        }
+        (enter, leave)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Crossfade;
+
+    #[test]
+    fn etat_qui_change_en_fondu() {
+        let mut f = Crossfade::default();
+        // Rien au départ, puis une première valeur : elle entre en fondu.
+        assert_eq!(f.update(None), (None, None));
+        let (enter, leave) = f.update(Some(1));
+        assert!(enter.is_some_and(|(v, t)| v == 1 && t < 0.5) && leave.is_none());
+        // Une autre valeur : la précédente part, presque encore opaque.
+        let (enter, leave) = f.update(Some(2));
+        assert_eq!(enter.map(|(v, _)| v), Some(2));
+        assert!(leave.is_some_and(|(v, t)| v == 1 && t > 0.5));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let (enter, leave) = f.update(Some(2));
+        assert_eq!(enter, Some((2, 1.0)));
+        assert_eq!(leave, None);
     }
 }

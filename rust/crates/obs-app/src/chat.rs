@@ -113,6 +113,8 @@ fn normalize(input: &str) -> Result<String, &'static str> {
 struct Line {
     msg: Message,
     deleted: bool,
+    /// Arrivée pendant la session (la ligne glisse en place).
+    at: Option<Instant>,
 }
 
 /// Images des emotes, téléchargées une fois par session.
@@ -184,6 +186,9 @@ pub struct Chat {
     hub: Hub,
     lines: VecDeque<Line>,
     events: VecDeque<Event>,
+    /// Arrivée de chaque événement pendant la session (mis en valeur),
+    /// alignée sur `events`.
+    events_at: VecDeque<Option<Instant>>,
     events_dirty: bool,
     last_save: Instant,
     status: HashMap<Channel, Status>,
@@ -240,6 +245,7 @@ impl Chat {
             settings,
             hub: Hub::default(),
             lines: VecDeque::new(),
+            events_at: events.iter().map(|_| None).collect(),
             events,
             events_dirty: false,
             last_save: Instant::now(),
@@ -269,6 +275,12 @@ impl Chat {
             };
             let _ = tx.send((key, set));
         });
+    }
+
+    /// Tests : une chaîne suivie, sans connexion (le hub n'est pas prévenu).
+    #[cfg(test)]
+    pub(crate) fn follow_offline(&mut self, name: &str) {
+        self.settings.channels.push(Channel { platform: Platform::Twitch, name: name.into() });
     }
 
     fn connect(&mut self) {
@@ -310,18 +322,20 @@ impl Chat {
         self.last_save = Instant::now();
     }
 
-    fn apply(&mut self, item: Item) {
+    pub(crate) fn apply(&mut self, item: Item) {
         match item {
             Item::Message(msg) => {
-                self.lines.push_back(Line { msg, deleted: false });
+                self.lines.push_back(Line { msg, deleted: false, at: Some(Instant::now()) });
                 while self.lines.len() > MAX_MESSAGES {
                     self.lines.pop_front();
                 }
             }
             Item::Event(e) => {
                 self.events.push_back(e);
+                self.events_at.push_back(Some(Instant::now()));
                 while self.events.len() > MAX_EVENTS {
                     self.events.pop_front();
+                    self.events_at.pop_front();
                 }
                 self.events_dirty = true;
             }
@@ -415,7 +429,10 @@ impl Chat {
                             || l.msg.text().to_lowercase().contains(&needle)
                     }) {
                         let extra = Extra { room: third_rooms.get(&l.msg.channel), global: third_global };
-                        message_row(ui, l, settings, emotes, &extra, many);
+                        let (offset, opacity) = crate::motion::arrival(l.at.map(|t| t.elapsed().as_secs_f32()));
+                        crate::motion::shifted(ui, offset, opacity, |ui| {
+                            message_row(ui, l, settings, emotes, &extra, many)
+                        });
                         shown += 1;
                     }
                     if shown == 0 {
@@ -571,12 +588,13 @@ impl Chat {
         body.add_space(4.0);
         let needle = self.event_search.trim().to_lowercase();
         let hidden = &self.settings.hidden;
-        let list: Vec<&Event> = self
+        let list: Vec<(&Event, Option<f32>)> = self
             .events
             .iter()
+            .zip(self.events_at.iter().map(|t| t.map(|t| t.elapsed().as_secs_f32())))
             .rev()
-            .filter(|e| !hidden.contains(&e.kind.family()))
-            .filter(|e| {
+            .filter(|(e, _)| !hidden.contains(&e.kind.family()))
+            .filter(|(e, _)| {
                 needle.is_empty()
                     || e.user.to_lowercase().contains(&needle)
                     || e.message.to_lowercase().contains(&needle)
@@ -597,8 +615,9 @@ impl Chat {
             empty(&mut body, icon::BELL_RINGING, title, text);
         } else {
             egui::ScrollArea::vertical().id_salt("activite").auto_shrink(false).show(&mut body, |ui| {
-                for e in list {
-                    event_row(ui, e);
+                for (e, age) in list {
+                    let (offset, opacity) = crate::motion::arrival(age);
+                    crate::motion::shifted(ui, offset, opacity, |ui| event_row(ui, e, age));
                 }
             });
         }
@@ -628,6 +647,7 @@ impl Chat {
         });
         if clear {
             self.events.clear();
+            self.events_at.clear();
             self.events_dirty = true;
         }
         ui.allocate_rect(full, Sense::hover());
@@ -929,8 +949,19 @@ fn describe(k: &EventKind) -> String {
 
 /// Une ligne de l'activité, séparée de la suivante par un liseré, comme
 /// les listes d'OBS.
-fn event_row(ui: &mut egui::Ui, e: &Event) {
+/// Durée de la mise en valeur d'un nouvel événement.
+const FRESH_SECS: f32 = 4.0;
+
+fn event_row(ui: &mut egui::Ui, e: &Event, age: Option<f32>) {
     let f = e.kind.family();
+    // Nouvel événement : fond de la couleur de sa famille et repère à
+    // gauche, qui s'éteignent en `FRESH_SECS`.
+    let glow = age.filter(|a| *a < FRESH_SECS).map(|a| {
+        // Vive au début, puis s'éteint ; fixe si les animations sont réduites.
+        if crate::theme::reduced_motion() { 1.0 } else { 1.0 - (a / FRESH_SECS).powi(2) }
+    });
+    let under = ui.painter().add(egui::Shape::Noop);
+    let top = ui.cursor().top();
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.add_space(2.0);
@@ -967,6 +998,22 @@ fn event_row(ui: &mut egui::Ui, e: &Event) {
     ui.add_space(6.0);
     let y = ui.cursor().top();
     let x = ui.max_rect().x_range();
+    if let Some(g) = glow {
+        let rect = egui::Rect::from_x_y_ranges(x, top..=y);
+        let c = family_color(f);
+        ui.painter().set(
+            under,
+            egui::Shape::Vec(vec![
+                egui::Shape::rect_filled(rect, 3.0, c.gamma_multiply(0.16 * g)),
+                egui::Shape::rect_filled(
+                    egui::Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())),
+                    1.5,
+                    c.gamma_multiply(g),
+                ),
+            ]),
+        );
+        ui.ctx().request_repaint();
+    }
     ui.painter().line_segment([egui::pos2(x.min, y), egui::pos2(x.max, y)], Stroke::new(1.0, CHAT_LINE));
     ui.add_space(1.0);
 }

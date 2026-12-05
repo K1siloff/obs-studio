@@ -1542,3 +1542,52 @@ fn page_accessibilite() {
     assert!(!moved);
     crate::theme::set_reduced_motion(&ctx, false);
 }
+
+/// Nouveaux messages du chat et nouvel événement : ils glissent en place,
+/// l'événement reste mis en valeur quelques secondes.
+#[test]
+fn chat_et_activite_animes() {
+    use obs_chat::{Event, EventKind, Item, Message, Part, Platform};
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let now = std::time::SystemTime::now();
+    let msg = |id: &str, user: &str, text: &str| {
+        Item::Message(Message {
+            platform: Platform::Twitch,
+            channel: "chaine".into(),
+            id: id.into(),
+            user_id: id.into(),
+            user: user.into(),
+            color: None,
+            badges: Vec::new(),
+            parts: vec![Part::Text(text.into())],
+            bits: 0,
+            time: now,
+        })
+    };
+    {
+        let chat = &mut h.state_mut().chat;
+        chat.follow_offline("chaine");
+        chat.apply(msg("1", "Alice", "bonjour tout le monde"));
+        chat.apply(msg("2", "Bruno", "salut !"));
+        chat.apply(Item::Event(Event {
+            platform: Platform::Twitch,
+            channel: "chaine".into(),
+            user: "Chloé".into(),
+            kind: EventKind::Resub { tier: 1, months: 14 },
+            message: "merci pour les lives".into(),
+            time: now,
+        }));
+    }
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("bonjour tout le monde").is_some());
+    assert!(h.query_by_label_contains("se réabonne").is_some());
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT2") {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        h.run_steps(2);
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+}
