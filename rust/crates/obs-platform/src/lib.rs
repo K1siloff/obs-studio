@@ -300,3 +300,19 @@ mod tests {
         let _ = is_pressed(Key::META);
     }
 }
+
+/// Fenêtre de ce programme donnée par son HWND, pour y poser une fenêtre
+/// enfant (page d'un dock Internet).
+#[cfg(windows)]
+pub struct HwndParent(pub isize);
+
+#[cfg(windows)]
+impl raw_window_handle::HasWindowHandle for HwndParent {
+    fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        use raw_window_handle::{HandleError, RawWindowHandle, Win32WindowHandle, WindowHandle};
+        let h = std::num::NonZeroIsize::new(self.0).ok_or(HandleError::Unavailable)?;
+        // SAFETY : le HWND est celui d'une fenêtre de ce programme, ouverte
+        // pendant l'emprunt (vérifié par l'appelant à chaque image).
+        Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::Win32(Win32WindowHandle::new(h))) })
+    }
+}

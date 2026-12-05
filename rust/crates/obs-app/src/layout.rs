@@ -28,6 +28,8 @@ pub enum Dock {
     Stats,
     Chat,
     Events,
+    /// Dock Internet personnalisé (identifiant de son uuid).
+    Browser(u64),
 }
 
 impl Dock {
@@ -54,6 +56,7 @@ impl Dock {
             Dock::Stats => "Statistiques",
             Dock::Chat => "Chat",
             Dock::Events => "Activité",
+            Dock::Browser(_) => "Dock Internet",
         }
     }
 
@@ -68,6 +71,7 @@ impl Dock {
             Dock::Stats => icon::CHART_LINE,
             Dock::Chat => icon::CHATS_CIRCLE,
             Dock::Events => icon::BELL_RINGING,
+            Dock::Browser(_) => icon::GLOBE,
         }
     }
 
@@ -78,6 +82,8 @@ impl Dock {
             Dock::Stats => Vec2::new(900.0, 640.0),
             Dock::Mixer => Vec2::new(460.0, 520.0),
             Dock::Chat | Dock::Events => Vec2::new(400.0, 640.0),
+            // `dock->resize(460, 600)`
+            Dock::Browser(_) => Vec2::new(460.0, 600.0),
             _ => Vec2::new(380.0, 460.0),
         }
     }
@@ -158,6 +164,15 @@ pub struct LayoutFile {
     pub locked: bool,
     pub mixer_vertical: bool,
     pub nav_open: bool,
+    /// Docks Internet déjà vus : un nouveau s'affiche une fois, ensuite
+    /// le choix de l'utilisateur est gardé.
+    #[serde(default)]
+    pub browser_known: Vec<u64>,
+}
+
+/// Titre de la fenêtre d'un bloc détaché.
+pub fn detached_title(title: &str) -> String {
+    format!("{title} — OBS Studio (moteur Rust)")
 }
 
 pub fn layout_path() -> Option<PathBuf> {
@@ -217,21 +232,23 @@ pub struct Layout {
     pub locked: bool,
     /// Pas d'enregistrement (captures de vérification).
     pub ephemeral: bool,
+    pub browser_known: Vec<u64>,
     saved: String,
     last_check: std::time::Instant,
 }
 
 impl Layout {
     pub fn new(file: Option<LayoutFile>, preset: Preset, ephemeral: bool) -> (Self, Option<(bool, bool)>) {
-        let (dock, detached, locked, extra) = match file {
-            Some(f) => (f.dock, f.detached, f.locked, Some((f.mixer_vertical, f.nav_open))),
-            None => (preset.build(), Vec::new(), false, None),
+        let (dock, detached, locked, extra, known) = match file {
+            Some(f) => (f.dock, f.detached, f.locked, Some((f.mixer_vertical, f.nav_open)), f.browser_known),
+            None => (preset.build(), Vec::new(), false, None, Vec::new()),
         };
         let l = Self {
             dock: Some(dock),
             detached,
             locked,
             ephemeral,
+            browser_known: known,
             saved: String::new(),
             last_check: std::time::Instant::now(),
         };
@@ -259,6 +276,20 @@ impl Layout {
         self.detached.retain(|x| x.dock != d);
         if let Some(s) = &mut self.dock {
             remove_dock(s, d);
+        }
+    }
+
+    /// Nouveau dock Internet : à droite, comme `AddDockWidget(dock,
+    /// Qt::RightDockWidgetArea)`.
+    pub fn show_right(&mut self, d: Dock) {
+        if self.is_shown(d) {
+            return;
+        }
+        let s = self.dock.get_or_insert_with(|| DockState::new(Vec::new()));
+        if s.main_surface().is_empty() {
+            s.main_surface_mut().push_to_first_leaf(d);
+        } else {
+            s.main_surface_mut().split_right(NodeIndex::root(), 0.75, vec![d]);
         }
     }
 
@@ -299,6 +330,7 @@ impl Layout {
             locked: self.locked,
             mixer_vertical,
             nav_open,
+            browser_known: self.browser_known.clone(),
         };
         let Ok(text) = serde_json::to_string_pretty(&f) else { return };
         if text == self.saved {
@@ -515,7 +547,7 @@ impl TabViewer for Viewer<'_> {
 
     fn title(&mut self, tab: &mut Dock) -> WidgetText {
         // Titre de dock d'OBS : petit, gras, sans icône.
-        egui::RichText::new(tab.title()).font(medium(12.0)).into()
+        egui::RichText::new(self.app.dock_title(*tab)).font(medium(12.0)).into()
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Dock) {
@@ -553,9 +585,41 @@ pub(crate) fn viewport_id(dock: Dock) -> egui::ViewportId {
 }
 
 impl App {
+    /// Titre d'un bloc (nom donné aux docks Internet).
+    pub(crate) fn dock_title(&self, d: Dock) -> String {
+        match d {
+            Dock::Browser(id) => self.browser_title(id),
+            _ => d.title().to_owned(),
+        }
+    }
+
+    /// Docks Internet de user.ini dans la disposition : ceux qui n'existent
+    /// plus sont retirés, un nouveau s'affiche à droite la première fois.
+    pub(crate) fn sync_browser_layout(&mut self) {
+        let ids: Vec<u64> = self.browser_docks.iter().map(|b| b.id()).collect();
+        let stale: Vec<Dock> = self
+            .layout
+            .dock
+            .iter()
+            .flat_map(|s| s.iter_all_tabs().map(|(_, t)| *t))
+            .chain(self.layout.detached.iter().map(|d| d.dock))
+            .filter(|d| matches!(d, Dock::Browser(id) if !ids.contains(id)))
+            .collect();
+        for d in stale {
+            self.layout.hide(d);
+        }
+        for id in ids {
+            if !self.layout.browser_known.contains(&id) {
+                self.layout.browser_known.push(id);
+                self.layout.show_right(Dock::Browser(id));
+            }
+        }
+        self.layout.browser_known.retain(|id| self.browser_docks.iter().any(|b| b.id() == *id));
+    }
+
     /// Le contenu d'un bloc, docké ou détaché.
     pub(crate) fn dock_ui(&mut self, ui: &mut egui::Ui, dock: Dock) {
-        let margin = if dock == Dock::Preview { Margin::ZERO } else { Margin::same(4) };
+        let margin = if matches!(dock, Dock::Preview | Dock::Browser(_)) { Margin::ZERO } else { Margin::same(4) };
         egui::Frame::new().fill(SECTION()).inner_margin(margin).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             match dock {
@@ -568,6 +632,7 @@ impl App {
                 Dock::Stats => self.stats_page(ui),
                 Dock::Chat => self.chat.chat_ui(ui),
                 Dock::Events => self.chat.events_ui(ui),
+                Dock::Browser(id) => self.browser_dock_ui(ui, id),
             }
         });
     }
@@ -624,7 +689,7 @@ impl App {
         for mut d in list {
             let id = viewport_id(d.dock);
             let mut b = egui::ViewportBuilder::default()
-                .with_title(format!("{} — OBS Studio (moteur Rust)", d.dock.title()))
+                .with_title(detached_title(&self.dock_title(d.dock)))
                 .with_min_inner_size([260.0, 180.0]);
             // Position et taille seulement à l'ouverture : ensuite la
             // fenêtre appartient au système.
@@ -703,6 +768,35 @@ impl App {
                     }
                 });
             });
+        }
+        let browsers: Vec<Dock> = self.browser_docks.iter().map(|b| Dock::Browser(b.id())).collect();
+        if !browsers.is_empty() {
+            ui.separator();
+        }
+        for d in browsers {
+            let title = self.dock_title(d);
+            ui.horizontal(|ui| {
+                let mut on = self.layout.is_shown(d);
+                if ui.checkbox(&mut on, format!("{}  {title}", d.glyph())).changed() {
+                    if on {
+                        self.layout.show(d);
+                    } else {
+                        self.layout.hide(d);
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let detached = self.layout.detached.iter().any(|x| x.dock == d);
+                    let b = egui::Button::new(icon::ARROW_SQUARE_OUT).frame(false);
+                    if ui.add_enabled(!detached, b).on_hover_text("Détacher dans une fenêtre").clicked() {
+                        self.layout.detach(d, None);
+                    }
+                });
+            });
+        }
+        ui.separator();
+        if ui.button(format!("{}  Docks Internet personnalisés...", icon::GLOBE)).clicked() {
+            self.open_browser_dialog();
+            ui.close();
         }
         ui.separator();
         ui.checkbox(&mut self.layout.locked, format!("{}  Verrouiller les blocs", icon::LOCK_SIMPLE));
@@ -795,6 +889,7 @@ mod tests {
                 locked: true,
                 mixer_vertical: true,
                 nav_open: false,
+                browser_known: vec![7],
             };
             let text = serde_json::to_string_pretty(&f).unwrap();
             let back = parse(&text).expect("disposition illisible");

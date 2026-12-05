@@ -47,6 +47,8 @@ arboard = { version = "3", default-features = false }
 tray-icon = { version = "0.26.1", default-features = false }
 raw-window-handle = "0.6"
 winreg = "0.55"
+# Docks Internet personnalisés : WebView2 (`BrowserDock`).
+wry = { version = "0.58", default-features = false, features = ["os-webview"] }
 
 [lints]
 workspace = true

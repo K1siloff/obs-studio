@@ -3067,3 +3067,49 @@ fn projecteurs_ranges_dans_la_collection() {
     let c = saved(&mut h, &dir);
     assert_eq!(c.data.get_array("saved_projectors").map(|a| a.len()), Some(0));
 }
+
+/// Docks > Docks Internet personnalisés... : une ligne remplie puis Fermer
+/// crée le dock (fenêtre à part, comme le dock flottant d'OBS) et l'écrit
+/// dans `ExtraBrowserDocks` de user.ini ; la corbeille le retire.
+#[test]
+fn docks_internet_personnalises() {
+    use crate::layout::Dock;
+    let dir = fixture();
+    let mut h = harness(&dir);
+    h.get_by_label("Docks").click();
+    h.run_steps(3);
+    h.get_by_label(&format!("{}  Docks Internet personnalisés...", egui_phosphor::regular::GLOBE)).click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Docks Internet personnalisés").is_some());
+    h.get_by_label("Nom du nouveau dock").click();
+    h.run_steps(1);
+    h.get_by_label("Nom du nouveau dock").type_text("Tableau de bord");
+    h.get_by_label("URL du nouveau dock").click();
+    h.run_steps(1);
+    h.get_by_label("URL du nouveau dock").type_text("https://www.twitch.tv/popout/moi/dashboard/live/chat");
+    h.run_steps(2);
+    h.get_by_label("Fermer").click();
+    h.run_steps(4);
+    assert!(h.state().browser_dialog.is_none());
+    let docks = h.state().browser_docks.clone();
+    assert_eq!(docks.len(), 1);
+    assert_eq!(docks[0].title, "Tableau de bord");
+    let id = docks[0].id();
+    assert!(h.state().layout.detached.iter().any(|d| d.dock == Dock::Browser(id)));
+    assert!(h.query_by_label_contains("Tableau de bord — OBS Studio").is_some());
+    let ini = obs_config::Config::open(dir.join("user.ini"), obs_config::OpenType::Existing).unwrap();
+    let saved = crate::browser_docks::parse(ini.get_string("BasicWindow", "ExtraBrowserDocks").unwrap());
+    assert_eq!(saved, docks);
+
+    // La corbeille puis Appliquer : le dock disparaît.
+    h.state_mut().open_browser_dialog();
+    h.run_steps(3);
+    h.get_by_label(egui_phosphor::regular::TRASH).click();
+    h.run_steps(2);
+    h.get_by_label("Appliquer").click();
+    h.run_steps(3);
+    assert!(h.state().browser_docks.is_empty());
+    assert!(!h.state().layout.is_shown(Dock::Browser(id)));
+    let ini = obs_config::Config::open(dir.join("user.ini"), obs_config::OpenType::Existing).unwrap();
+    assert_eq!(ini.get_string("BasicWindow", "ExtraBrowserDocks"), Some("[]"));
+}

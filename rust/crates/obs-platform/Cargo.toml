@@ -10,6 +10,8 @@ rust-version.workspace = true
 obs-hotkey.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+# Poignée d'une fenêtre donnée par son HWND (pages des docks Internet).
+raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Devices_Display",

@@ -22,6 +22,7 @@
 
 mod a11y;
 mod audio;
+mod browser_docks;
 mod chat;
 mod context_bar;
 mod doc;
@@ -323,6 +324,14 @@ struct App {
     closing_obs: Option<Instant>,
     /// Arguments du dernier « Ouvrir dans OBS » (tests : OBS n'est pas lancé).
     obs_launch: Option<Vec<String>>,
+    /// Docks Internet personnalisés (`ExtraBrowserDocks`).
+    browser_docks: Vec<browser_docks::BrowserDock>,
+    browser_dialog: Option<browser_docks::Dialog>,
+    #[cfg(windows)]
+    browser_views: browser_docks::Views,
+    /// Fenêtre principale (HWND), parente des pages des docks Internet.
+    #[allow(dead_code)]
+    main_hwnd: isize,
     /// Projecteurs ouverts (fenêtres à part).
     projectors: Vec<projector::Projector>,
     next_projector: u64,
@@ -440,6 +449,7 @@ impl App {
             if let Ok(h) = cc.window_handle()
                 && let RawWindowHandle::Win32(w) = h.as_raw()
             {
+                app.main_hwnd = w.hwnd.get();
                 app.tray = tray::Tray::create(&cc.egui_ctx, w.hwnd.get());
             }
         }
@@ -572,6 +582,11 @@ impl App {
             obs_open: false,
             closing_obs: None,
             obs_launch: None,
+            browser_docks: Vec::new(),
+            browser_dialog: None,
+            #[cfg(windows)]
+            browser_views: browser_docks::Views::default(),
+            main_hwnd: 0,
             projectors: Vec::new(),
             next_projector: 0,
             projector_sig: String::new(),
@@ -631,6 +646,8 @@ impl App {
         app.general = settings_general::General::read(app.dir.as_deref());
         app.tray_cfg = tray::TrayCfg::read(app.dir.as_deref());
         app.mv_cfg = multiview::MvCfg::read(app.dir.as_deref());
+        app.browser_docks = browser_docks::read(app.dir.as_deref());
+        app.sync_browser_layout();
         app.interface = a11y::startup(egui_ctx, app.dir.as_deref(), app.layout.ephemeral);
         app.view = view::ViewOptions::read(app.dir.as_deref());
         // Paramètres > Général : « Ouvrir la boîte de dialogue des
@@ -1250,6 +1267,9 @@ impl eframe::App for App {
             self.open_projector(kind, monitor);
         }
         self.projector_windows(&ctx);
+        self.browser_dialog_window(&ctx);
+        // Pages des docks Internet : cachées si leur bloc n'est plus dessiné.
+        self.browser_end_frame(&ctx);
         // Propriétés audio avancées (roue du mixeur).
         self.advanced_window(&ctx);
         self.layout.save_if_changed(self.mixer_vertical, self.nav_open);
