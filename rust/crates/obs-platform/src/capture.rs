@@ -496,7 +496,15 @@ mod tests {
 
     #[test]
     fn description_d_un_ecran() {
-        let m = MonitorInfo { id: "x".into(), name: "DELL".into(), x: -1920, y: 0, width: 1920, height: 1080, primary: true };
+        let m = MonitorInfo {
+            id: "x".into(),
+            name: "DELL".into(),
+            x: -1920,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            primary: true,
+        };
         assert_eq!(m.description("Écran principal"), "DELL: 1920x1080 @ -1920,0 (Écran principal)");
     }
 

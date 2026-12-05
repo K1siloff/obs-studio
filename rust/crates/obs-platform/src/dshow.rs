@@ -378,9 +378,9 @@ mod imp {
 
     /// `GetFilterPin` (sortie, catégorie capture).
     fn capture_pin(filter: &IBaseFilter, kind: &GUID) -> Option<IPin> {
-        pins(filter).into_iter().find(|p| {
-            has_major(p, kind) && is_direction(p, PINDIR_OUTPUT) && is_category(p, &PIN_CATEGORY_CAPTURE)
-        })
+        pins(filter)
+            .into_iter()
+            .find(|p| has_major(p, kind) && is_direction(p, PINDIR_OUTPUT) && is_category(p, &PIN_CATEGORY_CAPTURE))
     }
 
     /// `GetPinByName` (sortie).
@@ -448,8 +448,8 @@ mod imp {
         // SAFETY: VARIANT de sortie, vidé après lecture.
         unsafe {
             bag.Read(key, &mut v, None).ok()?;
-            let out = (v.Anonymous.Anonymous.vt == VT_BSTR)
-                .then(|| v.Anonymous.Anonymous.Anonymous.bstrVal.to_string());
+            let out =
+                (v.Anonymous.Anonymous.vt == VT_BSTR).then(|| v.Anonymous.Anonymous.Anonymous.bstrVal.to_string());
             let _ = VariantClear(&mut v);
             out
         }
