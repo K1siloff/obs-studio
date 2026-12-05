@@ -616,6 +616,8 @@ fn push_of(source: &Source) -> Push {
 pub struct Strip {
     pub name: String,
     pub uuid: String,
+    /// Type de la source (`wasapi_output_capture`…).
+    pub kind: String,
     pub global: bool,
     pub muted: bool,
     pub fader: Fader,
@@ -658,6 +660,7 @@ impl Strip {
         Self {
             name: source.name.clone(),
             uuid: source.uuid.clone(),
+            kind: source.id.clone(),
             global,
             muted: source.muted,
             fader,
@@ -867,6 +870,8 @@ fn open(
             drop(m);
             // Vers les pistes des sorties (enregistrement, diffusion).
             crate::mixbus::global().push(&uuid, &planes, packet.frames, rate, silenced);
+            // Écoute : la sourdine n'y change rien (`on_audio_playback`).
+            crate::mixbus::monitor().push(&uuid, &planes, packet.frames, rate, false);
         },
         |_| {},
         None,

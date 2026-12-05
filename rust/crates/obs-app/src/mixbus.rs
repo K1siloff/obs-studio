@@ -29,6 +29,8 @@ struct Input {
     mixers: u32,
     /// Dans les pistes.
     to_outputs: bool,
+    /// Écoutée (`monitoring_enabled`) : sujette à la déduplication.
+    monitored: bool,
     /// Décalage voulu et décalage appliqué, en échantillons du bus.
     sync: i64,
     sync_applied: i64,
@@ -47,6 +49,30 @@ struct Inner {
     inputs: HashMap<String, Input>,
     /// Dossier des DLL de FFmpeg d'OBS (swresample).
     bin: Option<PathBuf>,
+    /// Bus d'écoute : seules les sources déclarées par `set_input` y entrent.
+    known_only: bool,
+    /// Capture de sortie audio sur le périphérique d'écoute (uuid, pistes),
+    /// active et non coupée : `should_silence_monitored_source`.
+    dedup: Option<(String, u32)>,
+}
+
+/// Réglages d'une source dans le bus, relus à chaque image.
+#[derive(Clone, Copy, Debug)]
+pub struct InputCfg {
+    /// Volume du curseur (0 si coupée, pour les pistes).
+    pub gain: f32,
+    /// Pistes 1 à 6 (bits 0 à 5).
+    pub mixers: u32,
+    pub to_outputs: bool,
+    /// Décalage de synchronisation en nanosecondes (positif : retard).
+    pub sync_ns: i64,
+    pub monitored: bool,
+}
+
+impl Default for InputCfg {
+    fn default() -> Self {
+        Self { gain: 1.0, mixers: 0x3F, to_outputs: true, sync_ns: 0, monitored: false }
+    }
 }
 
 /// Bus partagé entre les captures (fils audio) et les sorties.
@@ -58,6 +84,17 @@ pub fn global() -> &'static Arc<Bus> {
     BUS.get_or_init(Bus::new)
 }
 
+/// Le mélange d'écoute (`monitoring-mix.c`) : les sources écoutées, vers le
+/// périphérique d'écoute.
+pub fn monitor() -> &'static Arc<Bus> {
+    static BUS: std::sync::OnceLock<Arc<Bus>> = std::sync::OnceLock::new();
+    BUS.get_or_init(|| {
+        let b = Bus::new();
+        b.lock().known_only = true;
+        b
+    })
+}
+
 impl Bus {
     pub fn new() -> Arc<Self> {
         Arc::new(Self(Mutex::new(Inner {
@@ -67,6 +104,8 @@ impl Bus {
             max_queue: 48000,
             inputs: HashMap::new(),
             bin: None,
+            known_only: false,
+            dedup: None,
         })))
     }
 
@@ -92,20 +131,31 @@ impl Bus {
         b.inputs.clear();
     }
 
-    /// Réglages d'une source, relus à chaque image : gain (volume du
-    /// curseur, 0 si coupée), pistes, envoi aux sorties, décalage de
-    /// synchronisation en nanosecondes (positif : son retardé).
-    pub fn set_input(&self, uuid: &str, gain: f32, mixers: u32, to_outputs: bool, sync_ns: i64) {
+    /// Réglages d'une source, relus à chaque image.
+    pub fn set_input(&self, uuid: &str, cfg: InputCfg) {
         let mut b = self.lock();
         if !b.active {
             return;
         }
         let (ch, rate) = (b.channels, b.rate);
         let i = b.inputs.entry(uuid.to_owned()).or_insert_with(|| Input::new(ch));
-        i.gain = gain;
-        i.mixers = mixers;
-        i.to_outputs = to_outputs;
-        i.sync = (i128::from(sync_ns) * i128::from(rate) / 1_000_000_000) as i64;
+        i.gain = cfg.gain;
+        i.mixers = cfg.mixers;
+        i.to_outputs = cfg.to_outputs;
+        i.monitored = cfg.monitored;
+        i.sync = (i128::from(cfg.sync_ns) * i128::from(rate) / 1_000_000_000) as i64;
+    }
+
+    /// Source qui capte déjà le périphérique d'écoute : les sources
+    /// écoutées sont retirées des pistes qu'elle alimente
+    /// (`clear_audio_output_buf`), pour ne pas être entendues deux fois.
+    pub fn set_dedup(&self, dup: Option<(String, u32)>) {
+        self.lock().dedup = dup;
+    }
+
+    /// Plus longue file d'attente d'une source, en échantillons.
+    pub fn max_queued(&self) -> usize {
+        self.lock().inputs.values().map(|i| i.queue[0].len()).max().unwrap_or(0)
     }
 
     /// Retire les sources absentes de `keep`.
@@ -118,6 +168,9 @@ impl Bus {
     pub fn push(&self, uuid: &str, planes: &[Vec<f32>], frames: usize, rate: u32, silenced: bool) {
         let mut b = self.lock();
         if !b.active || frames == 0 || planes.is_empty() {
+            return;
+        }
+        if b.known_only && !b.inputs.contains_key(uuid) {
             return;
         }
         let (out_rate, ch, max) = (b.rate, b.channels, b.max_queue);
@@ -193,8 +246,13 @@ impl Bus {
     pub fn pull(&self, frames: usize) -> Vec<Vec<Vec<f32>>> {
         let mut b = self.lock();
         let ch = b.channels;
+        let dedup = b.dedup.clone();
         let mut out = vec![vec![vec![0.0f32; frames]; ch]; TRACKS];
-        for i in b.inputs.values_mut() {
+        for (uuid, i) in &mut b.inputs {
+            let mixers = match &dedup {
+                Some((d, dm)) if i.monitored && d != uuid => i.mixers & !dm,
+                _ => i.mixers,
+            };
             let have = i.queue[0].len().min(frames);
             for c in 0..ch {
                 let taken: Vec<f32> = i.queue[c].drain(..have).collect();
@@ -202,7 +260,7 @@ impl Bus {
                     continue;
                 }
                 for (t, track) in out.iter_mut().enumerate() {
-                    if i.mixers & (1 << t) == 0 {
+                    if mixers & (1 << t) == 0 {
                         continue;
                     }
                     for (o, s) in track[c].iter_mut().zip(&taken) {
@@ -234,6 +292,7 @@ impl Input {
             gain: 1.0,
             mixers: 0x3F,
             to_outputs: true,
+            monitored: false,
             sync: 0,
             sync_applied: 0,
             rs: None,
@@ -256,9 +315,9 @@ mod tests {
     fn melange_par_piste_avec_gain() {
         let b = Bus::new();
         b.start(48000, 2, 1000, None);
-        b.set_input("micro", 0.5, 0b01, true, 0);
-        b.set_input("bureau", 1.0, 0b11, true, 0);
-        b.set_input("ecoute", 1.0, 0b11, false, 0);
+        b.set_input("micro", InputCfg { gain: 0.5, mixers: 0b01, to_outputs: true, sync_ns: 0, monitored: false });
+        b.set_input("bureau", InputCfg { gain: 1.0, mixers: 0b11, to_outputs: true, sync_ns: 0, monitored: false });
+        b.set_input("ecoute", InputCfg { gain: 1.0, mixers: 0b11, to_outputs: false, sync_ns: 0, monitored: false });
         b.push("micro", &[vec![0.4; 100]], 100, 48000, false);
         b.push("bureau", &[vec![0.1; 100], vec![-0.1; 100]], 100, 48000, false);
         b.push("ecoute", &[vec![0.9; 100]], 100, 48000, false);
@@ -301,14 +360,14 @@ mod tests {
         let b = Bus::new();
         b.start(1000, 1, 10_000, None);
         // +50 ms à 1 kHz : 50 échantillons de silence devant le son.
-        b.set_input("a", 1.0, 1, true, 50_000_000);
+        b.set_input("a", InputCfg { gain: 1.0, mixers: 1, to_outputs: true, sync_ns: 50_000_000, monitored: false });
         b.push("a", &[vec![1.0; 100]], 100, 1000, false);
         let t = b.pull(150);
         assert!(t[0][0][..50].iter().all(|&s| s == 0.0));
         assert!(t[0][0][50..].iter().all(|&s| s == 1.0));
         // Retour à 20 ms : 30 échantillons en attente retirés.
         b.push("a", &[vec![0.5; 100]], 100, 1000, false);
-        b.set_input("a", 1.0, 1, true, 20_000_000);
+        b.set_input("a", InputCfg { gain: 1.0, mixers: 1, to_outputs: true, sync_ns: 20_000_000, monitored: false });
         b.push("a", &[vec![0.25; 10]], 10, 1000, false);
         assert_eq!(b.queued("a"), 80);
     }
@@ -325,6 +384,32 @@ mod tests {
         assert!((4700..=4800).contains(&n), "{n}");
         let t = b.pull(n);
         assert!((t[0][0][n / 2] - 0.5).abs() < 1e-3 && (t[0][1][n / 2] - 0.5).abs() < 1e-3);
+    }
+
+    /// `should_silence_monitored_source` : une source écoutée quitte les
+    /// pistes de la capture du périphérique d'écoute ; le bus d'écoute
+    /// n'accepte que les sources déclarées.
+    #[test]
+    fn deduplication_et_bus_d_ecoute() {
+        let b = Bus::new();
+        b.start(1000, 1, 10_000, None);
+        let ecoute = InputCfg { mixers: 0b11, monitored: true, ..InputCfg::default() };
+        b.set_input("micro", ecoute);
+        b.set_input("bureau", InputCfg { mixers: 0b01, monitored: true, ..InputCfg::default() });
+        b.set_dedup(Some(("bureau".into(), 0b01)));
+        b.push("micro", &[vec![0.25; 10]], 10, 1000, false);
+        b.push("bureau", &[vec![0.5; 10]], 10, 1000, false);
+        let t = b.pull(10);
+        assert_eq!(t[0][0][5], 0.5, "piste 1 : le micro y est déjà par la capture");
+        assert_eq!(t[1][0][5], 0.25, "piste 2 : la capture n'y est pas");
+        let m = Bus::new();
+        m.lock().known_only = true;
+        m.start(1000, 1, 10_000, None);
+        m.push("inconnue", &[vec![1.0; 10]], 10, 1000, false);
+        assert_eq!(m.max_queued(), 0);
+        m.set_input("micro", InputCfg { mixers: 1, ..InputCfg::default() });
+        m.push("micro", &[vec![1.0; 10]], 10, 1000, false);
+        assert_eq!(m.max_queued(), 10);
     }
 
     #[test]

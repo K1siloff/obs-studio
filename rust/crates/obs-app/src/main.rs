@@ -45,6 +45,7 @@ mod manage;
 mod missing;
 mod mixbus;
 mod model;
+mod monitor;
 mod motion;
 mod multiview;
 mod outputs;
@@ -471,6 +472,7 @@ struct App {
     ctx_dialog: Option<context_bar::Dialog>,
     /// Enregistrement en cours et ses boîtes.
     rec_ui: recording_ui::RecUi,
+    monitor: monitor::Monitor,
 }
 
 fn channels_of(setup: &str) -> usize {
@@ -719,6 +721,7 @@ impl App {
             ctx_cache: None,
             ctx_dialog: None,
             rec_ui: recording_ui::RecUi::default(),
+            monitor: monitor::Monitor::default(),
         };
         app.snapping = xform::snapping(app.dir.as_deref());
         app.general = settings_general::General::read(app.dir.as_deref());
@@ -1255,6 +1258,7 @@ impl eframe::App for App {
         self.follow_program_video();
         let decay = self.profile.as_ref().map_or(DECAY_FAST, |p| p.meter_decay);
         self.follow_program_mix();
+        self.monitor_tick();
         self.recording_tick(&ctx);
         self.run_fades(now);
         self.hide_from_capture(now);

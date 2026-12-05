@@ -71,6 +71,8 @@ pub struct Profile {
     pub true_peak: bool,
     /// Dossier d'enregistrement du mode de sortie choisi.
     pub rec_path: Option<PathBuf>,
+    /// Périphérique d'écoute (`[Audio] MonitoringDeviceId`).
+    pub monitor_id: String,
     /// Réglages montrés en lecture seule, par groupe : une liste fermée de
     /// clés sans secret. Les jetons de compte que `basic.ini` contient
     /// aussi (`[Twitch]`, `[Auth]`…) ne sont jamais lus ici.
@@ -247,6 +249,7 @@ pub fn profile(dir: &Path, profile_dir: &str) -> Option<Profile> {
         meter_decay: decay as f32,
         true_peak,
         rec_path,
+        monitor_id: text("Audio", "MonitoringDeviceId", "default"),
         rows,
     })
 }
