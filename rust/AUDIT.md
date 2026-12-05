@@ -82,7 +82,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Ajouter une source (menu des types, existante ou nouvelle) | Fait | 13 types d'OBS et sources existantes ; la fenêtre Propriétés s'ouvre ensuite, pour les 13 types |
 | Supprimer, renommer, dupliquer | Fait | dupliquer = Copier puis Coller (Dupliquer), comme OBS |
 | Réordonner (glisser, flèches) | Fait | glisser-déposer animé (dans la scène ou le groupe), flèches, menu |
-| Grouper, dégrouper | Absent | |
+| Grouper, dégrouper | Fait | Clic droit > Grouper les éléments sélectionnés / Dissocier, portés de libobs (`obs_scene_insert_group`, `obs_sceneitem_group_ungroup`, `resize_group`, `get_ungrouped_transform`, `apply_group_transform`, `matrix4_inv`, ordre des additions de `vec4_dot`) : le groupe prend la place de l'élément le plus haut, rien ne bouge à l'écran, nom « Groupe », « Groupe 2 »… à saisir aussitôt ; dissocier renumérote et déplace les raccourcis Afficher/Masquer ; copies dégroupées réécrites à chaque enregistrement comme OBS. Les éléments d'un groupe se placent sur le canevas principal (`get_scene_dimensions`), corrigé au passage. Une seule source choisie à la fois (pas encore de sélection multiple) ; taille du groupe calculée avec les tailles connues de l'aperçu, OBS la recalcule à l'exécution. Pas de collection écrite par OBS avec groupes sous la main pour comparer octet par octet. |
 | Propriétés d'une source | Fait | fenêtre d'OBS (aperçu, Valeurs par défaut, OK, Annuler, une étape d'annulation) ; couleur, image, diaporama, texte GDI+, média, navigateur, capture audio d'entrée et de sortie (périphérique rouvert aussitôt), captures d'écran, de fenêtre, de jeu et audio d'application (vraies listes de fenêtres et d'écrans, base de compatibilité d'OBS) avec les listes d'OBS ; webcam et carte d'acquisition (vrais périphériques DirectShow, résolutions, FPS et formats tirés de leurs capacités, sélection automatique d'OBS) ; les boutons Activer / Configurer la vidéo / Réglages des entrées attendent la capture DirectShow |
 | Filtres d'une source | Partiel | filtres audio seulement (fenêtre Filtres audio) |
 | Interagir (navigateur, fenêtre) | Absent | |
@@ -308,7 +308,7 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 |---|---|---|---|---|
 | 1. Fenêtre principale et menus | 15 | 4 | 12 | 31 |
 | 2. Bloc Scènes | 7 | 0 | 3 | 10 |
-| 3. Bloc Sources | 10 | 1 | 6 | 17 |
+| 3. Bloc Sources | 11 | 1 | 5 | 17 |
 | 4. Aperçu et éditeur | 6 | 1 | 6 | 13 |
 | 5. Audio | 9 | 0 | 8 | 17 |
 | 6. Transitions | 1 | 0 | 4 | 5 |
@@ -320,9 +320,9 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 6 | 3 | 9 | 18 |
-| **Ensemble** | **68** | **29** | **105** | **202** |
+| **Ensemble** | **69** | **29** | **104** | **202** |
 
-Sur 202 fonctions : 68 faites (34 %), 29 partielles (14 %), 105 absentes (52 %).
+Sur 202 fonctions : 69 faites (34 %), 29 partielles (14 %), 104 absentes (51 %).
 
 ## Ordre de travail
 

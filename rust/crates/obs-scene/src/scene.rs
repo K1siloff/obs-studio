@@ -37,6 +37,9 @@ pub struct Scene {
     pub id_counter: i64,
     /// Taille propre à la scène (sinon celle du canevas principal).
     pub custom_size: Option<Canvas>,
+    /// Contenu d'un groupe : ses éléments se placent sur le canevas
+    /// principal, pas sur la taille du groupe (`get_scene_dimensions`).
+    pub is_group: bool,
 }
 
 impl Scene {
@@ -69,6 +72,7 @@ impl Scene {
             items: Vec::new(),
             id_counter: if settings.has_user_value("id_counter") { settings.get_int("id_counter") } else { 0 },
             custom_size,
+            is_group,
         };
         let canvas = scene.canvas(base);
 
@@ -94,8 +98,14 @@ impl Scene {
         scene
     }
 
-    /// Canevas utilisé par les éléments de la scène.
+    /// Canevas où se placent les éléments (`get_scene_dimensions`) : celui
+    /// de la scène, ou le canevas principal pour un groupe.
     pub fn canvas(&self, base: Canvas) -> Canvas {
+        if self.is_group { base } else { self.size(base) }
+    }
+
+    /// Taille de la scène, celle de sa source (`scene_getwidth`).
+    pub fn size(&self, base: Canvas) -> Canvas {
         self.custom_size.unwrap_or(base)
     }
 

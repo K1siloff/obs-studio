@@ -561,6 +561,7 @@ fn source_row(
                 &item.source_uuid,
                 item.visible,
                 item.locked,
+                (item.is_group, item.in_group),
                 color,
                 &c.clip,
                 c.l.source(&item.source_uuid).map_or(0, |s| s.filters.len()),

@@ -7,6 +7,7 @@
 //! réenregistrée reste identique.
 
 pub mod collection;
+pub mod group;
 pub mod item;
 pub mod ops;
 pub mod scene;

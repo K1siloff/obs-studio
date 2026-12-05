@@ -114,7 +114,7 @@ impl Painter<'_> {
         match src.id.as_str() {
             "scene" | "group" => {
                 let (_, scene) = self.loaded.scene_or_group(&src.name)?;
-                let c = scene.canvas(self.loaded.base);
+                let c = scene.size(self.loaded.base);
                 Some(((c.width, c.height), Look::Scene(src.name.clone())))
             }
             "image_source" => {

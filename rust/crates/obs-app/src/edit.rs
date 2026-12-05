@@ -76,6 +76,16 @@ pub enum Cmd {
         scene: String,
         id: i64,
     },
+    /// « Grouper les éléments sélectionnés ».
+    Group {
+        scene: String,
+        id: i64,
+    },
+    /// « Dissocier » un groupe.
+    Ungroup {
+        scene: String,
+        id: i64,
+    },
     Transition {
         name: String,
         ms: i64,
@@ -258,6 +268,26 @@ impl App {
             Cmd::MoveItemTo { scene, id, pos } => doc.move_item_to(&scene, id, pos),
             Cmd::Visible { scene, id, on } => doc.set_visible(&scene, id, on),
             Cmd::Locked { scene, id, on } => doc.set_locked(&scene, id, on),
+            Cmd::Group { scene, id } => {
+                let sizes = &self.sizes;
+                let size = |i: &obs_scene::SceneItem| sizes.get(&i.source_uuid).copied().unwrap_or((0, 0));
+                match doc.group_items(&scene, &[id], &size) {
+                    // Comme `NewGroupEdit` : le groupe est choisi, son nom à saisir.
+                    Some((name, uuid)) => {
+                        self.renaming = Some(Rename { uuid: uuid.clone(), text: name, focus: true });
+                        select = Some(uuid);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            Cmd::Ungroup { scene, id } => {
+                let done = doc.ungroup(&scene, id);
+                if done {
+                    self.selected = None;
+                }
+                done
+            }
             Cmd::ItemColor { scene, id, color } => {
                 // Chaque choix du menu est sa propre étape d'annulation.
                 doc.new_step();
@@ -837,6 +867,8 @@ pub fn item_menu(
     uuid: &str,
     visible: bool,
     locked: bool,
+    // Groupe, et élément rangé dans un groupe.
+    group: (bool, bool),
     color: crate::item_color::ItemColor,
     clip: &Clip,
     filters: usize,
@@ -877,6 +909,17 @@ pub fn item_menu(
             }
         }
     });
+    // `MultipleBaseSelected` / `GroupsSelected` d'OBS.
+    let (is_group, in_group) = group;
+    if is_group {
+        if ui.button(format!("{}  Dissocier", icon::FOLDER_SIMPLE_MINUS)).clicked() {
+            *cmd = Some(Cmd::Ungroup { scene: scene.to_owned(), id });
+        }
+    } else if !in_group
+        && ui.button(format!("{}  Grouper les éléments sélectionnés", icon::FOLDER_SIMPLE_PLUS)).clicked()
+    {
+        *cmd = Some(Cmd::Group { scene: scene.to_owned(), id });
+    }
     ui.separator();
     if ui.button(format!("{}  Propriétés", icon::GEAR_SIX)).clicked() {
         *cmd = Some(Cmd::Properties(uuid.to_owned()));

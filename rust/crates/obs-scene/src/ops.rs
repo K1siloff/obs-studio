@@ -954,15 +954,26 @@ mod tests {
         let s = Snapping::default();
         let mut guides = vec![];
         // Bord gauche à 3 px du bord : collé.
-        let off = snap_movement(v(3.0, 0.0), v(0.0, 100.0), v(50.0, 150.0), &[], v(1920.0, 1080.0), &s, 5.0, &mut guides);
+        let off =
+            snap_movement(v(3.0, 0.0), v(0.0, 100.0), v(50.0, 150.0), &[], v(1920.0, 1080.0), &s, 5.0, &mut guides);
         assert_eq!(off, v(0.0, 0.0));
         assert_eq!(guides.len(), 1);
         // Trop loin : libre.
-        let off = snap_movement(v(30.0, 0.0), v(0.0, 100.0), v(50.0, 150.0), &[], v(1920.0, 1080.0), &s, 5.0, &mut vec![]);
+        let off =
+            snap_movement(v(30.0, 0.0), v(0.0, 100.0), v(50.0, 150.0), &[], v(1920.0, 1080.0), &s, 5.0, &mut vec![]);
         assert_eq!(off, v(30.0, 0.0));
         // Bord d'une autre source.
         let other = [(v(200.0, 100.0), v(300.0, 150.0))];
-        let off = snap_movement(v(147.0, 0.0), v(0.0, 400.0), v(50.0, 450.0), &other, v(1920.0, 1080.0), &s, 5.0, &mut vec![]);
+        let off = snap_movement(
+            v(147.0, 0.0),
+            v(0.0, 400.0),
+            v(50.0, 450.0),
+            &other,
+            v(1920.0, 1080.0),
+            &s,
+            5.0,
+            &mut vec![],
+        );
         assert_eq!(off.x, 150.0);
     }
 

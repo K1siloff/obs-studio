@@ -16,6 +16,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod groups;
+
 const UNDO_MAX: usize = 50;
 /// Attente après la dernière modification avant d'écrire le fichier.
 const SAVE_DELAY: Duration = Duration::from_millis(700);
@@ -204,6 +206,8 @@ impl Doc {
             self.dirty = false;
             return;
         }
+        // Comme `scene_save_item`, qui les réécrit à chaque fois.
+        self.sync_group_backups();
         if !self.backed_up {
             self.backed_up = true;
             if let Err(e) = backup(&self.path) {

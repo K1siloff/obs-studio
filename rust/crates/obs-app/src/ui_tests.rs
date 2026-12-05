@@ -1040,3 +1040,52 @@ fn couleur_des_elements() {
     assert_eq!(fond.private_settings.get_int("color-preset"), 1);
     assert_eq!(fond.private_settings.get_string("color"), "#80ff8020");
 }
+
+/// Grouper (clic droit > Grouper les éléments sélectionnés) : le groupe
+/// « Groupe » prend la place de l'élément, son nom est à saisir, les
+/// copies dégroupées sont écrites ; Dissocier rend l'élément avec un
+/// nouveau numéro et retire le groupe.
+#[test]
+fn grouper_et_dissocier() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let before = item(&saved(&mut h, &dir), "A", "Fond").absolute_pos(BASE);
+    h.get_by_label("Fond").click_secondary();
+    h.run_steps(2);
+    h.get_by_label_contains("Grouper les éléments sélectionnés").click();
+    h.run_steps(3);
+    // Renommage ouvert sur « Groupe » : Entrée le garde.
+    assert!(h.state().renaming.is_some());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let c = saved(&mut h, &dir);
+    assert_eq!(items(&c, "A"), ["Groupe", "Titre"]);
+    assert_eq!(c.groups().len(), 1);
+    let (_, g) = c.scenes().into_iter().find(|(s, _)| s.name == "Groupe").unwrap();
+    assert_eq!(g.items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["Fond"]);
+    // Le groupe a la taille de la source (couleur 1920×1080 par défaut).
+    assert_eq!(g.custom_size, Some(obs_scene::Canvas::new(1920, 1080)));
+    let gi = item(&c, "A", "Groupe");
+    assert_eq!(gi.group_backups.len(), 1);
+    assert_eq!(gi.group_backups[0].get_vec2("pos"), Some(before));
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.get_by_role_and_label(egui::accesskit::Role::ListItem, "Groupe").click();
+        h.run_steps(4);
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    // Dissocier.
+    h.get_by_role_and_label(egui::accesskit::Role::ListItem, "Groupe").click_secondary();
+    h.run_steps(2);
+    h.get_by_label_contains("Dissocier").click();
+    h.run_steps(3);
+    let c = saved(&mut h, &dir);
+    assert_eq!(items(&c, "A"), ["Fond", "Titre"]);
+    assert!(c.groups().is_empty());
+    let fond = item(&c, "A", "Fond");
+    assert_eq!(fond.id, 4);
+    assert_eq!(fond.absolute_pos(BASE), before);
+    // Ctrl+Z : le groupe revient.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(3);
+    assert_eq!(items(&saved(&mut h, &dir), "A"), ["Groupe", "Titre"]);
+}
