@@ -26,7 +26,7 @@ pub fn row_ex(
     right: &[(&str, Color32, &str)],
     dim: bool,
 ) -> (egui::Response, bool, Option<usize>) {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::click_and_drag());
     let p = ui.painter();
     // Sélection et survol des listes d'OBS, en fondu : le survol apparaît
     // vite, la sélection se pose un peu plus lentement.
@@ -38,6 +38,8 @@ pub fn row_ex(
         let stroke = mix(BUTTON.gamma_multiply(h), ACCENT, s);
         p.rect(rect, 2.0, fill, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
     }
+    // Nom lu par les lecteurs d'écran (et retrouvé par les tests).
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, text));
     let base = if dim { ICON } else { PARAGRAPH };
     let text_color = mix(base, TITLE, s.max(h * 0.5));
     let mut left = rect.left() + 12.0 + indent;
@@ -124,6 +126,7 @@ pub fn section_box<R>(ui: &mut egui::Ui, id: &str, horizontal: bool, add: impl F
 /// Bouton-icône carré, comme ceux des en-têtes et du mixeur.
 pub fn icon_button(ui: &mut egui::Ui, glyph: &str, color: Color32, tip: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tip));
     let t = fade(ui.ctx(), resp.id.with("survol"), resp.hovered() && ui.is_enabled(), HOVER_TIME);
     let pressed = fade(ui.ctx(), resp.id.with("appui"), resp.is_pointer_button_down_on(), 0.06);
     if t > 0.0 {
@@ -388,6 +391,7 @@ pub fn fader(ui: &mut egui::Ui, def: f32, size: Vec2, muted: bool, vertical: boo
 /// libellé à droite quand la barre est ouverte (`open` de 0 à 1).
 pub fn nav_item(ui: &mut egui::Ui, open: f32, glyph: &str, label: &str, active: bool, tip: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 42.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
     let p = ui.painter();
     let ctx = ui.ctx();
     let h = fade(ctx, resp.id.with("survol"), resp.hovered(), HOVER_TIME);

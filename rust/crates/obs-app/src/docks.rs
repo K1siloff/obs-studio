@@ -3,7 +3,9 @@
 use crate::App;
 use crate::audio::{Capture, Strip};
 use crate::doc::Move;
-use crate::edit::{Cmd, Rename, Tool, add_source_menu, item_menu, list_toolbar, rename_widget, scene_menu};
+use crate::edit::{
+    Cmd, Drag, DropRow, Rename, Tool, add_source_menu, autoscroll, item_menu, list_toolbar, rename_widget, scene_menu,
+};
 use crate::filters_ui::StripAction;
 use crate::model::{self, Loaded};
 use crate::theme::*;
@@ -133,7 +135,13 @@ impl App {
         let mut body = body;
         let renaming = &mut self.renaming;
         let current_scene = self.scene.clone();
+        let dragging = self.drag.clone().filter(|d| d.list == "scenes");
+        let mut rows: Vec<DropRow> = Vec::new();
+        let mut new_drag = None;
         section_scroll(&mut body, "scenes", |ui| {
+            if dragging.is_some() {
+                autoscroll(ui);
+            }
             for (name, uuid) in &scenes {
                 if let Some(r) = renaming.as_mut().filter(|r| r.uuid == *uuid) {
                     rename = rename_widget(ui, r, 0.0).or(rename);
@@ -141,7 +149,24 @@ impl App {
                 }
                 let right: Vec<(&str, Color32, &str)> =
                     if *name == program { vec![(icon::BROADCAST, WARNING, "Scène au programme")] } else { vec![] };
-                let r = row(ui, *name == current_scene, 0.0, icon::FILM_SLATE, name, &right, false);
+                let held = dragging.as_ref().is_some_and(|d| d.key == *name);
+                let r = row(ui, *name == current_scene && !held, 0.0, icon::FILM_SLATE, name, &right, held);
+                rows.push(DropRow { parent: String::new(), key: name.clone(), rect: r.rect });
+                if editable
+                    && r.drag_started()
+                    && let Some(p) = r.interact_pointer_pos()
+                {
+                    new_drag = Some(Drag {
+                        list: "scenes",
+                        parent: String::new(),
+                        key: name.clone(),
+                        label: name.clone(),
+                        glyph: icon::FILM_SLATE,
+                        grab: p - r.rect.min,
+                        width: r.rect.width(),
+                        since: std::time::Instant::now(),
+                    });
+                }
                 let r = if studio { r.on_hover_text("Double-clic : transition vers le programme") } else { r };
                 if r.clicked() {
                     picked = Some(name.clone());
@@ -156,7 +181,7 @@ impl App {
             }
         });
         if editable {
-            let (add, tool) = list_toolbar(&mut bar, true, "Ajouter une scène");
+            let (add, tool) = list_toolbar(&mut bar, true, "scène");
             if add.clicked() {
                 cmd = Some(Cmd::AddScene);
             }
@@ -167,6 +192,9 @@ impl App {
                 Some(Tool::Down) => Some(Cmd::MoveScene(cur, Move::Down)),
                 None => cmd,
             };
+        }
+        if let Some(c) = self.finish_drag(&body, "scenes", &rows, new_drag) {
+            cmd = Some(c);
         }
         ui.allocate_rect(full, Sense::hover());
         self.rename_result(rename);
@@ -198,7 +226,13 @@ impl App {
         let (body, mut bar, full) = split_list(ui, "sources");
         let mut body = body;
         let renaming = &mut self.renaming;
+        let dragging = self.drag.clone().filter(|d| d.list == "sources");
+        let mut rows: Vec<DropRow> = Vec::new();
+        let mut new_drag = None;
         section_scroll(&mut body, "sources", |ui| {
+            if dragging.is_some() {
+                autoscroll(ui);
+            }
             if items.is_empty() {
                 ui.add_space(8.0);
                 let hint = if editable {
@@ -209,13 +243,24 @@ impl App {
                 ui.label(RichText::new(hint).color(ICON));
             }
             let mut index = 0;
-            let mut ctx = RowCtx { l, selected: selected.as_deref(), toggled, auto, editable, renaming };
+            let mut ctx = RowCtx {
+                l,
+                selected: selected.as_deref(),
+                toggled,
+                auto,
+                editable,
+                renaming,
+                drag: dragging.as_ref(),
+                rows: &mut rows,
+                new_drag: &mut new_drag,
+            };
             for item in items.iter().rev() {
                 source_row(ui, &mut ctx, &scene, item, 0.0, &mut index, &mut act);
             }
         });
+
         if editable {
-            let (add, tool) = list_toolbar(&mut bar, self.selected_item().is_some(), "Ajouter une source");
+            let (add, tool) = list_toolbar(&mut bar, self.selected_item().is_some(), "source");
             // Sources existantes qu'on peut ajouter : toutes sauf la scène elle-même.
             let existing: Vec<(String, String, &'static str)> = l
                 .sources
@@ -233,6 +278,9 @@ impl App {
                     Tool::Down => Cmd::MoveItem { scene: sc, id, to: Move::Down },
                 });
             }
+        }
+        if let Some(c) = self.finish_drag(&body, "sources", &rows, new_drag) {
+            act.cmd = Some(c);
         }
         ui.allocate_rect(full, Sense::hover());
         self.rename_result(act.rename);
@@ -333,6 +381,9 @@ struct RowCtx<'a> {
     auto: Option<usize>,
     editable: bool,
     renaming: &'a mut Option<Rename>,
+    drag: Option<&'a Drag>,
+    rows: &'a mut Vec<DropRow>,
+    new_drag: &'a mut Option<Drag>,
 }
 
 /// Une ligne de la liste des sources, puis son contenu (groupe déplié) ou
@@ -373,8 +424,26 @@ fn source_row(
     });
     let key = (item.source_uuid.clone(), item.id);
     let open = item.is_group.then(|| group_open(item, c.toggled.contains(&key)));
-    let sel = src.is_some_and(|s| c.selected == Some(s.uuid.as_str()));
-    let (r, caret, clicked) = row_ex(ui, sel, indent, open, source_icon(id), &item.name, &right, !item.visible);
+    let key_s = item.id.to_string();
+    let held = c.drag.is_some_and(|d| d.parent == scene && d.key == key_s);
+    let sel = src.is_some_and(|s| c.selected == Some(s.uuid.as_str())) && !held;
+    let (r, caret, clicked) = row_ex(ui, sel, indent, open, source_icon(id), &item.name, &right, !item.visible || held);
+    c.rows.push(DropRow { parent: scene.to_owned(), key: key_s.clone(), rect: r.rect });
+    if c.editable
+        && r.drag_started()
+        && let Some(p) = r.interact_pointer_pos()
+    {
+        *c.new_drag = Some(Drag {
+            list: "sources",
+            parent: scene.to_owned(),
+            key: key_s,
+            label: item.name.clone(),
+            glyph: source_icon(id),
+            grab: p - r.rect.min,
+            width: r.rect.width(),
+            since: std::time::Instant::now(),
+        });
+    }
     let r = r.on_hover_text(model::type_label(id));
     let pick = c.auto == Some(*index) && c.selected.is_none() && act.select.is_none();
     *index += 1;
@@ -604,14 +673,15 @@ impl App {
         egui::Frame::new().inner_margin(Margin::same(6)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.add_enabled_ui(editable, |ui| {
-                egui::ComboBox::from_id_salt("transition").width(ui.available_width()).selected_text(&name).show_ui(
-                    ui,
-                    |ui| {
+                let combo = egui::ComboBox::from_id_salt("transition")
+                    .width(ui.available_width())
+                    .selected_text(&name)
+                    .show_ui(ui, |ui| {
                         for n in &names {
                             ui.selectable_value(&mut name, n.clone(), n);
                         }
-                    },
-                );
+                    });
+                combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Transition"));
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Durée").color(PARAGRAPH));

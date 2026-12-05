@@ -88,6 +88,11 @@ impl Doc {
         }
     }
 
+    /// Pas de copie de sauvegarde dans `%APPDATA%` (tests).
+    pub fn skip_backup(&mut self) {
+        self.backed_up = true;
+    }
+
     // ------------------------------------------------- annuler, enregistrer
 
     /// À appeler avant chaque modification : garde l'état pour « Annuler ».
@@ -485,6 +490,21 @@ impl Doc {
         true
     }
 
+    /// Place une scène au rang `pos` de la liste (rang compté sans elle).
+    pub fn move_scene_to(&mut self, name: &str, pos: usize) -> bool {
+        let mut order = self.order();
+        let Some(i) = order.iter().position(|n| n == name) else { return false };
+        let n = order.remove(i);
+        let pos = pos.min(order.len());
+        if pos == i {
+            return false;
+        }
+        self.begin("Déplacer la scène");
+        order.insert(pos, n);
+        self.set_order(&order);
+        true
+    }
+
     /// Renomme une source, une scène ou un groupe partout où son nom est
     /// écrit (éléments, ordre des scènes, scène en cours).
     pub fn rename(&mut self, uuid: &str, new_name: &str) -> Result<(), &'static str> {
@@ -561,6 +581,17 @@ impl Doc {
             };
             let it = s.items.remove(i);
             s.items.insert(j, it);
+        })
+    }
+
+    /// Place un élément au rang `pos` de la liste affichée (le haut de la
+    /// liste est la fin du tableau ; rang compté sans l'élément).
+    pub fn move_item_to(&mut self, scene: &str, id: i64, pos: usize) -> bool {
+        self.edit_scene("Changer l'ordre", scene, |s, _| {
+            let Some(i) = s.items.iter().position(|x| x.id == id) else { return };
+            let it = s.items.remove(i);
+            let pos = pos.min(s.items.len());
+            s.items.insert(s.items.len() - pos, it);
         })
     }
 
@@ -762,6 +793,21 @@ mod tests {
         assert!(!back.read_scene("A").unwrap().1.items[0].visible);
         assert!(dir.join("Essai.json.bak").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn glisser_deposer() {
+        let mut d = doc();
+        d.add_scene("C", None);
+        // Liste : A, B, C → C en tête.
+        assert!(d.move_scene_to("C", 0));
+        assert_eq!(d.coll.scene_order(), vec!["C", "A", "B"]);
+        assert!(!d.move_scene_to("C", 0));
+        // Liste affichée de A : B (haut), Image (bas) → Image en haut.
+        assert!(d.move_item_to("A", 1, 0));
+        assert_eq!(items(&d, "A"), vec!["B", "Image"]);
+        assert!(d.move_item_to("A", 1, 1));
+        assert_eq!(items(&d, "A"), vec!["Image", "B"]);
     }
 
     #[test]

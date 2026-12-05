@@ -30,6 +30,8 @@ mod model;
 mod pages;
 mod preview;
 mod theme;
+#[cfg(test)]
+mod ui_tests;
 mod widgets;
 
 use audio::{DECAY_FAST, Strip};
@@ -209,6 +211,8 @@ struct App {
     /// Collection en cours de modification (`None` si illisible).
     doc: Option<doc::Doc>,
     renaming: Option<edit::Rename>,
+    /// Ligne en train d'être glissée dans une liste.
+    drag: Option<edit::Drag>,
     /// Scène à renommer dès qu'elle s'affiche (juste créée).
     start_rename_scene: Option<String>,
     confirm: Option<edit::Confirm>,
@@ -223,6 +227,8 @@ struct App {
     obs_open: bool,
     obs_check: Option<Instant>,
     obs_sys: sysinfo::System,
+    /// Tests d'interface : pas de copie de sauvegarde dans `%APPDATA%`.
+    test: bool,
 }
 
 fn channels_of(setup: &str) -> usize {
@@ -239,9 +245,14 @@ fn channels_of(setup: &str) -> usize {
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        setup_fonts(&cc.egui_ctx);
-        setup_style(&cc.egui_ctx);
-        let dir = model::config_dir();
+        Self::build(&cc.egui_ctx, model::config_dir(), false)
+    }
+
+    /// `test` : dossier de configuration de test, rien n'est lu ni écrit
+    /// dans `%APPDATA%\obs-rs-studio` (disposition, chat, sauvegardes).
+    fn build(egui_ctx: &egui::Context, dir: Option<PathBuf>, test: bool) -> Self {
+        setup_fonts(egui_ctx);
+        setup_style(egui_ctx);
         let (collections, current, profile) = match &dir {
             Some(d) => {
                 let cur = model::current(d);
@@ -279,7 +290,7 @@ impl App {
             // Par défaut, la disposition d'OBS.
             _ => layout::Preset::Classic,
         };
-        let ephemeral = shot.is_some();
+        let ephemeral = shot.is_some() || test;
         let keep_saved = env("OBS_RS_LAYOUT").as_deref() == Some("enregistree");
         let file = if ephemeral && !keep_saved { None } else { layout::load() };
         let (mut layout, saved) = layout::Layout::new(file, preset, ephemeral);
@@ -323,6 +334,7 @@ impl App {
             chat: chat::Chat::new(ephemeral, env("OBS_RS_CHAT")),
             doc: None,
             renaming: None,
+            drag: None,
             start_rename_scene: None,
             confirm: None,
             confirm_at: Instant::now(),
@@ -332,6 +344,7 @@ impl App {
             obs_open: false,
             obs_check: None,
             obs_sys: sysinfo::System::new(),
+            test,
         };
         if let Some(p) = collection {
             app.open(p);
@@ -347,7 +360,10 @@ impl App {
         }
         let read_only = self.shot.is_some();
         match doc::Doc::open(&path, read_only) {
-            Ok(d) => {
+            Ok(mut d) => {
+                if self.test {
+                    d.skip_backup();
+                }
                 self.loaded = Ok(Loaded::from_collection(&d.coll));
                 self.doc = Some(d);
             }

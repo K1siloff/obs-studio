@@ -36,6 +36,8 @@ pub enum Cmd {
     AddExisting(String),
     RemoveItem { scene: String, id: i64, name: String },
     MoveItem { scene: String, id: i64, to: Move },
+    MoveSceneTo(String, usize),
+    MoveItemTo { scene: String, id: i64, pos: usize },
     Visible { scene: String, id: i64, on: bool },
     Locked { scene: String, id: i64, on: bool },
     Undo,
@@ -140,6 +142,8 @@ impl App {
                 false
             }
             Cmd::MoveItem { scene, id, to } => doc.move_item(&scene, id, to),
+            Cmd::MoveSceneTo(name, pos) => doc.move_scene_to(&name, pos),
+            Cmd::MoveItemTo { scene, id, pos } => doc.move_item_to(&scene, id, pos),
             Cmd::Visible { scene, id, on } => doc.set_visible(&scene, id, on),
             Cmd::Locked { scene, id, on } => doc.set_locked(&scene, id, on),
             Cmd::Undo => doc.undo(),
@@ -364,6 +368,35 @@ impl App {
         }
     }
 
+    /// Suit un glisser dans une liste : commence, dessine, et au lâcher
+    /// renvoie le déplacement à faire.
+    pub(crate) fn finish_drag(
+        &mut self,
+        body: &egui::Ui,
+        list: &'static str,
+        rows: &[DropRow],
+        started: Option<Drag>,
+    ) -> Option<Cmd> {
+        if let Some(d) = started {
+            self.drag = Some(d);
+        }
+        let d = self.drag.clone().filter(|d| d.list == list)?;
+        let (down, y) = body.input(|i| (i.pointer.primary_down(), i.pointer.latest_pos().map(|p| p.y)));
+        let target = y.and_then(|y| drop_target(rows, &d, y));
+        if down {
+            if let Some((_, bar)) = target {
+                paint_drag(body, &d, bar, body.max_rect().x_range());
+            }
+            return None;
+        }
+        self.drag = None;
+        let (pos, _) = target?;
+        Some(match list {
+            "scenes" => Cmd::MoveSceneTo(d.key, pos),
+            _ => Cmd::MoveItemTo { scene: d.parent, id: d.key.parse().ok()?, pos },
+        })
+    }
+
     /// Avertissement et état de l'enregistrement, pour la barre d'état.
     pub(crate) fn save_state(&self) -> Option<(egui::Color32, String, String)> {
         if let Some((t, at)) = &self.notice
@@ -526,21 +559,22 @@ pub enum Tool {
 }
 
 /// Barre d'outils du bas d'une liste, comme celles d'OBS : + − ↑ ↓.
-/// Renvoie le bouton « + » (pour son menu) et le bouton cliqué.
-pub fn list_toolbar(ui: &mut egui::Ui, has_selection: bool, add_tip: &str) -> (egui::Response, Option<Tool>) {
+/// `what` : « scène » ou « source ». Renvoie le bouton « + » (pour son
+/// menu) et le bouton cliqué.
+pub fn list_toolbar(ui: &mut egui::Ui, has_selection: bool, what: &str) -> (egui::Response, Option<Tool>) {
     let mut tool = None;
     let add = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            let add = icon_button(ui, icon::PLUS, ICON, add_tip);
+            let add = icon_button(ui, icon::PLUS, ICON, &format!("Ajouter une {what}"));
             ui.add_enabled_ui(has_selection, |ui| {
-                if icon_button(ui, icon::MINUS, ICON, "Supprimer").clicked() {
+                if icon_button(ui, icon::MINUS, ICON, &format!("Supprimer la {what}")).clicked() {
                     tool = Some(Tool::Remove);
                 }
-                if icon_button(ui, icon::CARET_UP, ICON, "Monter").clicked() {
+                if icon_button(ui, icon::CARET_UP, ICON, &format!("Monter la {what}")).clicked() {
                     tool = Some(Tool::Up);
                 }
-                if icon_button(ui, icon::CARET_DOWN, ICON, "Descendre").clicked() {
+                if icon_button(ui, icon::CARET_DOWN, ICON, &format!("Descendre la {what}")).clicked() {
                     tool = Some(Tool::Down);
                 }
             });
@@ -548,4 +582,92 @@ pub fn list_toolbar(ui: &mut egui::Ui, has_selection: bool, add_tip: &str) -> (e
         })
         .inner;
     (add, tool)
+}
+
+// ------------------------------------------------------- glisser-déposer
+
+/// Ligne saisie dans une liste.
+#[derive(Clone)]
+pub struct Drag {
+    pub list: &'static str,
+    /// Scène ou groupe qui contient la ligne (vide pour la liste des scènes).
+    pub parent: String,
+    pub key: String,
+    pub label: String,
+    pub glyph: &'static str,
+    /// Décalage entre le pointeur et le coin de la ligne saisie.
+    pub grab: egui::Vec2,
+    pub width: f32,
+    /// Début du glisser, pour l'apparition du fantôme.
+    pub since: Instant,
+}
+
+/// Une ligne affichée, pour trouver où lâcher.
+pub struct DropRow {
+    pub parent: String,
+    pub key: String,
+    pub rect: egui::Rect,
+}
+
+/// Rang où la ligne irait (parmi ses voisines, elle exclue) et hauteur de
+/// la barre d'insertion.
+pub fn drop_target(rows: &[DropRow], drag: &Drag, y: f32) -> Option<(usize, f32)> {
+    let sib: Vec<&DropRow> = rows.iter().filter(|r| r.parent == drag.parent && r.key != drag.key).collect();
+    let me = rows.iter().find(|r| r.parent == drag.parent && r.key == drag.key)?;
+    if sib.is_empty() {
+        return Some((0, me.rect.top() - 2.0));
+    }
+    let pos = sib.iter().filter(|r| r.rect.center().y < y).count();
+    let bar = if pos == 0 { sib[0].rect.top() - 2.0 } else { sib[pos - 1].rect.bottom() + 2.0 };
+    Some((pos, bar))
+}
+
+/// Dessine la barre d'insertion (qui glisse vers sa place) et le fantôme
+/// de la ligne sous le pointeur.
+pub fn paint_drag(ui: &egui::Ui, drag: &Drag, bar_y: f32, x: egui::Rangef) {
+    let ctx = ui.ctx();
+    let y = ctx.animate_value_with_time(egui::Id::unique(("barre-insertion", drag.list)), bar_y, 0.09);
+    let p = ui.painter();
+    p.line_segment([egui::pos2(x.min + 4.0, y), egui::pos2(x.max - 4.0, y)], egui::Stroke::new(2.0, ACCENT));
+    p.circle_filled(egui::pos2(x.min + 4.0, y), 3.5, ACCENT);
+    let Some(pos) = ctx.pointer_latest_pos() else { return };
+    let rect = egui::Rect::from_min_size(pos - drag.grab, egui::vec2(drag.width, 28.0));
+    let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("fantome-de-ligne"));
+    let fp = ctx.layer_painter(layer);
+    // Le fantôme apparaît en fondu et se soulève légèrement.
+    let t = ease_out(drag.since.elapsed().as_secs_f32() / APPEAR_TIME);
+    let rect = rect.translate(egui::vec2(0.0, -3.0 * t));
+    fp.rect_filled(rect.translate(egui::vec2(0.0, 4.0)), 4.0, egui::Color32::from_black_alpha((70.0 * t) as u8));
+    fp.rect(rect, 3.0, PRIMARY.gamma_multiply(0.92 * t), egui::Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
+    fp.text(
+        egui::pos2(rect.left() + 12.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        drag.glyph,
+        egui::FontId::proportional(15.0),
+        TITLE.gamma_multiply(t),
+    );
+    fp.text(
+        egui::pos2(rect.left() + 36.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        &drag.label,
+        egui::FontId::proportional(13.0),
+        TITLE.gamma_multiply(t),
+    );
+}
+
+/// Pendant un glisser, la liste défile quand le pointeur s'approche de ses
+/// bords.
+pub fn autoscroll(ui: &mut egui::Ui) {
+    let Some(pos) = ui.ctx().pointer_latest_pos() else { return };
+    let clip = ui.clip_rect();
+    let speed = if pos.y < clip.top() + 24.0 {
+        (clip.top() + 24.0 - pos.y).min(24.0) * 0.5
+    } else if pos.y > clip.bottom() - 24.0 {
+        -(pos.y - (clip.bottom() - 24.0)).min(24.0) * 0.5
+    } else {
+        0.0
+    };
+    if speed != 0.0 {
+        ui.scroll_with_delta(egui::vec2(0.0, speed));
+    }
 }

@@ -62,7 +62,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Liste des scènes, scène active | Fait | |
 | Changer de scène au clic | Fait | |
 | Ajouter, supprimer, renommer, dupliquer une scène | Fait | renommage sur place, suppression confirmée, annulable |
-| Réordonner (glisser, flèches) | Partiel | flèches et menu ; pas encore au glisser |
+| Réordonner (glisser, flèches) | Fait | glisser-déposer animé, flèches, menu |
 | Filtres de scène | Absent | |
 | Transition propre à une scène, durée | Absent | |
 | Afficher dans la multivue | Absent | |
@@ -81,7 +81,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Verrouiller un élément | Fait | |
 | Ajouter une source (menu des types, existante ou nouvelle) | Partiel | 13 types d'OBS et sources existantes ; réglages par défaut tant que la fenêtre Propriétés n'existe pas |
 | Supprimer, renommer, dupliquer | Partiel | supprimer et renommer ; dupliquer manque |
-| Réordonner (glisser, flèches) | Partiel | flèches et menu ; pas encore au glisser |
+| Réordonner (glisser, flèches) | Fait | glisser-déposer animé (dans la scène ou le groupe), flèches, menu |
 | Grouper, dégrouper | Absent | |
 | Propriétés d'une source | Absent | la fenêtre n'existe pas |
 | Filtres d'une source | Partiel | filtres audio seulement (fenêtre Filtres audio) |
@@ -270,6 +270,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Installateur, mises à jour | Absent | |
 | Journaux, rapports de plantage | Absent | |
 | macOS, Linux | Absent | Windows seulement |
+| Tests d'interface (la fenêtre pilotée au clic, au glisser, au clavier) | Fait | egui_kittest, collection de test, fichier relu |
 
 ## 14. Motion design
 
@@ -287,7 +288,7 @@ ralentir (60 images/s, aucune animation qui retarde une action).
 | Fenêtres (Filtres, Propriétés, confirmation) qui apparaissent en fondu | Partiel | confirmation seulement |
 | Changement de page (Éditeur, Statistiques, Réglages) en fondu | Fait | 0,22 s, sortie en douceur |
 | Ajout, suppression et déplacement d'une ligne animés dans les listes | Absent | |
-| Glisser-déposer des lignes avec aperçu de la place | Absent | |
+| Glisser-déposer des lignes avec aperçu de la place | Fait | fantôme soulevé qui suit le pointeur, barre d'insertion qui glisse, défilement automatique près des bords |
 | Blocs : survol des bords, aperçu de l'endroit où un bloc va se poser | Partiel | aperçu d'egui_dock, sans animation |
 | Vumètres : montée et retombée fluides | Fait | décroissance d'OBS, crête maintenue |
 | Faders : poignée qui suit la souris en douceur, molette animée | Absent | |
@@ -305,8 +306,8 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | Domaine | Fait | Partiel | Absent | Total |
 |---|---|---|---|---|
 | 1. Fenêtre principale et menus | 4 | 3 | 24 | 31 |
-| 2. Bloc Scènes | 4 | 1 | 5 | 10 |
-| 3. Bloc Sources | 5 | 4 | 8 | 17 |
+| 2. Bloc Scènes | 5 | 0 | 5 | 10 |
+| 3. Bloc Sources | 6 | 3 | 8 | 17 |
 | 4. Aperçu et éditeur | 2 | 2 | 9 | 13 |
 | 5. Audio | 6 | 2 | 9 | 17 |
 | 6. Transitions | 1 | 0 | 4 | 5 |
@@ -316,11 +317,11 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 10. Types de sources (plugins Windows d'OBS) | 1 | 3 | 12 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 2 | 0 | 11 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
-| 13. Fond (fiabilité, distribution) | 2 | 1 | 6 | 9 |
-| 14. Motion design | 4 | 3 | 10 | 17 |
-| **Ensemble** | **32** | **27** | **141** | **200** |
+| 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
+| 14. Motion design | 5 | 3 | 9 | 17 |
+| **Ensemble** | **36** | **25** | **140** | **201** |
 
-Sur 200 fonctions : 32 faites (16 %), 27 partielles (14 %), 141 absentes (70 %).
+Sur 201 fonctions : 36 faites (18 %), 25 partielles (12 %), 140 absentes (70 %).
 
 ## Ordre de travail
 

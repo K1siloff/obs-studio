@@ -1,0 +1,160 @@
+//! Tests d'interface : la vraie fenêtre, pilotée comme par une personne
+//! (clics, glisser, clavier) avec egui_kittest, sur une collection de test
+//! dans un dossier temporaire ; puis le fichier enregistré est relu.
+
+use crate::App;
+use eframe::egui;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use obs_scene::SceneCollection;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const COLLECTION: &str = r#"{
+    "name": "Essai",
+    "current_scene": "A", "current_program_scene": "A",
+    "scene_order": [{"name": "A"}, {"name": "B"}, {"name": "C"}],
+    "sources": [
+        {"name": "A", "uuid": "00000000-0000-4000-8000-00000000000a", "id": "scene", "versioned_id": "scene",
+         "settings": {"id_counter": 2, "custom_size": false, "items": [
+            {"name": "Fond", "source_uuid": "00000000-0000-4000-8000-0000000000c1", "id": 1, "visible": true, "locked": false},
+            {"name": "Titre", "source_uuid": "00000000-0000-4000-8000-0000000000c2", "id": 2, "visible": true, "locked": false}]}},
+        {"name": "B", "uuid": "00000000-0000-4000-8000-00000000000b", "id": "scene", "versioned_id": "scene",
+         "settings": {"id_counter": 0, "custom_size": false, "items": []}},
+        {"name": "C", "uuid": "00000000-0000-4000-8000-00000000000c", "id": "scene", "versioned_id": "scene",
+         "settings": {"id_counter": 0, "custom_size": false, "items": []}},
+        {"name": "Fond", "uuid": "00000000-0000-4000-8000-0000000000c1", "id": "color_source", "versioned_id": "color_source_v3", "settings": {}},
+        {"name": "Titre", "uuid": "00000000-0000-4000-8000-0000000000c2", "id": "text_gdiplus", "versioned_id": "text_gdiplus_v3", "settings": {}}
+    ]}"#;
+
+/// Dossier de configuration d'OBS de test : une collection « Essai ».
+fn fixture() -> PathBuf {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let dir =
+        std::env::temp_dir().join(format!("obs-rs-ui-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let scenes = dir.join("basic").join("scenes");
+    std::fs::create_dir_all(&scenes).unwrap();
+    std::fs::write(scenes.join("Essai.json"), COLLECTION).unwrap();
+    std::fs::write(dir.join("user.ini"), "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\n").unwrap();
+    dir
+}
+
+fn harness(dir: &Path) -> Harness<'static, App> {
+    let dir = dir.to_owned();
+    let mut h = Harness::builder()
+        .with_size([1500.0, 920.0])
+        .with_max_steps(400)
+        // Les séparateurs d'egui_dock n'ont pas de nom accessible (hors de
+        // notre code) ; nos propres widgets en ont un.
+        .with_accessibility_check(false)
+        .build_eframe(move |cc| App::build(&cc.egui_ctx, Some(dir), true));
+    h.run_steps(8);
+    h
+}
+
+/// Écrit les modifications en attente et relit le fichier.
+fn saved(h: &mut Harness<'static, App>, dir: &Path) -> SceneCollection {
+    h.state_mut().doc.as_mut().unwrap().save_now();
+    SceneCollection::load(dir.join("basic/scenes/Essai.json")).unwrap()
+}
+
+fn items(c: &SceneCollection, scene: &str) -> Vec<String> {
+    c.scenes().into_iter().find(|(s, _)| s.name == scene).unwrap().1.items.iter().map(|i| i.name.clone()).collect()
+}
+
+/// Glisse du centre d'une ligne vers un point, par petits pas.
+fn drag(h: &mut Harness<'static, App>, from: egui::Pos2, to: egui::Pos2) {
+    h.hover_at(from);
+    h.step();
+    h.drag_at(from);
+    h.step();
+    for k in 1..=6 {
+        h.hover_at(from + (to - from) * (k as f32 / 6.0));
+        h.step();
+    }
+    h.drop_at(to);
+    h.run_steps(4);
+}
+
+#[test]
+fn glisser_une_scene_en_tete() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let c = h.get_by_label("C").rect().center();
+    let a = h.get_by_label("A").rect();
+    drag(&mut h, c, egui::pos2(c.x, a.top() + 4.0));
+    assert_eq!(saved(&mut h, &dir).scene_order(), vec!["C", "A", "B"]);
+}
+
+#[test]
+fn glisser_une_source_et_annuler() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    // La liste affiche Titre (en haut) puis Fond : Fond passe au-dessus.
+    let fond = h.get_by_label("Fond").rect().center();
+    let titre = h.get_by_label("Titre").rect();
+    drag(&mut h, fond, egui::pos2(fond.x, titre.top() + 3.0));
+    assert_eq!(items(&saved(&mut h, &dir), "A"), vec!["Titre", "Fond"]);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(3);
+    assert_eq!(items(&saved(&mut h, &dir), "A"), vec!["Fond", "Titre"]);
+}
+
+#[test]
+fn oeil_et_verrou() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let r = h.get_by_label("Titre").rect();
+    // Indicateurs à droite de la ligne : œil (dernier), verrou (avant).
+    let eye = egui::pos2(r.right() - 17.0, r.center().y);
+    h.hover_at(eye);
+    h.step();
+    h.drag_at(eye);
+    h.step();
+    h.drop_at(eye);
+    h.run_steps(3);
+    let lock = egui::pos2(r.right() - 39.0, r.center().y);
+    h.hover_at(lock);
+    h.step();
+    h.drag_at(lock);
+    h.step();
+    h.drop_at(lock);
+    h.run_steps(3);
+    let c = saved(&mut h, &dir);
+    let (_, a) = c.scenes().into_iter().find(|(s, _)| s.name == "A").unwrap();
+    let titre = a.items.iter().find(|i| i.name == "Titre").unwrap();
+    assert!(!titre.visible && titre.locked);
+}
+
+#[test]
+fn ajouter_une_scene_et_la_nommer() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    h.get_by_label("Ajouter une scène").click();
+    h.run_steps(4);
+    // Le nouveau nom est sélectionné : la frappe le remplace.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.step();
+    h.event(egui::Event::Text("Pause".into()));
+    h.step();
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    let order = saved(&mut h, &dir).scene_order();
+    assert_eq!(order, vec!["A", "Pause", "B", "C"]);
+}
+
+#[test]
+fn supprimer_avec_confirmation() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    h.get_by_label("Fond").click();
+    h.run_steps(3);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(4);
+    h.get_by_label("Supprimer").click();
+    h.run_steps(4);
+    let c = saved(&mut h, &dir);
+    assert_eq!(items(&c, "A"), vec!["Titre"]);
+    // Plus utilisée nulle part, la source disparaît comme dans OBS.
+    assert!(!c.sources().iter().any(|s| s.name == "Fond"));
+}
