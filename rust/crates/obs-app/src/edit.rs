@@ -641,6 +641,20 @@ impl App {
             self.drag = Some(d);
         }
         let d = self.drag.clone().filter(|d| d.list == list)?;
+        // Scènes en grille : insertion en deux dimensions.
+        if list == "scenes" && self.view.grid {
+            let (down, p) = body.input(|i| (i.pointer.primary_down(), i.pointer.latest_pos()));
+            let target = p.and_then(|p| grid_drop_target(rows, &d, p));
+            if down {
+                if let Some((_, bar)) = target {
+                    paint_drag_grid(body, &d, bar);
+                }
+                return None;
+            }
+            self.drag = None;
+            let (pos, _) = target?;
+            return Some(Cmd::MoveSceneTo(d.key, pos));
+        }
         let (down, y) = body.input(|i| (i.pointer.primary_down(), i.pointer.latest_pos().map(|p| p.y)));
         let target = y.and_then(|y| drop_target(rows, &d, y));
         if down {
@@ -943,6 +957,41 @@ pub fn drop_target(rows: &[DropRow], drag: &Drag, y: f32) -> Option<(usize, f32)
     Some((pos, bar))
 }
 
+/// Grille : rang d'insertion parmi les cases voisines (ordre de lecture)
+/// et barre verticale à dessiner (x, haut, bas).
+pub fn grid_drop_target(rows: &[DropRow], drag: &Drag, p: egui::Pos2) -> Option<(usize, (f32, f32, f32))> {
+    let sib: Vec<&DropRow> = rows.iter().filter(|r| r.parent == drag.parent && r.key != drag.key).collect();
+    let me = rows.iter().find(|r| r.parent == drag.parent && r.key == drag.key)?;
+    if sib.is_empty() {
+        return Some((0, (me.rect.left(), me.rect.top(), me.rect.bottom())));
+    }
+    // Une case vient avant si sa rangée est au-dessus, ou si elle est sur
+    // la même rangée et que son centre est à gauche du pointeur.
+    let before = |r: &DropRow| r.rect.bottom() < p.y || (r.rect.top() <= p.y && r.rect.center().x < p.x);
+    let pos = sib.iter().filter(|r| before(r)).count();
+    let bar = match (pos.checked_sub(1).map(|i| sib[i]), sib.get(pos)) {
+        (Some(a), Some(b)) if (a.rect.center().y - b.rect.center().y).abs() < 1.0 => {
+            ((a.rect.right() + b.rect.left()) / 2.0, b.rect.top(), b.rect.bottom())
+        }
+        (_, Some(b)) => (b.rect.left(), b.rect.top(), b.rect.bottom()),
+        (Some(a), None) => (a.rect.right(), a.rect.top(), a.rect.bottom()),
+        (None, None) => unreachable!("au moins une voisine"),
+    };
+    Some((pos, bar))
+}
+
+/// Barre d'insertion verticale (grille), qui glisse vers sa place.
+pub fn paint_drag_grid(ui: &egui::Ui, drag: &Drag, (x, top, bottom): (f32, f32, f32)) {
+    let ctx = ui.ctx();
+    let x = ctx.animate_value_with_time(egui::Id::unique(("barre-insertion-x", drag.list)), x, 0.09);
+    let y = ctx.animate_value_with_time(egui::Id::unique(("barre-insertion-y", drag.list)), top, 0.09);
+    let h = bottom - top;
+    let p = ui.painter();
+    p.line_segment([egui::pos2(x, y + 2.0), egui::pos2(x, y + h - 2.0)], egui::Stroke::new(2.0, ACCENT));
+    p.circle_filled(egui::pos2(x, y + 2.0), 3.5, ACCENT);
+    paint_ghost(ui, drag);
+}
+
 /// Dessine la barre d'insertion (qui glisse vers sa place) et le fantôme
 /// de la ligne sous le pointeur.
 pub fn paint_drag(ui: &egui::Ui, drag: &Drag, bar_y: f32, x: egui::Rangef) {
@@ -951,6 +1000,12 @@ pub fn paint_drag(ui: &egui::Ui, drag: &Drag, bar_y: f32, x: egui::Rangef) {
     let p = ui.painter();
     p.line_segment([egui::pos2(x.min + 4.0, y), egui::pos2(x.max - 4.0, y)], egui::Stroke::new(2.0, ACCENT));
     p.circle_filled(egui::pos2(x.min + 4.0, y), 3.5, ACCENT);
+    paint_ghost(ui, drag);
+}
+
+/// Fantôme de la ligne (ou de la case) tenue, sous le pointeur.
+fn paint_ghost(ui: &egui::Ui, drag: &Drag) {
+    let ctx = ui.ctx();
     let Some(pos) = ctx.pointer_latest_pos() else { return };
     let rect = egui::Rect::from_min_size(pos - drag.grab, egui::vec2(drag.width, 28.0));
     let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("fantome-de-ligne"));

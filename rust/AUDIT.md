@@ -40,7 +40,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Fichiers manquants | Absent | |
 | Menu Affichage : barres d'outils des listes, barre d'état, icônes des sources, barre de contexte | Fait | menu « Afficher » : barres d'outils des docks (Scènes, Sources, mixeur), barre d'outils Sources (barre de l'élément choisi), icônes de source, barre d'état, Statistiques ; cases rangées dans [BasicWindow] de user.ini (`ShowListboxToolbars`, `ShowContextToolbars`, `ShowSourceIcons`, `ShowStatusBar`), seulement si OBS est fermé |
 | Plein écran de l'interface, toujours au premier plan | Fait | « Interface plein écran » (F11) et « Toujours au premier plan » (`AlwaysOnTop`, repris au démarrage) dans le menu Afficher |
-| Scènes en grille ou en liste | Absent | liste seulement |
+| Scènes en grille ou en liste | Fait | Afficher > Mode d'affichage des scènes (Liste / Grille), rangé dans user.ini (`gridMode`) ; en grille, cases de 154 px au plus qui se partagent la largeur (`recalculateGridSize`), pastille de la scène au programme, sélection et survol en fondu, double-clic, menu contextuel, renommage sur place, glisser-déposer en deux dimensions |
 | Projecteurs (aperçu, programme, source, scène, multivue) | Absent | |
 | Menu Docks : afficher / masquer, réinitialiser, verrouiller | Fait | menu Disposition, mieux : dispositions toutes prêtes, détachement en vraies fenêtres |
 | Docks navigateur personnalisés | Absent | |
@@ -68,7 +68,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Afficher dans la multivue | Absent | |
 | Raccourcis de scène | Fait | « Passer à la scène » pour chaque scène (programme hors mode studio, aperçu en mode studio) et paire « Afficher / Cacher » pour chaque élément (`libobs.show_scene_item.<id>`), touches lues dans « hotkeys » de la scène ou du groupe, libellés suivis au renommage ; un appui ne crée pas d'étape d'annulation, comme OBS |
 | Double-clic : transition en mode studio | Fait | |
-| Mode grille | Absent | |
+| Mode grille | Fait | Afficher > Mode d'affichage des scènes (Liste / Grille), rangé dans user.ini (`gridMode`) ; en grille, cases de 154 px au plus qui se partagent la largeur (`recalculateGridSize`), pastille de la scène au programme, sélection et survol en fondu, double-clic, menu contextuel, renommage sur place, glisser-déposer en deux dimensions |
 
 ## 3. Bloc Sources
 
@@ -306,8 +306,8 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 
 | Domaine | Fait | Partiel | Absent | Total |
 |---|---|---|---|---|
-| 1. Fenêtre principale et menus | 14 | 4 | 13 | 31 |
-| 2. Bloc Scènes | 6 | 0 | 4 | 10 |
+| 1. Fenêtre principale et menus | 15 | 4 | 12 | 31 |
+| 2. Bloc Scènes | 7 | 0 | 3 | 10 |
 | 3. Bloc Sources | 9 | 1 | 7 | 17 |
 | 4. Aperçu et éditeur | 6 | 1 | 6 | 13 |
 | 5. Audio | 9 | 0 | 8 | 17 |
@@ -320,9 +320,9 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 6 | 3 | 9 | 18 |
-| **Ensemble** | **65** | **29** | **108** | **202** |
+| **Ensemble** | **67** | **29** | **106** | **202** |
 
-Sur 202 fonctions : 65 faites (32 %), 29 partielles (14 %), 108 absentes (53 %).
+Sur 202 fonctions : 67 faites (33 %), 29 partielles (14 %), 106 absentes (52 %).
 
 ## Ordre de travail
 

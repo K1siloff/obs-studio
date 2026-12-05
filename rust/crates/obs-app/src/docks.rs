@@ -10,7 +10,7 @@ use crate::filters_ui::StripAction;
 use crate::model::{self, Loaded};
 use crate::theme::*;
 use crate::widgets::{
-    TICKS_H, TICKS_V, db_text, fader, header, icon_button, meter, meter_extent, row, row_ex, section_box,
+    TICKS_H, TICKS_V, db_text, fader, header, icon_button, meter, meter_extent, row, row_ex, section_box, tile,
 };
 use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke};
 use egui_phosphor::regular as icon;
@@ -142,47 +142,76 @@ impl App {
         let dragging = self.drag.clone().filter(|d| d.list == "scenes");
         let mut rows: Vec<DropRow> = Vec::new();
         let mut new_drag = None;
+        let grid = self.view.grid;
         section_scroll(&mut body, "scenes", |ui| {
             if dragging.is_some() {
                 autoscroll(ui);
             }
-            for (name, uuid) in &scenes {
-                if let Some(r) = renaming.as_mut().filter(|r| r.uuid == *uuid) {
-                    rename = rename_widget(ui, r, 0.0).or(rename);
-                    continue;
-                }
-                let right: Vec<(&str, Color32, &str)> =
-                    if *name == program { vec![(icon::BROADCAST, WARNING, "Scène au programme")] } else { vec![] };
-                let held = dragging.as_ref().is_some_and(|d| d.key == *name);
-                let r = row(ui, *name == current_scene && !held, 0.0, icon::FILM_SLATE, name, &right, held);
-                rows.push(DropRow { parent: String::new(), key: name.clone(), rect: r.rect });
-                if editable
-                    && r.drag_started()
-                    && let Some(p) = r.interact_pointer_pos()
-                {
-                    new_drag = Some(Drag {
-                        list: "scenes",
-                        parent: String::new(),
-                        key: name.clone(),
-                        label: name.clone(),
-                        glyph: icon::FILM_SLATE,
-                        grab: p - r.rect.min,
-                        width: r.rect.width(),
-                        since: std::time::Instant::now(),
-                    });
-                }
-                let r = if double_click { r.on_hover_text("Double-clic : transition vers le programme") } else { r };
-                if r.clicked() {
-                    picked = Some(name.clone());
-                }
-                if double_click && r.double_clicked() {
-                    picked = Some(name.clone());
-                    go = true;
-                }
-                if editable {
-                    let filters = l.source(uuid).map_or(0, |s| s.filters.len());
-                    r.context_menu(|ui| scene_menu(ui, name, uuid, &clip, filters, &mut cmd));
-                }
+            // Grille : autant de colonnes que de cases de 154 px au plus,
+            // qui se partagent la largeur (`recalculateGridSize`).
+            let width = ui.available_width();
+            let cols = if grid { (width / 154.0).ceil().max(1.0) as usize } else { 1 };
+            let tile_size = egui::vec2((width / cols as f32).floor(), 30.0);
+            for chunk in scenes.chunks(cols) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                    for (name, uuid) in chunk {
+                        if let Some(r) = renaming.as_mut().filter(|r| r.uuid == *uuid) {
+                            let w = if grid { tile_size.x } else { ui.available_width() };
+                            let done = ui
+                                .allocate_ui_with_layout(
+                                    egui::vec2(w, 28.0),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| rename_widget(ui, r, 0.0),
+                                )
+                                .inner;
+                            rename = done.or(rename);
+                            continue;
+                        }
+                        let live = *name == program;
+                        let held = dragging.as_ref().is_some_and(|d| d.key == *name);
+                        let sel = *name == current_scene && !held;
+                        let r = if grid {
+                            tile(ui, tile_size, sel, name, live, held)
+                        } else {
+                            let right: Vec<(&str, Color32, &str)> =
+                                if live { vec![(icon::BROADCAST, WARNING, "Scène au programme")] } else { vec![] };
+                            row(ui, sel, 0.0, icon::FILM_SLATE, name, &right, held)
+                        };
+                        rows.push(DropRow { parent: String::new(), key: name.clone(), rect: r.rect });
+                        if editable
+                            && r.drag_started()
+                            && let Some(p) = r.interact_pointer_pos()
+                        {
+                            new_drag = Some(Drag {
+                                list: "scenes",
+                                parent: String::new(),
+                                key: name.clone(),
+                                label: name.clone(),
+                                glyph: icon::FILM_SLATE,
+                                grab: p - r.rect.min,
+                                width: r.rect.width(),
+                                since: std::time::Instant::now(),
+                            });
+                        }
+                        let r = if double_click {
+                            r.on_hover_text("Double-clic : transition vers le programme")
+                        } else {
+                            r
+                        };
+                        if r.clicked() {
+                            picked = Some(name.clone());
+                        }
+                        if double_click && r.double_clicked() {
+                            picked = Some(name.clone());
+                            go = true;
+                        }
+                        if editable {
+                            let filters = l.source(uuid).map_or(0, |s| s.filters.len());
+                            r.context_menu(|ui| scene_menu(ui, name, uuid, &clip, filters, &mut cmd));
+                        }
+                    }
+                });
             }
         });
         if editable {

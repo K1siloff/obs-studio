@@ -15,22 +15,31 @@ pub(crate) struct ViewOptions {
     pub source_icons: bool,
     pub status_bar: bool,
     pub always_on_top: bool,
+    /// Scènes en grille (`gridMode`).
+    pub grid: bool,
 }
 
 impl Default for ViewOptions {
     /// `InitGlobalConfigDefaults`
     fn default() -> Self {
-        Self { toolbars: true, context_bar: true, source_icons: true, status_bar: true, always_on_top: false }
+        Self {
+            toolbars: true,
+            context_bar: true,
+            source_icons: true,
+            status_bar: true,
+            always_on_top: false,
+            grid: false,
+        }
     }
 }
 
 const SECTION: &str = "BasicWindow";
-const KEYS: [&str; 5] =
-    ["ShowListboxToolbars", "ShowContextToolbars", "ShowSourceIcons", "ShowStatusBar", "AlwaysOnTop"];
+const KEYS: [&str; 6] =
+    ["ShowListboxToolbars", "ShowContextToolbars", "ShowSourceIcons", "ShowStatusBar", "AlwaysOnTop", "gridMode"];
 
 impl ViewOptions {
     fn get(&self, i: usize) -> bool {
-        [self.toolbars, self.context_bar, self.source_icons, self.status_bar, self.always_on_top][i]
+        [self.toolbars, self.context_bar, self.source_icons, self.status_bar, self.always_on_top, self.grid][i]
     }
 
     fn get_mut(&mut self, i: usize) -> &mut bool {
@@ -39,7 +48,8 @@ impl ViewOptions {
             1 => &mut self.context_bar,
             2 => &mut self.source_icons,
             3 => &mut self.status_bar,
-            _ => &mut self.always_on_top,
+            4 => &mut self.always_on_top,
+            _ => &mut self.grid,
         }
     }
 
@@ -85,6 +95,10 @@ impl App {
         ui.separator();
         let before = self.view;
         let mut v = self.view;
+        ui.menu_button("Mode d'affichage des scènes", |ui| {
+            ui.radio_value(&mut v.grid, false, "Liste");
+            ui.radio_value(&mut v.grid, true, "Grille");
+        });
         ui.checkbox(&mut v.toolbars, "Barres d'outils des Docks");
         ui.checkbox(&mut v.context_bar, "Barre d'outils Sources");
         ui.checkbox(&mut v.source_icons, "Icônes de source");

@@ -937,3 +937,34 @@ fn menu_afficher_et_apercu_verrouille() {
     h.run_steps(3);
     assert!(h.state().selected.is_some());
 }
+
+/// Scènes en grille : bascule par Afficher > Mode d'affichage des scènes,
+/// rangée dans user.ini (`gridMode`) ; les cases se rangent en colonnes et
+/// un glisser en deux dimensions change l'ordre.
+#[test]
+fn scenes_en_grille() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    h.get_by_label("Afficher").click();
+    h.run_steps(2);
+    h.get_by_label("Mode d'affichage des scènes").click();
+    h.run_steps(2);
+    h.get_by_label("Grille").click();
+    h.run_steps(3);
+    assert!(h.state().view.grid);
+    let u = obs_config::Config::open(dir.join("user.ini"), obs_config::OpenType::Existing).unwrap();
+    assert!(u.get_bool("BasicWindow", "gridMode"));
+    // Bloc Scènes étroit : deux colonnes, A et B côte à côte, C dessous.
+    let (a, b, c) = (h.get_by_label("A").rect(), h.get_by_label("B").rect(), h.get_by_label("C").rect());
+    assert_eq!(a.top(), b.top());
+    assert!(b.left() > a.right() - 1.0);
+    assert!(c.top() > a.bottom() - 1.0);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    // C posée devant A (moitié gauche de la case A).
+    drag(&mut h, c.center(), egui::pos2(a.left() + 10.0, a.center().y));
+    let saved = saved(&mut h, &dir);
+    let order: Vec<String> = saved.scene_order();
+    assert_eq!(order, ["C", "A", "B"]);
+}

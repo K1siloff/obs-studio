@@ -104,6 +104,36 @@ pub fn row(
     row_ex(ui, selected, indent, None, glyph, text, right, dim).0
 }
 
+/// Case d'une scène en mode grille (`SceneTree` en `IconMode`) : nom
+/// centré, sélection et survol en fondu comme les lignes, pastille de la
+/// scène au programme.
+pub fn tile(ui: &mut egui::Ui, size: Vec2, selected: bool, text: &str, live: bool, dim: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    let rect = rect.shrink(2.0);
+    let p = ui.painter();
+    let ctx = ui.ctx();
+    let h = fade(ctx, resp.id.with("survol"), resp.hovered(), HOVER_TIME);
+    let s = fade(ctx, resp.id.with("choix"), selected, SELECT_TIME);
+    let fill = mix(mix(BACKGROUND, HOVER, h), PRIMARY, s);
+    let stroke = mix(mix(BORDER, BUTTON, h), ACCENT, s);
+    p.rect(rect, 3.0, fill, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, text));
+    let base = if dim { ICON } else { PARAGRAPH };
+    let color = mix(base, TITLE, s.max(h * 0.5));
+    let mut right = rect.right() - 6.0;
+    if live {
+        let c = Pos2::new(rect.right() - 10.0, rect.center().y);
+        p.circle_filled(c, 3.5, WARNING);
+        right -= 12.0;
+    }
+    let galley = p.layout_no_wrap(text.to_owned(), FontId::proportional(13.0), color);
+    let w = galley.size().x;
+    let clip = Rect::from_min_max(Pos2::new(rect.left() + 6.0, rect.top()), Pos2::new(right, rect.bottom()));
+    let x = (rect.center().x - w / 2.0).max(clip.left());
+    p.with_clip_rect(clip).galley(Pos2::new(x, rect.center().y - galley.size().y / 2.0), galley, color);
+    if live { resp.on_hover_text("Scène au programme") } else { resp }
+}
+
 /// En-tête d'un bloc : titre de 16 px, contenu à droite.
 pub fn header(ui: &mut egui::Ui, title: &str, right: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
