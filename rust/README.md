@@ -298,6 +298,8 @@ lancer sur des fichiers qui contiennent une clé de stream.
 
 ## Feuille de route
 
+État détaillé, fonction par fonction, comparé à OBS, Streamlabs et StreamElements : [AUDIT.md](AUDIT.md).
+
 1. **Fondations de libobs** — réglages, `.ini`, collections de scènes, outil de vérification, bancs d'essai. *Fait.*
 2. **Moteur de sources** — signaux et procédures, propriétés (`obs-properties.c`), registre des types de sources et cycle de vie, raccourcis clavier (`obs-hotkey.c`), modules et traductions (`obs-module.c`, `text-lookup.c`). *Fait.*
 3. **Audio** — mixage par blocs de 1024 échantillons (`obs-audio.c`, `audio-io.c`), volumes, balance, pistes, faders et vumètres (`obs-audio-controls.c`), filtres audio d'`obs-filters` dont l'égaliseur et la suppression du bruit par RNNoise : *fait*. Restent la chaîne latérale du compresseur, la suppression du bruit par Speex, le rééchantillonnage (et avec lui RNNoise hors 48 kHz) et l'audio des scènes.

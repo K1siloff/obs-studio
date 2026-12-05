@@ -1,0 +1,322 @@
+# Audit : ce que la version Rust fait, comparée à OBS, Streamlabs et StreamElements
+
+État au 5 décembre 2026 (commit `bb9235f1c`). Référence OBS : le code de ce
+dépôt (`frontend/forms/*.ui`, `frontend/dialogs`, `frontend/settings`,
+`plugins/`). Chaque ligne est vérifiée dans le code de `rust/crates/obs-app`.
+
+Statuts : **Fait** (marche comme dans OBS ou mieux), **Partiel** (visible ou
+en partie seulement, la limite est dite), **Absent**. Les totaux en fin de
+fichier sont comptés à partir des tableaux.
+
+Constat d'ensemble : les fondations de libobs (réglages, collections, audio,
+filtres audio, raccourcis, modules) sont portées et testées contre le C, mais
+**l'application ne sait encore ni afficher de vidéo, ni capturer, ni
+enregistrer, ni diffuser, ni rien modifier dans une collection**. L'interface
+est une vitrine fidèle de la configuration d'OBS, pas encore un logiciel de
+stream.
+
+## 1. Fenêtre principale et menus
+
+OBS a 15 menus et 102 actions (`OBSBasic.ui`). La version Rust n'a pas de
+barre de menus : une barre latérale (Éditeur, Mode studio, Statistiques,
+Disposition, Code source, Dossier d'OBS, Réglages).
+
+| Fonction | Statut | Remarque |
+|---|---|---|
+| Menu Fichier : afficher les enregistrements, remux, paramètres, dossiers | Absent | « Dossier d'OBS » seulement |
+| Menu Édition : annuler / rétablir | Absent | |
+| Copier / coller une source, une référence, un doublon | Absent | |
+| Copier / coller les filtres | Absent | |
+| Transformer : éditer, copier, coller, réinitialiser | Absent | |
+| Rotation 90° / 180°, miroirs | Absent | |
+| Ajuster à l'écran, étirer, centrer (H, V, les deux) | Absent | |
+| Ordre : monter, descendre, tout en haut, tout en bas | Absent | |
+| Mise à l'échelle de l'aperçu (fenêtre, canevas, sortie), zoom | Absent | |
+| Verrouiller l'aperçu | Absent | |
+| Menu Profil : nouveau, dupliquer, renommer, supprimer, importer, exporter | Absent | profil lu seulement |
+| Menu Collection : nouvelle, dupliquer, renommer, supprimer, importer, exporter | Absent | |
+| Changer de collection | Fait | menu du bloc Scènes |
+| Changer de profil | Absent | profil courant seulement |
+| Fichiers manquants | Absent | |
+| Menu Affichage : barres d'outils des listes, barre d'état, icônes des sources, barre de contexte | Absent | |
+| Plein écran de l'interface, toujours au premier plan | Absent | |
+| Scènes en grille ou en liste | Absent | liste seulement |
+| Projecteurs (aperçu, programme, source, scène, multivue) | Absent | |
+| Menu Docks : afficher / masquer, réinitialiser, verrouiller | Fait | menu Disposition, mieux : dispositions toutes prêtes, détachement en vraies fenêtres |
+| Docks navigateur personnalisés | Absent | |
+| Menu Outils : assistant de configuration auto | Absent | |
+| Outils : sous-titres, minuteur de sortie, scripts, sélecteur de scène auto, caméra virtuelle, WebSocket | Absent | |
+| Gestionnaire de plugins | Absent | |
+| Menu Aide : journaux (voir, envoyer), plantages, mises à jour, à propos, nouveautés | Absent | |
+| Mode sans échec, réparation | Absent | |
+| Barre d'état : enregistrement, diffusion, images perdues, débit, processeur | Partiel | processeur, mémoire, passes, format ; pas de sorties |
+| Icône dans la zone de notification | Absent | |
+| Traductions (choix de la langue) | Absent | interface en français seulement |
+| Thèmes (Yami, Classique, Acri, Rachni, Grey, Light, Dark) | Partiel | Yami seulement |
+| Accessibilité : couleurs, densité, taille de police | Absent | |
+
+## 2. Bloc Scènes
+
+| Fonction | Statut | Remarque |
+|---|---|---|
+| Liste des scènes, scène active | Fait | |
+| Changer de scène au clic | Fait | |
+| Ajouter, supprimer, renommer, dupliquer une scène | Absent | |
+| Réordonner (glisser, flèches) | Absent | |
+| Filtres de scène | Absent | |
+| Transition propre à une scène, durée | Absent | |
+| Afficher dans la multivue | Absent | |
+| Raccourcis de scène | Absent | |
+| Double-clic : transition en mode studio | Fait | |
+| Mode grille | Absent | |
+
+## 3. Bloc Sources
+
+| Fonction | Statut | Remarque |
+|---|---|---|
+| Liste des éléments de la scène, groupes dépliables | Fait | |
+| Icônes par type, indicateur de filtres | Fait | |
+| Sélection, synchronisée avec l'aperçu | Fait | |
+| Afficher / masquer un élément (œil) | Absent | l'œil montre l'état, ne le change pas |
+| Verrouiller un élément | Absent | |
+| Ajouter une source (menu des types, existante ou nouvelle) | Absent | |
+| Supprimer, renommer, dupliquer | Absent | |
+| Réordonner (glisser, flèches) | Absent | |
+| Grouper, dégrouper | Absent | |
+| Propriétés d'une source | Absent | la fenêtre n'existe pas |
+| Filtres d'une source | Partiel | filtres audio seulement (fenêtre Filtres audio) |
+| Interagir (navigateur, fenêtre) | Absent | |
+| Transition d'affichage / de masquage | Absent | |
+| Mode de fusion, filtre de mise à l'échelle, désentrelacement | Absent | |
+| Couleur de l'élément | Absent | |
+| Barres d'outils contextuelles par type (média, texte, image, capture…) | Absent | |
+| Contrôles média (lecture, pause, avance) | Absent | |
+
+## 4. Aperçu et éditeur
+
+| Fonction | Statut | Remarque |
+|---|---|---|
+| Rendu vidéo des scènes | Absent | cadres vides avec le nom (phase 4) |
+| Images et couleurs dans l'aperçu | Partiel | dessinées par l'interface, pas par un moteur de rendu |
+| Cadres de sélection, placés au calcul près du C | Fait | |
+| Déplacer, redimensionner, tourner, rogner à la souris | Absent | |
+| Magnétisme (bords, centre, sources) | Absent | |
+| Guides d'espacement | Absent | |
+| Barre de l'élément (position, taille, rotation, rognage) | Partiel | lecture seule |
+| Fenêtre Transformer | Absent | |
+| Mode studio : aperçu et programme côte à côte | Fait | |
+| Mode studio : transition rendue | Absent | bascule instantanée, sans image |
+| Canevas vertical (deuxième canevas) | Absent | |
+| Multivue | Absent | |
+| Zones de sécurité, zoom de l'aperçu | Absent | |
+
+## 5. Audio
+
+| Fonction | Statut | Remarque |
+|---|---|---|
+| Mixeur horizontal / vertical, catégories Global / Actif | Fait | |
+| Vumètres (crête, crête vraie, décroissance du profil) | Fait | calculs au bit près du C |
+| Faders (courbe d'OBS), sourdine | Fait | |
+| Capture des périphériques d'entrée et de sortie | Fait | WASAPI par cpal |
+| Audio d'une application | Absent | |
+| Audio des médias, du navigateur, des captures de jeu | Absent | |
+| Filtres audio : gain, polarité, noise gate, compresseur, limiteur, expandeur, compresseur ascendant, égaliseur, RNNoise | Fait | |
+| Chaîne latérale du compresseur | Absent | |
+| Suppression du bruit Speex, NVIDIA Broadcast | Absent | |
+| VST 2 / VST 3 | Absent | |
+| Rééchantillonnage (hors 48 kHz) | Absent | |
+| Propriétés audio avancées | Partiel | volume modifiable ; balance, mono, décalage, écoute, pistes en lecture seule |
+| Écoute (monitoring) vers un casque | Absent | |
+| Appuyer pour parler / pour couper | Partiel | moteur porté, pas branché à l'interface |
+| Pistes 1 à 6 vers les sorties | Absent | pas de sortie |
+| Mixeur par scène avec fondu (demandé) | Absent | |
+| Volumes et sourdines enregistrés dans la collection | Absent | perdus à la fermeture |
+
+## 6. Transitions
+
+| Fonction | Statut | Remarque |
+|---|---|---|
+| Choix de la transition, durée | Partiel | affichées, pas modifiables |
+| Coupure, fondu, glissement, balayage, fondu vers une couleur, luma, déplacement | Absent | aucun rendu |
+| Stinger (vidéo) | Absent | |
+| Ajouter, renommer, supprimer, propriétés | Absent | |
+| Transitions rapides du mode studio | Absent | |
+
+## 7. Commandes et sorties
+
+| Fonction | Statut | Remarque |
+|---|---|---|
+| Démarrer / arrêter le streaming | Absent | bouton grisé (phase 5) |
+| Démarrer / arrêter l'enregistrement, pause | Absent | bouton grisé |
+| Tampon de relecture, sauvegarde | Absent | |
+| Caméra virtuelle | Absent | |
+| Encodeurs x264, NVENC, AMF, QuickSync, AV1 | Absent | |
+| RTMP, RTMPS, SRT, RIST, WHIP | Absent | |
+| Enregistrement MP4 / MKV / MOV / FLV, hybride, découpage, remux | Absent | |
+| Multipiste vidéo (Twitch Enhanced Broadcasting) | Absent | |
+| Délai de diffusion, reconnexion | Absent | |
+| Statistiques de diffusion (images perdues, rendu, encodage) | Absent | |
+
+## 8. Paramètres
+
+OBS : 9 pages (Général, Apparence, Diffusion, Sortie, Audio, Vidéo, Raccourcis,
+Accessibilité, Avancé), environ 100 options. Version Rust : une page
+« Réglages » qui montre une liste fermée de clés du profil, en lecture seule.
+
+| Page | Statut | Remarque |
+|---|---|---|
+| Général (confirmations, projecteurs, magnétisme, zone de notification, multivue…) | Absent | |
+| Apparence (thème, densité, police) | Absent | |
+| Diffusion (service, serveur, clé, connexion du compte) | Absent | la clé n'est jamais lue, volontairement |
+| Sortie (simple / avancé, encodeurs, enregistrement, relecture) | Partiel | quelques valeurs lues |
+| Audio (fréquence, canaux, périphériques globaux, vumètres) | Partiel | valeurs lues |
+| Vidéo (résolutions, filtre de réduction, images/s) | Partiel | valeurs lues |
+| Raccourcis | Absent | |
+| Accessibilité | Absent | |
+| Avancé (priorité, rendu, couleurs, cache, réseau, remux auto) | Absent | |
+| Enregistrer un réglage | Absent | tout est en lecture seule |
+
+## 9. Fenêtres et dialogues d'OBS
+
+| Fenêtre | Statut | Remarque |
+|---|---|---|
+| Propriétés d'une source | Absent | |
+| Filtres (audio et vidéo) | Partiel | audio seulement |
+| Transformer | Absent | |
+| Interagir | Absent | |
+| Ajouter une source | Absent | |
+| Propriétés audio avancées | Partiel | voir Audio |
+| Statistiques | Partiel | interface et disque ; pas de sorties |
+| Journal (voir, envoyer) | Absent | |
+| Remux | Absent | |
+| Fichiers manquants | Absent | |
+| Importateur (Streamlabs, XSplit, Twitch Studio) | Absent | |
+| Assistant de configuration automatique | Absent | |
+| À propos, mises à jour, nouveautés | Absent | |
+| Gestionnaire de plugins | Absent | |
+| Caméra virtuelle (réglages) | Absent | |
+| Docks navigateur personnalisés | Absent | |
+| Actions YouTube (titre, planification) | Absent | |
+
+## 10. Types de sources (plugins Windows d'OBS)
+
+| Source | Statut | Remarque |
+|---|---|---|
+| Capture d'écran | Absent | |
+| Capture de fenêtre | Absent | |
+| Capture de jeu | Absent | |
+| Périphérique de capture vidéo (webcam, carte) | Absent | |
+| Capture audio d'entrée / de sortie | Fait | mesure et filtres ; pas de mixage vers une sortie |
+| Capture audio d'une application | Absent | |
+| Image | Partiel | affichée dans l'aperçu, pas de moteur |
+| Diaporama | Absent | |
+| Couleur | Partiel | affichée dans l'aperçu |
+| Texte (GDI+) | Absent | |
+| Source média (FFmpeg) | Absent | |
+| Source VLC | Absent | |
+| Navigateur | Absent | |
+| Scène imbriquée, groupe | Partiel | structure lue et affichée, pas de rendu |
+| Filtres vidéo (chroma key, clé couleur, correction, LUT, rognage, défilement, netteté, masque, mise à l'échelle, délai, HDR) | Absent | |
+| Filtres NVIDIA (fond, écran vert) | Absent | |
+
+## 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux)
+
+| Fonction | Statut | Remarque |
+|---|---|---|
+| Barre latérale | Fait | |
+| Disposition de l'éditeur modifiable | Fait | dispositions + détachement |
+| Fenêtre « Passer en direct » (titre, catégorie, plateformes) | Absent | |
+| Multistream (plusieurs plateformes en même temps) | Absent | |
+| Double sortie horizontale / verticale | Absent | |
+| Enregistrement sélectif | Absent | |
+| Alertes (boîte d'alertes) | Absent | |
+| Widgets : objectifs, liste d'événements, chat à l'écran, compteur, crédits, roue, mur d'emotes | Absent | |
+| Thèmes / overlays prêts à l'emploi | Absent | |
+| Tableau de bord, mode performance | Absent | |
+| Moments forts (highlighter), clips | Absent | |
+| Collab Cam | Absent | |
+| Mixeur par scène (demandé) | Absent | |
+
+## 12. StreamElements (SE.Live) et multi-chat
+
+| Fonction | Statut | Remarque |
+|---|---|---|
+| Chat Twitch (lecture) | Fait | sans compte, badges, couleurs, emotes Twitch / 7TV / BTTV / FFZ, modération affichée |
+| Envoyer un message dans le chat | Absent | demande la connexion d'un compte |
+| Modération (bannir, sourdine, supprimer, mode lent) | Absent | |
+| Fil d'activité | Partiel | abonnements, offerts, raids, bits, annonces ; pas les follows ni les dons |
+| Follows Twitch | Absent | compte requis (EventSub) |
+| Dons (StreamElements, Streamlabs, PayPal) | Absent | |
+| Alertes à l'écran | Absent | |
+| Overlays et widgets | Absent | |
+| Bot de chat (commandes, minuteurs, points de fidélité) | Absent | |
+| Demandes de musique (media request) | Absent | |
+| Statistiques de la chaîne (viewers, follows) | Absent | |
+| Kick | Partiel | lecteur écrit et testé, connexion bloquée (accès temps réel changé) : non proposé |
+| YouTube | Absent | |
+| TikTok Live | Absent | pas d'API officielle |
+| Instagram Live, X | Absent | pas d'accès public au chat en direct |
+
+## 13. Fond (fiabilité, distribution)
+
+| Fonction | Statut | Remarque |
+|---|---|---|
+| Lecture des collections et profils d'OBS | Fait | au bit près, testée contre le C |
+| Écriture des collections et profils | Partiel | moteur porté et testé, l'interface n'écrit rien |
+| Raccourcis clavier (moteur) | Fait | pas d'interface |
+| WebSocket (Stream Deck, Touch Portal) | Absent | |
+| Scripts Lua / Python | Absent | |
+| Plugins natifs | Absent | recensés, jamais exécutés |
+| Installateur, mises à jour | Absent | |
+| Journaux, rapports de plantage | Absent | |
+| macOS, Linux | Absent | Windows seulement |
+
+## Totaux
+
+Comptés ligne par ligne à partir des tableaux ci-dessus :
+
+| Domaine | Fait | Partiel | Absent | Total |
+|---|---|---|---|---|
+| 1. Fenêtre principale et menus | 2 | 2 | 27 | 31 |
+| 2. Bloc Scènes | 3 | 0 | 7 | 10 |
+| 3. Bloc Sources | 3 | 1 | 13 | 17 |
+| 4. Aperçu et éditeur | 2 | 2 | 9 | 13 |
+| 5. Audio | 5 | 2 | 10 | 17 |
+| 6. Transitions | 0 | 1 | 4 | 5 |
+| 7. Commandes et sorties | 0 | 0 | 10 | 10 |
+| 8. Paramètres | 0 | 3 | 7 | 10 |
+| 9. Fenêtres et dialogues d'OBS | 0 | 3 | 14 | 17 |
+| 10. Types de sources (plugins Windows d'OBS) | 1 | 3 | 12 | 16 |
+| 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 2 | 0 | 11 | 13 |
+| 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
+| 13. Fond (fiabilité, distribution) | 2 | 1 | 6 | 9 |
+| **Ensemble** | **21** | **20** | **142** | **183** |
+
+Sur 183 fonctions : 21 faites (11 %), 20 partielles (11 %), 142 absentes (78 %).
+
+## Ordre de travail
+
+Les lots qui débloquent le plus de lignes d'abord :
+
+1. **Modifier et enregistrer** : écrire la collection et le profil (le moteur
+   sait déjà le faire au bit près), puis ajouter / supprimer / renommer /
+   réordonner scènes et sources, œil et verrou, volumes, Propriétés d'une
+   source, Transformer, déplacer à la souris, menus Édition et Collection,
+   pages de Paramètres modifiables. Débloque une grande partie des sections
+   1, 2, 3, 4, 5, 8 et 9.
+2. **Moteur vidéo** (`wgpu`) : rendu des scènes, captures d'écran, de fenêtre,
+   de jeu et webcam, texte, média, navigateur, filtres vidéo, transitions,
+   canevas vertical, projecteurs, multivue. Sections 4, 6, 10.
+3. **Sorties** : encodeurs matériels et x264, enregistrement, diffusion
+   RTMP / SRT / WHIP, relecture, caméra virtuelle, statistiques de diffusion.
+   Section 7, et la fenêtre « Passer en direct » de Streamlabs.
+4. **Mixeur par scène avec fondu**, écoute, pistes, chaîne latérale,
+   rééchantillonnage. Section 5.
+5. **Comptes et diffusion** : connexion Twitch (follows, envoi dans le chat,
+   modération, titre et catégorie), alertes, widgets, bot, puis YouTube et
+   les autres plateformes. Sections 11 et 12.
+6. **Le reste** : WebSocket, scripts, journaux, installateur, thèmes,
+   traductions. Sections 1 et 13.
+
+Ce fichier est tenu à jour à chaque lot : une ligne passe à **Fait** quand
+elle est vérifiée dans la fenêtre (capture) et par les tests.
