@@ -61,6 +61,8 @@ pub struct Profile {
     pub fps: String,
     /// Fréquence d'images en fraction (`GetConfigFPS`).
     pub fps_frac: (u32, u32),
+    /// Blanc SDR en nits (`SdrWhiteLevel`, 300 par défaut).
+    pub sdr_white: f32,
     pub sample_rate: u32,
     pub channels: String,
     /// Décroissance des vumètres en dB/s (`MeterDecayRate`, rapide par défaut).
@@ -239,6 +241,7 @@ pub fn profile(dir: &Path, profile_dir: &str) -> Option<Profile> {
         output,
         fps,
         fps_frac,
+        sdr_white: int("Video", "SdrWhiteLevel", 300) as u32 as f32,
         sample_rate,
         channels,
         meter_decay: decay as f32,

@@ -22,6 +22,8 @@ pub type TexId = u64;
 /// sRGB linéarisé (`gs_set_linear_srgb`), ou brutes (`OBS_BLEND_METHOD_SRGB_OFF`).
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const FORMAT_SRGB: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// Textures en espace étendu (`GS_RGBA16F`).
+const FORMAT_F16: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// Une texture : vues sRGB et brute.
 pub struct Texture {
@@ -30,10 +32,33 @@ pub struct Texture {
     pub raw_view: wgpu::TextureView,
     pub width: u32,
     pub height: u32,
+    /// `GS_RGBA16F` : valeurs linéaires, au-delà de 1 comprises.
+    pub hdr: bool,
 }
 
 impl Texture {
     fn new(device: &wgpu::Device, width: u32, height: u32, label: &str) -> Self {
+        Self::with_format(device, width, height, label, false)
+    }
+
+    fn with_format(device: &wgpu::Device, width: u32, height: u32, label: &str, hdr: bool) -> Self {
+        if hdr {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: FORMAT_F16,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let raw_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            return Self { texture, view, raw_view, width: width.max(1), height: height.max(1), hdr };
+        }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
@@ -50,7 +75,7 @@ impl Texture {
         let view =
             texture.create_view(&wgpu::TextureViewDescriptor { format: Some(FORMAT_SRGB), ..Default::default() });
         let raw_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        Self { texture, view, raw_view, width: width.max(1), height: height.max(1) }
+        Self { texture, view, raw_view, width: width.max(1), height: height.max(1), hdr: false }
     }
 
     fn view(&self, srgb: bool) -> &wgpu::TextureView {
@@ -92,6 +117,28 @@ enum Shader {
     FadeToColor,
     /// `luma_wipe_transition.effect`
     LumaWipe,
+    /// `crop_filter.effect` avec bord transparent.
+    DrawBorder,
+    BicubicUndistort,
+    LanczosUndistort,
+    /// Filtres d'obs-filters.
+    ColorMatrix,
+    ColorKey,
+    ColorKeyV1,
+    ChromaKey,
+    ChromaKeyV1,
+    LumaKey,
+    LumaKeyV1,
+    Sharpen,
+    Mask,
+    Lut3d,
+    Lut1d,
+    /// `DrawTonemap` (Reinhard) d'une texture en espace étendu.
+    Tonemap,
+    /// `sdr_on_hdr_filter.effect`
+    SdrOnHdr,
+    /// `hdr_tonemap_filter.effect`
+    HdrTonemap,
 }
 
 impl Shader {
@@ -110,6 +157,23 @@ impl Shader {
             Shader::Swipe => "fs_swipe",
             Shader::FadeToColor => "fs_fade_to_color",
             Shader::LumaWipe => "fs_luma_wipe",
+            Shader::DrawBorder => "fs_draw_border",
+            Shader::BicubicUndistort => "fs_bicubic_undistort",
+            Shader::LanczosUndistort => "fs_lanczos_undistort",
+            Shader::ColorMatrix => "fs_color_matrix",
+            Shader::ColorKey => "fs_color_key",
+            Shader::ColorKeyV1 => "fs_color_key_v1",
+            Shader::ChromaKey => "fs_chroma_key",
+            Shader::ChromaKeyV1 => "fs_chroma_key_v1",
+            Shader::LumaKey => "fs_luma_key",
+            Shader::LumaKeyV1 => "fs_luma_key_v1",
+            Shader::Sharpen => "fs_sharpen",
+            Shader::Mask => "fs_mask",
+            Shader::Lut3d => "fs_lut3d",
+            Shader::Lut1d => "fs_lut1d",
+            Shader::Tonemap => "fs_tonemap",
+            Shader::SdrOnHdr => "fs_sdr_on_hdr",
+            Shader::HdrTonemap => "fs_hdr_tonemap",
         }
     }
 }
@@ -125,6 +189,103 @@ pub enum Node {
     Layer(Box<Layer>),
     /// Transition en cours (`obs_transition_video_render2`).
     Transition(Box<Transition>),
+    /// Filtre vidéo (`obs_source_process_filter_begin` / `_end`).
+    Filter(Box<Filter>),
+}
+
+/// Effet de base d'un filtre de mise à l'échelle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScaleKind {
+    Bilinear,
+    Point,
+    Bicubic,
+    Lanczos,
+    Area,
+    AreaUpscale,
+    Lowres,
+}
+
+/// Effet d'un filtre vidéo d'obs-filters.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FilterFx {
+    /// `crop_filter.effect` (rognage, défilement) : coordonnées
+    /// `uv * mul + add`, bord transparent ou répété (`GS_ADDRESS_WRAP`).
+    Crop { mul: [f32; 2], add: [f32; 2], repeat: bool },
+    /// Mise à l'échelle : effet de base, `undistort_factor` éventuel.
+    Scale { kind: ScaleKind, undistort: Option<f32> },
+    /// `color_correction_filter.effect` : gamma, puis la matrice d'OBS
+    /// (lignes x, y, z, t).
+    ColorMatrix { gamma: f32, matrix: [[f32; 4]; 4] },
+    /// `color_key_filter_v2.effect` / `color_key_filter.effect` (`v1` :
+    /// `color` multiplie le pixel, sortie en alpha droit).
+    ColorKey {
+        v1: bool,
+        color: [f32; 4],
+        opacity: f32,
+        contrast: f32,
+        brightness: f32,
+        gamma: f32,
+        key: [f32; 4],
+        similarity: f32,
+        smoothness: f32,
+    },
+    /// `chroma_key_filter_v2.effect` / `chroma_key_filter.effect`.
+    ChromaKey {
+        v1: bool,
+        color: [f32; 4],
+        opacity: f32,
+        contrast: f32,
+        brightness: f32,
+        gamma: f32,
+        chroma: [f32; 2],
+        pixel_size: [f32; 2],
+        similarity: f32,
+        smoothness: f32,
+        spill: f32,
+    },
+    /// `luma_key_filter_v2.effect` / `luma_key_filter.effect`.
+    LumaKey { v1: bool, max: f32, min: f32, max_smooth: f32, min_smooth: f32 },
+    /// `sharpness.effect`
+    Sharpen { sharpness: f32, width: f32, height: f32 },
+    /// `mask_*_filter.effect`, `blend_*_filter.effect` : image (alpha droit,
+    /// lue en sRGB), mode 0 à 4 (alpha, couleur, addition, multiplication,
+    /// soustraction).
+    Mask { image: TexId, mode: u32, color: [f32; 4], mul: [f32; 2], add: [f32; 2] },
+    /// `color_grade_filter.effect` : LUT 3D (`mode` 0 à 3 : LUT3D,
+    /// LUTAlpha3D, LUTAmount3D, LUTDomain3D).
+    Lut3d { lut: TexId, mode: u32, amount: f32, scale: [f32; 3], offset: [f32; 3], min: [f32; 3], max: [f32; 3] },
+    /// LUT1D
+    Lut1d { lut: TexId, amount: f32, scale: [f32; 3], offset: [f32; 3], min: [f32; 3], max: [f32; 3] },
+    /// `sdr_on_hdr_filter.effect` : GammaSrgb (`power` ignoré) ou
+    /// GammaPower.
+    SdrOnHdr { multiplier: f32, power: f32, gamma_power: bool },
+    /// `hdr_tonemap_filter.effect` : `mode` 0 Reinhard, 1 MaxRGB, 2
+    /// MaxRGBSDR.
+    HdrTonemap { mode: u32, multiplier: f32, input_nits: f32, output_nits: f32 },
+}
+
+/// Un filtre : sa cible est rendue dans une texture `in_width × in_height`
+/// vidée (`filter_texrender`), puis dessinée sur `width × height` avec
+/// l'effet (`gs_draw_sprite`).
+#[derive(Clone, Debug)]
+pub struct Filter {
+    /// Pixels du quadrilatère → cible.
+    pub xf: Affine2,
+    pub width: u32,
+    pub height: u32,
+    pub in_width: u32,
+    pub in_height: u32,
+    /// Contenu de la cible, en pixels de la texture.
+    pub input: Vec<Node>,
+    pub fx: FilterFx,
+    /// `OBS_SOURCE_SRGB` : lu et écrit en sRGB linéarisé.
+    pub srgb: bool,
+    /// ONE, INVSRCALPHA ; sinon le mélange courant (alpha droit).
+    pub premultiplied: bool,
+    /// Texture d'entrée en `GS_RGBA16F` (cible en espace étendu).
+    pub hdr_in: bool,
+    /// Sortie passée par `DrawTonemap` (espace étendu dessiné en sRGB).
+    pub tonemap: bool,
 }
 
 /// Effet d'une transition d'obs-transitions, avec son temps `t` (0 à 1).
@@ -256,14 +417,16 @@ struct Uniforms {
     color: [f32; 4],
     inv: [f32; 4],
     uv: [f32; 4],
-    /// Paramètres des transitions.
+    /// Paramètres des transitions et des filtres.
     p: [f32; 4],
+    q: [[f32; 4]; 6],
 }
 
 impl Uniforms {
     fn bytes(&self) -> Vec<u8> {
         [self.m, self.t, self.size, self.color, self.inv, self.uv, self.p]
             .iter()
+            .chain(self.q.iter())
             .flatten()
             .flat_map(|f| f.to_le_bytes())
             .collect()
@@ -278,21 +441,42 @@ enum Src {
     None,
     Tex(TexId),
     Layer(usize),
+    /// LUT (texture flottante 1D ou 3D).
+    Lut(TexId),
+}
+
+/// Échantillonnage.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Samp {
+    Linear,
+    Point,
+    Repeat,
 }
 
 struct DrawCmd {
     shader: Shader,
     blend: Blend,
     srgb: bool,
-    point: bool,
+    samp: Samp,
     src: Src,
     uniform: usize,
     /// Textures lues en sRGB (`gs_effect_set_texture_srgb`) ; sinon
     /// brutes. Par défaut, comme la cible.
     tex_srgb: bool,
-    /// Deuxième texture (B d'une transition) et image de luma.
+    /// Deuxième texture (B d'une transition, image d'un masque) et image
+    /// de luma (ou LUT 1D) ; LUT 3D.
     src_b: Src,
     src_l: Src,
+    src_v: Src,
+    /// Deuxième texture lue en sRGB (`gs_effect_set_texture_srgb`).
+    b_srgb: bool,
+}
+
+/// Texture d'une LUT : vue 1D (2D d'une ligne) ou 3D.
+struct LutTex {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    is_3d: bool,
 }
 
 /// Une passe : une cible, ses dessins dans l'ordre.
@@ -300,6 +484,8 @@ struct Pass {
     /// `None` : la cible finale ; sinon une texture intermédiaire.
     target: Option<usize>,
     srgb: bool,
+    /// Cible en `GS_RGBA16F`.
+    hdr: bool,
     clear: bool,
     draws: Vec<DrawCmd>,
 }
@@ -311,11 +497,14 @@ pub struct Engine {
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     module: wgpu::ShaderModule,
-    pipelines: HashMap<(Shader, Blend, bool), wgpu::RenderPipeline>,
+    pipelines: HashMap<(Shader, Blend, bool, bool), wgpu::RenderPipeline>,
     linear: wgpu::Sampler,
     point: wgpu::Sampler,
+    repeat: wgpu::Sampler,
     uniforms: wgpu::Buffer,
     textures: HashMap<TexId, Texture>,
+    luts: HashMap<TexId, LutTex>,
+    blank_3d: wgpu::TextureView,
     /// Textures intermédiaires réutilisées d'une image à l'autre.
     pool: Vec<Texture>,
     blank: Texture,
@@ -369,6 +558,16 @@ impl Engine {
                 },
                 tex_entry(3),
                 tex_entry(4),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -376,18 +575,32 @@ impl Engine {
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
-        let sampler = |filter| {
+        let sampler = |filter, address| {
             device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("obs-video"),
-                address_mode_u: wgpu::AddressMode::ClampToEdge,
-                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                address_mode_u: address,
+                address_mode_v: address,
+                address_mode_w: address,
                 mag_filter: filter,
                 min_filter: filter,
                 ..Default::default()
             })
         };
-        let linear = sampler(wgpu::FilterMode::Linear);
-        let point = sampler(wgpu::FilterMode::Nearest);
+        let linear = sampler(wgpu::FilterMode::Linear, wgpu::AddressMode::ClampToEdge);
+        let point = sampler(wgpu::FilterMode::Nearest, wgpu::AddressMode::ClampToEdge);
+        let repeat = sampler(wgpu::FilterMode::Linear, wgpu::AddressMode::Repeat);
+        let blank_3d = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("obs-video LUT vide"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
         let uniforms = Self::uniform_buffer(&device, 64);
         let blank = Texture::new(&device, 1, 1, "obs-video vide");
         Self {
@@ -399,8 +612,11 @@ impl Engine {
             pipelines: HashMap::new(),
             linear,
             point,
+            repeat,
             uniforms,
             textures: HashMap::new(),
+            luts: HashMap::new(),
+            blank_3d,
             pool: Vec::new(),
             blank,
         }
@@ -435,7 +651,7 @@ impl Engine {
     /// Texture d'une source, en RGBA 8 bits (sRGB), déjà prémultipliée si
     /// la source dessine en prémultiplié.
     pub fn upload(&mut self, id: TexId, width: u32, height: u32, rgba: &[u8]) {
-        let same = self.textures.get(&id).is_some_and(|t| t.width == width && t.height == height);
+        let same = self.textures.get(&id).is_some_and(|t| t.width == width && t.height == height && !t.hdr);
         if !same {
             self.textures.insert(id, Texture::new(&self.device, width, height, "obs-video source"));
         }
@@ -464,10 +680,64 @@ impl Engine {
     /// Oublie les textures que `keep` refuse.
     pub fn retain_textures(&mut self, mut keep: impl FnMut(TexId) -> bool) {
         self.textures.retain(|id, _| keep(*id));
+        self.luts.retain(|id, _| keep(*id));
     }
 
-    fn pipeline(&mut self, shader: Shader, blend: Blend, srgb: bool) -> &wgpu::RenderPipeline {
-        let key = (shader, blend, srgb);
+    /// LUT d'une image PNG (`make_clut_texture_png`) : cube `width³` en RGBA
+    /// 8 bits, lu en sRGB.
+    pub fn upload_lut_srgb8(&mut self, id: TexId, width: u32, rgba: &[u8]) {
+        self.upload_lut(id, (width, width, width), wgpu::TextureFormat::Rgba8UnormSrgb, 4, rgba);
+    }
+
+    /// LUT d'un fichier .cube : `width³` (3D) ou `width × 1` (1D) en
+    /// demi-flottants RGBA.
+    pub fn upload_lut_f16(&mut self, id: TexId, width: u32, is_3d: bool, half: &[u16]) {
+        let bytes: Vec<u8> = half.iter().flat_map(|h| h.to_le_bytes()).collect();
+        let size = if is_3d { (width, width, width) } else { (width, 1, 1) };
+        self.upload_lut(id, size, wgpu::TextureFormat::Rgba16Float, 8, &bytes);
+    }
+
+    fn upload_lut(&mut self, id: TexId, size: (u32, u32, u32), format: wgpu::TextureFormat, bpp: u32, data: &[u8]) {
+        let is_3d = size.2 > 1 || size.1 > 1;
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("obs-video LUT"),
+            size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: size.2 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: if is_3d { wgpu::TextureDimension::D3 } else { wgpu::TextureDimension::D2 },
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            data,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bpp * size.0), rows_per_image: Some(size.1) },
+            wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: size.2 },
+        );
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.luts.insert(id, LutTex { _texture: texture, view, is_3d });
+    }
+
+    /// Rend `nodes` dans la texture de source `id` (`width × height`),
+    /// gardée d'une image à l'autre (délai de rendu).
+    /// `hdr` : en `GS_RGBA16F` (source en espace étendu).
+    pub fn render_to_texture(&mut self, id: TexId, width: u32, height: u32, hdr: bool, nodes: &[Node]) {
+        let tex = match self.textures.remove(&id) {
+            Some(t) if t.width == width.max(1) && t.height == height.max(1) && t.hdr == hdr => t,
+            _ => Texture::with_format(&self.device, width, height, "obs-video image gardée", hdr),
+        };
+        self.render(&tex, nodes);
+        self.textures.insert(id, tex);
+    }
+
+    fn pipeline(&mut self, shader: Shader, blend: Blend, srgb: bool, hdr: bool) -> &wgpu::RenderPipeline {
+        let key = (shader, blend, srgb && !hdr, hdr);
         if !self.pipelines.contains_key(&key) {
             let p = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(shader.entry()),
@@ -489,7 +759,13 @@ impl Engine {
                     entry_point: Some(shader.entry()),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format: if srgb { FORMAT_SRGB } else { FORMAT },
+                        format: if hdr {
+                            FORMAT_F16
+                        } else if srgb {
+                            FORMAT_SRGB
+                        } else {
+                            FORMAT
+                        },
                         blend: Some(blend_state(blend)),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
@@ -507,16 +783,16 @@ impl Engine {
     pub fn render(&mut self, target: &Texture, nodes: &[Node]) {
         let mut passes: Vec<Pass> = Vec::new();
         let mut uniforms: Vec<Uniforms> = Vec::new();
-        let mut layers: Vec<(u32, u32)> = Vec::new();
-        record(nodes, None, (target.width, target.height), &mut passes, &mut uniforms, &mut layers);
+        let mut layers: Vec<(u32, u32, bool)> = Vec::new();
+        record(nodes, None, (target.width, target.height), target.hdr, &mut passes, &mut uniforms, &mut layers);
 
         // Textures intermédiaires : une par calque de cette image.
         while self.pool.len() < layers.len() {
             self.pool.push(Texture::new(&self.device, 1, 1, "obs-video calque"));
         }
-        for (i, &(w, h)) in layers.iter().enumerate() {
-            if self.pool[i].width != w.max(1) || self.pool[i].height != h.max(1) {
-                self.pool[i] = Texture::new(&self.device, w, h, "obs-video calque");
+        for (i, &(w, h, hdr)) in layers.iter().enumerate() {
+            if self.pool[i].width != w.max(1) || self.pool[i].height != h.max(1) || self.pool[i].hdr != hdr {
+                self.pool[i] = Texture::with_format(&self.device, w, h, "obs-video calque", hdr);
             }
         }
 
@@ -535,9 +811,10 @@ impl Engine {
         // Pipelines d'abord (emprunt mutable), puis l'encodage.
         for p in &passes {
             for d in &p.draws {
-                self.pipeline(d.shader, d.blend, d.srgb);
+                self.pipeline(d.shader, d.blend, d.srgb, p.hdr);
             }
         }
+        let blank_lut = self.blank.view(false);
         let mut encoder =
             self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("obs-video") });
         for p in &passes {
@@ -549,12 +826,22 @@ impl Engine {
                 .draws
                 .iter()
                 .map(|d| {
-                    let of = |s: Src| match s {
-                        Src::None => &self.blank,
-                        Src::Tex(id) => self.textures.get(&id).unwrap_or(&self.blank),
-                        Src::Layer(i) => &self.pool[i],
+                    let of = |s: Src, srgb: bool| match s {
+                        Src::None => self.blank.view(srgb),
+                        Src::Tex(id) => self.textures.get(&id).unwrap_or(&self.blank).view(srgb),
+                        Src::Layer(i) => self.pool[i].view(srgb),
+                        Src::Lut(id) => match self.luts.get(&id) {
+                            Some(l) if !l.is_3d => &l.view,
+                            _ => blank_lut,
+                        },
                     };
-                    let tex = of(d.src);
+                    let vol = match d.src_v {
+                        Src::Lut(id) => match self.luts.get(&id) {
+                            Some(l) if l.is_3d => &l.view,
+                            _ => &self.blank_3d,
+                        },
+                        _ => &self.blank_3d,
+                    };
                     self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: None,
                         layout: &self.layout,
@@ -569,22 +856,23 @@ impl Engine {
                             },
                             wgpu::BindGroupEntry {
                                 binding: 1,
-                                resource: wgpu::BindingResource::TextureView(tex.view(d.tex_srgb)),
+                                resource: wgpu::BindingResource::TextureView(of(d.src, d.tex_srgb)),
                             },
                             wgpu::BindGroupEntry {
                                 binding: 3,
-                                resource: wgpu::BindingResource::TextureView(of(d.src_b).view(d.tex_srgb)),
+                                resource: wgpu::BindingResource::TextureView(of(d.src_b, d.b_srgb)),
                             },
                             wgpu::BindGroupEntry {
                                 binding: 4,
-                                resource: wgpu::BindingResource::TextureView(of(d.src_l).view(false)),
+                                resource: wgpu::BindingResource::TextureView(of(d.src_l, false)),
                             },
+                            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(vol) },
                             wgpu::BindGroupEntry {
                                 binding: 2,
-                                resource: wgpu::BindingResource::Sampler(if d.point {
-                                    &self.point
-                                } else {
-                                    &self.linear
+                                resource: wgpu::BindingResource::Sampler(match d.samp {
+                                    Samp::Linear => &self.linear,
+                                    Samp::Point => &self.point,
+                                    Samp::Repeat => &self.repeat,
                                 }),
                             },
                         ],
@@ -605,7 +893,7 @@ impl Engine {
                 ..Default::default()
             });
             for (d, g) in p.draws.iter().zip(&groups) {
-                rp.set_pipeline(&self.pipelines[&(d.shader, d.blend, d.srgb)]);
+                rp.set_pipeline(&self.pipelines[&(d.shader, d.blend, d.srgb && !p.hdr, p.hdr)]);
                 rp.set_bind_group(0, g, &[(d.uniform as u64 * UNIFORM_STRIDE) as u32]);
                 rp.draw(0..4, 0..1);
             }
@@ -660,9 +948,10 @@ fn record(
     nodes: &[Node],
     target: Option<usize>,
     size: (u32, u32),
+    hdr: bool,
     passes: &mut Vec<Pass>,
     uniforms: &mut Vec<Uniforms>,
-    layers: &mut Vec<(u32, u32)>,
+    layers: &mut Vec<(u32, u32, bool)>,
 ) {
     // Calques d'abord.
     let mut layer_index: Vec<Option<usize>> = Vec::with_capacity(nodes.len());
@@ -671,16 +960,35 @@ fn record(
     for n in nodes {
         if let Node::Layer(l) = n {
             let i = layers.len();
-            layers.push((l.width, l.height));
-            record(&l.children, Some(i), (l.width.max(1), l.height.max(1)), passes, uniforms, layers);
+            layers.push((l.width, l.height, false));
+            record(&l.children, Some(i), (l.width.max(1), l.height.max(1)), false, passes, uniforms, layers);
             layer_index.push(Some(i));
+            trans_index.push((Src::None, Src::None));
+        } else if let Node::Filter(f) = n {
+            let i = layers.len();
+            layers.push((f.in_width, f.in_height, f.hdr_in));
+            let in_size = (f.in_width.max(1), f.in_height.max(1));
+            record(&f.input, Some(i), in_size, f.hdr_in, passes, uniforms, layers);
+            // Mappage tonal en sortie (`DrawTonemap`) : l'effet est d'abord
+            // dessiné tel quel dans une texture étendue de sa taille.
+            if f.tonemap {
+                let t = layers.len();
+                layers.push((f.width, f.height, true));
+                let d = filter_draw(f, i, &Affine2::IDENTITY, (f.width.max(1), f.height.max(1)), uniforms);
+                let mut d = d;
+                d.blend = Blend::Premultiplied;
+                passes.push(Pass { target: Some(t), srgb: true, hdr: true, clear: true, draws: vec![d] });
+                layer_index.push(Some(t));
+            } else {
+                layer_index.push(Some(i));
+            }
             trans_index.push((Src::None, Src::None));
         } else if let Node::Transition(tr) = n {
             let mut child = |c: &Option<Vec<Node>>| match c {
                 Some(children) => {
                     let i = layers.len();
-                    layers.push((tr.width, tr.height));
-                    record(children, Some(i), (tr.width.max(1), tr.height.max(1)), passes, uniforms, layers);
+                    layers.push((tr.width, tr.height, false));
+                    record(children, Some(i), (tr.width.max(1), tr.height.max(1)), false, passes, uniforms, layers);
                     Src::Layer(i)
                 }
                 None => Src::None,
@@ -699,7 +1007,7 @@ fn record(
         let n = passes.len();
         match passes.last_mut() {
             Some(p) if n > first && p.srgb == srgb => p.draws.push(d),
-            _ => passes.push(Pass { target, srgb, clear: n == first, draws: vec![d] }),
+            _ => passes.push(Pass { target, srgb, hdr, clear: n == first, draws: vec![d] }),
         }
     };
     let base = |xf: &Affine2, w: f32, h: f32| Uniforms {
@@ -719,12 +1027,14 @@ fn record(
                     shader: Shader::Solid,
                     blend: *blend,
                     srgb: *srgb,
-                    point: false,
+                    samp: Samp::Linear,
                     src: Src::None,
                     uniform: uniforms.len() - 1,
                     tex_srgb: *srgb,
                     src_b: Src::None,
                     src_l: Src::None,
+                    src_v: Src::None,
+                    b_srgb: false,
                 };
                 push(passes, *srgb, d);
             }
@@ -734,12 +1044,14 @@ fn record(
                     shader: Shader::Draw,
                     blend: *blend,
                     srgb: *srgb,
-                    point: *point,
+                    samp: if *point { Samp::Point } else { Samp::Linear },
                     src: Src::Tex(*tex),
                     uniform: uniforms.len() - 1,
                     tex_srgb: *srgb,
                     src_b: Src::None,
                     src_l: Src::None,
+                    src_v: Src::None,
+                    b_srgb: false,
                 };
                 push(passes, *srgb, d);
             }
@@ -756,12 +1068,14 @@ fn record(
                     shader,
                     blend: Blend::Item(l.blend),
                     srgb: l.srgb,
-                    point,
+                    samp: if point { Samp::Point } else { Samp::Linear },
                     src: Src::Layer(i),
                     uniform: uniforms.len() - 1,
                     tex_srgb: l.srgb,
                     src_b: Src::None,
                     src_l: Src::None,
+                    src_v: Src::None,
+                    b_srgb: false,
                 };
                 push(passes, l.srgb, d);
             }
@@ -821,20 +1135,53 @@ fn record(
                     shader,
                     blend: Blend::Premultiplied,
                     srgb,
-                    point: false,
+                    samp: Samp::Linear,
                     src: a,
                     uniform: uniforms.len() - 1,
                     tex_srgb,
                     src_b: b,
                     src_l: l,
+                    src_v: Src::None,
+                    b_srgb: tex_srgb,
                 };
                 push(passes, srgb, d);
+            }
+            Node::Filter(f) => {
+                let i = li.unwrap_or_default();
+                if f.width == 0 || f.height == 0 {
+                    continue;
+                }
+                let d = if f.tonemap {
+                    // `DrawTonemap` de la texture étendue de l'effet.
+                    let (w, h) = (f.width as f32, f.height as f32);
+                    let mut u = base(&f.xf, w, h);
+                    u.size[2] = w;
+                    u.size[3] = h;
+                    u.inv = [1.0 / w, 1.0 / h, 0.0, 0.0];
+                    uniforms.push(u);
+                    DrawCmd {
+                        shader: Shader::Tonemap,
+                        blend: if f.premultiplied { Blend::Premultiplied } else { Blend::Straight },
+                        srgb: f.srgb,
+                        samp: Samp::Linear,
+                        src: Src::Layer(i),
+                        uniform: uniforms.len() - 1,
+                        tex_srgb: false,
+                        src_b: Src::None,
+                        src_l: Src::None,
+                        src_v: Src::None,
+                        b_srgb: false,
+                    }
+                } else {
+                    filter_draw(f, i, &f.xf, size, uniforms)
+                };
+                push(passes, f.srgb, d);
             }
         }
     }
     // Cible vide : vidée quand même.
     if passes.len() == first {
-        passes.push(Pass { target, srgb: true, clear: true, draws: Vec::new() });
+        passes.push(Pass { target, srgb: true, hdr, clear: true, draws: Vec::new() });
     }
 }
 
@@ -877,6 +1224,142 @@ pub fn color_srgb(c: u32) -> [f32; 4] {
         if u <= 0.04045 { u / 12.92 } else { ((u + 0.055) / 1.055).powf(2.4) }
     };
     [ch(0), ch(8), ch(16), ((c >> 24) & 0xFF) as f32 / 255.0]
+}
+
+/// Dessin de l'effet d'un filtre depuis sa texture d'entrée (calque `i`).
+fn filter_draw(f: &Filter, i: usize, xf: &Affine2, target: (u32, u32), uniforms: &mut Vec<Uniforms>) -> DrawCmd {
+    let (iw, ih) = (f.in_width.max(1) as f32, f.in_height.max(1) as f32);
+    let mut u = Uniforms {
+        m: [xf.a, xf.b, xf.c, xf.d],
+        t: [xf.tx, xf.ty, target.0 as f32, target.1 as f32],
+        size: [f.width as f32, f.height as f32, 0.0, 0.0],
+        uv: [0.0, 0.0, 1.0, 1.0],
+        ..Default::default()
+    };
+    u.size[2] = iw;
+    u.size[3] = ih;
+    u.inv = [1.0 / iw, 1.0 / ih, 0.0, 0.0];
+    let mut samp = Samp::Linear;
+    let (mut src_b, mut src_l, mut src_v) = (Src::None, Src::None, Src::None);
+    let shader = match &f.fx {
+        FilterFx::Crop { mul, add, repeat } => {
+            u.uv = [add[0], add[1], add[0] + mul[0], add[1] + mul[1]];
+            if *repeat {
+                samp = Samp::Repeat;
+                Shader::Draw
+            } else {
+                Shader::DrawBorder
+            }
+        }
+        FilterFx::Scale { kind, undistort } => {
+            if let Some(k) = undistort {
+                u.p[0] = *k;
+            }
+            match (kind, undistort) {
+                (ScaleKind::Bicubic, Some(_)) => Shader::BicubicUndistort,
+                (ScaleKind::Lanczos, Some(_)) => Shader::LanczosUndistort,
+                (ScaleKind::Bicubic, None) => Shader::Bicubic,
+                (ScaleKind::Lanczos, None) => Shader::Lanczos,
+                (ScaleKind::Area, _) => Shader::Area,
+                (ScaleKind::AreaUpscale, _) => Shader::AreaUpscale,
+                (ScaleKind::Lowres, _) => Shader::Lowres,
+                (ScaleKind::Point, _) => {
+                    samp = Samp::Point;
+                    Shader::Draw
+                }
+                (ScaleKind::Bilinear, _) => Shader::Draw,
+            }
+        }
+        FilterFx::ColorMatrix { gamma, matrix } => {
+            u.p[0] = *gamma;
+            u.q[..4].copy_from_slice(matrix);
+            Shader::ColorMatrix
+        }
+        FilterFx::ColorKey { v1, color, opacity, contrast, brightness, gamma, key, similarity, smoothness } => {
+            u.p = [*opacity, *contrast, *brightness, *gamma];
+            u.color = *color;
+            u.q[0] = [*similarity, *smoothness, 0.0, 0.0];
+            u.q[1] = *key;
+            if *v1 { Shader::ColorKeyV1 } else { Shader::ColorKey }
+        }
+        FilterFx::ChromaKey {
+            v1,
+            color,
+            opacity,
+            contrast,
+            brightness,
+            gamma,
+            chroma,
+            pixel_size,
+            similarity,
+            smoothness,
+            spill,
+        } => {
+            u.p = [*opacity, *contrast, *brightness, *gamma];
+            u.color = *color;
+            u.q[0] = [*similarity, *smoothness, *spill, 0.0];
+            u.q[2] = [chroma[0], chroma[1], pixel_size[0], pixel_size[1]];
+            if *v1 { Shader::ChromaKeyV1 } else { Shader::ChromaKey }
+        }
+        FilterFx::LumaKey { v1, max, min, max_smooth, min_smooth } => {
+            u.p = [*max, *min, *max_smooth, *min_smooth];
+            if *v1 { Shader::LumaKeyV1 } else { Shader::LumaKey }
+        }
+        FilterFx::Sharpen { sharpness, width, height } => {
+            u.p = [*sharpness, *width, *height, 0.0];
+            Shader::Sharpen
+        }
+        FilterFx::Mask { image, mode, color, mul, add } => {
+            u.p[0] = *mode as f32;
+            u.color = *color;
+            u.q[0] = [mul[0], mul[1], add[0], add[1]];
+            src_b = Src::Tex(*image);
+            Shader::Mask
+        }
+        FilterFx::Lut3d { lut, mode, amount, scale, offset, min, max } => {
+            u.p = [*amount, *mode as f32, 0.0, 0.0];
+            let v3 = |v: &[f32; 3]| [v[0], v[1], v[2], 0.0];
+            u.q[0] = v3(scale);
+            u.q[1] = v3(offset);
+            u.q[2] = v3(min);
+            u.q[3] = v3(max);
+            src_v = Src::Lut(*lut);
+            Shader::Lut3d
+        }
+        FilterFx::SdrOnHdr { multiplier, power, gamma_power } => {
+            u.p = [*multiplier, *power, if *gamma_power { 1.0 } else { 0.0 }, 0.0];
+            Shader::SdrOnHdr
+        }
+        FilterFx::HdrTonemap { mode, multiplier, input_nits, output_nits } => {
+            u.p = [*multiplier, *input_nits, *output_nits, *mode as f32];
+            Shader::HdrTonemap
+        }
+        FilterFx::Lut1d { lut, amount, scale, offset, min, max } => {
+            u.p[0] = *amount;
+            let v3 = |v: &[f32; 3]| [v[0], v[1], v[2], 0.0];
+            u.q[0] = v3(scale);
+            u.q[1] = v3(offset);
+            u.q[2] = v3(min);
+            u.q[3] = v3(max);
+            src_l = Src::Lut(*lut);
+            Shader::Lut1d
+        }
+    };
+    uniforms.push(u);
+    DrawCmd {
+        shader,
+        blend: if f.premultiplied { Blend::Premultiplied } else { Blend::Straight },
+        srgb: f.srgb,
+        samp,
+        src: Src::Layer(i),
+        uniform: uniforms.len() - 1,
+        tex_srgb: f.srgb,
+        src_b,
+        src_l,
+        src_v,
+        // `gs_effect_set_texture_srgb` de l'image d'un masque.
+        b_srgb: true,
+    }
 }
 
 #[cfg(test)]

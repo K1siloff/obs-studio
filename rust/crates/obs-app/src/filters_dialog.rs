@@ -293,6 +293,7 @@ impl App {
         }
         let Ok(l) = self.loaded.as_ref() else { return acts };
         let textures = &mut self.textures;
+        let video = &mut self.video;
         egui::Window::new(format!("Filtres pour « {} »", src.name))
             .id(id)
             .open(&mut open)
@@ -333,6 +334,12 @@ impl App {
                     let pr = Rect::from_min_size(right.min, egui::vec2(right.width(), h));
                     ru.painter().rect_filled(pr, 4.0, Color32::BLACK);
                     let painter = ru.painter().with_clip_rect(pr);
+                    // `OBSBasicFilters::DrawPreview` : la source avec ses
+                    // filtres actifs.
+                    let rendered = video.as_mut().and_then(|v| v.source(ru.ctx(), l, src));
+                    if let Some((tex, size)) = rendered {
+                        crate::video::paint_fit(&painter, tex, size, pr.shrink(6.0));
+                    }
                     let mut p = crate::preview::Painter {
                         ctx: ru.ctx(),
                         painter: &painter,
@@ -349,22 +356,28 @@ impl App {
                         sizes: Vec::new(),
                         boxes: Vec::new(),
                         content: true,
+                        video_sizes: None,
                     };
-                    let drawn = p.source_fit(src, pr.shrink(6.0));
-                    let note = if drawn {
-                        "Aperçu sans les filtres vidéo : ils s'appliqueront avec le moteur de rendu"
-                    } else {
-                        "Aperçu disponible avec le moteur vidéo"
+                    // Sans moteur vidéo (pas de GPU) : l'aperçu simple, sans
+                    // les filtres, et une note qui le dit.
+                    let note = match rendered {
+                        Some(_) => None,
+                        None if p.source_fit(src, pr.shrink(6.0)) => {
+                            Some((true, "Aperçu sans les filtres vidéo : le moteur vidéo n'a pas démarré"))
+                        }
+                        None => Some((false, "Aperçu disponible avec le moteur vidéo")),
                     };
-                    let g = painter.layout_no_wrap(format!("{}  {note}", icon::INFO), text_font(11.5), PARAGRAPH());
-                    let at = if drawn {
-                        Pos2::new(pr.left() + 8.0, pr.bottom() - 8.0 - g.size().y)
-                    } else {
-                        pr.center() - g.size() / 2.0
-                    };
-                    let bg = Rect::from_min_size(at, g.size()).expand2(egui::vec2(6.0, 3.0));
-                    painter.rect_filled(bg, 4.0, Color32::from_black_alpha(170));
-                    painter.galley(at, g, PARAGRAPH());
+                    if let Some((drawn, note)) = note {
+                        let g = painter.layout_no_wrap(format!("{}  {note}", icon::INFO), text_font(11.5), PARAGRAPH());
+                        let at = if drawn {
+                            Pos2::new(pr.left() + 8.0, pr.bottom() - 8.0 - g.size().y)
+                        } else {
+                            pr.center() - g.size() / 2.0
+                        };
+                        let bg = Rect::from_min_size(at, g.size()).expand2(egui::vec2(6.0, 3.0));
+                        painter.rect_filled(bg, 4.0, Color32::from_black_alpha(170));
+                        painter.galley(at, g, PARAGRAPH());
+                    }
                     props_top = pr.bottom() + 12.0;
                 }
                 let prect = Rect::from_min_max(Pos2::new(right.left(), props_top), right.max);

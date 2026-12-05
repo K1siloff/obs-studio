@@ -548,6 +548,7 @@ impl App {
                     sizes: Vec::new(),
                     boxes: Vec::new(),
                     content: true,
+                    video_sizes: None,
                 };
                 if !p.source_fit(&src, area) {
                     painter.text(

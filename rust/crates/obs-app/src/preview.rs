@@ -50,6 +50,8 @@ enum Look {
     Color(Color32),
     Scene(String),
     Frame(&'static str),
+    /// Rendue par le moteur vidéo, sans équivalent ici (texte, diaporama).
+    Rendered,
 }
 
 /// Couleur d'OBS (`0xAABBGGRR`).
@@ -88,6 +90,8 @@ pub struct Painter<'a> {
     /// Images et couleurs dessinées ici ; faux quand le moteur vidéo a
     /// déjà rendu la scène (il ne reste que cadres, étiquettes et sélection).
     pub content: bool,
+    /// Tailles des sources rendues par le moteur vidéo, filtres compris.
+    pub video_sizes: Option<&'a std::collections::HashMap<String, (u32, u32)>>,
 }
 
 /// Le point est-il dans le quadrilatère convexe (sens quelconque) ?
@@ -113,8 +117,17 @@ impl Painter<'_> {
         Pos2::new(x, y)
     }
 
-    /// Taille et rendu d'une source, s'ils sont connus.
+    /// Taille et rendu d'une source, s'ils sont connus ; la taille du
+    /// moteur vidéo (filtres compris) l'emporte.
     fn look(&mut self, src: &Source) -> Option<((u32, u32), Look)> {
+        let base = self.base_look(src);
+        match self.video_sizes.and_then(|m| m.get(&src.uuid)) {
+            Some(&size) => Some((size, base.map_or(Look::Rendered, |(_, l)| l))),
+            None => base,
+        }
+    }
+
+    fn base_look(&mut self, src: &Source) -> Option<((u32, u32), Look)> {
         let s = &src.settings;
         match src.id.as_str() {
             "scene" | "group" => {
@@ -182,7 +195,7 @@ impl Painter<'_> {
                 self.screen = Affine2 { a: k, b: 0.0, c: 0.0, d: k, tx: r.min.x, ty: r.min.y };
                 self.scene(&inner, c, Affine2::IDENTITY, 1, false);
             }
-            Look::Frame(_) => return false,
+            Look::Frame(_) | Look::Rendered => return false,
         }
         true
     }
@@ -269,6 +282,7 @@ impl Painter<'_> {
                             self.scene(&inner, c, draw, depth + 1, selectable && src.is_group());
                         }
                     }
+                    Look::Rendered => {}
                     Look::Frame(glyph) => {
                         let fill = Color32::from_rgba_unmultiplied(79, 94, 101, 40);
                         self.painter.add(Shape::convex_polygon(

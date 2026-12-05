@@ -10,6 +10,20 @@ use obs_scene::{Affine2, BlendMethod, BlendType, Canvas, ScaleFilter, Scene, Sce
 use obs_video::{Blend, Engine, Layer, Node, TexId, Texture, Transition, TransitionFx};
 use std::collections::HashMap;
 
+#[path = "video_filters.rs"]
+mod filters;
+
+/// Traitement de l'alpha d'une image (`gs_image_alpha_mode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Alpha {
+    /// `GS_IMAGE_ALPHA_PREMULTIPLY`
+    Premultiply,
+    /// `GS_IMAGE_ALPHA_PREMULTIPLY_SRGB` (« alpha linéaire »).
+    PremultiplySrgb,
+    /// `GS_IMAGE_ALPHA_STRAIGHT` (masques).
+    Straight,
+}
+
 /// Une cible : sa texture et son identifiant dans egui.
 struct Target {
     tex: Texture,
@@ -27,7 +41,7 @@ struct Img {
     size: (u32, u32),
     /// Fichier et `linear_alpha` au chargement : relue s'ils changent.
     path: String,
-    linear: bool,
+    alpha: Alpha,
     /// `unload` : libérée quand la source n'est plus affichée.
     unload: bool,
     /// Date du fichier, relue chaque seconde (`image_source_tick`).
@@ -161,13 +175,13 @@ fn gif_loop_max(d: &[u8]) -> u32 {
     loop_max
 }
 
-/// `gs_premultiply_xyza_loop` (`linear_alpha` désactivé) ou
-/// `gs_premultiply_xyza_srgb_loop`.
-fn premultiply(rgba: &mut [u8], linear: bool) {
-    if linear {
-        obs_video::premultiply_srgb(rgba);
-    } else {
-        obs_video::premultiply(rgba);
+/// `gs_premultiply_xyza_loop` (`linear_alpha` désactivé),
+/// `gs_premultiply_xyza_srgb_loop`, ou rien (alpha droit).
+fn premultiply(rgba: &mut [u8], alpha: Alpha) {
+    match alpha {
+        Alpha::PremultiplySrgb => obs_video::premultiply_srgb(rgba),
+        Alpha::Premultiply => obs_video::premultiply(rgba),
+        Alpha::Straight => {}
     }
 }
 
@@ -175,7 +189,7 @@ fn premultiply(rgba: &mut [u8], linear: bool) {
 /// Taille, pixels de la première image, animation.
 type Decoded = ((u32, u32), Vec<u8>, Option<Anim>);
 
-fn decode_image(path: &str, linear: bool) -> Option<Decoded> {
+fn decode_image(path: &str, alpha: Alpha) -> Option<Decoded> {
     use image::AnimationDecoder;
     let gif =
         std::path::Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("gif"));
@@ -203,7 +217,7 @@ fn decode_image(path: &str, linear: bool) -> Option<Decoded> {
                 .into_iter()
                 .map(|f| {
                     let mut px = f.into_buffer().into_raw();
-                    premultiply(&mut px, linear);
+                    premultiply(&mut px, alpha);
                     px
                 })
                 .collect();
@@ -222,7 +236,7 @@ fn decode_image(path: &str, linear: bool) -> Option<Decoded> {
     }
     let mut rgba = image::open(path).ok()?.to_rgba8();
     let size = rgba.dimensions();
-    premultiply(&mut rgba, linear);
+    premultiply(&mut rgba, alpha);
     Some((size, rgba.into_raw(), None))
 }
 
@@ -265,6 +279,15 @@ pub struct Video {
     preview: Option<Loaded>,
     /// Diaporamas, par source.
     slides: HashMap<String, crate::slideshow::SlideShow>,
+    /// États des filtres vidéo, par uuid de filtre.
+    filter_states: HashMap<String, filters::FilterState>,
+    /// Fréquence d'images du profil (`fps_num`, `fps_den`).
+    pub fps: (u32, u32),
+    /// Blanc SDR du profil, en nits (`obs_get_video_sdr_white_level`).
+    pub sdr_white: f32,
+    /// Taille de chaque source rendue, filtres compris
+    /// (`obs_source_get_width`).
+    sizes: HashMap<String, (u32, u32)>,
 }
 
 /// Clé des images d'un diaporama : les diapositives sont des sources
@@ -516,6 +539,10 @@ fn transformed(nodes: Vec<Node>, m: &Affine2) -> Vec<Node> {
                 t.xf = t.xf.then(m);
                 Node::Transition(t)
             }
+            Node::Filter(mut f) => {
+                f.xf = f.xf.then(m);
+                Node::Filter(f)
+            }
         })
         .collect()
 }
@@ -553,6 +580,10 @@ impl Video {
             item_trans: HashMap::new(),
             preview: None,
             slides: HashMap::new(),
+            filter_states: HashMap::new(),
+            fps: (30, 1),
+            sdr_white: 300.0,
+            sizes: HashMap::new(),
         })
     }
 
@@ -570,9 +601,23 @@ impl Video {
             }
             _ => true,
         });
+        // Filtres qui n'ont pas été rendus à l'image précédente : leur
+        // état est libéré (un défilement repart de zéro à l'affichage).
+        let gone: Vec<String> =
+            self.filter_states.iter().filter(|(_, st)| st.seen + 1 < frame).map(|(k, _)| k.clone()).collect();
+        for k in gone {
+            if let Some(st) = self.filter_states.remove(&k) {
+                freed.extend(st.textures());
+            }
+        }
         if !freed.is_empty() {
             self.engine.retain_textures(|id| !freed.contains(&id));
         }
+    }
+
+    /// Tailles des sources rendues, filtres compris.
+    pub fn sizes(&self) -> &HashMap<String, (u32, u32)> {
+        &self.sizes
     }
 
     /// Image d'une source image (`image_source_update`, `_tick`) :
@@ -580,28 +625,31 @@ impl Video {
     /// fichier change, GIF animé tant que la source est affichée.
     fn image(&mut self, src: &Source) -> Option<(TexId, (u32, u32))> {
         let st = &src.settings;
-        let path = st.get_string("file");
-        let linear = st.get_bool("linear_alpha");
-        let unload = st.get_bool("unload");
+        let alpha = if st.get_bool("linear_alpha") { Alpha::PremultiplySrgb } else { Alpha::Premultiply };
+        self.image_file(&src.uuid, st.get_string("file"), alpha, st.get_bool("unload"))
+    }
+
+    /// Image `path` gardée sous la clé `key`.
+    fn image_file(&mut self, key: &str, path: &str, alpha: Alpha, unload: bool) -> Option<(TexId, (u32, u32))> {
         let modified = || std::fs::metadata(path).and_then(|m| m.modified()).ok();
         let now = std::time::Instant::now();
         let mut reload = false;
-        if let Some(Some(img)) = self.images.get_mut(&src.uuid) {
-            reload = img.path != path || img.linear != linear;
+        if let Some(Some(img)) = self.images.get_mut(key) {
+            reload = img.path != path || img.alpha != alpha;
             // Fichier modifié : relu, comme OBS qui surveille sa date.
             if img.checked.elapsed().as_secs_f32() >= 1.0 {
                 img.checked = now;
                 reload |= modified() != img.modified;
             }
             img.unload = unload;
-        } else if let Some(None) = self.images.get(&src.uuid) {
+        } else if let Some(None) = self.images.get(key) {
             reload = true;
         }
-        if reload && let Some(Some(old)) = self.images.remove(&src.uuid) {
+        if reload && let Some(Some(old)) = self.images.remove(key) {
             self.engine.retain_textures(|id| id != old.id);
         }
-        if !self.images.contains_key(&src.uuid) {
-            let img = decode_image(path, linear).map(|(size, px, anim)| {
+        if !self.images.contains_key(key) {
+            let img = decode_image(path, alpha).map(|(size, px, anim)| {
                 let id = self.next_id;
                 self.next_id += 1;
                 self.engine.upload(id, size.0, size.1, &px);
@@ -609,7 +657,7 @@ impl Video {
                     id,
                     size,
                     path: path.to_owned(),
-                    linear,
+                    alpha,
                     unload,
                     modified: modified(),
                     checked: now,
@@ -617,10 +665,10 @@ impl Video {
                     anim,
                 }
             });
-            self.images.insert(src.uuid.clone(), img);
+            self.images.insert(key.to_owned(), img);
         }
         let frame = self.frame;
-        let img = self.images.get_mut(&src.uuid)?.as_mut()?;
+        let img = self.images.get_mut(key)?.as_mut()?;
         if let Some(a) = img.anim.as_mut() {
             // Source masquée puis réaffichée : `restart_gif`, puis
             // `last_time` repart de maintenant.
@@ -770,11 +818,21 @@ impl Video {
     pub fn forget_images(&mut self) {
         self.texts.clear();
         self.images.clear();
+        self.filter_states.clear();
         self.engine.retain_textures(|_| false);
     }
 
-    /// `obs_source_video_render` d'une source : sa taille et ses dessins.
+    /// `obs_source_video_render` d'une source : sa taille et ses dessins,
+    /// filtres vidéo compris.
     fn content(&mut self, l: &Loaded, src: &Source, depth: usize) -> Option<Content> {
+        let raw = self.source_content(l, src, depth)?;
+        let c = self.apply_filters(l, src, raw);
+        self.sizes.insert(src.uuid.clone(), c.0);
+        Some(c)
+    }
+
+    /// Rendu propre de la source, sans ses filtres.
+    fn source_content(&mut self, l: &Loaded, src: &Source, depth: usize) -> Option<Content> {
         match src.id.as_str() {
             "color_source" => {
                 let (size, c) = color_of(src);
@@ -1536,7 +1594,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.gif");
         std::fs::write(&path, gif(3, 50, Some(Repeat::Finite(1)))).unwrap();
-        let (size, first, anim) = decode_image(path.to_str().unwrap(), false).unwrap();
+        let (size, first, anim) = decode_image(path.to_str().unwrap(), Alpha::Premultiply).unwrap();
         let mut a = anim.expect("animé");
         assert_eq!(size, (4, 2));
         assert_eq!(a.frames.len(), 3);
@@ -1558,7 +1616,7 @@ mod tests {
         assert_eq!((a.cur_frame, a.cur_loop, a.cur_time), (0, 0, 0));
         // Un GIF d'une image est une image fixe.
         std::fs::write(&path, gif(1, 50, None)).unwrap();
-        assert!(decode_image(path.to_str().unwrap(), false).unwrap().2.is_none());
+        assert!(decode_image(path.to_str().unwrap(), Alpha::Premultiply).unwrap().2.is_none());
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1566,11 +1624,11 @@ mod tests {
     fn alpha_premultiplie_comme_libobs() {
         // `gs_premultiply_xyza` : 200 × 128/255 = 100,39 → 100.
         let mut px = [200u8, 100, 0, 128];
-        premultiply(&mut px, false);
+        premultiply(&mut px, Alpha::Premultiply);
         assert_eq!(px, [100, 50, 0, 128]);
         // `gs_premultiply_xyza_srgb` : en linéaire, plus sombre.
         let mut px = [200u8, 100, 0, 128];
-        premultiply(&mut px, true);
+        premultiply(&mut px, Alpha::PremultiplySrgb);
         assert_eq!(px[3], 128);
         assert!(px[0] > 100 && px[0] < 160, "{px:?}");
     }

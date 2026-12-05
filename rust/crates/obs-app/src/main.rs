@@ -1017,7 +1017,12 @@ impl App {
     /// changée ailleurs (clic hors mode studio, WebSocket, raccourci,
     /// commutateur…) y passe avec la transition choisie (`TransitionToScene`).
     fn follow_program_video(&mut self) {
+        let levels = self.profile.as_ref().map(|p| (p.fps_frac, p.sdr_white));
         let Some(v) = self.video.as_mut() else { return };
+        if let Some((fps, sdr_white)) = levels {
+            v.fps = fps;
+            v.sdr_white = sdr_white;
+        }
         if v.tick_program() {
             self.transition_stopped();
         }

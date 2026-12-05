@@ -63,7 +63,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Changer de scène au clic | Fait | |
 | Ajouter, supprimer, renommer, dupliquer une scène | Fait | renommage sur place, suppression confirmée, annulable |
 | Réordonner (glisser, flèches) | Fait | glisser-déposer animé, flèches, menu |
-| Filtres de scène | Fait | Clic droit d'une scène > Filtres : la fenêtre Filtres d'OBS (voir « Filtres d'une source »), liste d'effets seule comme pour une source sans audio. L'image filtrée attend le moteur de rendu (ligne « Filtres vidéo »). |
+| Filtres de scène | Fait | Clic droit d'une scène > Filtres : la fenêtre Filtres d'OBS (voir « Filtres d'une source »), liste d'effets seule comme pour une source sans audio. Les filtres d'une scène s'appliquent à son rendu (ligne « Filtres vidéo »). |
 | Transition propre à une scène, durée | Fait | Clic droit d'une scène > Forcer une transition (Aucune, les transitions de la collection, durée 50 à 20000 ms), rangée comme OBS dans `private_settings` (`transition`, `transition_duration`, 300 par défaut) sans étape d'annulation. OBS l'applique ; le passage au programme d'ici reste instantané tant qu'il n'y a pas de moteur de rendu. |
 | Afficher dans la multivue | Fait | Case du clic droit d'une scène, rangée comme OBS (`show_in_multiview`, vrai par défaut) ; la multivue elle-même est la ligne « Multivue ». |
 | Raccourcis de scène | Fait | « Passer à la scène » pour chaque scène (programme hors mode studio, aperçu en mode studio) et paire « Afficher / Cacher » pour chaque élément (`libobs.show_scene_item.<id>`), touches lues dans « hotkeys » de la scène ou du groupe, libellés suivis au renommage ; un appui ne crée pas d'étape d'annulation, comme OBS |
@@ -219,7 +219,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Source VLC | Absent | |
 | Navigateur | Partiel | propriétés d'OBS modifiables ; pas de moteur navigateur |
 | Scène imbriquée, groupe | Fait | rendus récursivement, transitions d'affichage des éléments (et des enfants d'un groupe) |
-| Filtres vidéo (chroma key, clé couleur, correction, LUT, rognage, défilement, netteté, masque, mise à l'échelle, délai, HDR) | Partiel | `get_defaults` et `get_properties` des 15 filtres vidéo d'obs-filters portés (`props_filters.rs`, v1 et v2, rappels compris, LUT de l'OBS installé, résolutions de la base) : ajout, réglages et ordre enregistrés comme OBS. Pas encore d'image filtrée : moteur de rendu (phase 4). |
+| Filtres vidéo (chroma key, clé couleur, correction, LUT, rognage, défilement, netteté, masque, mise à l'échelle, délai, HDR) | Fait | `get_defaults` et `get_properties` des 15 filtres vidéo d'obs-filters (`props_filters.rs`, v1 et v2, rappels compris). Rendu sur le GPU (`video_filters.rs`, effets d'obs-filters en WGSL) : chaque filtre actif, dans l'ordre du fichier, reçoit le rendu de sa cible dans une texture vidée (`obs_source_process_filter_begin`) puis le dessine avec son effet ; mélange ONE/INVSRCALPHA ou alpha droit (incrustations v1), lecture sRGB des v2. Réglages traduits comme les `*_update` : rognage relatif ou absolu, défilement (vitesse, boucle WRAP ou bord transparent, remise à zéro à l'affichage), mise à l'échelle (`%dx%d`, `%d:%d`, canevas de base, point/bilinéaire/bicubique/lanczos/aire, lowres sous ×2, aire agrandie, correction d'aspect), correction des couleurs v1 et v2 (matrices contraste, luminosité, saturation, teinte en quaternion, opacité, couleurs multipliée/ajoutée, gamma), incrustations par couleur, chrominance (Cb/Cr, flou en boîte, débordement) et luminance v1/v2 avec les préréglages, netteté, masque/mélange (5 effets, image en alpha droit relue quand le fichier change, GIF animé, proportions gardées), LUT (PNG 512×512 en cube 64³, .cube 1D/3D avec domaine, demi-flottants de libobs, techniques Draw3D/Alpha/Amount/Domain/1D), délai de rendu (images gardées à la fréquence du profil, rien avant la dernière). Espace de couleur suivi comme libobs : « SDR sur HDR » (GammaSrgb ou GammaPower, blanc SDR du profil) passe en 709 étendu (textures 16 bits flottants), les filtres v2 s'y effacent, rognage/défilement/échelle/délai y passent par `DrawTonemap` vers sRGB, « Mappage tonal HDR » (Reinhard, MaxRGB, MaxRGB SDR) s'y applique. Aperçu de la fenêtre Filtres et de Propriétés avec les filtres ; cadre de sélection à la taille filtrée. Filtres asynchrones (vidéo d'une source asynchrone) avec les captures/médias. |
 | Filtres NVIDIA (fond, écran vert) | Absent | |
 
 ## 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux)
@@ -319,14 +319,14 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
 | 8. Paramètres | 10 | 0 | 0 | 10 |
 | 9. Fenêtres et dialogues d'OBS | 10 | 1 | 6 | 17 |
-| 10. Types de sources (plugins Windows d'OBS) | 6 | 8 | 2 | 16 |
+| 10. Types de sources (plugins Windows d'OBS) | 7 | 7 | 2 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 7 | 0 | 4 | 11 |
 | 14. Motion design | 17 | 0 | 1 | 18 |
-| **Ensemble** | **131** | **15** | **60** | **206** |
+| **Ensemble** | **132** | **14** | **60** | **206** |
 
-Sur 206 fonctions : 131 faites (64 %), 15 partielles (7 %), 60 absentes (29 %).
+Sur 206 fonctions : 132 faites (64 %), 14 partielles (7 %), 60 absentes (29 %).
 
 ## Ordre de travail
 

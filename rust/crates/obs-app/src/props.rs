@@ -1905,6 +1905,7 @@ impl App {
                     sizes: Vec::new(),
                     boxes: Vec::new(),
                     content: true,
+                    video_sizes: None,
                 };
                 if !audio_only && rendered.is_none() && !p.source_fit(&src, rect.shrink(6.0)) {
                     painter.text(

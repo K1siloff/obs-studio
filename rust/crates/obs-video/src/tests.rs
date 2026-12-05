@@ -317,3 +317,310 @@ fn courbes_des_transitions() {
     assert!((cubic_ease_in_out(0.25) - 0.0625).abs() < 1e-6);
     assert_eq!(smoothstep(0.0, 0.5, 0.25), 0.5);
 }
+
+/// Filtre d'une texture `w × h` dessinée telle quelle à l'origine.
+fn filter(tex: TexId, w: u32, h: u32, out: (u32, u32), fx: FilterFx) -> Node {
+    Node::Filter(Box::new(Filter {
+        xf: Affine2::IDENTITY,
+        width: out.0,
+        height: out.1,
+        in_width: w,
+        in_height: h,
+        input: vec![Node::Texture {
+            xf: Affine2::IDENTITY,
+            width: w as f32,
+            height: h as f32,
+            tex,
+            blend: Blend::Straight,
+            srgb: true,
+            point: false,
+        }],
+        fx,
+        srgb: true,
+        premultiplied: true,
+        hdr_in: false,
+        tonemap: false,
+    }))
+}
+
+/// Texture 4 × 2 : moitié gauche `a`, moitié droite `b`.
+fn halves(e: &mut Engine, id: TexId, a: [u8; 4], b: [u8; 4]) {
+    let mut rgba = Vec::new();
+    for _y in 0..2 {
+        for x in 0..4 {
+            rgba.extend_from_slice(if x < 2 { &a } else { &b });
+        }
+    }
+    e.upload(id, 4, 2, &rgba);
+}
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const GREEN: [u8; 4] = [0, 255, 0, 255];
+const CLEAR: [u8; 4] = [0, 0, 0, 0];
+
+fn run(e: &mut Engine, w: u32, h: u32, n: Node) -> Vec<u8> {
+    let t = e.create_target(w, h);
+    e.render(&t, &[n]);
+    e.read(&t)
+}
+
+#[test]
+fn filtre_rognage_et_defilement() {
+    let Some(mut e) = engine() else { return };
+    halves(&mut e, 1, RED, GREEN);
+    // Moitié droite seule.
+    let img =
+        run(&mut e, 2, 2, filter(1, 4, 2, (2, 2), FilterFx::Crop { mul: [0.5, 1.0], add: [0.5, 0.0], repeat: false }));
+    assert_eq!(px(&img, 2, 0, 0), GREEN);
+    assert_eq!(px(&img, 2, 1, 1), GREEN);
+    // Hors de l'image : bord transparent (AddressU = Border).
+    let img =
+        run(&mut e, 2, 2, filter(1, 4, 2, (2, 2), FilterFx::Crop { mul: [0.5, 1.0], add: [0.75, 0.0], repeat: false }));
+    assert_eq!(px(&img, 2, 0, 0), GREEN);
+    assert_eq!(px(&img, 2, 1, 0), CLEAR);
+    // Défilement d'une demi-largeur en boucle (GS_ADDRESS_WRAP).
+    let img =
+        run(&mut e, 4, 2, filter(1, 4, 2, (4, 2), FilterFx::Crop { mul: [1.0, 1.0], add: [0.5, 0.0], repeat: true }));
+    assert_eq!(px(&img, 4, 0, 0), GREEN);
+    assert_eq!(px(&img, 4, 1, 0), GREEN);
+    assert_eq!(px(&img, 4, 2, 0), RED);
+    assert_eq!(px(&img, 4, 3, 1), RED);
+}
+
+#[test]
+fn filtre_correction_des_couleurs() {
+    let Some(mut e) = engine() else { return };
+    halves(&mut e, 1, RED, GREEN);
+    // Rouge et bleu échangés (lignes de la matrice d'OBS).
+    let matrix = [[0.0, 0.0, 1.0, 0.0], [0.0, 1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+    let img = run(&mut e, 4, 2, filter(1, 4, 2, (4, 2), FilterFx::ColorMatrix { gamma: 1.0, matrix }));
+    assert_eq!(px(&img, 4, 0, 0), [0, 0, 255, 255]);
+    assert_eq!(px(&img, 4, 3, 1), GREEN);
+    // Opacité à 50 % (t.w) : alpha 128, couleur prémultipliée puis
+    // remise en alpha droit par la cible.
+    let matrix = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 0.5]];
+    let img = run(&mut e, 4, 2, filter(1, 4, 2, (4, 2), FilterFx::ColorMatrix { gamma: 1.0, matrix }));
+    let p = px(&img, 4, 0, 0);
+    assert!((p[3] as i32 - 128).abs() <= 1, "{p:?}");
+}
+
+#[test]
+fn filtres_d_incrustation() {
+    let Some(mut e) = engine() else { return };
+    halves(&mut e, 1, GREEN, RED);
+    let key = |v1| FilterFx::ColorKey {
+        v1,
+        color: [1.0; 4],
+        opacity: 1.0,
+        contrast: 1.0,
+        brightness: 0.0,
+        gamma: 1.0,
+        key: [0.0, 1.0, 0.0, 1.0],
+        similarity: 0.4,
+        smoothness: 0.08,
+    };
+    for v1 in [false, true] {
+        let img = run(&mut e, 4, 2, filter(1, 4, 2, (4, 2), key(v1)));
+        assert_eq!(px(&img, 4, 0, 0)[3], 0, "v1 = {v1}");
+        assert_eq!(px(&img, 4, 3, 0), RED, "v1 = {v1}");
+    }
+    // Incrustation chromatique : clé verte en (Cb, Cr).
+    let chroma = [-0.338572 + 0.501961, -0.398942 + 0.501961];
+    let fx = |v1| FilterFx::ChromaKey {
+        v1,
+        color: [1.0; 4],
+        opacity: 1.0,
+        contrast: 1.0,
+        brightness: 0.0,
+        gamma: 1.0,
+        chroma,
+        pixel_size: [0.25, 0.5],
+        similarity: 0.4,
+        smoothness: 0.08,
+        spill: 0.1,
+    };
+    for v1 in [false, true] {
+        let img = run(&mut e, 4, 2, filter(1, 4, 2, (4, 2), fx(v1)));
+        assert_eq!(px(&img, 4, 0, 0)[3], 0, "v1 = {v1}");
+        assert_eq!(px(&img, 4, 3, 1), RED, "v1 = {v1}");
+    }
+    // Incrustation de luminance : le noir disparaît, le blanc reste.
+    halves(&mut e, 2, [0, 0, 0, 255], [255, 255, 255, 255]);
+    for v1 in [false, true] {
+        let fx = FilterFx::LumaKey { v1, max: 1.0, min: 0.1, max_smooth: 0.0, min_smooth: 0.0 };
+        let img = run(&mut e, 4, 2, filter(2, 4, 2, (4, 2), fx));
+        assert_eq!(px(&img, 4, 0, 0)[3], 0, "v1 = {v1}");
+        assert_eq!(px(&img, 4, 3, 0), [255, 255, 255, 255], "v1 = {v1}");
+    }
+}
+
+#[test]
+fn filtre_nettete_sans_bord() {
+    let Some(mut e) = engine() else { return };
+    halves(&mut e, 1, [128, 128, 128, 255], [128, 128, 128, 255]);
+    let img = run(&mut e, 4, 2, filter(1, 4, 2, (4, 2), FilterFx::Sharpen { sharpness: 0.5, width: 4.0, height: 2.0 }));
+    assert_eq!(px(&img, 4, 1, 1), [128, 128, 128, 255]);
+}
+
+#[test]
+fn filtre_masque_et_melange() {
+    let Some(mut e) = engine() else { return };
+    halves(&mut e, 1, RED, RED);
+    // Image : colonne gauche transparente, droite opaque grise.
+    halves(&mut e, 9, [0, 0, 0, 0], [128, 128, 128, 255]);
+    let mask = |mode| FilterFx::Mask { image: 9, mode, color: [1.0; 4], mul: [1.0, 1.0], add: [0.0, 0.0] };
+    let img = run(&mut e, 4, 2, filter(1, 4, 2, (4, 2), mask(0)));
+    assert_eq!(px(&img, 4, 0, 0), CLEAR);
+    assert_eq!(px(&img, 4, 3, 0), RED);
+    // Multiplication : rouge × gris (lu en sRGB) = rouge sombre.
+    let img = run(&mut e, 4, 2, filter(1, 4, 2, (4, 2), mask(3)));
+    let p = px(&img, 4, 3, 0);
+    assert!((p[0] as i32 - 128).abs() <= 1 && p[1] == 0 && p[3] == 255, "{p:?}");
+}
+
+#[test]
+fn filtre_lut_3d_et_1d() {
+    let Some(mut e) = engine() else { return };
+    halves(&mut e, 1, RED, GREEN);
+    // Cube 2³ qui inverse les couleurs.
+    let mut cube = Vec::new();
+    for b in 0..2u8 {
+        for g in 0..2u8 {
+            for r in 0..2u8 {
+                cube.extend_from_slice(&[255 - r * 255, 255 - g * 255, 255 - b * 255, 255]);
+            }
+        }
+    }
+    e.upload_lut_srgb8(20, 2, &cube);
+    for mode in 0..4 {
+        let fx = FilterFx::Lut3d {
+            lut: 20,
+            mode,
+            amount: 1.0,
+            scale: [0.5; 3],
+            offset: [0.25; 3],
+            min: [0.0; 3],
+            max: [1.0; 3],
+        };
+        let img = run(&mut e, 4, 2, filter(1, 4, 2, (4, 2), fx));
+        assert_eq!(px(&img, 4, 0, 0), [0, 255, 255, 255], "mode {mode}");
+        assert_eq!(px(&img, 4, 3, 0), [255, 0, 255, 255], "mode {mode}");
+    }
+    // LUT 1D inversée en demi-flottants.
+    let one = 0x3C00u16;
+    e.upload_lut_f16(21, 2, false, &[one, one, one, one, 0, 0, 0, one]);
+    let fx = FilterFx::Lut1d { lut: 21, amount: 1.0, scale: [0.5; 3], offset: [0.25; 3], min: [0.0; 3], max: [1.0; 3] };
+    let img = run(&mut e, 4, 2, filter(1, 4, 2, (4, 2), fx));
+    assert_eq!(px(&img, 4, 0, 0), [0, 255, 255, 255]);
+}
+
+#[test]
+fn filtre_mise_a_l_echelle_et_cible_vide() {
+    let Some(mut e) = engine() else { return };
+    halves(&mut e, 1, RED, GREEN);
+    let fx = FilterFx::Scale { kind: ScaleKind::Point, undistort: None };
+    let img = run(&mut e, 8, 4, filter(1, 4, 2, (8, 4), fx));
+    assert_eq!(px(&img, 8, 0, 0), RED);
+    assert_eq!(px(&img, 8, 7, 3), GREEN);
+    let fx = FilterFx::Scale { kind: ScaleKind::Bicubic, undistort: Some(1.0) };
+    let img = run(&mut e, 8, 4, filter(1, 4, 2, (8, 4), fx));
+    assert_eq!(px(&img, 8, 0, 0), RED);
+    // Cible sans contenu : rien n'est dessiné.
+    let n = Node::Filter(Box::new(Filter {
+        xf: Affine2::IDENTITY,
+        width: 2,
+        height: 2,
+        in_width: 2,
+        in_height: 2,
+        input: Vec::new(),
+        fx: FilterFx::Sharpen { sharpness: 0.0, width: 2.0, height: 2.0 },
+        srgb: true,
+        premultiplied: true,
+        hdr_in: false,
+        tonemap: false,
+    }));
+    assert_eq!(px(&run(&mut e, 2, 2, n), 2, 0, 0), CLEAR);
+}
+
+#[test]
+fn rendu_garde_dans_une_texture() {
+    let Some(mut e) = engine() else { return };
+    let red = color_srgb(0xFF0000FF);
+    e.render_to_texture(
+        40,
+        2,
+        2,
+        false,
+        &[Node::Solid {
+            xf: Affine2::IDENTITY,
+            width: 2.0,
+            height: 2.0,
+            color: red,
+            blend: Blend::Straight,
+            srgb: true,
+        }],
+    );
+    assert_eq!(e.texture_size(40), Some((2, 2)));
+    let img = run(
+        &mut e,
+        2,
+        2,
+        Node::Texture {
+            xf: Affine2::IDENTITY,
+            width: 2.0,
+            height: 2.0,
+            tex: 40,
+            blend: Blend::Premultiplied,
+            srgb: true,
+            point: false,
+        },
+    );
+    assert_eq!(px(&img, 2, 1, 1), RED);
+}
+
+/// Une texture blanche (ou `c`) 2 × 2 passée par « SDR sur HDR » dans une
+/// texture étendue, puis par `fx2` (avec ou sans `DrawTonemap`).
+fn hdr_chain(e: &mut Engine, c: [u8; 4], sdr: FilterFx, fx2: FilterFx, tonemap: bool) -> [u8; 4] {
+    e.upload(30, 2, 2, &[c, c, c, c].concat());
+    let first = filter(30, 2, 2, (2, 2), sdr);
+    let n = Node::Filter(Box::new(Filter {
+        xf: Affine2::IDENTITY,
+        width: 2,
+        height: 2,
+        in_width: 2,
+        in_height: 2,
+        input: vec![first],
+        fx: fx2,
+        srgb: true,
+        premultiplied: true,
+        hdr_in: true,
+        tonemap,
+    }));
+    px(&run(e, 2, 2, n), 2, 1, 1)
+}
+
+#[test]
+fn espace_etendu_et_mappage_tonal() {
+    let Some(mut e) = engine() else { return };
+    let white = [255, 255, 255, 255];
+    let crop = FilterFx::Crop { mul: [1.0, 1.0], add: [0.0, 0.0], repeat: false };
+    let double = FilterFx::SdrOnHdr { multiplier: 2.0, power: 2.4, gamma_power: false };
+    // 2,0 gardé dans la texture étendue : rogné tel quel, il sature.
+    assert_eq!(hdr_chain(&mut e, white, double.clone(), crop.clone(), false), white);
+    // DrawTonemap : Reinhard (2 / 3, puissance 1/2,4, linéarisé) → 215.
+    let p = hdr_chain(&mut e, white, double.clone(), crop, true);
+    assert!((p[0] as i32 - 215).abs() <= 1 && p[0] == p[1] && p[1] == p[2] && p[3] == 255, "{p:?}");
+    // Mappage tonal HDR, Reinhard au blanc SDR (multiplicateur 1) : pareil.
+    let tm = FilterFx::HdrTonemap { mode: 0, multiplier: 1.0, input_nits: 4000.0, output_nits: 1000.0 };
+    let p = hdr_chain(&mut e, white, double.clone(), tm, false);
+    assert!((p[0] as i32 - 215).abs() <= 1, "{p:?}");
+    // MaxRGB HDR : 2,0 reste sous la crête de sortie, inchangé (sature).
+    let tm = FilterFx::HdrTonemap { mode: 1, multiplier: 300.0 / 10000.0, input_nits: 4000.0, output_nits: 1000.0 };
+    assert_eq!(hdr_chain(&mut e, white, double, tm, false)[0], 255);
+    // GammaPower 2,4 : gris sRGB 128 → 0,502^2,4 linéaire → 121.
+    let gray = [128, 128, 128, 255];
+    let power = FilterFx::SdrOnHdr { multiplier: 1.0, power: 2.4, gamma_power: true };
+    let crop = FilterFx::Crop { mul: [1.0, 1.0], add: [0.0, 0.0], repeat: false };
+    let p = hdr_chain(&mut e, gray, power, crop, false);
+    assert!((p[0] as i32 - 121).abs() <= 1, "{p:?}");
+}

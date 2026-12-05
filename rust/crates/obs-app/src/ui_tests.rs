@@ -3868,3 +3868,136 @@ fn diaporama_rendu_et_raccourcis() {
     h.run_steps(1);
     assert_eq!(px(&h, 100, 50), [255, 0, 0, 255]);
 }
+
+/// Filtres vidéo dans le rendu : rognage puis correction des couleurs
+/// (couleur ajoutée), un défilement désactivé ignoré ; même rendu dans
+/// l'aperçu de la fenêtre des filtres, taille filtrée pour la sélection.
+#[test]
+fn filtres_video_dans_le_rendu() {
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let uuid = "00000000-0000-4000-8000-0000000000ca";
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Carré", "uuid": uuid, "id": "color_source", "versioned_id": "color_source_v3",
+        "settings": {"color": 0xFF00_00FFu32, "width": 100, "height": 100},
+        "filters": [
+            {"name": "Rogner", "uuid": "00000000-0000-4000-8000-0000000000cb", "id": "crop_filter",
+             "versioned_id": "crop_filter", "settings": {"left": 50}},
+            {"name": "Couleur", "uuid": "00000000-0000-4000-8000-0000000000cc", "id": "color_filter",
+             "versioned_id": "color_filter_v2", "settings": {"color_add": 0x00FF_0000}},
+            {"name": "Défilement", "uuid": "00000000-0000-4000-8000-0000000000cd", "id": "scroll_filter",
+             "versioned_id": "scroll_filter", "enabled": false, "settings": {"speed_x": 500.0}}
+        ]
+    }));
+    json["sources"][0]["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!(
+        {"name": "Carré", "source_uuid": uuid, "id": 4, "visible": true, "locked": false}
+    ));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(3);
+    let px = |h: &Harness<'static, App>, key: &str, x: usize, y: usize| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(key).unwrap();
+        let i = (y * w as usize + x) * 4;
+        [img[i], img[i + 1], img[i + 2], img[i + 3]]
+    };
+    let out = crate::video::Video::OUTPUT;
+    // Moitié droite du carré rouge, dessinée sur 50 × 100, plus du bleu.
+    assert_eq!(px(&h, out, 25, 50), [255, 0, 255, 255]);
+    assert_eq!(px(&h, out, 49, 99), [255, 0, 255, 255]);
+    assert_eq!(px(&h, out, 75, 50), [0xD1, 0xD1, 0xD1, 255], "rogné : le fond");
+    assert_eq!(h.state().video.as_ref().unwrap().sizes().get(uuid), Some(&(50, 100)));
+    // Fenêtre des filtres : la source filtrée en aperçu.
+    h.state_mut().open_filters(uuid);
+    h.run_steps(2);
+    let key = format!("source:{uuid}");
+    let (w, hh, _) = h.state().video.as_ref().unwrap().read(&key).expect("aperçu rendu");
+    assert_eq!((w, hh), (50, 100));
+    assert_eq!(px(&h, &key, 10, 10), [255, 0, 255, 255]);
+}
+
+/// « SDR sur HDR » (600 nits sur un blanc SDR de 300 : ×2) : la correction
+/// des couleurs v2 qui suit est sautée (espace étendu), le rognage dessine
+/// dans l'élément sRGB avec `DrawTonemap` (Reinhard : blanc → 215).
+#[test]
+fn filtres_video_espace_etendu() {
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let uuid = "00000000-0000-4000-8000-0000000000da";
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Blanc", "uuid": uuid, "id": "color_source", "versioned_id": "color_source_v3",
+        "settings": {"color": 0xFFFF_FFFFu32, "width": 100, "height": 100},
+        "filters": [
+            {"name": "SDR", "uuid": "00000000-0000-4000-8000-0000000000db", "id": "sdr_on_hdr_filter",
+             "versioned_id": "sdr_on_hdr_filter", "settings": {"sdr_white_level_nits": 600}},
+            {"name": "Couleur", "uuid": "00000000-0000-4000-8000-0000000000dc", "id": "color_filter",
+             "versioned_id": "color_filter_v2", "settings": {"color_multiply": 0x0000_00FF}},
+            {"name": "Rogner", "uuid": "00000000-0000-4000-8000-0000000000dd", "id": "crop_filter",
+             "versioned_id": "crop_filter", "settings": {"right": 50}}
+        ]
+    }));
+    json["sources"][0]["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!(
+        {"name": "Blanc", "source_uuid": uuid, "id": 5, "visible": true, "locked": false}
+    ));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(3);
+    let (w, _, img) = h.state().video.as_ref().unwrap().read(crate::video::Video::OUTPUT).unwrap();
+    let px = |x: usize, y: usize| {
+        let i = (y * w as usize + x) * 4;
+        [img[i], img[i + 1], img[i + 2], img[i + 3]]
+    };
+    let p = px(25, 50);
+    assert!((p[0] as i32 - 215).abs() <= 1 && p[0] == p[1] && p[1] == p[2] && p[3] == 255, "{p:?}");
+    assert_eq!(px(75, 50), [0xD1, 0xD1, 0xD1, 255], "rogné : le fond");
+}
+
+/// Délai de rendu de 100 ms à 30 i/s : trois images gardées ; rien n'est
+/// dessiné avant la troisième (comme les textures encore vides d'OBS).
+#[test]
+fn filtre_delai_de_rendu() {
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let uuid = "00000000-0000-4000-8000-0000000000ea";
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Rouge", "uuid": uuid, "id": "color_source", "versioned_id": "color_source_v3",
+        "settings": {"color": 0xFF00_00FFu32, "width": 100, "height": 100},
+        "filters": [{"name": "Délai", "uuid": "00000000-0000-4000-8000-0000000000eb", "id": "gpu_delay",
+                     "versioned_id": "gpu_delay", "settings": {"delay_ms": 100}}]
+    }));
+    json["sources"][0]["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!(
+        {"name": "Rouge", "source_uuid": uuid, "id": 6, "visible": true, "locked": false}
+    ));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(mut v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    v.fps = (30, 1);
+    h.state_mut().video = Some(v);
+    let px = |h: &Harness<'static, App>| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(crate::video::Video::OUTPUT).unwrap();
+        let i = (50 * w as usize + 50) * 4;
+        [img[i], img[i + 1], img[i + 2], img[i + 3]]
+    };
+    h.run_steps(1);
+    assert_eq!(px(&h), [0xD1, 0xD1, 0xD1, 255], "une image gardée sur trois : rien");
+    for _ in 0..3 {
+        std::thread::sleep(std::time::Duration::from_millis(45));
+        h.run_steps(1);
+    }
+    assert_eq!(px(&h), [255, 0, 0, 255]);
+}

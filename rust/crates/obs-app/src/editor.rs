@@ -85,6 +85,7 @@ impl App {
             sizes: Vec::new(),
             boxes: Vec::new(),
             content: rendered.is_none(),
+            video_sizes: if rendered.is_some() { self.video.as_ref().map(|v| v.sizes()) } else { None },
         };
         p.scene(&scene, scene.canvas(base), Affine2::IDENTITY, 0, true);
         let (hits, frame, parent, sizes, boxes) = (p.hits, p.selected_frame, p.selected_parent, p.sizes, p.boxes);
