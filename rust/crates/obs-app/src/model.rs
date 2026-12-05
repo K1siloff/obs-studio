@@ -32,6 +32,8 @@ pub fn config_dir() -> Option<PathBuf> {
 
 /// Collection et profil choisis dans OBS (`user.ini`, sinon `global.ini`).
 pub struct Current {
+    /// `SceneCollection` (nom) et `SceneCollectionFile` (fichier).
+    pub collection_name: Option<String>,
     pub collection_file: Option<String>,
     pub profile_dir: Option<String>,
 }
@@ -40,27 +42,14 @@ pub fn current(dir: &Path) -> Current {
     for name in ["user.ini", "global.ini"] {
         if let Ok(c) = Config::open(dir.join(name), OpenType::Existing) {
             let file = c.get_string("Basic", "SceneCollectionFile").map(str::to_owned);
+            let name = c.get_string("Basic", "SceneCollection").map(str::to_owned);
             let profile = c.get_string("Basic", "ProfileDir").map(str::to_owned);
             if file.is_some() || profile.is_some() {
-                return Current { collection_file: file, profile_dir: profile };
+                return Current { collection_name: name, collection_file: file, profile_dir: profile };
             }
         }
     }
-    Current { collection_file: None, profile_dir: None }
-}
-
-/// Les collections de `basic/scenes` (nom de fichier sans extension).
-pub fn collections(dir: &Path) -> Vec<(String, PathBuf)> {
-    let mut out: Vec<(String, PathBuf)> = std::fs::read_dir(dir.join("basic/scenes"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "json"))
-        .filter_map(|p| Some((p.file_stem()?.to_string_lossy().into_owned(), p)))
-        .collect();
-    out.sort_by_key(|a| a.0.to_lowercase());
-    out
+    Current { collection_name: None, collection_file: None, profile_dir: None }
 }
 
 /// Réglages utiles du profil.

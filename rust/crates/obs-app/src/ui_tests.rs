@@ -365,3 +365,48 @@ fn proprietes_du_texte_lignes_visibles() {
     h.run_steps(3);
     assert!(settings_of(&saved(&mut h, &dir), "Titre").get_bool("read_from_file"));
 }
+
+#[test]
+fn collections_et_profils_par_les_menus() {
+    use crate::manage::{Action, Dialog, Kind};
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let ask = |h: &mut Harness<'static, App>, kind, action, text: &str| {
+        h.state_mut().manage =
+            Some(Dialog::Name { kind, action, text: text.to_owned(), error: None, focus: false });
+        h.run_steps(4);
+        h.get_by_label("OK").click();
+        h.run_steps(4);
+    };
+    // Nouvelle collection : fichier créé, ouverte, gardée dans user.ini.
+    ask(&mut h, Kind::Collection, Action::New, "  Concert  ");
+    let path = dir.join("basic/scenes/Concert.json");
+    assert!(path.exists());
+    assert_eq!(h.state().collection.as_deref(), Some(path.as_path()));
+    assert_eq!(h.state().loaded.as_ref().unwrap().order, vec!["Scène"]);
+    let ini = std::fs::read_to_string(dir.join("user.ini")).unwrap();
+    assert!(ini.contains("SceneCollection=Concert") && ini.contains("SceneCollectionFile=Concert.json"), "{ini}");
+    // Nom déjà pris : la fenêtre reste avec l'avertissement d'OBS.
+    ask(&mut h, Kind::Collection, Action::Duplicate, "Essai");
+    assert!(h.state().manage.is_some());
+    assert!(h.query_by_label("⚠  Ce nom existe déjà").is_some() || h.query_by_label_contains("Ce nom existe déjà").is_some());
+    h.state_mut().manage = None;
+    // Renommer la collection ouverte.
+    ask(&mut h, Kind::Collection, Action::Rename, "Concert live");
+    assert!(!path.exists() && dir.join("basic/scenes/Concert_live.json").exists());
+    // Supprimer : retour sur « Essai ».
+    h.state_mut().manage = Some(Dialog::Remove { kind: Kind::Collection, name: "Concert live".into() });
+    h.run_steps(4);
+    h.get_by_label("Oui").click();
+    h.run_steps(4);
+    assert!(!dir.join("basic/scenes/Concert_live.json").exists());
+    assert_eq!(h.state().collection.as_deref(), Some(dir.join("basic/scenes/Essai.json").as_path()));
+    // Profils : nouveau puis dupliqué, le second devient le profil en cours.
+    ask(&mut h, Kind::Profile, Action::New, "Stream");
+    ask(&mut h, Kind::Profile, Action::Duplicate, "Local");
+    assert!(dir.join("basic/profiles/Stream/basic.ini").exists());
+    assert_eq!(h.state().profile_dir.as_deref(), Some("Local"));
+    assert_eq!(h.state().profiles.len(), 2);
+    let ini = std::fs::read_to_string(dir.join("user.ini")).unwrap();
+    assert!(ini.contains("Profile=Local") && ini.contains("ProfileDir=Local"), "{ini}");
+}

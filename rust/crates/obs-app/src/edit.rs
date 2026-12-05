@@ -487,20 +487,9 @@ impl App {
                     }
                 });
             });
-            ui.menu_button("Collection de scènes", |ui| {
-                let current = self.collection.clone();
-                for (name, path) in self.collections.clone() {
-                    let label = if Some(&path) == current.as_ref() {
-                        format!("{}  {name}", icon::CHECK)
-                    } else {
-                        format!("      {name}")
-                    };
-                    if ui.button(label).clicked() && Some(&path) != current.as_ref() {
-                        self.open(path);
-                    }
-                }
-            });
             ui.menu_button("Docks", |ui| self.layout_menu(ui));
+            ui.menu_button("Profil", |ui| self.manage_menu(ui, crate::manage::Kind::Profile));
+            ui.menu_button("Collection de scènes", |ui| self.manage_menu(ui, crate::manage::Kind::Collection));
         });
         if let Some(c) = cmd {
             self.run(c);

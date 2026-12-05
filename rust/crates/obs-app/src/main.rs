@@ -20,6 +20,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod manage;
 mod audio;
 mod chat;
 mod doc;
@@ -178,6 +179,11 @@ pub(crate) enum Page {
 struct App {
     dir: Option<PathBuf>,
     collections: Vec<(String, PathBuf)>,
+    /// Profils de `basic/profiles` (nom de `basic.ini`, dossier).
+    profiles: Vec<manage::Entry>,
+    /// Fenêtre des menus Profil et Collection de scènes.
+    manage: Option<manage::Dialog>,
+    manage_at: Instant,
     collection: Option<PathBuf>,
     profile: Option<Profile>,
     profile_dir: Option<String>,
@@ -283,16 +289,32 @@ impl App {
             Some(d) => {
                 let cur = model::current(d);
                 let profile = cur.profile_dir.as_deref().and_then(|p| model::profile(d, p));
-                (model::collections(d), cur, profile)
+                let list: Vec<(String, PathBuf)> =
+                    manage::scan_collections(d).into_iter().map(|e| (e.name, e.path)).collect();
+                (list, cur, profile)
             }
-            None => (Vec::new(), model::Current { collection_file: None, profile_dir: None }, None),
+            None => (
+                Vec::new(),
+                model::Current { collection_name: None, collection_file: None, profile_dir: None },
+                None,
+            ),
+        };
+        // Comme OBS : la collection nommée dans `user.ini`, sinon son
+        // fichier (avec ou sans `.json`), sinon la première.
+        let by_file = |f: &str| {
+            collections.iter().find(|(_, p)| {
+                p.file_name().is_some_and(|n| n.to_string_lossy() == f)
+                    || p.file_stem().is_some_and(|n| n.to_string_lossy() == f)
+            })
         };
         let collection = current
-            .collection_file
+            .collection_name
             .as_deref()
-            .and_then(|f| collections.iter().find(|(n, _)| n == f))
+            .and_then(|n| collections.iter().find(|(c, _)| c == n))
+            .or_else(|| current.collection_file.as_deref().and_then(by_file))
             .or(collections.first())
             .map(|(_, p)| p.clone());
+        let profiles = dir.as_deref().map(manage::scan_profiles).unwrap_or_default();
         let output_channels = profile.as_ref().map_or(2, |p| channels_of(&p.channels));
         let env = |k: &str| std::env::var(k).ok();
         let shot = std::env::var_os("OBS_RS_SCREENSHOT").map(|p| Shot {
@@ -332,6 +354,9 @@ impl App {
         let mut app = App {
             dir,
             collections,
+            profiles,
+            manage: None,
+            manage_at: Instant::now(),
             collection: None,
             profile,
             profile_dir: current.profile_dir,
@@ -736,6 +761,7 @@ impl eframe::App for App {
 
         self.chat.poll(&ctx);
         self.confirm_modal(&ctx);
+        self.manage_window(&ctx);
         self.transform_window(&ctx);
         self.props_window(&ctx);
         self.sync_audio();
@@ -744,7 +770,8 @@ impl eframe::App for App {
         }
         if self.obs_check.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
             self.obs_check = Some(Instant::now());
-            self.obs_open = doc::obs_running(&mut self.obs_sys);
+            // Un dossier de test n'est pas celui d'OBS.
+            self.obs_open = !self.test && doc::obs_running(&mut self.obs_sys);
         }
         // Blocs détachés : chacun dans sa fenêtre, quelle que soit la page.
         self.detached_windows(&ctx);

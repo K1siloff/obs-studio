@@ -33,10 +33,10 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Ordre : monter, descendre, tout en haut, tout en bas | Fait | menu Édition, clic droit, barre ↑ ↓ |
 | Mise à l'échelle de l'aperçu (fenêtre, canevas, sortie), zoom | Absent | |
 | Verrouiller l'aperçu | Absent | |
-| Menu Profil : nouveau, dupliquer, renommer, supprimer, importer, exporter | Absent | profil lu seulement |
-| Menu Collection : nouvelle, dupliquer, renommer, supprimer, importer, exporter | Absent | |
+| Menu Profil : nouveau, dupliquer, renommer, supprimer, importer, exporter | Fait | comme OBS (dossier tiré du nom, `[General] Name`, `user.ini`) ; désactivé tant qu'OBS est ouvert ; sans l'assistant de configuration (absent) |
+| Menu Collection : nouvelle, dupliquer, renommer, supprimer, importer, exporter | Partiel | tout comme OBS (nom de fichier sûr, nouveaux uuid, export trié, `user.ini`) ; import des collections d'OBS Studio seulement (Streamlabs, XSplit, OBS Classic à porter) |
 | Changer de collection | Fait | menu du bloc Scènes |
-| Changer de profil | Absent | profil courant seulement |
+| Changer de profil | Fait | menu Profil, résolution, FPS et audio du profil relus |
 | Fichiers manquants | Absent | |
 | Menu Affichage : barres d'outils des listes, barre d'état, icônes des sources, barre de contexte | Absent | |
 | Plein écran de l'interface, toujours au premier plan | Absent | |
@@ -306,7 +306,7 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 
 | Domaine | Fait | Partiel | Absent | Total |
 |---|---|---|---|---|
-| 1. Fenêtre principale et menus | 9 | 3 | 19 | 31 |
+| 1. Fenêtre principale et menus | 11 | 4 | 16 | 31 |
 | 2. Bloc Scènes | 5 | 0 | 5 | 10 |
 | 3. Bloc Sources | 9 | 1 | 7 | 17 |
 | 4. Aperçu et éditeur | 6 | 1 | 6 | 13 |
@@ -320,9 +320,9 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 6 | 3 | 9 | 18 |
-| **Ensemble** | **51** | **31** | **120** | **202** |
+| **Ensemble** | **53** | **32** | **117** | **202** |
 
-Sur 202 fonctions : 51 faites (25 %), 31 partielles (15 %), 120 absentes (59 %).
+Sur 202 fonctions : 53 faites (26 %), 32 partielles (16 %), 117 absentes (58 %).
 
 ## Ordre de travail
 

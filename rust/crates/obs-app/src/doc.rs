@@ -50,6 +50,9 @@ pub const ADDABLE: [(&str, &str, &str); 13] = [
     ("browser_source", "browser_source", "Navigateur"),
 ];
 
+/// `LIBOBS_API_VER` de `obs-config.h` (33.0.1).
+const LIBOBS_API_VER: u32 = (33 << 24) | 1;
+
 pub struct Doc {
     pub path: PathBuf,
     pub coll: SceneCollection,
@@ -223,7 +226,8 @@ impl Doc {
     /// Version de libobs à écrire dans une nouvelle source : celle des
     /// sources du fichier.
     fn prev_ver(&self) -> u32 {
-        self.coll.sources().iter().map(|s| s.prev_ver).max().unwrap_or(0)
+        // Collection vide : la version de libobs portée (33.0.1).
+        self.coll.sources().iter().map(|s| s.prev_ver).max().unwrap_or(LIBOBS_API_VER)
     }
 
     /// Tous les noms de sources, scènes et groupes compris.

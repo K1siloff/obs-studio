@@ -114,8 +114,9 @@ impl App {
         ui.add_space(4.0);
         if let Some(p) = choice
             && Some(&p) != self.collection.as_ref()
+            && let Some((name, _)) = self.collections.iter().find(|(_, c)| *c == p).cloned()
         {
-            self.open(p);
+            self.activate_collection(&crate::manage::Entry { name, path: p });
         }
         let clip = self.clip();
         let Ok(l) = &self.loaded else { return };
