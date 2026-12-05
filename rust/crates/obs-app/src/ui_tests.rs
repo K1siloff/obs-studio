@@ -1972,17 +1972,43 @@ fn convertir_des_enregistrements() {
     assert!(h.state().remux.is_none());
 }
 
-/// Menus Fichier et Aide : enregistrements, dossiers, journaux d'OBS
-/// (dernier journal dans sa visionneuse) et fenêtre « À propos ».
+/// Menus Fichier et Aide : enregistrements, dossiers, journal actuel dans
+/// sa visionneuse, envoi du journal (faux service local) et « À propos ».
 #[test]
 fn menus_fichier_et_aide() {
     let dir = fixture();
-    let logs = dir.join("logs");
+    let base = dir.join("donnees-app");
+    let logs = base.join("logs");
     std::fs::create_dir_all(&logs).unwrap();
-    std::fs::write(logs.join("2026-12-01 10-00-00.txt"), "ancien journal\n").unwrap();
-    let journal: String = (0..200).map(|i| format!("10:00:{:02}.{i:03}: ligne {i} du journal\n", i % 60)).collect();
-    std::fs::write(logs.join("2026-12-04 21-15-02.txt"), format!("{journal}fin du journal\n")).unwrap();
+    std::fs::write(
+        logs.join("2026-12-01 10-00-00.txt"),
+        "ancien journal
+",
+    )
+    .unwrap();
+    let journal: String = (0..200)
+        .map(|i| {
+            format!(
+                "10:00:{:02}.{i:03}: ligne {i} du journal
+",
+                i % 60
+            )
+        })
+        .collect();
+    std::fs::write(
+        logs.join("2026-12-04 21-15-02.txt"),
+        format!(
+            "{journal}fin du journal
+"
+        ),
+    )
+    .unwrap();
     let mut h = harness(&dir);
+    h.state_mut().journal = Some(crate::journal::Journal {
+        base: base.clone(),
+        current: Some("2026-12-04 21-15-02.txt".into()),
+        last: Some("2026-12-01 10-00-00.txt".into()),
+    });
     h.set_size(egui::vec2(1400.0, 900.0));
     h.run_steps(2);
 
@@ -2004,7 +2030,7 @@ fn menus_fichier_et_aide() {
     h.state_mut().page = crate::Page::Editor;
     h.run_steps(2);
 
-    // Aide > Fichiers journaux > Voir le dernier journal.
+    // Aide > Fichiers journaux > Voir le journal actuel.
     h.get_by_label("Aide").click();
     h.run_steps(3);
     for l in
@@ -2014,7 +2040,14 @@ fn menus_fichier_et_aide() {
     }
     h.get_by_label_contains("Fichiers journaux").hover();
     h.run_steps(3);
-    h.get_by_label("Voir le dernier journal").click();
+    for l in [
+        "Afficher les fichiers de log",
+        "Mettre en ligne le fichier journal actuel",
+        "Envoyer le fichier journal précédent",
+    ] {
+        assert!(h.query_by_label(l).is_some(), "{l}");
+    }
+    h.get_by_label("Voir le journal actuel").click();
     h.run_steps(4);
     let v = h.state().log_view.as_ref().expect("visionneuse ouverte");
     assert_eq!(v.path.file_name().unwrap(), "2026-12-04 21-15-02.txt");
@@ -2026,6 +2059,38 @@ fn menus_fichier_et_aide() {
     h.get_by_label("Fermer").click();
     h.run_steps(2);
     assert!(h.state().log_view.is_none());
+
+    // Aide > Fichiers journaux > Envoyer le fichier journal précédent.
+    h.get_by_label("Aide").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Fichiers journaux").hover();
+    h.run_steps(3);
+    h.get_by_label("Envoyer le fichier journal précédent").click();
+    h.run_steps(3);
+    let (url, server) = crate::journal::fake_server();
+    h.state_mut().log_upload.as_mut().expect("fenêtre d'envoi").set_endpoint(&url);
+    assert!(h.query_by_label("politique de confidentialité").is_some());
+    h.get_by_label("Téléverser").click();
+    h.run_steps(2);
+    let body = server.join().unwrap();
+    assert!(body.contains("(Complete Log)") && body.contains("ancien journal"));
+    for _ in 0..50 {
+        h.run_steps(1);
+        if h.state().log_upload.as_ref().and_then(|d| d.page_url()).is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.run_steps(2);
+    assert_eq!(h.state().log_upload.as_ref().and_then(|d| d.page_url()), Some("https://obsproject.com/logs/abc123"));
+    assert!(h.query_by_label("Analyser le fichier journal").is_none());
+    assert!(h.query_by_label_contains("Analyser le fichier journal").is_some());
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT_UPLOAD") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Fermer").click();
+    h.run_steps(2);
+    assert!(h.state().log_upload.is_none());
 
     // Aide > À propos : auteurs puis licence.
     h.get_by_label("Aide").click();
@@ -2742,5 +2807,27 @@ fn parametres_generaux_pour_obs() {
             let a = obs_config::Config::open(dir.join("global.ini"), obs_config::OpenType::Existing).unwrap();
             !a.has_user_value("General", "UpdateBranch")
         }
+    );
+}
+
+/// `LogScenes` : la collection chargée est décrite dans le journal comme
+/// dans celui d'OBS.
+#[test]
+fn scenes_decrites_dans_le_journal() {
+    let dir = fixture();
+    let h = harness(&dir);
+    let lines = h.state().loaded.as_ref().unwrap().log_scenes();
+    assert_eq!(
+        lines,
+        [
+            "------------------------------------------------",
+            "Loaded scenes:",
+            "- scene 'A':",
+            "    - source: 'Fond' (color_source)",
+            "    - source: 'Titre' (text_gdiplus)",
+            "- scene 'B':",
+            "- scene 'C':",
+            "------------------------------------------------",
+        ]
     );
 }

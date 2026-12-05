@@ -34,6 +34,9 @@ egui_dock = { version = "0.23", features = ["serde"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 roxmltree = "0.21"
+log.workspace = true
+# Copie du rapport de plantage (question d'OBS).
+arboard = { version = "3", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"

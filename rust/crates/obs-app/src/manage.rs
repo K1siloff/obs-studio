@@ -627,6 +627,9 @@ impl App {
         }
         self.open(e.path.clone());
         self.reload_lists();
+        let file = e.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        log::info!("Switched to scene collection '{}' ({file})", e.name);
+        log::info!("------------------------------------------------");
     }
 
     /// `ActivateProfile`
@@ -647,6 +650,8 @@ impl App {
         self.strips.clear();
         self.refresh();
         self.reload_lists();
+        log::info!("Switched to profile '{}' ({})", e.name, self.profile_dir.as_deref().unwrap_or(""));
+        log::info!("------------------------------------------------");
     }
 
     pub(crate) fn reload_lists(&mut self) {

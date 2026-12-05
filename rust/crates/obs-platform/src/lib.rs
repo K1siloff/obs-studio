@@ -5,6 +5,7 @@
 //! n'existe pas.
 
 pub mod capture;
+pub mod crash;
 pub mod dshow;
 pub mod ffmpeg;
 pub mod remux;

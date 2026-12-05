@@ -1,13 +1,16 @@
 //! Menu Aide d'OBS : portail d'aide, site, serveur Discord, fichiers
-//! journaux et rapports d'erreurs (dossiers d'OBS), visionneuse du dernier
-//! journal et fenêtre « À propos » (version, auteurs, licence). L'envoi des
-//! journaux en ligne n'est pas repris : il publie des fichiers sur Internet.
+//! journaux (dossier, envoi du journal actuel ou précédent, visionneuse du
+//! journal actuel), rapports d'erreurs (dossier, envoi du dernier rapport)
+//! et fenêtre « À propos » (version, auteurs, licence). Les journaux et
+//! rapports sont ceux de ce programme (`journal.rs`).
 
 use crate::App;
+use crate::journal::{self, LogKind};
 use crate::theme::*;
 use eframe::egui::{self, RichText};
 use egui_phosphor::regular as icon;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::{Instant, SystemTime};
 
 pub const HELP_PORTAL: &str = "https://obsproject.com/help";
@@ -54,24 +57,208 @@ impl LogView {
     }
 }
 
-/// Dossier des journaux d'OBS (`obs-studio/logs`).
-pub fn logs_dir(dir: &Path) -> PathBuf {
-    dir.join("logs")
+/// Page de `LogUploadDialog`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Page {
+    Start,
+    Success(String),
+    Error(String),
 }
 
-/// Dossier des rapports d'erreurs d'OBS (`obs-studio/crashes`).
-pub fn crashes_dir(dir: &Path) -> PathBuf {
-    dir.join("crashes")
+/// `LogUploadDialog` : confirmation, envoi en arrière-plan, puis adresse
+/// (copier, analyser) ou erreur (réessayer).
+pub struct UploadDialog {
+    kind: LogKind,
+    page: Page,
+    /// Fichier envoyé (journal actuel ou précédent).
+    file: Option<PathBuf>,
+    /// Dossier de l'application (rapports et leur adresse).
+    base: Option<PathBuf>,
+    endpoint: String,
+    rx: Option<mpsc::Receiver<Result<String, String>>>,
+    started: Option<Instant>,
 }
 
-/// Journal le plus récent : OBS les nomme « AAAA-MM-JJ HH-MM-SS.txt »,
-/// l'ordre des noms est celui des dates.
-pub fn latest_log(dir: &Path) -> Option<PathBuf> {
-    std::fs::read_dir(logs_dir(dir))
-        .ok()?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("txt")) && p.is_file())
-        .max_by(|a, b| a.file_name().cmp(&b.file_name()))
+impl UploadDialog {
+    pub fn new(kind: LogKind, file: Option<PathBuf>, base: Option<PathBuf>, endpoint: &str) -> Self {
+        let mut d =
+            Self { kind, page: Page::Start, file, base, endpoint: endpoint.to_owned(), rx: None, started: None };
+        // `getLogFileState` : rapport déjà envoyé, son adresse revient
+        // tout de suite.
+        if kind == LogKind::Crash
+            && let Some(b) = &d.base
+            && journal::CrashState::default().refresh(b) != Some(true)
+        {
+            d.start();
+        }
+        d
+    }
+
+    /// Fenêtre du menu : fichiers et service de ce programme.
+    fn open(kind: LogKind, j: Option<&journal::Journal>) -> Self {
+        let file = match kind {
+            LogKind::Current => j.and_then(|j| j.current_path()),
+            LogKind::Last => j.and_then(|j| j.last_path()),
+            LogKind::Crash => None,
+        };
+        Self::new(kind, file, j.map(|j| j.base.clone()), journal::UPLOAD_URL)
+    }
+
+    /// Service d'envoi (faux serveur des tests).
+    #[cfg(test)]
+    pub fn set_endpoint(&mut self, url: &str) {
+        self.endpoint = url.to_owned();
+    }
+
+    #[cfg(test)]
+    pub fn page_url(&self) -> Option<&str> {
+        match &self.page {
+            Page::Success(u) => Some(u),
+            _ => None,
+        }
+    }
+
+    /// `startLogUpload`
+    fn start(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        let (kind, file, base, url) = (self.kind, self.file.clone(), self.base.clone(), self.endpoint.clone());
+        std::thread::spawn(move || {
+            let r = match kind {
+                LogKind::Crash => match base {
+                    Some(b) => journal::upload_crash(&b, &url),
+                    None => Err("Aucun fichier à téléverser n'a été trouvé ou le fichier était vide.".into()),
+                },
+                _ => journal::read_log(file.as_deref()).and_then(|content| {
+                    journal::upload(&url, journal::upload_body(kind, &content, &chrono::Local::now()))
+                }),
+            };
+            let _ = tx.send(r);
+        });
+        self.rx = Some(rx);
+        self.started = Some(Instant::now());
+    }
+
+    fn busy(&self) -> bool {
+        self.rx.is_some()
+    }
+
+    /// `handleUploadSuccess` / `handleUploadFailure`.
+    fn poll(&mut self) {
+        let Some(rx) = &self.rx else { return };
+        let r = match rx.try_recv() {
+            Ok(r) => r,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err("envoi interrompu".into()),
+        };
+        self.rx = None;
+        self.started = None;
+        self.page = match r {
+            Ok(url) => Page::Success(url),
+            Err(e) => Page::Error(e),
+        };
+    }
+
+    /// Fenêtre modale d'OBS ; faux quand elle se ferme.
+    pub fn show(&mut self, ctx: &egui::Context) -> bool {
+        self.poll();
+        if self.busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        let mut keep = true;
+        let mut retry = false;
+        egui::Modal::new(egui::Id::unique("envoi-journal")).show(ctx, |ui| {
+            ui.set_width(520.0);
+            ui.label(RichText::new("Téléversement du fichier journal d'OBS Studio").font(medium(15.0)).color(TITLE()));
+            ui.add_space(10.0);
+            match self.page.clone() {
+                Page::Start => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.label("Veuillez lire la ");
+                        ui.hyperlink_to("politique de confidentialité", journal::PRIVACY_URL);
+                        ui.label(
+                            " et sa section concernant les téléversements de fichiers avant de procéder à tout téléversement.",
+                        );
+                    });
+                    ui.add_space(10.0);
+                    // Texte d'attente après une seconde (`uploadStatusTimer_`).
+                    let waiting = self.started.is_some_and(|t| t.elapsed().as_secs_f32() >= 1.0);
+                    ui.horizontal(|ui| {
+                        if waiting {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new("Téléversement du fichier journal en cours. Veuillez patienter...")
+                                    .color(ICON()),
+                            );
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Annuler").clicked() {
+                                keep = false;
+                            }
+                            if ui.add_enabled(!self.busy(), egui::Button::new("Téléverser")).clicked() {
+                                retry = true;
+                            }
+                        });
+                    });
+                }
+                Page::Success(url) => {
+                    ui.label(if self.kind == LogKind::Crash {
+                        "Votre rapport de plantage a été téléversé. Vous pouvez à présent partager l'URL à des fins de débogage."
+                    } else {
+                        "Votre fichier journal a été téléversé. Vous pouvez à présent partager l'URL à des fins de débogage ou d'assistance."
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let mut text = url.clone();
+                        ui.add(egui::TextEdit::singleline(&mut text).desired_width(260.0).interactive(true));
+                        if ui.button(format!("{}  Copier l'URL du journal", icon::COPY)).clicked() {
+                            ui.ctx().copy_text(url.clone());
+                        }
+                        if self.kind != LogKind::Crash
+                            && ui.button(format!("{}  Analyser le fichier journal", icon::MAGNIFYING_GLASS)).clicked()
+                        {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(analyzer_url(&url)));
+                        }
+                    });
+                    ui.add_space(10.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Fermer").clicked() {
+                            keep = false;
+                        }
+                    });
+                }
+                Page::Error(e) => {
+                    ui.label(format!("Une erreur est survenue lors de la tentative de téléversement du fichier :\n\n{e}"));
+                    ui.add_space(10.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Fermer").clicked() {
+                            keep = false;
+                        }
+                        if ui.add_enabled(!self.busy(), egui::Button::new("Réessayer")).clicked() {
+                            retry = true;
+                        }
+                    });
+                }
+            }
+        });
+        if retry {
+            self.start();
+        }
+        keep
+    }
+}
+
+/// `openAnalyzeURL` : `log_url` encodé dans l'adresse de l'analyseur.
+pub fn analyzer_url(log: &str) -> String {
+    let mut q = String::new();
+    for b in log.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            q.push(b as char);
+        } else {
+            q.push_str(&format!("%{b:02X}"));
+        }
+    }
+    format!("{}?log_url={q}", journal::ANALYZER_URL)
 }
 
 /// Ouvre un dossier dans l'explorateur.
@@ -116,27 +303,42 @@ impl App {
             }
         }
         ui.separator();
-        let dir = self.dir.clone();
-        ui.menu_button(format!("{}  Fichiers journaux", icon::FILE_TEXT), |ui| {
-            let logs = dir.as_deref().map(logs_dir).filter(|d| d.is_dir());
-            if ui.add_enabled(logs.is_some(), egui::Button::new("Afficher les fichiers de log")).clicked()
-                && let Some(d) = &logs
-            {
-                open_folder(d);
-            }
-            let last = dir.as_deref().and_then(latest_log);
-            if ui.add_enabled(last.is_some(), egui::Button::new("Voir le dernier journal")).clicked()
-                && let Some(p) = last
-            {
-                self.log_view = Some(LogView::open(p));
-            }
+        let j = self.journal.clone();
+        let j = j.as_ref();
+        // `menuLogFiles->setEnabled(false)` le temps d'un envoi.
+        let idle = self.log_upload.is_none();
+        ui.add_enabled_ui(idle, |ui| {
+            ui.menu_button(format!("{}  Fichiers journaux", icon::FILE_TEXT), |ui| {
+                if ui.add_enabled(j.is_some(), egui::Button::new("Afficher les fichiers de log")).clicked()
+                    && let Some(j) = j
+                {
+                    open_folder(&j.logs());
+                }
+                if ui.add_enabled(j.is_some(), egui::Button::new("Mettre en ligne le fichier journal actuel")).clicked()
+                {
+                    self.log_upload = Some(UploadDialog::open(LogKind::Current, j));
+                }
+                if ui.add_enabled(j.is_some(), egui::Button::new("Envoyer le fichier journal précédent")).clicked() {
+                    self.log_upload = Some(UploadDialog::open(LogKind::Last, j));
+                }
+                let current = j.and_then(|j| j.current_path());
+                if ui.add_enabled(current.is_some(), egui::Button::new("Voir le journal actuel")).clicked()
+                    && let Some(p) = current
+                {
+                    self.log_view = Some(LogView::open(p));
+                }
+            });
         });
         ui.menu_button(format!("{}  Rapports d'erreurs", icon::BUG), |ui| {
-            let crashes = dir.as_deref().map(crashes_dir).filter(|d| d.is_dir());
-            if ui.add_enabled(crashes.is_some(), egui::Button::new("Montrer les rapports d'erreur")).clicked()
-                && let Some(d) = &crashes
+            if ui.add_enabled(j.is_some(), egui::Button::new("Montrer les rapports d'erreur")).clicked()
+                && let Some(j) = j
             {
-                open_folder(d);
+                let d = j.crashes();
+                let _ = std::fs::create_dir_all(&d);
+                open_folder(&d);
+            }
+            if ui.add_enabled(j.is_some(), egui::Button::new("Envoyer le rapport de plantage précédent")).clicked() {
+                self.log_upload = Some(UploadDialog::open(LogKind::Crash, j));
             }
         });
         ui.separator();
@@ -145,8 +347,13 @@ impl App {
         }
     }
 
-    /// Fenêtres du menu Aide : « À propos » et « Voir les logs ».
+    /// Fenêtres du menu Aide : « À propos », « Voir les logs » et envoi.
     pub(crate) fn help_windows(&mut self, ctx: &egui::Context) {
+        if let Some(d) = self.log_upload.as_mut()
+            && !d.show(ctx)
+        {
+            self.log_upload = None;
+        }
         if let Some(tab) = self.about.as_mut() {
             let mut open = true;
             egui::Window::new("À propos")
@@ -238,16 +445,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dernier_journal_par_date_du_nom() {
-        let d = std::env::temp_dir().join(format!("obs-rs-logs-{}", std::process::id()));
-        let logs = logs_dir(&d);
-        std::fs::create_dir_all(&logs).unwrap();
-        assert_eq!(latest_log(&d), None);
-        for n in ["2026-11-30 09-00-00.txt", "2026-12-04 21-15-02.txt", "2026-12-01 10-00-00.txt", "notes.md"] {
-            std::fs::write(logs.join(n), "x").unwrap();
-        }
-        assert_eq!(latest_log(&d).unwrap().file_name().unwrap(), "2026-12-04 21-15-02.txt");
-        std::fs::remove_dir_all(&d).unwrap();
+    fn adresse_de_l_analyseur() {
+        assert_eq!(
+            analyzer_url("https://obsproject.com/logs/a b"),
+            "https://obsproject.com/tools/analyzer?log_url=https%3A%2F%2Fobsproject.com%2Flogs%2Fa%20b"
+        );
     }
 
     #[test]

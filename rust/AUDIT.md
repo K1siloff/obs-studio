@@ -47,7 +47,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Menu Outils : assistant de configuration auto | Absent | |
 | Outils : sous-titres, minuteur de sortie, scripts, sélecteur de scène auto, caméra virtuelle, WebSocket | Absent | |
 | Gestionnaire de plugins | Absent | |
-| Menu Aide : journaux (voir, envoyer), plantages, mises à jour, à propos, nouveautés | Partiel | portail d'aide, site, Discord, dossier des journaux, dernier journal dans sa visionneuse (relu quand OBS y écrit), dossier des rapports d'erreurs, À propos ; pas d'envoi en ligne des journaux, de mises à jour ni de nouveautés |
+| Menu Aide : journaux (voir, envoyer), plantages, mises à jour, à propos, nouveautés | Partiel | portail d'aide, site, Discord ; Fichiers journaux (dossier, envoi du journal actuel et précédent, journal actuel) ; Rapports d'erreurs (dossier, envoi du dernier rapport) ; À propos ; pas encore de mises à jour ni de nouveautés |
 | Mode sans échec, réparation | Absent | |
 | Barre d'état : enregistrement, diffusion, images perdues, débit, processeur | Partiel | processeur, mémoire, passes, format ; pas de sorties |
 | Icône dans la zone de notification | Absent | |
@@ -190,7 +190,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Ajouter une source | Absent | |
 | Propriétés audio avancées | Fait | voir Audio |
 | Statistiques | Partiel | interface et disque ; pas de sorties |
-| Journal (voir, envoyer) | Partiel | visionneuse du dernier journal d'OBS (menu Aide) ; pas d'envoi en ligne |
+| Journal (voir, envoyer) | Fait | visionneuse du journal actuel (relu en direct) ; envoi du journal actuel, du précédent et du dernier rapport de plantage sur le service d'OBS (`LogUploadDialog` : confidentialité, attente, adresse à copier, analyseur, réessayer ; adresse du rapport gardée comme `[CrashHandler]`) |
 | Remux | Fait | Fichier > Convertir des enregistrements (`OBSRemux`) : file d'OBS (ligne d'insertion, chemins saisis ou choisis, plusieurs fichiers d'un coup, X pour retirer), cible proposée comme `checkInputPath` (`.mp4`, ou `.remuxed.<ext>` pour MP4 / MOV), dépôt de fichiers et de dossiers (vidéos des sous-dossiers), remplacement confirmé, progression, arrêt confirmé (conversion en pause pendant la question), états terminé / erreur / chemin introuvable, effacer terminés / tout ; conversion de `media-remux.c` portée sur le FFmpeg d'OBS (copie des flux, étiquette `hvc1` du HEVC, 5 canaux en 4.1, paquets non valides sautés), vérifiée sur H.264 / AAC et HEVC 5 canaux |
 | Fichiers manquants | Fait | au chargement et par Collection de scènes > Vérifier les fichiers manquants : détection des greffons d'OBS (image, média local, diaporama, VLC, textes lus d'un fichier, masque, LUT, stinger), nouveau fichier par ligne (les voisins du même dossier proposés), recherche dans un dossier (trois niveaux sans trouvaille), effacement, Appliquer en une étape d'annulation ; `--disable-missing-files-check` |
 | Importateur (OBS Studio, OBS Classic, Streamlabs, XSplit) | Fait | les quatre importateurs d'OBS portés à l'identique (détection dans l'ordre d'OBS, noms proposés, raccourcis et filtres Streamlabs, XML XSplit à la résolution de base, format `.xconfig` de Classic), `TranslateOSStudio` et chemins relatifs ; fenêtre d'OBS : recherche aux emplacements connus (question à la première ouverture, réglage dans Paramètres > Général > Importateurs), Parcourir, glisser-déposer de fichiers ou dossiers, application détectée, nom modifiable. OBS n'a pas d'importateur Twitch Studio |
@@ -265,13 +265,13 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Fonction | Statut | Remarque |
 |---|---|---|
 | Lecture des collections et profils d'OBS | Fait | au bit près, testée contre le C |
-| Écriture des collections et profils | Partiel | collections écrites (sauvegarde avant la première écriture) ; profils pas encore |
+| Écriture des collections et profils | Fait | collections écrites (sauvegarde avant la première écriture) ; profils : nouveau, dupliquer, renommer, supprimer, importer, exporter (`manage.rs`), `basic.ini`, `service.json` et encodeurs écrits par les Paramètres |
 | Raccourcis clavier (moteur) | Fait | pas d'interface |
 | WebSocket (Stream Deck, Touch Portal) | Absent | |
 | Scripts Lua / Python | Absent | |
 | Plugins natifs | Absent | recensés, jamais exécutés |
 | Installateur, mises à jour | Absent | |
-| Journaux, rapports de plantage | Absent | |
+| Journaux, rapports de plantage | Fait | `journal.rs` : un journal par lancement (`%APPDATA%\obs-rs-studio\logs`, noms et lignes d'OBS, répétitions résumées, `MaxLogs`), en-tête système, `LogScenes` et messages « User … » d'OBS ; rapports « Crash … » pour les paniques et les exceptions natives (`obs-platform/crash.rs`, module et décalage de l'adresse) avec la question d'OBS (copier le rapport) |
 | macOS, Linux | Absent | Windows seulement |
 | Tests d'interface (la fenêtre pilotée au clic, au glisser, au clavier) | Fait | egui_kittest, collection de test, fichier relu |
 
@@ -317,15 +317,15 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 6. Transitions | 1 | 0 | 4 | 5 |
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
 | 8. Paramètres | 10 | 0 | 0 | 10 |
-| 9. Fenêtres et dialogues d'OBS | 7 | 3 | 7 | 17 |
+| 9. Fenêtres et dialogues d'OBS | 8 | 2 | 7 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 1 | 13 | 2 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
-| 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
+| 13. Fond (fiabilité, distribution) | 5 | 0 | 5 | 10 |
 | 14. Motion design | 16 | 0 | 2 | 18 |
-| **Ensemble** | **107** | **23** | **75** | **205** |
+| **Ensemble** | **110** | **21** | **74** | **205** |
 
-Sur 205 fonctions : 107 faites (52 %), 23 partielles (11 %), 75 absentes (37 %).
+Sur 205 fonctions : 110 faites (54 %), 21 partielles (10 %), 74 absentes (36 %).
 
 ## Ordre de travail
 

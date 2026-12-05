@@ -37,6 +37,7 @@ mod importers;
 mod item_color;
 mod item_render;
 mod item_transition;
+mod journal;
 mod layout;
 mod list_motion;
 mod manage;
@@ -85,6 +86,13 @@ use theme::*;
 use widgets::nav_item;
 
 fn main() -> eframe::Result {
+    // Journal de ce lancement et rapports de plantage (`create_log_file`,
+    // `main_crash_handler`).
+    if let Some(base) = journal::data_dir()
+        && journal::init(base).is_some()
+    {
+        journal::install_crash_handlers();
+    }
     // Paramètres > Avancé > Rendu (`[Video] Renderer` de global.ini) :
     // « OpenGL » dessine l'interface en OpenGL, « Direct3D 11 » garde le
     // rendu wgpu par défaut (Direct3D 12 sous Windows).
@@ -355,6 +363,10 @@ struct App {
     about: Option<help::AboutTab>,
     /// Fenêtre « Voir les logs » ouverte.
     log_view: Option<help::LogView>,
+    /// Envoi d'un journal ou du dernier rapport de plantage.
+    log_upload: Option<help::UploadDialog>,
+    /// Journaux et rapports de ce lancement (aucun pendant les tests).
+    journal: Option<journal::Journal>,
     /// Fenêtre « Convertir des enregistrements ».
     remux: Option<remux::RemuxDialog>,
     /// Fenêtre « Fichiers manquants » ouverte.
@@ -540,6 +552,8 @@ impl App {
             props_auto: env("OBS_RS_PROPS").is_some(),
             about: None,
             log_view: None,
+            log_upload: None,
+            journal: if test { None } else { journal::get().cloned() },
             remux: None,
             missing: None,
             ctx_cache: None,
@@ -611,10 +625,15 @@ impl App {
                     d.skip_backup();
                 }
                 d.video_base = self.video_base();
-                self.loaded = Ok(Loaded::from_collection(&d.coll, d.base()));
+                let l = Loaded::from_collection(&d.coll, d.base());
+                for line in l.log_scenes() {
+                    log::info!("{line}");
+                }
+                self.loaded = Ok(l);
                 self.doc = Some(d);
             }
             Err(e) => {
+                log::error!("Failed to load scene collection '{}': {e}", path.display());
                 self.loaded = Err(e);
                 self.doc = None;
             }
@@ -784,6 +803,7 @@ impl App {
     /// Transition du mode studio : l'aperçu passe au programme.
     fn transition(&mut self) {
         self.program = self.scene.clone();
+        log::info!("User switched Program to scene '{}'", self.program);
         if let Some(d) = self.doc.as_mut() {
             d.set_current(&self.scene, &self.program);
         }
@@ -813,6 +833,7 @@ impl App {
 
     fn set_studio(&mut self, on: bool) {
         self.studio = on;
+        log::info!("{}", if on { "Switched to Preview/Program mode" } else { "Switched to regular Preview mode" });
         if let Some(f) = &self.frontend_hk {
             f.studio_on.store(on, std::sync::atomic::Ordering::SeqCst);
         }
@@ -967,6 +988,11 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        log::info!("==== Shutting down ==================================================");
+        log::logger().flush();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let started = Instant::now();
         let ctx = ui.ctx().clone();

@@ -2909,6 +2909,7 @@ dependencies = [
 name = "obs-app"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "chrono",
  "cpal",
  "eframe",
@@ -2917,6 +2918,7 @@ dependencies = [
  "egui_kittest",
  "egui_system_font_provider",
  "image",
+ "log",
  "obs-audio",
  "obs-chat",
  "obs-config",

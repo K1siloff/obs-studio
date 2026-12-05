@@ -261,6 +261,7 @@ impl App {
         let changed = match cmd {
             Cmd::AddScene => {
                 let name = doc.add_scene("Scène", Some(&scene));
+                log::info!("User added scene '{name}'");
                 pick = Some(name.clone());
                 self.start_rename_scene = Some(name);
                 true
@@ -299,6 +300,7 @@ impl App {
             Cmd::AddNew { type_id, label } => match doc.add_new_source(&scene, type_id, label) {
                 Some((uuid, _)) => {
                     let name = doc.coll.sources().into_iter().find(|s| s.uuid == uuid).map(|s| s.name);
+                    log::info!("User added source '{}' ({type_id}) to scene '{scene}'", name.as_deref().unwrap_or(""));
                     self.renaming = Some(Rename { uuid: uuid.clone(), text: name.unwrap_or_default(), focus: true });
                     props_for = Some(uuid.clone());
                     select = Some(uuid);
@@ -308,6 +310,9 @@ impl App {
             },
             Cmd::AddExisting(uuid) => match doc.add_item(&scene, &uuid) {
                 Some(_) => {
+                    if let Some(s) = doc.coll.sources().into_iter().find(|s| s.uuid == uuid) {
+                        log::info!("User added source '{}' ({}) to scene '{scene}'", s.name, s.id);
+                    }
                     select = Some(uuid);
                     true
                 }
@@ -324,7 +329,17 @@ impl App {
             Cmd::MoveItem { scene, id, to } => doc.move_item(&scene, id, to),
             Cmd::MoveSceneTo(name, pos) => doc.move_scene_to(&name, pos),
             Cmd::MoveItemTo { scene, id, pos } => doc.move_item_to(&scene, id, pos),
-            Cmd::Visible { scene, id, on } => doc.set_visible(&scene, id, on),
+            Cmd::Visible { scene, id, on } => {
+                let changed = doc.set_visible(&scene, id, on);
+                if changed {
+                    let item = item_source(&self.loaded, &scene, id).map(|s| s.name.clone()).unwrap_or_default();
+                    log::info!(
+                        "User set sceneitem '{item}' ({id}) on scene '{scene}' to {}",
+                        if on { "enabled" } else { "disabled" }
+                    );
+                }
+                changed
+            }
             Cmd::Locked { scene, id, on } => doc.set_locked(&scene, id, on),
             Cmd::ItemRender { scene, id, label, op } => {
                 doc.new_step();
@@ -521,8 +536,21 @@ impl App {
         }
         let Some(doc) = self.doc.as_mut() else { return };
         let changed = match c {
-            Some(Confirm::Scene(n)) => doc.remove_scene(&n),
-            Some(Confirm::Item { scene, id, .. }) => doc.remove_item(&scene, id),
+            Some(Confirm::Scene(n)) => {
+                let done = doc.remove_scene(&n);
+                if done {
+                    log::info!("User Removed scene '{n}'");
+                }
+                done
+            }
+            Some(Confirm::Item { scene, id, .. }) => {
+                let src = item_source(&self.loaded, &scene, id).map(|s| (s.name.clone(), s.id.clone()));
+                let done = doc.remove_item(&scene, id);
+                if done && let Some((name, sid)) = src {
+                    log::info!("User Removed source '{name}' ({sid}) from scene '{scene}'");
+                }
+                done
+            }
             None => false,
         };
         if changed {
@@ -1093,6 +1121,18 @@ pub fn item_menu(
 }
 
 /// Menu « + » des sources : nouvelle source d'un type, ou source existante.
+/// Source d'un élément de scène, d'après la vue chargée (journal).
+fn item_source<'a>(
+    loaded: &'a Result<crate::model::Loaded, String>,
+    scene: &str,
+    id: i64,
+) -> Option<&'a obs_scene::Source> {
+    let l = loaded.as_ref().ok()?;
+    let (_, sc) = l.scene_or_group(scene)?;
+    let uuid = &sc.items.iter().find(|i| i.id == id)?.source_uuid;
+    l.source(uuid).or_else(|| l.scenes.iter().map(|(s, _)| s).find(|s| &s.uuid == uuid))
+}
+
 pub fn add_source_menu(ui: &mut egui::Ui, existing: &[(String, String, &'static str)], cmd: &mut Option<Cmd>) {
     ui.set_min_width(250.0);
     for (type_id, _, label) in ADDABLE {

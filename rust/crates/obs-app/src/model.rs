@@ -304,6 +304,58 @@ impl Loaded {
         }
     }
 
+    /// `LogScenes` : scènes, sources (masquées, écoute, filtres,
+    /// transitions d'affichage) et groupes, pour le journal.
+    pub fn log_scenes(&self) -> Vec<String> {
+        fn filters(out: &mut Vec<String>, src: &Source, depth: usize) {
+            let indent = "    ".repeat(depth);
+            for f in &src.filters {
+                out.push(format!(
+                    "{indent}- filter: '{}' ({}){}",
+                    f.name,
+                    f.id,
+                    if f.enabled { "" } else { " (disabled)" }
+                ));
+            }
+        }
+        fn items(l: &Loaded, out: &mut Vec<String>, scene: &Scene, depth: usize) {
+            let indent = "    ".repeat(depth);
+            for it in &scene.items {
+                let src = l
+                    .source(&it.source_uuid)
+                    .or_else(|| l.scenes.iter().map(|(s, _)| s).find(|s| s.uuid == it.source_uuid));
+                let (name, id) = src.map_or((it.name.as_str(), ""), |s| (s.name.as_str(), s.id.as_str()));
+                out.push(format!("{indent}- source: '{name}' ({id}){}", if it.visible { "" } else { " (disabled)" }));
+                if let Some(s) = src {
+                    if s.monitoring_enabled {
+                        out.push(format!("    {indent}- monitoring: enabled"));
+                    }
+                    filters(out, s, depth + 1);
+                }
+                for (word, t) in [("show", &it.show_transition), ("hide", &it.hide_transition)] {
+                    if let Some(t) = &t.transition {
+                        out.push(format!("    {indent}- {word}: '{}' ({})", t.name, t.id));
+                    }
+                }
+                if it.is_group
+                    && let Some((_, g)) = l.scene_or_group(name)
+                {
+                    items(l, out, g, depth + 1);
+                }
+            }
+        }
+        let dashes = "------------------------------------------------".to_owned();
+        let mut out = vec![dashes.clone(), "Loaded scenes:".to_owned()];
+        for name in &self.order {
+            let Some((src, scene)) = self.scene(name) else { continue };
+            out.push(format!("- scene '{}':", src.name));
+            items(self, &mut out, scene, 1);
+            filters(&mut out, src, 1);
+        }
+        out.push(dashes);
+        out
+    }
+
     pub fn scene(&self, name: &str) -> Option<&(Source, Scene)> {
         self.scenes.iter().find(|(s, _)| s.name == name && s.is_scene())
     }
