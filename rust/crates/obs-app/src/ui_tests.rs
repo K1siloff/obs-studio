@@ -3787,3 +3787,84 @@ ProfileDir=Essai
     h.state_mut().save_quick();
     assert_eq!(hk.hotkeys().len(), n - 1);
 }
+
+/// Diaporama rendu par le moteur vidéo : diapositive cadrée dans 200×100
+/// (aspect gardé, centrée), fondu vers la suivante à la fin de sa durée,
+/// raccourci « Arrêter » qui la fait disparaître, raccourcis de la source
+/// dans la page Raccourcis.
+#[test]
+fn diaporama_rendu_et_raccourcis() {
+    let dir = fixture();
+    let img = |name: &str, c: [u8; 4]| {
+        let p = dir.join(name);
+        image::RgbaImage::from_pixel(2, 2, image::Rgba(c)).save(&p).unwrap();
+        p.to_string_lossy().replace('\\', "/")
+    };
+    let (rouge, bleu) = (img("rouge.png", [255, 0, 0, 255]), img("bleu.png", [0, 0, 255, 255]));
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Diapos", "uuid": "00000000-0000-4000-8000-0000000000c9", "id": "slideshow",
+        "versioned_id": "slideshow_v2",
+        "settings": {"files": [{"value": rouge}, {"value": bleu}], "slide_time": 5000,
+                     "transition_speed": 2000, "use_custom_size": "200x100"},
+        "hotkeys": {"SlideShow.Stop": [{"key": "OBS_KEY_F7"}]}
+    }));
+    json["sources"][0]["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!(
+        {"name": "Diapos", "source_uuid": "00000000-0000-4000-8000-0000000000c9", "id": 3, "visible": true, "locked": false}
+    ));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    let out = crate::video::Video::OUTPUT;
+    let px = |h: &Harness<'static, App>, x: usize, y: usize| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
+        let i = (y * w as usize + x) * 4;
+        [img[i], img[i + 1], img[i + 2], img[i + 3]]
+    };
+    let rewind = |h: &mut Harness<'static, App>, ms: u64| {
+        h.state_mut().video.as_mut().unwrap().rewind(std::time::Duration::from_millis(ms));
+        h.run_steps(1);
+    };
+    // Fondu d'entrée fini : rouge, 100×100 au centre de 200×100.
+    rewind(&mut h, 2100);
+    h.run_steps(1);
+    assert_eq!(px(&h, 100, 50), [255, 0, 0, 255]);
+    assert_eq!(px(&h, 20, 50), [0xD1, 0xD1, 0xD1, 255], "hors de la diapositive : le fond");
+    assert_eq!(px(&h, 300, 50), [0xD1, 0xD1, 0xD1, 255]);
+    // 5000 + 2000 ms plus tard : fondu vers le bleu, puis bleu.
+    rewind(&mut h, 5000);
+    rewind(&mut h, 1000);
+    let mid = px(&h, 100, 50);
+    // En plein fondu : ni tout rouge ni tout bleu.
+    assert!(mid[0] > 0 && mid[0] < 255 && mid[2] > 0 && mid[2] < 255, "{mid:?}");
+    rewind(&mut h, 1500);
+    h.run_steps(1);
+    assert_eq!(px(&h, 100, 50), [0, 0, 255, 255]);
+    // Raccourci « Arrêter » (F7, lu dans la source) : la diapositive part.
+    let hk = h.state().hotkeys.clone();
+    let names: Vec<String> =
+        h.state().source_hk[0].ids.iter().map(|&i| hk.info(i).unwrap().description.to_string()).collect();
+    assert_eq!(names, ["Lecture/Pause", "Relancer", "Arrêter", "Diapo suivante", "Diapo précédente"]);
+    hk.query(|_| false);
+    hk.query(|k| k == obs_hotkey::Key::F7);
+    hk.query(|_| false);
+    h.run_steps(1);
+    rewind(&mut h, 2100);
+    h.run_steps(1);
+    assert_eq!(px(&h, 100, 50), [0xD1, 0xD1, 0xD1, 255]);
+    // Lecture/Pause : reprend au début (rouge).
+    h.state().hk_queue.lock().unwrap().push(crate::scene_hotkeys::Action::Media {
+        uuid: "00000000-0000-4000-8000-0000000000c9".into(),
+        op: crate::scene_hotkeys::MediaOp::PlayPause,
+    });
+    h.run_steps(1);
+    rewind(&mut h, 2100);
+    h.run_steps(1);
+    assert_eq!(px(&h, 100, 50), [255, 0, 0, 255]);
+}

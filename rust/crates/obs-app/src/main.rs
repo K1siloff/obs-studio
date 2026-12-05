@@ -68,6 +68,7 @@ mod settings_general;
 mod settings_hotkeys;
 mod settings_output;
 mod settings_stream;
+mod slideshow;
 mod stream_checks;
 mod studio_options;
 mod switch;
@@ -395,6 +396,8 @@ struct App {
     audio_ctl: Vec<audio::AudioCtl>,
     /// Raccourcis de chaque scène et groupe, et ce qu'ils demandent.
     scene_hk: Vec<scene_hotkeys::SceneHotkeys>,
+    /// Raccourcis propres aux sources (diaporamas).
+    source_hk: Vec<scene_hotkeys::SourceHotkeys>,
     hk_queue: scene_hotkeys::Queue,
     /// Raccourcis de l'interface, lus dans le profil.
     frontend_hk: Option<scene_hotkeys::FrontendHotkeys>,
@@ -668,6 +671,7 @@ impl App {
             ducking_off: false,
             audio_ctl: Vec::new(),
             scene_hk: Vec::new(),
+            source_hk: Vec::new(),
             hk_queue: Default::default(),
             frontend_hk: None,
             fades: Vec::new(),
@@ -828,6 +832,7 @@ impl App {
         // Nouvelle collection : raccourcis relus depuis ses sources.
         self.audio_ctl.clear();
         self.scene_hk.clear();
+        self.source_hk.clear();
         self.scene = match &self.loaded {
             Ok(l) if l.scene(&l.current_scene).is_some() => l.current_scene.clone(),
             Ok(l) => l.order.first().cloned().unwrap_or_default(),
@@ -918,6 +923,15 @@ impl App {
     fn sync_scene_hotkeys(&mut self) {
         let Ok(l) = &self.loaded else { return };
         self.scene_hk.retain(|h| l.scenes.iter().any(|(s, _)| s.uuid == h.uuid));
+        // Diaporamas : leurs raccourcis vivent avec la source.
+        let shows: Vec<&obs_scene::Source> = l.sources.iter().filter(|s| s.id == "slideshow").collect();
+        self.source_hk.retain(|h| shows.iter().any(|s| s.uuid == h.uuid));
+        for s in &shows {
+            match self.source_hk.iter_mut().find(|h| h.uuid == s.uuid) {
+                Some(h) => h.name = s.name.clone(),
+                None => self.source_hk.push(scene_hotkeys::SourceHotkeys::slideshow(&self.hotkeys, &self.hk_queue, s)),
+            }
+        }
         let names = |u: &str| l.source(u).map(|s| s.name.clone());
         for (src, scene) in &l.scenes {
             match self.scene_hk.iter_mut().find(|h| h.uuid == src.uuid) {
@@ -1009,6 +1023,7 @@ impl App {
         }
         let (Ok(l), Some(v)) = (&self.loaded, self.video.as_mut()) else { return };
         v.watch_items(l);
+        v.tick_slideshows(l);
         // Fondu vers le noir : le programme reste noir.
         if self.ftb.is_some() {
             return;

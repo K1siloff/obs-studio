@@ -33,6 +33,71 @@ pub(crate) enum Action {
     Transition,
     /// `TriggerQuickTransition` : transition rapide par son identifiant.
     Quick(i64),
+    /// Raccourci média d'une source (diaporama).
+    Media { uuid: String, op: MediaOp },
+}
+
+/// Actions média (`obs_source_media_*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MediaOp {
+    PlayPause,
+    Restart,
+    Stop,
+    Next,
+    Previous,
+}
+
+/// Raccourcis propres à une source (`obs_hotkey_register_source` dans
+/// `ss_create`) : touches lues dans « hotkeys » de la source.
+pub(crate) struct SourceHotkeys {
+    hotkeys: Arc<Hotkeys>,
+    pub ctx: ContextId,
+    pub uuid: String,
+    pub name: String,
+    pub ids: Vec<HotkeyId>,
+}
+
+impl SourceHotkeys {
+    /// Diaporama : Lecture/Pause, Relancer, Arrêter, Diapo suivante, Diapo
+    /// précédente.
+    pub fn slideshow(hk: &Arc<Hotkeys>, queue: &Queue, src: &Source) -> Self {
+        let ctx = hk.create_context(src.hotkeys.clone());
+        let mut ids = Vec::new();
+        for (name, desc, op) in [
+            ("SlideShow.PlayPause", "Lecture/Pause", MediaOp::PlayPause),
+            ("SlideShow.Restart", "Relancer", MediaOp::Restart),
+            ("SlideShow.Stop", "Arrêter", MediaOp::Stop),
+            ("SlideShow.NextSlide", "Diapo suivante", MediaOp::Next),
+            ("SlideShow.PreviousSlide", "Diapo précédente", MediaOp::Previous),
+        ] {
+            let (q, uuid) = (queue.clone(), src.uuid.clone());
+            ids.push(hk.register(
+                Some(ctx),
+                RegistererType::Source,
+                None,
+                name,
+                desc,
+                Arc::new(move |_, _, pressed| {
+                    if pressed {
+                        push(&q, Action::Media { uuid: uuid.clone(), op });
+                    }
+                }),
+            ));
+        }
+        ids.retain(|&i| i != obs_hotkey::INVALID_HOTKEY_ID);
+        Self { hotkeys: hk.clone(), ctx, uuid: src.uuid.clone(), name: src.name.clone(), ids }
+    }
+
+    /// Ce que `obs_save_source` écrit dans « hotkeys ».
+    pub fn data(&self) -> Data {
+        self.hotkeys.save_context_data(self.ctx)
+    }
+}
+
+impl Drop for SourceHotkeys {
+    fn drop(&mut self) {
+        self.hotkeys.release_context(self.ctx);
+    }
 }
 
 pub(crate) type Queue = Arc<Mutex<Vec<Action>>>;

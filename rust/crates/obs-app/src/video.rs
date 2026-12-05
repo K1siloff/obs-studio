@@ -263,6 +263,26 @@ pub struct Video {
     item_trans: HashMap<(String, i64), (bool, Running)>,
     /// Scènes A et B de l'aperçu des transitions, pour un canevas.
     preview: Option<Loaded>,
+    /// Diaporamas, par source.
+    slides: HashMap<String, crate::slideshow::SlideShow>,
+}
+
+/// Clé des images d'un diaporama : les diapositives sont des sources
+/// image privées (`create_source_from_file`, `unload` faux).
+fn slide_prefix(owner: &str) -> String {
+    format!("{owner}\u{0}diapo\u{0}")
+}
+
+fn slide_source(owner: &str, path: &str) -> Source {
+    let mut st = Data::new();
+    st.set_string("file", path);
+    st.set_bool("unload", false);
+    let mut d = Data::new();
+    d.set_string("id", "image_source");
+    d.set_string("name", path);
+    d.set_string("uuid", &format!("{}{path}", slide_prefix(owner)));
+    d.set_obj("settings", st);
+    Source::from_data(&d)
 }
 
 /// Images de `luma_wipes` d'obs-transitions, embarquées.
@@ -532,6 +552,7 @@ impl Video {
             item_vis: HashMap::new(),
             item_trans: HashMap::new(),
             preview: None,
+            slides: HashMap::new(),
         })
     }
 
@@ -799,6 +820,58 @@ impl Video {
                         point: false,
                     }],
                 ))
+            }
+            "slideshow" => {
+                let owner = src.uuid.clone();
+                if !self.slides.contains_key(&owner) {
+                    self.update_slideshow(l, src, std::time::Instant::now());
+                }
+                let frame = self.frame;
+                let ss = self.slides.get_mut(&owner)?;
+                ss.seen = frame;
+                let size = ss.size;
+                let now = std::time::Instant::now();
+                let shown = ss.shown.clone();
+                let trans = ss.trans.as_ref().map(|t| (t.to.clone(), t.time(now).min(1.0)));
+                let tr_id = ss.tr_id.unwrap_or("fade_transition");
+                if size.0 == 0 || size.1 == 0 {
+                    return Some((size, Vec::new()));
+                }
+                let slide = |v: &mut Self, path: Option<String>| -> Option<Vec<Node>> {
+                    let path = path?;
+                    let (tex, isz) = v.image(&slide_source(&owner, &path))?;
+                    let (k, x, y) = crate::slideshow::slide_matrix(size, isz)?;
+                    Some(vec![Node::Texture {
+                        xf: Affine2 { a: k, d: k, tx: x, ty: y, ..Affine2::IDENTITY },
+                        width: isz.0 as f32,
+                        height: isz.1 as f32,
+                        tex,
+                        blend: Blend::Premultiplied,
+                        srgb: true,
+                        point: false,
+                    }])
+                };
+                // `ss_video_render` : la transition privée, à la taille du
+                // diaporama.
+                let nodes = match trans {
+                    Some((to, t)) => {
+                        let a = slide(self, shown);
+                        let b = slide(self, to);
+                        match self.transition_fx(tr_id, &Data::new(), t) {
+                            Some(fx) => vec![Node::Transition(Box::new(Transition {
+                                xf: Affine2::IDENTITY,
+                                width: size.0,
+                                height: size.1,
+                                a,
+                                b,
+                                fx,
+                            }))],
+                            None => b.unwrap_or_default(),
+                        }
+                    }
+                    None => slide(self, shown).unwrap_or_default(),
+                };
+                Some((size, nodes))
             }
             "scene" | "group" if depth < 16 => {
                 let (s, scene) = l.scene_or_group(&src.name)?;
@@ -1266,9 +1339,136 @@ impl Video {
         }
     }
 
+    /// `ss_update` d'un diaporama, réglages complétés des valeurs par
+    /// défaut d'OBS.
+    fn update_slideshow(&mut self, l: &Loaded, src: &Source, now: std::time::Instant) {
+        let mut s = src.settings.clone();
+        crate::props::defaults("slideshow_v2", (l.base.width, l.base.height), &mut s);
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |d| d.as_secs() as u32 ^ d.subsec_nanos());
+        let ss = self.slides.entry(src.uuid.clone()).or_insert_with(|| crate::slideshow::SlideShow::new(seed));
+        if ss.settings.as_ref() != Some(&s) {
+            ss.update(&s, now);
+        }
+    }
+
+    /// Sources actives (au programme, `obs_source_activate`) : celles des
+    /// éléments visibles de la scène au programme et, pendant une
+    /// transition, de celle qui arrive ; scènes imbriquées et groupes
+    /// compris.
+    fn active_sources(&self, l: &Loaded) -> std::collections::HashSet<String> {
+        fn walk(
+            l: &Loaded,
+            scene: &Scene,
+            over: Option<&HashMap<String, Source>>,
+            depth: usize,
+            out: &mut std::collections::HashSet<String>,
+        ) {
+            for item in scene.items.iter().filter(|i| i.visible) {
+                let Some(src) = over.and_then(|m| m.get(&item.source_uuid)).or_else(|| l.source(&item.source_uuid))
+                else {
+                    continue;
+                };
+                if out.insert(src.uuid.clone())
+                    && src.is_scene()
+                    && depth < 16
+                    && let Some((_, sc)) = l.scene_or_group(&src.name)
+                {
+                    walk(l, sc, None, depth + 1, out);
+                }
+            }
+        }
+        let mut out = std::collections::HashSet::new();
+        let roots = self.program.iter().flatten().chain(self.program_next.iter().filter_map(|(b, _)| b.as_ref()));
+        for p in roots {
+            match &p.dup {
+                Some(d) => walk(l, &d.scene, d.sources.as_ref(), 0, &mut out),
+                None => {
+                    if let Some((_, sc)) = l.scenes.iter().find(|(s, _)| s.uuid == p.uuid) {
+                        out.insert(p.uuid.clone());
+                        walk(l, sc, None, 0, &mut out);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Chaque image (`tick_sources`) : chaque diaporama suit ses réglages,
+    /// son activation, avance (`ss_video_tick`), décode d'avance la
+    /// diapositive suivante et libère celles qui sortent de ses tampons.
+    pub fn tick_slideshows(&mut self, l: &Loaded) {
+        let now = std::time::Instant::now();
+        let shows: Vec<Source> = l.sources.iter().filter(|s| s.id == "slideshow").cloned().collect();
+        let gone: Vec<String> = self.slides.keys().filter(|k| !shows.iter().any(|s| &s.uuid == *k)).cloned().collect();
+        for k in gone {
+            self.slides.remove(&k);
+            let prefix = slide_prefix(&k);
+            self.drop_images(|key| key.starts_with(&prefix));
+        }
+        if shows.is_empty() {
+            return;
+        }
+        let active = self.active_sources(l);
+        for src in &shows {
+            self.update_slideshow(l, src, now);
+            let Some(ss) = self.slides.get_mut(&src.uuid) else { continue };
+            ss.set_active(active.contains(&src.uuid));
+            ss.tick(now);
+            let wanted: Vec<String> = ss.wanted().into_iter().map(str::to_owned).collect();
+            let upcoming = ss.upcoming().map(str::to_owned);
+            let prefix = slide_prefix(&src.uuid);
+            self.drop_images(|key| key.starts_with(&prefix) && !wanted.iter().any(|w| key[prefix.len()..] == **w));
+            if let Some(p) = upcoming {
+                let _ = self.image(&slide_source(&src.uuid, &p));
+            }
+        }
+    }
+
+    /// Libère les images dont la clé répond à `f`.
+    fn drop_images(&mut self, f: impl Fn(&str) -> bool) {
+        let keys: Vec<String> = self.images.keys().filter(|k| f(k)).cloned().collect();
+        let mut freed = Vec::new();
+        for k in keys {
+            if let Some(Some(img)) = self.images.remove(&k) {
+                freed.push(img.id);
+            }
+        }
+        if !freed.is_empty() {
+            self.engine.retain_textures(|id| !freed.contains(&id));
+        }
+    }
+
+    /// Raccourci média d'un diaporama (`play_pause_hotkey`…) : seulement
+    /// s'il est affiché ; suivante et précédente en mode manuel.
+    pub(crate) fn media_hotkey(&mut self, uuid: &str, op: crate::scene_hotkeys::MediaOp) {
+        use crate::scene_hotkeys::MediaOp;
+        let frame = self.frame;
+        let Some(ss) = self.slides.get_mut(uuid) else { return };
+        if ss.seen + 1 < frame {
+            return;
+        }
+        let now = std::time::Instant::now();
+        match op {
+            MediaOp::PlayPause => {
+                let pause = !ss.paused;
+                ss.play_pause(pause, now);
+            }
+            MediaOp::Restart => ss.restart(now),
+            MediaOp::Stop => ss.stop(now),
+            MediaOp::Next if ss.manual => ss.next_slide(now),
+            MediaOp::Previous if ss.manual => ss.previous_slide(now),
+            MediaOp::Next | MediaOp::Previous => {}
+        }
+    }
+
     /// Avance les transitions en cours de `by` (tests).
     #[cfg(test)]
     pub fn rewind(&mut self, by: std::time::Duration) {
+        for ss in self.slides.values_mut() {
+            ss.rewind(by);
+        }
         if let Some((_, r)) = self.program_next.as_mut() {
             r.start -= by;
             if let Some((_, _, last)) = r.manual.as_mut() {

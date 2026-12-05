@@ -990,6 +990,13 @@ impl App {
                 ids: h.ids.clone(),
             })
         }));
+        groups.extend(self.source_hk.iter().map(|h| crate::settings_hotkeys::Group {
+            uuid: h.uuid.clone(),
+            name: h.name.clone(),
+            frontend: false,
+            scene: false,
+            ids: h.ids.clone(),
+        }));
         let hotkeys = HotkeysForm::load(&self.hotkeys, groups);
         SettingsState::load(&path, &user, tab, self.loaded.as_ref().ok(), hotkeys, self.interface)
     }
@@ -1187,6 +1194,12 @@ impl App {
                 }
             }
             for h in &self.scene_hk {
+                if touched(&h.uuid) {
+                    let data = h.data();
+                    doc.edit_source_quiet(&h.uuid, |src| src.hotkeys = data);
+                }
+            }
+            for h in &self.source_hk {
                 if touched(&h.uuid) {
                     let data = h.data();
                     doc.edit_source_quiet(&h.uuid, |src| src.hotkeys = data);

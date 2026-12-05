@@ -212,7 +212,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Capture audio d'entrée / de sortie | Fait | mesure, filtres, propriétés (choix du périphérique) ; pas de mixage vers une sortie |
 | Capture audio d'une application | Partiel | propriétés d'OBS (fenêtre, critères) ; pas de capture |
 | Image | Fait | rendue (alpha prémultiplié ou sRGB linéaire), GIF animés (délais, boucles NETSCAPE2.0, redémarrage), rechargement à la modification, déchargement quand cachée |
-| Diaporama | Partiel | propriétés d'OBS modifiables (fichiers, transitions, durées) ; pas de rendu |
+| Diaporama | Fait | obs-slideshow-mk2 porté : fichiers et dossiers, tampons de 5, minuterie (durée + transition), une fois / boucle / aléatoire, masquer à la fin, comportements à l'activation, mode manuel, coupure / fondu / balayage / glissement, taille et cadrage par aspect, raccourcis Lecture/Pause, Relancer, Arrêter, Diapo suivante / précédente ; testé sur le GPU |
 | Couleur | Fait | rendue par le moteur vidéo |
 | Texte (GDI+) | Fait | rendu GDI+ (police, contour, dégradé, fond, étendue, vertical, fichier, journal) |
 | Source média (FFmpeg) | Partiel | propriétés d'OBS modifiables ; pas de lecture |
@@ -319,14 +319,14 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
 | 8. Paramètres | 10 | 0 | 0 | 10 |
 | 9. Fenêtres et dialogues d'OBS | 10 | 1 | 6 | 17 |
-| 10. Types de sources (plugins Windows d'OBS) | 5 | 9 | 2 | 16 |
+| 10. Types de sources (plugins Windows d'OBS) | 6 | 8 | 2 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 7 | 0 | 4 | 11 |
 | 14. Motion design | 17 | 0 | 1 | 18 |
-| **Ensemble** | **130** | **16** | **60** | **206** |
+| **Ensemble** | **131** | **15** | **60** | **206** |
 
-Sur 206 fonctions : 130 faites (63 %), 16 partielles (8 %), 60 absentes (29 %).
+Sur 206 fonctions : 131 faites (64 %), 15 partielles (7 %), 60 absentes (29 %).
 
 ## Ordre de travail
 

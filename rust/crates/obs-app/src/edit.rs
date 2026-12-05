@@ -824,6 +824,11 @@ impl App {
                     }
                 }
                 crate::scene_hotkeys::Action::Quick(id) => self.trigger_quick(id),
+                crate::scene_hotkeys::Action::Media { uuid, op } => {
+                    if let Some(v) = self.video.as_mut() {
+                        v.media_hotkey(&uuid, op);
+                    }
+                }
             }
         }
         if changed {
