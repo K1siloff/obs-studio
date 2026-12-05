@@ -449,7 +449,7 @@ impl SettingsState {
             video: VideoForm::load(&c, &list, primary),
             audio: AudioForm::load(&c, &u, l),
             hotkeys,
-            general: crate::settings_general::GeneralForm::load(&u),
+            general: crate::settings_general::GeneralForm::load(&u, &app, &c, Some(obs_dir)),
             a11y: crate::a11y::A11yForm::load(&u, interface),
             appearance: crate::settings_appearance::AppearanceForm::load(
                 crate::themes::find(user_ini.parent().map(|d| d.join("themes")).as_deref()),
@@ -865,6 +865,10 @@ impl App {
                 s.output.save(c);
             }
             s.video.save(c);
+            // Page Général : statistiques au démarrage ([General]).
+            if s.general.any() {
+                s.general.save_basic(c);
+            }
             // Page Avancé : [Video], [Audio], [Output], [SimpleOutput].
             if s.advanced.any() {
                 s.advanced.save_basic(c);
@@ -923,6 +927,12 @@ impl App {
         if s.general.any() {
             if let Err(e) = write(&s.user_path, &mut |u| s.general.save(u)) {
                 s.error = Some(format!("user.ini non écrit : {e}"));
+                return;
+            }
+            if s.general.app_changed()
+                && let Err(e) = write(&s.app_path, &mut |a| s.general.save_app(a))
+            {
+                s.error = Some(format!("global.ini non écrit : {e}"));
                 return;
             }
             self.general = s.general.now;
@@ -1045,7 +1055,10 @@ impl App {
         ui.add_space(12.0);
         match s.tab {
             Tab::Summary => return,
-            Tab::General => crate::settings_general::general_page(ui, &mut s.general),
+            Tab::General => {
+                let rb = s.output.replay_buffer_on();
+                crate::settings_general::general_page(ui, &mut s.general, rb);
+            }
             Tab::Stream => crate::settings_stream::stream_page(ui, &mut s.stream),
             Tab::Output => crate::settings_output::output_page(ui, &mut s.output, &s.stream),
             Tab::Appearance => {

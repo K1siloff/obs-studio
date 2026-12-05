@@ -544,6 +544,17 @@ impl App {
         app.general = settings_general::General::read(app.dir.as_deref());
         app.interface = a11y::startup(egui_ctx, app.dir.as_deref(), app.layout.ephemeral);
         app.view = view::ViewOptions::read(app.dir.as_deref());
+        // Paramètres > Général : « Ouvrir la boîte de dialogue des
+        // statistiques au démarrage » (`OpenStatsOnStartup` du profil).
+        if !app.test
+            && app.shot.is_none()
+            && app
+                .profile_ini()
+                .and_then(|p| obs_config::Config::open(p, obs_config::OpenType::Existing).ok())
+                .is_some_and(|c| c.get_bool("General", "OpenStatsOnStartup"))
+        {
+            app.page = Page::Stats;
+        }
         if app.view.always_on_top {
             egui_ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(view::window_level(true)));
         }

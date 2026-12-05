@@ -701,6 +701,11 @@ impl OutputForm {
         }
     }
 
+    /// Tampon de relecture coché (`UpdateAutomaticReplayBufferCheckboxes`).
+    pub fn replay_buffer_on(&self) -> bool {
+        if self.now.advanced { self.now.rb } else { self.now.simple.rb }
+    }
+
     /// Plafond de mémoire (75 % de la mémoire installée).
     fn mem_max_mb(&self) -> i64 {
         if self.mem_total > 0 { (self.mem_total * 3 / 4 / 1024 / 1024) as i64 } else { 8192 }
@@ -1157,7 +1162,7 @@ type Items = Vec<(String, String, bool)>;
 
 /// Liste déroulante : (valeur, libellé, active). Une valeur hors liste
 /// s'affiche comme le texte d'attente d'OBS (`currentIndex` à -1).
-fn combo(
+pub(crate) fn combo(
     ui: &mut egui::Ui,
     salt: &str,
     name: &str,

@@ -97,6 +97,31 @@ pub fn app_in_focus() -> bool {
     }
 }
 
+/// Langues d'affichage préférées de l'utilisateur, dans l'ordre
+/// (`GetUserPreferredUILanguages`, noms comme « fr-FR »).
+pub fn preferred_ui_languages() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+        let (mut num, mut len) = (0u32, 0u32);
+        // SAFETY : premier appel pour la taille, puis tampon de `len` caractères.
+        unsafe {
+            if GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut num, std::ptr::null_mut(), &mut len) == 0 {
+                return Vec::new();
+            }
+            let mut buf = vec![0u16; len as usize];
+            if GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut num, buf.as_mut_ptr(), &mut len) == 0 {
+                return Vec::new();
+            }
+            buf.split(|&c| c == 0).filter(|s| !s.is_empty()).take(num as usize).map(String::from_utf16_lossy).collect()
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
 /// `netif_get_addrs` : adresses IPv4 et IPv6 des cartes actives (hors
 /// boucle locale), en (nom affiché, adresse) : `[Carte] adresse`.
 pub fn network_addresses() -> Vec<(String, String)> {

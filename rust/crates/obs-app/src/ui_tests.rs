@@ -1004,7 +1004,7 @@ ProfileDir=Essai
     )
     .unwrap();
     let mut h = harness_dt(&dir, 0.05);
-    h.set_size(egui::vec2(1500.0, 1200.0));
+    h.set_size(egui::vec2(1500.0, 2600.0));
     // Sans le réglage, un double-clic en mode studio ne fait que choisir.
     h.state_mut().set_studio(true);
     h.run_steps(3);
@@ -1549,13 +1549,13 @@ fn reperes_de_l_apercu() {
     )
     .unwrap();
     let mut h = harness(&dir);
-    h.set_size(egui::vec2(1500.0, 1400.0));
+    h.set_size(egui::vec2(1500.0, 2600.0));
     assert!(h.state().general.preview.spacing && !h.state().general.preview.safe_areas);
     h.state_mut().page = crate::Page::Settings;
     h.run_steps(4);
     h.get_by_label("Général").click();
     h.run_steps(3);
-    h.get_by_label("Afficher les zones sûres (EBU R 95)").click();
+    h.query_all_by_label("Afficher les zones sûres (EBU R 95)").next().expect("zones sûres").click();
     h.run_steps(2);
     h.get_by_label("Appliquer").click();
     h.run_steps(3);
@@ -2484,4 +2484,66 @@ fn parametres_avances_appliques() {
     if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT_AUDIO") {
         h.render().expect("rendu wgpu").save(p).unwrap();
     }
+}
+
+/// Page Général : réglages d'OBS (statistiques, sorties, zone de
+/// notification, multiview) ; cases dépendantes grisées comme dans OBS ;
+/// « Appliquer » écrit basic.ini et user.ini.
+#[test]
+fn parametres_generaux_pour_obs() {
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(prof.join("basic.ini"), "[General]\nName=Essai\n[Video]\nBaseCX=1920\nBaseCY=1080\n").unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n",
+    )
+    .unwrap();
+    let mut h = harness_dt(&dir, 0.05);
+    h.set_size(egui::vec2(1500.0, 2600.0));
+    h.state_mut().page = crate::Page::Settings;
+    h.run_steps(4);
+    h.get_by_label("Général").click();
+    h.run_steps(3);
+    let disabled = |h: &egui_kittest::Harness<'_, crate::App>, name: &str| {
+        egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_label(name)).is_disabled()
+    };
+    // Pas de tampon de relecture : la case de relecture est grisée.
+    assert!(disabled(&h, "Démarrer automatiquement le tampon de relecture lors d'un stream"));
+    assert!(disabled(&h, "Continuer à enregistrer lorsque le stream s’arrête"));
+    h.get_by_label("Enregistrer automatiquement lors d'un stream").click();
+    h.run_steps(3);
+    assert!(!disabled(&h, "Continuer à enregistrer lorsque le stream s’arrête"));
+    h.get_by_label("Ouvrir la boîte de dialogue des statistiques au démarrage").click();
+    h.get_by_label("Cacher le curseur sur les projecteurs").click();
+    h.run_steps(3);
+    // Zone de notification désactivée : ses options se grisent.
+    assert!(!disabled(&h, "Réduire dans la zone de notification dès le démarrage"));
+    h.query_all_by_label("Activer").last().expect("case de la zone de notification").click();
+    h.run_steps(3);
+    assert!(disabled(&h, "Réduire dans la zone de notification dès le démarrage"));
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Disposition du multiview").click();
+    h.run_steps(3);
+    h.get_by_label("Scènes seulement (9 Scènes)").click();
+    h.run_steps(3);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Appliquer").click();
+    h.run_steps(4);
+    let c = obs_config::Config::open(prof.join("basic.ini"), obs_config::OpenType::Existing).unwrap();
+    assert!(c.get_bool("General", "OpenStatsOnStartup"));
+    let u = obs_config::Config::open(dir.join("user.ini"), obs_config::OpenType::Existing).unwrap();
+    assert!(u.get_bool("BasicWindow", "RecordWhenStreaming"));
+    assert!(u.get_bool("BasicWindow", "HideProjectorCursor"));
+    assert_eq!(u.get_int("BasicWindow", "MultiviewLayout"), 7);
+    assert!(!u.get_bool("BasicWindow", "WarnBeforeStartingStream"));
+    assert!(!u.get_bool("BasicWindow", "SysTrayEnabled"));
+    assert!(
+        !dir.join("global.ini").exists() || {
+            let a = obs_config::Config::open(dir.join("global.ini"), obs_config::OpenType::Existing).unwrap();
+            !a.has_user_value("General", "UpdateBranch")
+        }
+    );
 }
