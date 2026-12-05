@@ -424,7 +424,7 @@ impl Chat {
                         } else {
                             "Aucun message ne correspond."
                         };
-                        ui.label(RichText::new(text).color(ICON));
+                        ui.label(RichText::new(text).font(chat_font(13.0)).color(CHAT_MUTED));
                     }
                 },
             );
@@ -665,7 +665,9 @@ fn split_toolbar(ui: &mut egui::Ui, id: &str) -> (egui::Ui, egui::Ui, egui::Rect
     let bar_h = 30.0;
     let full = ui.available_rect_before_wrap();
     let body_rect = egui::Rect::from_min_max(full.min, egui::pos2(full.right(), full.bottom() - bar_h));
-    let body = ui.new_child(egui::UiBuilder::new().id_salt((id, "corps")).max_rect(body_rect.shrink(4.0)));
+    // Fond noir du chat de Twitch : le texte et les emotes ressortent mieux.
+    ui.painter().rect_filled(body_rect, 0.0, CHAT_BG);
+    let body = ui.new_child(egui::UiBuilder::new().id_salt((id, "corps")).max_rect(body_rect.shrink(6.0)));
     let bar_rect = egui::Rect::from_min_max(egui::pos2(full.left(), body_rect.bottom()), full.max);
     ui.painter().line_segment([bar_rect.left_top(), bar_rect.right_top()], Stroke::new(1.0, BORDER));
     let bar = ui.new_child(
@@ -797,15 +799,17 @@ fn message_row(ui: &mut egui::Ui, l: &Line, s: &ChatSettings, emotes: &mut Emote
     let m = &l.msg;
     let size = s.text_size;
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
         if s.show_time {
-            ui.label(RichText::new(local(m.time).format("%H:%M").to_string()).size(size - 2.0).color(ICON));
+            ui.label(
+                RichText::new(local(m.time).format("%H:%M").to_string()).font(chat_font(size - 1.0)).color(CHAT_MUTED),
+            );
         }
         if s.show_platform {
             let r = ui.label(RichText::new(platform_glyph(m.platform)).size(size).color(platform_color(m.platform)));
             r.on_hover_text(format!("{} · {}", m.platform.label(), m.channel));
             if many {
-                ui.label(RichText::new(&m.channel).size(size - 2.0).color(ICON));
+                ui.label(RichText::new(&m.channel).font(chat_font(size - 1.0)).color(CHAT_MUTED));
             }
         }
         if s.show_badges {
@@ -816,13 +820,13 @@ fn message_row(ui: &mut egui::Ui, l: &Line, s: &ChatSettings, emotes: &mut Emote
             }
         }
         let [r, g, b] = readable(m.color.unwrap_or_else(|| default_color(&m.user)));
-        ui.label(RichText::new(format!("{} :", m.user)).font(medium(size)).color(Color32::from_rgb(r, g, b)));
+        ui.label(RichText::new(format!("{}:", m.user)).font(chat_bold(size)).color(Color32::from_rgb(r, g, b)));
         if l.deleted {
-            ui.label(RichText::new("message supprimé").italics().size(size).color(ICON));
+            ui.label(RichText::new("<message supprimé>").font(chat_font(size)).color(CHAT_MUTED));
             return;
         }
         if m.bits > 0 {
-            ui.label(RichText::new(format!("{} {}", icon::DIAMOND, m.bits)).font(medium(size)).color(BITS));
+            ui.label(RichText::new(format!("{} {}", icon::DIAMOND, m.bits)).font(chat_bold(size)).color(BITS));
         }
         for part in &m.parts {
             match part {
@@ -853,19 +857,19 @@ fn message_row(ui: &mut egui::Ui, l: &Line, s: &ChatSettings, emotes: &mut Emote
                     match tex {
                         Some(t) => emote_image(ui, t, code, size),
                         None => {
-                            ui.label(RichText::new(code).size(size).color(PARAGRAPH));
+                            ui.label(RichText::new(code).font(chat_font(size)).color(CHAT_TEXT));
                         }
                     }
                 }
             }
         }
     });
-    ui.add_space(2.0);
+    ui.add_space(3.0);
 }
 
 fn text_run(ui: &mut egui::Ui, run: &mut String, size: f32) {
     if !run.is_empty() {
-        ui.label(RichText::new(std::mem::take(run)).size(size).color(PARAGRAPH));
+        ui.label(RichText::new(std::mem::take(run)).font(chat_font(size)).color(CHAT_TEXT));
     }
 }
 
@@ -941,11 +945,14 @@ fn event_row(ui: &mut egui::Ui, e: &Event) {
         ui.vertical(|ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(RichText::new(&e.user).font(medium(13.0)).color(TITLE));
-                ui.label(RichText::new(describe(&e.kind)).color(PARAGRAPH));
+                ui.label(RichText::new(&e.user).font(chat_bold(13.0)).color(CHAT_TEXT));
+                ui.label(RichText::new(describe(&e.kind)).font(chat_font(13.0)).color(CHAT_TEXT));
             });
             if !e.message.is_empty() {
-                ui.add(egui::Label::new(RichText::new(&e.message).italics().color(PARAGRAPH)).wrap());
+                ui.add(
+                    egui::Label::new(RichText::new(&e.message).font(chat_font(13.0)).italics().color(CHAT_MUTED))
+                        .wrap(),
+                );
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -953,14 +960,14 @@ fn event_row(ui: &mut egui::Ui, e: &Event) {
                 let today = t.date_naive() == chrono::Local::now().date_naive();
                 let when = if today { t.format("%H:%M").to_string() } else { t.format("%d/%m %H:%M").to_string() };
                 ui.label(RichText::new(platform_glyph(e.platform)).small().color(platform_color(e.platform)));
-                ui.label(RichText::new(format!("{} · {when}", e.channel)).small().color(ICON));
+                ui.label(RichText::new(format!("{} · {when}", e.channel)).font(chat_font(11.0)).color(CHAT_MUTED));
             });
         });
     });
     ui.add_space(6.0);
     let y = ui.cursor().top();
     let x = ui.max_rect().x_range();
-    ui.painter().line_segment([egui::pos2(x.min, y), egui::pos2(x.max, y)], Stroke::new(1.0, BORDER));
+    ui.painter().line_segment([egui::pos2(x.min, y), egui::pos2(x.max, y)], Stroke::new(1.0, CHAT_LINE));
     ui.add_space(1.0);
 }
 

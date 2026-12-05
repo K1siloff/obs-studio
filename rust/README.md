@@ -251,6 +251,10 @@ dispositions OBS classique et Streamlabs :
   Recherche, menu **Filtres** par famille (avec le nombre de chacune),
   effacement. Les 500 derniers événements restent d'un lancement à l'autre.
 
+Les deux blocs ont le fond noir et la police du chat de Twitch (Inter,
+licence OFL, dans `crates/obs-app/fonts` avec sa licence) pour rester
+lisibles ; leurs barres d'outils restent celles d'OBS.
+
 Tout est lu sans compte et rien n'est envoyé aux plateformes. Ce qui manque,
 dit tel quel : les follows Twitch demandent la connexion d'un compte
 (EventSub) ; Kick a remplacé l'accès temps réel public que le lecteur

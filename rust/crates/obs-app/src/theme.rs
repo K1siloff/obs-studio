@@ -57,6 +57,19 @@ pub fn setup_fonts(ctx: &egui::Context) {
     if let Some(f) = fonts.families.get_mut(&FontFamily::Name("medium".into())) {
         f.push("phosphor".into());
     }
+    // Inter, la police du chat de Twitch (licence OFL, `fonts/`), pour le
+    // chat et l'activité ; les autres polices servent de repli (emojis,
+    // icônes).
+    let inter = include_bytes!("../fonts/Inter-Regular.ttf");
+    let inter_bold = include_bytes!("../fonts/Inter-Bold.ttf");
+    fonts.font_data.insert("inter".into(), Arc::new(FontData::from_static(inter)));
+    fonts.font_data.insert("inter-bold".into(), Arc::new(FontData::from_static(inter_bold)));
+    let rest = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    for (name, first) in [("chat", "inter"), ("chat-gras", "inter-bold")] {
+        let mut list = vec![first.to_owned()];
+        list.extend(rest.iter().cloned());
+        fonts.families.insert(FontFamily::Name(name.into()), list);
+    }
     ctx.set_fonts(fonts);
 }
 
@@ -106,3 +119,19 @@ pub fn setup_style(ctx: &egui::Context) {
 pub fn medium(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("medium".into()))
 }
+
+/// Police du chat et de l'activité (Inter, comme Twitch).
+pub fn chat_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("chat".into()))
+}
+
+pub fn chat_bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("chat-gras".into()))
+}
+
+/// Couleurs du chat de Twitch en thème sombre : fond, texte, texte
+/// secondaire, séparateurs.
+pub const CHAT_BG: Color32 = Color32::from_rgb(0x18, 0x18, 0x1b);
+pub const CHAT_TEXT: Color32 = Color32::from_rgb(0xef, 0xef, 0xf1);
+pub const CHAT_MUTED: Color32 = Color32::from_rgb(0xad, 0xad, 0xb8);
+pub const CHAT_LINE: Color32 = Color32::from_rgb(0x2f, 0x2f, 0x35);
