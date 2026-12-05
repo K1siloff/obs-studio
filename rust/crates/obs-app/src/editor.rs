@@ -80,7 +80,9 @@ impl App {
         {
             clipped.add(Shape::closed_line(q.to_vec(), Stroke::new(1.0, ACCENT.linear_multiply(0.6))));
         }
-        if resp.clicked() {
+        // Aperçu verrouillé : ni choix ni déplacement à la souris (`locked`).
+        let locked = self.doc.as_ref().is_some_and(|d| d.preview_locked());
+        if resp.clicked() && !locked {
             let picked = resp.interact_pointer_pos().and_then(top).map(|(u, _)| u.clone());
             // Un clic dans l'élément choisi (même d'un groupe) le garde.
             let inside = frame.is_some_and(|f| {
@@ -101,7 +103,9 @@ impl App {
             let uuid = uuid.clone();
             self.run(crate::edit::Cmd::Properties(uuid));
         }
-        self.preview_mouse(ui, &resp, screen, &hits, frame, parent, &boxes);
+        if !locked {
+            self.preview_mouse(ui, &resp, screen, &hits, frame, parent, &boxes);
+        }
         frame
     }
 
@@ -117,7 +121,7 @@ impl App {
             ui.painter().text(avail.center(), Align2::CENTER_CENTER, msg, FontId::proportional(15.0), ICON);
             return;
         }
-        let bar = if self.selected.is_some() { 44.0 } else { 0.0 };
+        let bar = if self.selected.is_some() && self.view.context_bar { 44.0 } else { 0.0 };
         let area = Rect::from_min_max(avail.min, Pos2::new(avail.right(), avail.bottom() - bar));
         let (scene, program) = (self.scene.clone(), self.program.clone());
 

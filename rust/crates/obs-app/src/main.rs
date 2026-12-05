@@ -42,6 +42,7 @@ mod settings_hotkeys;
 mod theme;
 #[cfg(test)]
 mod ui_tests;
+mod view;
 mod widgets;
 mod xform;
 
@@ -271,6 +272,9 @@ struct App {
     snapping: obs_scene::ops::Snapping,
     /// Page Général (user.ini) : mode studio, fenêtres masquées aux captures.
     general: settings_general::General,
+    /// Menu « Afficher » (user.ini).
+    view: view::ViewOptions,
+    egui_ctx: egui::Context,
     /// Dernier masquage des fenêtres aux captures (les fenêtres ouvertes
     /// ensuite sont masquées au passage suivant).
     capture_hidden: Option<Instant>,
@@ -435,6 +439,8 @@ impl App {
             sizes: std::collections::HashMap::new(),
             snapping: obs_scene::ops::Snapping::default(),
             general: settings_general::General::default(),
+            view: view::ViewOptions::default(),
+            egui_ctx: egui_ctx.clone(),
             capture_hidden: None,
             copied_transform: None,
             transform_open: env("OBS_RS_TRANSFORM").is_some(),
@@ -446,6 +452,10 @@ impl App {
         };
         app.snapping = xform::snapping(app.dir.as_deref());
         app.general = settings_general::General::read(app.dir.as_deref());
+        app.view = view::ViewOptions::read(app.dir.as_deref());
+        if app.view.always_on_top {
+            egui_ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(view::window_level(true)));
+        }
         // Noms de touches d'OBS en français (`obs_hotkeys_set_translations`) ;
         // les autres viennent de Windows, dans la langue du système.
         app.hotkeys.set_key_translation(obs_hotkey::Key::PAUSE, Some("Pause"));
@@ -835,6 +845,7 @@ impl eframe::App for App {
         // Les vumètres et les mesures se rafraîchissent en continu.
         ctx.request_repaint_after(Duration::from_millis(16));
 
+        self.view_shortcuts(&ctx);
         // Saisie d'un raccourci (Paramètres > Raccourcis) : les touches vont
         // au champ et à rien d'autre (Ctrl+Z ne doit pas annuler).
         if let Some(s) = self.settings.as_mut()
@@ -889,11 +900,13 @@ impl eframe::App for App {
                     self.nav_open = !self.nav_open;
                 }
             });
-        egui::Panel::bottom("pied")
-            .exact_size(26.0)
-            .resizable(false)
-            .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(Margin::symmetric(4, 0)))
-            .show(ui, |ui| self.footer(ui));
+        if self.view.status_bar {
+            egui::Panel::bottom("pied")
+                .exact_size(26.0)
+                .resizable(false)
+                .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(Margin::symmetric(4, 0)))
+                .show(ui, |ui| self.footer(ui));
+        }
 
         // Changement de page : le contenu apparaît en fondu.
         if self.page != self.shown_page {

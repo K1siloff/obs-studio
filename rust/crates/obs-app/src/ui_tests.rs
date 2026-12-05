@@ -885,3 +885,55 @@ ProfileDir=Essai
         h.render().expect("rendu wgpu").save(p).unwrap();
     }
 }
+
+/// Menu Afficher : icônes de source, barre d'état et barres d'outils des
+/// docks masquées et rangées dans user.ini ; Édition > Verrouiller la
+/// prévisualisation : un clic dans l'aperçu ne choisit plus rien.
+#[test]
+fn menu_afficher_et_apercu_verrouille() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    for label in ["Icônes de source", "Barre d'état", "Barres d'outils des Docks"] {
+        h.get_by_label("Afficher").click();
+        h.run_steps(2);
+        h.get_by_label(label).click();
+        h.run_steps(2);
+    }
+    let v = h.state().view;
+    assert!(!v.source_icons && !v.status_bar && !v.toolbars && v.context_bar);
+    let u = obs_config::Config::open(dir.join("user.ini"), obs_config::OpenType::Existing).unwrap();
+    assert!(!u.get_bool("BasicWindow", "ShowSourceIcons"));
+    assert!(!u.get_bool("BasicWindow", "ShowStatusBar"));
+    assert!(!u.get_bool("BasicWindow", "ShowListboxToolbars"));
+    assert_eq!(u.get_string("BasicWindow", "ShowContextToolbars"), None);
+    // Barre des docks masquée : le bouton « Ajouter une scène » n'est plus là.
+    assert!(h.query_by_label("Ajouter une scène").is_none());
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    // Aperçu verrouillé.
+    h.get_by_label("Édition").click();
+    h.run_steps(2);
+    h.get_by_label("Verrouiller la prévisualisation").click();
+    h.run_steps(2);
+    assert!(h.state().doc.as_ref().unwrap().preview_locked());
+    let at = egui::pos2(640.0, 300.0);
+    h.hover_at(at);
+    h.step();
+    h.drag_at(at);
+    h.step();
+    h.drop_at(at);
+    h.run_steps(3);
+    assert_eq!(h.state().selected, None);
+    let c = saved(&mut h, &dir);
+    assert!(c.data.get_bool("preview_locked"));
+    // Déverrouillé : le même clic choisit l'élément.
+    h.state_mut().doc.as_mut().unwrap().set_preview_locked(false);
+    h.hover_at(at);
+    h.step();
+    h.drag_at(at);
+    h.step();
+    h.drop_at(at);
+    h.run_steps(3);
+    assert!(h.state().selected.is_some());
+}

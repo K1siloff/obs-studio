@@ -427,6 +427,19 @@ impl Doc {
         self.coll.data.set_string(key, value);
     }
 
+    /// « Verrouiller la prévisualisation » : rangé dans la collection
+    /// (`preview_locked`), sans étape d'annulation.
+    pub fn preview_locked(&self) -> bool {
+        self.coll.data.get_bool("preview_locked")
+    }
+
+    pub fn set_preview_locked(&mut self, on: bool) {
+        if self.preview_locked() != on {
+            self.coll.data.set_bool("preview_locked", on);
+            self.touch();
+        }
+    }
+
     /// Scène affichée et scène au programme, gardées comme OBS les garde.
     pub fn set_current(&mut self, scene: &str, program: &str) {
         if self.coll.current_scene() == scene && self.coll.current_program_scene() == program {

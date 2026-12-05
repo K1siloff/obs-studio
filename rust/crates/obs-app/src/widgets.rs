@@ -52,13 +52,16 @@ pub fn row_ex(
         caret_clicked = resp.clicked() && resp.interact_pointer_pos().is_some_and(|pos| r.contains(pos));
         left += 18.0;
     }
-    p.text(
-        Pos2::new(left, rect.center().y),
-        Align2::LEFT_CENTER,
-        glyph,
-        FontId::proportional(15.0),
-        mix(PARAGRAPH, TITLE, s),
-    );
+    // Sans icône (« Icônes de source » décoché) : le nom prend sa place.
+    if !glyph.is_empty() {
+        p.text(
+            Pos2::new(left, rect.center().y),
+            Align2::LEFT_CENTER,
+            glyph,
+            FontId::proportional(15.0),
+            mix(PARAGRAPH, TITLE, s),
+        );
+    }
     let mut x = rect.right() - 10.0;
     let mut hover_tip = None;
     let mut right_clicked = None;
@@ -79,7 +82,7 @@ pub fn row_ex(
         x -= 22.0;
     }
     let galley = p.layout_no_wrap(text.to_owned(), FontId::proportional(13.0), text_color);
-    let start = left + 24.0;
+    let start = if glyph.is_empty() { left } else { left + 24.0 };
     let clip = Rect::from_min_max(Pos2::new(start, rect.top()), Pos2::new(x - 4.0, rect.bottom()));
     p.with_clip_rect(clip).galley(Pos2::new(start, rect.center().y - galley.size().y / 2.0), galley, text_color);
     let resp = match hover_tip {

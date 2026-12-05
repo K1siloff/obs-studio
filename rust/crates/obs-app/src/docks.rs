@@ -135,7 +135,7 @@ impl App {
         let (program, studio, editable) = (self.program.clone(), self.studio, self.can_edit());
         // `TransitionOnDoubleClick` (Paramètres > Général > Mode studio).
         let double_click = studio && self.general.studio.double_click;
-        let (body, mut bar, full) = split_list(ui, "scenes");
+        let (body, mut bar, full) = split_list(ui, "scenes", self.view.toolbars);
         let mut body = body;
         let renaming = &mut self.renaming;
         let current_scene = self.scene.clone();
@@ -230,7 +230,8 @@ impl App {
         let mut act = SourceActions::default();
         let editable = self.doc.is_some();
         let scene = self.scene.clone();
-        let (body, mut bar, full) = split_list(ui, "sources");
+        let icons = self.view.source_icons;
+        let (body, mut bar, full) = split_list(ui, "sources", self.view.toolbars);
         let mut body = body;
         let renaming = &mut self.renaming;
         let dragging = self.drag.clone().filter(|d| d.list == "sources");
@@ -252,6 +253,7 @@ impl App {
             let mut index = 0;
             let mut ctx = RowCtx {
                 l,
+                icons,
                 selected: selected.as_deref(),
                 toggled,
                 auto,
@@ -318,7 +320,8 @@ impl App {
         let program = self.program.clone();
         let strips = &mut self.strips;
         let mut action = None;
-        let bar_h = 30.0;
+        let toolbar = self.view.toolbars;
+        let bar_h = if toolbar { 30.0 } else { 0.0 };
         let full = ui.available_rect_before_wrap();
         let body = Rect::from_min_max(full.min, Pos2::new(full.right(), full.bottom() - bar_h));
         let mut b = ui.new_child(egui::UiBuilder::new().id_salt("mixeur-corps").max_rect(body));
@@ -354,13 +357,17 @@ impl App {
         // Barre d'outils du bas, comme celle du mixeur d'OBS : nombre de
         // sources mesurées, bascule verticale / horizontale, menu Options.
         let bar = Rect::from_min_max(Pos2::new(full.left(), body.bottom()), full.max);
-        ui.painter().line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0, BORDER));
-        let mut t = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt("mixeur-outils")
-                .max_rect(bar.shrink2(egui::vec2(6.0, 2.0)))
-                .layout(Layout::left_to_right(Align::Center)),
-        );
+        if toolbar {
+            ui.painter().line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0, BORDER));
+        }
+        let mut builder = egui::UiBuilder::new()
+            .id_salt("mixeur-outils")
+            .max_rect(bar.shrink2(egui::vec2(6.0, 2.0)))
+            .layout(Layout::left_to_right(Align::Center));
+        if !toolbar {
+            builder = builder.invisible();
+        }
+        let mut t = ui.new_child(builder);
         let live = self.strips.iter().filter(|s| s.is_live()).count();
         t.label(RichText::new(format!("{live} mesurée{}", if live > 1 { "s" } else { "" })).small().color(ICON));
         let mut vertical = self.mixer_vertical;
@@ -414,6 +421,8 @@ impl App {
 /// Ce que toutes les lignes de la liste des sources partagent.
 struct RowCtx<'a> {
     l: &'a Loaded,
+    /// « Icônes de source » (menu Afficher).
+    icons: bool,
     selected: Option<&'a str>,
     toggled: &'a std::collections::HashSet<(String, i64)>,
     auto: Option<usize>,
@@ -467,7 +476,8 @@ fn source_row(
     let key_s = item.id.to_string();
     let held = c.drag.is_some_and(|d| d.parent == scene && d.key == key_s);
     let sel = src.is_some_and(|s| c.selected == Some(s.uuid.as_str())) && !held;
-    let (r, caret, clicked) = row_ex(ui, sel, indent, open, source_icon(id), &item.name, &right, !item.visible || held);
+    let glyph = if c.icons { source_icon(id) } else { "" };
+    let (r, caret, clicked) = row_ex(ui, sel, indent, open, glyph, &item.name, &right, !item.visible || held);
     c.rows.push(DropRow { parent: scene.to_owned(), key: key_s.clone(), rect: r.rect });
     if c.editable
         && r.drag_started()
@@ -538,19 +548,24 @@ fn source_row(
 
 /// Corps d'une liste et barre d'outils du bas (30 px), comme les blocs
 /// Scènes et Sources d'OBS.
-fn split_list(ui: &mut egui::Ui, id: &str) -> (egui::Ui, egui::Ui, Rect) {
-    let bar_h = 30.0;
+/// `toolbar` faux : barre masquée (« Barres d'outils des Docks »).
+fn split_list(ui: &mut egui::Ui, id: &str, toolbar: bool) -> (egui::Ui, egui::Ui, Rect) {
+    let bar_h = if toolbar { 30.0 } else { 0.0 };
     let full = ui.available_rect_before_wrap();
     let body = Rect::from_min_max(full.min, Pos2::new(full.right(), full.bottom() - bar_h));
     let b = ui.new_child(egui::UiBuilder::new().id_salt((id, "corps")).max_rect(body));
     let bar = Rect::from_min_max(Pos2::new(full.left(), body.bottom()), full.max);
-    ui.painter().line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0, BORDER));
-    let t = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt((id, "outils"))
-            .max_rect(bar.shrink2(egui::vec2(2.0, 1.0)))
-            .layout(Layout::left_to_right(Align::Center)),
-    );
+    if toolbar {
+        ui.painter().line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0, BORDER));
+    }
+    let mut builder = egui::UiBuilder::new()
+        .id_salt((id, "outils"))
+        .max_rect(bar.shrink2(egui::vec2(2.0, 1.0)))
+        .layout(Layout::left_to_right(Align::Center));
+    if !toolbar {
+        builder = builder.invisible();
+    }
+    let t = ui.new_child(builder);
     (b, t, full)
 }
 
