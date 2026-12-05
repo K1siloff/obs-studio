@@ -617,10 +617,38 @@ impl App {
         let mut cmd = None;
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("Fichier", |ui| {
+                ui.set_min_width(260.0);
+                // Ordre d'OBS : enregistrements, paramètres, dossiers, quitter.
+                let rec = self.profile.as_ref().and_then(|p| p.rec_path.clone()).filter(|p| p.is_dir());
+                if ui
+                    .add_enabled(
+                        rec.is_some(),
+                        egui::Button::new(format!("{}  Afficher les enregistrements", icon::FILM_STRIP)),
+                    )
+                    .clicked()
+                    && let Some(p) = &rec
+                {
+                    crate::help::open_folder(p);
+                }
+                ui.separator();
+                if ui.button(format!("{}  Paramètres", icon::GEAR_SIX)).clicked() {
+                    self.page = crate::Page::Settings;
+                }
                 if let Some(dir) = self.dir.clone()
                     && ui.button(format!("{}  Afficher le dossier des paramètres", icon::FOLDER_OPEN)).clicked()
                 {
-                    let _ = std::process::Command::new("explorer").arg(dir).spawn();
+                    crate::help::open_folder(&dir);
+                }
+                let profile = self
+                    .dir
+                    .as_ref()
+                    .zip(self.profile_dir.as_ref())
+                    .map(|(d, p)| d.join("basic/profiles").join(p))
+                    .filter(|p| p.is_dir());
+                if let Some(p) = &profile
+                    && ui.button(format!("{}  Afficher le dossier du profil", icon::FOLDER_USER)).clicked()
+                {
+                    crate::help::open_folder(p);
                 }
                 if let Some(p) = self.collection.clone()
                     && ui.button(format!("{}  Afficher le fichier de la collection", icon::FILE)).clicked()
@@ -684,6 +712,7 @@ impl App {
             ui.menu_button("Docks", |ui| self.layout_menu(ui));
             ui.menu_button("Profil", |ui| self.manage_menu(ui, crate::manage::Kind::Profile));
             ui.menu_button("Collection de scènes", |ui| self.manage_menu(ui, crate::manage::Kind::Collection));
+            ui.menu_button("Aide", |ui| self.help_menu(ui));
         });
         if let Some(c) = cmd {
             self.run(c);

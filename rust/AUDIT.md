@@ -23,7 +23,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 
 | Fonction | Statut | Remarque |
 |---|---|---|
-| Menu Fichier : afficher les enregistrements, remux, paramètres, dossiers | Partiel | dossier des paramètres, fichier de la collection, quitter ; pas d'enregistrements ni de remux |
+| Menu Fichier : afficher les enregistrements, remux, paramètres, dossiers | Partiel | ordre d'OBS : afficher les enregistrements (dossier du profil, grisé sans dossier), paramètres, dossier des paramètres, dossier du profil, fichier de la collection, quitter ; pas de remux |
 | Menu Édition : annuler / rétablir | Fait | 50 étapes, Ctrl+Z / Ctrl+Y, nom de l'action dans le menu |
 | Copier / coller une source, une référence, un doublon | Fait | Ctrl+C, Ctrl+V (référence), Coller (Dupliquer) ; transformation, rognage, fusion, transitions et filtres repris comme OBS ; captures et périphériques en référence seulement |
 | Copier / coller les filtres | Fait | sources et scènes, noms « Filtre 2 » en cas de doublon, ordre d'OBS |
@@ -47,7 +47,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Menu Outils : assistant de configuration auto | Absent | |
 | Outils : sous-titres, minuteur de sortie, scripts, sélecteur de scène auto, caméra virtuelle, WebSocket | Absent | |
 | Gestionnaire de plugins | Absent | |
-| Menu Aide : journaux (voir, envoyer), plantages, mises à jour, à propos, nouveautés | Absent | |
+| Menu Aide : journaux (voir, envoyer), plantages, mises à jour, à propos, nouveautés | Partiel | portail d'aide, site, Discord, dossier des journaux, dernier journal dans sa visionneuse (relu quand OBS y écrit), dossier des rapports d'erreurs, À propos ; pas d'envoi en ligne des journaux, de mises à jour ni de nouveautés |
 | Mode sans échec, réparation | Absent | |
 | Barre d'état : enregistrement, diffusion, images perdues, débit, processeur | Partiel | processeur, mémoire, passes, format ; pas de sorties |
 | Icône dans la zone de notification | Absent | |
@@ -195,7 +195,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Fichiers manquants | Absent | |
 | Importateur (Streamlabs, XSplit, Twitch Studio) | Absent | |
 | Assistant de configuration automatique | Absent | |
-| À propos, mises à jour, nouveautés | Absent | |
+| À propos, mises à jour, nouveautés | Partiel | À propos : version, liens de soutien, auteurs (AUTHORS) et licence (COPYING) ; pas de mises à jour ni de nouveautés |
 | Gestionnaire de plugins | Absent | |
 | Caméra virtuelle (réglages) | Absent | |
 | Docks navigateur personnalisés | Absent | |
@@ -309,7 +309,7 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 
 | Domaine | Fait | Partiel | Absent | Total |
 |---|---|---|---|---|
-| 1. Fenêtre principale et menus | 16 | 5 | 10 | 31 |
+| 1. Fenêtre principale et menus | 16 | 6 | 9 | 31 |
 | 2. Bloc Scènes | 9 | 0 | 1 | 10 |
 | 3. Bloc Sources | 13 | 1 | 3 | 17 |
 | 4. Aperçu et éditeur | 11 | 1 | 4 | 16 |
@@ -317,15 +317,15 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 6. Transitions | 1 | 0 | 4 | 5 |
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
 | 8. Paramètres | 4 | 3 | 3 | 10 |
-| 9. Fenêtres et dialogues d'OBS | 3 | 2 | 12 | 17 |
+| 9. Fenêtres et dialogues d'OBS | 3 | 3 | 11 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 1 | 12 | 3 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 15 | 1 | 2 | 18 |
-| **Ensemble** | **89** | **28** | **88** | **205** |
+| **Ensemble** | **89** | **30** | **86** | **205** |
 
-Sur 205 fonctions : 89 faites (43 %), 28 partielles (14 %), 88 absentes (43 %).
+Sur 205 fonctions : 89 faites (43 %), 30 partielles (15 %), 86 absentes (42 %).
 
 ## Ordre de travail
 

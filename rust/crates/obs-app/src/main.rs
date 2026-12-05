@@ -28,6 +28,7 @@ mod docks;
 mod edit;
 mod editor;
 mod filters_ui;
+mod help;
 mod item_color;
 mod item_render;
 mod item_transition;
@@ -318,6 +319,10 @@ struct App {
     props_win: Option<props::PropsWindow>,
     /// Ouvrir les propriétés de la source choisie (captures).
     props_auto: bool,
+    /// Fenêtre « À propos » ouverte (onglet affiché).
+    about: Option<help::AboutTab>,
+    /// Fenêtre « Voir les logs » ouverte.
+    log_view: Option<help::LogView>,
 }
 
 fn channels_of(setup: &str) -> usize {
@@ -483,6 +488,8 @@ impl App {
             copied_filters: None,
             props_win: None,
             props_auto: env("OBS_RS_PROPS").is_some(),
+            about: None,
+            log_view: None,
         };
         app.snapping = xform::snapping(app.dir.as_deref());
         app.general = settings_general::General::read(app.dir.as_deref());
@@ -984,6 +991,7 @@ impl eframe::App for App {
         self.transform_window(&ctx);
         self.props_window(&ctx);
         self.transition_props_window(&ctx);
+        self.help_windows(&ctx);
         self.sync_audio();
         self.run_hotkey_actions();
         if let Some(d) = self.doc.as_mut() {
