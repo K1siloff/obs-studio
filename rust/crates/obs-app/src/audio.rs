@@ -627,6 +627,10 @@ pub struct Strip {
     pub saved: (f32, bool),
     /// Périphérique ouvert (`device_id`) : s'il change, la capture rouvre.
     pub device: String,
+    /// Curseur touché à la main depuis l'image précédente (arrête un fondu).
+    pub touched: bool,
+    /// Volume retenu par le mixeur de la scène au programme.
+    pub linked: bool,
     _stream: Option<cpal::Stream>,
 }
 
@@ -661,6 +665,8 @@ impl Strip {
             props: AudioProps::of(source),
             saved: (source.volume, source.muted),
             device: source.settings.get_string("device_id").to_owned(),
+            touched: false,
+            linked: false,
             _stream: stream,
         }
     }
@@ -708,6 +714,7 @@ impl Strip {
 
     /// Règle le volume depuis le curseur (déflexion de 0 à 1).
     pub fn set_deflection(&mut self, def: f32) {
+        self.touched = true;
         self.fader.set_deflection(def);
         let mul = self.fader.mul();
         self.meter.lock().unwrap_or_else(|e| e.into_inner()).volmeter.set_volume(mul);
@@ -715,7 +722,15 @@ impl Strip {
 
     /// Règle le volume en dB (fenêtre des propriétés avancées).
     pub fn set_db(&mut self, db: f32) {
+        self.touched = true;
         self.fader.set_db(db);
+        let mul = self.fader.mul();
+        self.meter.lock().unwrap_or_else(|e| e.into_inner()).volmeter.set_volume(mul);
+    }
+
+    /// Volume posé par un fondu du mixeur lié à la scène.
+    pub fn fade_to(&mut self, mul: f32) {
+        self.fader.set_mul(mul);
         let mul = self.fader.mul();
         self.meter.lock().unwrap_or_else(|e| e.into_inner()).volmeter.set_volume(mul);
     }

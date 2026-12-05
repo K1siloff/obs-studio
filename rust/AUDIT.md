@@ -129,7 +129,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Écoute (monitoring) vers un casque | Absent | |
 | Appuyer pour parler / pour couper | Fait | `source_muted` porté (délais compris) et appliqué au son capté ; raccourcis audio de libobs (couper/restaurer, surveillance, appuyer pour couper/parler) chargés depuis la collection et lus par le fil clavier toutes les 25 ms ; activation et délais dans Paramètres > Audio, touches dans Paramètres > Raccourcis |
 | Pistes 1 à 6 vers les sorties | Absent | pas de sortie |
-| Mixeur par scène avec fondu (demandé) | Absent | |
+| Mixeur par scène avec fondu (demandé) | Fait | bouton « lier » sur chaque tranche : la scène au programme retient le volume de la source (rangé dans « private_settings » de la scène, qu'OBS garde sans le lire) ; quand une autre scène passe au programme (clic, raccourci, transition du mode studio), ses sources liées glissent vers leur volume en fondu (courbe du curseur, accélère puis ralentit), sans étape d'annulation ; durée du fondu par scène dans Options du mixeur (par défaut celle de la transition) ; toucher le curseur pendant un fondu l'arrête, et une source liée garde le nouveau volume |
 | Volumes et sourdines enregistrés dans la collection | Fait | annulables |
 
 ## 6. Transitions
@@ -235,7 +235,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Tableau de bord, mode performance | Absent | |
 | Moments forts (highlighter), clips | Absent | |
 | Collab Cam | Absent | |
-| Mixeur par scène (demandé) | Absent | |
+| Mixeur par scène (demandé) | Fait | bouton « lier » sur chaque tranche : la scène au programme retient le volume de la source (rangé dans « private_settings » de la scène, qu'OBS garde sans le lire) ; quand une autre scène passe au programme (clic, raccourci, transition du mode studio), ses sources liées glissent vers leur volume en fondu (courbe du curseur, accélère puis ralentit), sans étape d'annulation ; durée du fondu par scène dans Options du mixeur (par défaut celle de la transition) ; toucher le curseur pendant un fondu l'arrête, et une source liée garde le nouveau volume |
 
 ## 12. StreamElements (SE.Live) et multi-chat
 
@@ -310,19 +310,19 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 2. Bloc Scènes | 6 | 0 | 4 | 10 |
 | 3. Bloc Sources | 9 | 1 | 7 | 17 |
 | 4. Aperçu et éditeur | 6 | 1 | 6 | 13 |
-| 5. Audio | 8 | 0 | 9 | 17 |
+| 5. Audio | 9 | 0 | 8 | 17 |
 | 6. Transitions | 1 | 0 | 4 | 5 |
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
 | 8. Paramètres | 3 | 2 | 5 | 10 |
 | 9. Fenêtres et dialogues d'OBS | 3 | 2 | 12 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 1 | 12 | 3 | 16 |
-| 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 2 | 0 | 11 | 13 |
+| 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 6 | 3 | 9 | 18 |
-| **Ensemble** | **60** | **28** | **114** | **202** |
+| **Ensemble** | **62** | **28** | **112** | **202** |
 
-Sur 202 fonctions : 60 faites (30 %), 28 partielles (14 %), 114 absentes (56 %).
+Sur 202 fonctions : 62 faites (31 %), 28 partielles (14 %), 112 absentes (55 %).
 
 ## Ordre de travail
 

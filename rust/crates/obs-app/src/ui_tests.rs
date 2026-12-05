@@ -710,3 +710,87 @@ fn raccourcis_de_scene() {
     h.run_steps(3);
     assert_eq!(h.state().program, "C");
 }
+
+/// Mixeur lié à la scène : la musique est liée à 0 dB dans A et à -25 dB
+/// dans B ; repasser à A la fait remonter en fondu, sans étape
+/// d'annulation, et un curseur touché pendant un fondu l'arrête.
+#[test]
+fn mixeur_lie_a_la_scene() {
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let musique = r#"{"name": "Musique", "source_uuid": "00000000-0000-4000-8000-0000000000c3", "id": 9, "visible": true, "locked": false}"#;
+    let json = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace(
+            r#""visible": true, "locked": false}]}},
+        {"name": "B""#,
+            &format!(
+                r#""visible": true, "locked": false}}, {musique}]}}}},
+        {{"name": "B""#
+            ),
+        )
+        .replace(
+            r#""settings": {"id_counter": 0, "custom_size": false, "items": []}},
+        {"name": "C""#,
+            &format!(
+                r#""settings": {{"id_counter": 9, "custom_size": false, "items": [{musique}]}}}},
+        {{"name": "Musique", "uuid": "00000000-0000-4000-8000-0000000000c3", "id": "ffmpeg_source", "versioned_id": "ffmpeg_source", "settings": {{}}, "mixers": 1}},
+        {{"name": "C""#
+            ),
+        );
+    std::fs::write(&path, json).unwrap();
+    let mut h = harness(&dir);
+    h.set_size(egui::vec2(1500.0, 1200.0));
+    h.run_steps(4);
+    let uuid = "00000000-0000-4000-8000-0000000000c3";
+    let vol = |h: &Harness<'static, App>| h.state().strips.iter().find(|s| s.uuid == uuid).unwrap().fader.db();
+    // A : liée à 0 dB.
+    h.get_by_label("Lier Musique").click();
+    h.run_steps(3);
+    assert_eq!(h.state().doc.as_ref().unwrap().undo_label(), Some("Lier au mixeur de la scène"));
+    // B : -25 dB à la main, puis liée.
+    h.state_mut().pick_scene("B".into());
+    h.run_steps(3);
+    h.state_mut().strips.iter_mut().find(|s| s.uuid == uuid).unwrap().set_db(-25.0);
+    h.run_steps(3);
+    h.get_by_label("Lier Musique").click();
+    h.run_steps(3);
+    // Fondu court pour le test (réglé dans le menu Options).
+    h.state_mut().set_mix_fade(Some(300));
+    h.state_mut().pick_scene("A".into());
+    h.state_mut().set_mix_fade(Some(300));
+    h.run_steps(2);
+    let label = h.state().doc.as_ref().unwrap().undo_label().map(str::to_owned);
+    assert!(!h.state().fades.is_empty());
+    let mid = vol(&h);
+    assert!(mid < 0.0 && mid >= -25.0, "{mid}");
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    h.run_steps(3);
+    assert!(h.state().fades.is_empty());
+    assert!(vol(&h).abs() < 1e-3, "{}", vol(&h));
+    // Écrit dans la source, sans nouvelle étape d'annulation.
+    assert_eq!(h.state().doc.as_ref().unwrap().undo_label().map(str::to_owned), label);
+    let c = saved(&mut h, &dir);
+    let src = c.sources().into_iter().find(|s| s.name == "Musique").unwrap();
+    assert!((src.volume - 1.0).abs() < 1e-4);
+    // Vers B, puis curseur touché pendant le fondu : il s'arrête là.
+    h.state_mut().pick_scene("B".into());
+    h.run_steps(2);
+    assert!(!h.state().fades.is_empty());
+    h.state_mut().strips.iter_mut().find(|s| s.uuid == uuid).unwrap().set_db(-6.0);
+    h.run_steps(3);
+    assert!(h.state().fades.is_empty());
+    assert!((vol(&h) + 6.0).abs() < 1e-3);
+    // B retient maintenant -6 dB (la source y est liée).
+    let c = saved(&mut h, &dir);
+    let (b, _) = c.scenes().into_iter().find(|(s, _)| s.name == "B").unwrap();
+    let mix = crate::scene_mix::SceneMix::of(&b);
+    assert!((obs_audio::mul_to_db(mix.level(uuid).unwrap()) + 6.0).abs() < 1e-3);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    // Délier : la scène n'en retient plus rien.
+    h.get_by_label("Lier Musique").click();
+    h.run_steps(3);
+    assert!(h.state().program_mix().level(uuid).is_none());
+}

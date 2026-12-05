@@ -307,6 +307,13 @@ impl App {
 
     pub(crate) fn mixer_dock(&mut self, ui: &mut egui::Ui) {
         let vertical = self.mixer_vertical;
+        let mix = self.program_mix();
+        let transition_ms = self.loaded.as_ref().map_or(300, |l| l.transition_ms.max(0) as u32);
+        for s in &mut self.strips {
+            s.linked = mix.level(&s.uuid).is_some();
+        }
+        let fading: Vec<String> = self.fades.iter().map(|f| f.uuid.clone()).collect();
+        let program = self.program.clone();
         let strips = &mut self.strips;
         let mut action = None;
         let bar_h = 30.0;
@@ -324,14 +331,16 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     for strip in strips.iter_mut() {
-                        vertical_strip(ui, strip, h, &mut action);
+                        let fade = fading.contains(&strip.uuid);
+                        vertical_strip(ui, strip, h, fade, &program, &mut action);
                         let (r, _) = ui.allocate_exact_size(egui::vec2(1.0, h), Sense::hover());
                         ui.painter().rect_filled(r, 0.0, BORDER);
                     }
                 });
             } else {
                 for strip in strips.iter_mut() {
-                    horizontal_strip(ui, strip, &mut action);
+                    let fade = fading.contains(&strip.uuid);
+                    horizontal_strip(ui, strip, fade, &program, &mut action);
                     let y = ui.cursor().top();
                     let x = ui.max_rect().x_range();
                     ui.painter().line_segment([Pos2::new(x.min, y), Pos2::new(x.max, y)], Stroke::new(1.0, BORDER));
@@ -362,6 +371,25 @@ impl App {
                 ui.separator();
                 if ui.add(egui::Button::new("Propriétés audio avancées…").frame(false)).clicked() {
                     action = Some(StripAction::Advanced);
+                }
+                // Mixeur lié à la scène : durée du fondu de la scène au programme.
+                ui.separator();
+                ui.label(RichText::new(format!("Fondu du mixeur de « {program} »")).small().color(ICON));
+                let mut follow = mix.fade_ms.is_none();
+                if ui.checkbox(&mut follow, "Durée de la transition").changed() {
+                    action = Some(StripAction::Fade(if follow { None } else { Some(transition_ms) }));
+                }
+                let mut secs = mix.fade_ms.unwrap_or(transition_ms) as f64 / 1000.0;
+                let drag = egui::DragValue::new(&mut secs)
+                    .range(0.0..=30.0)
+                    .speed(0.05)
+                    .fixed_decimals(1)
+                    .suffix(" s")
+                    .custom_formatter(|v, _| format!("{v:.1}").replace('.', ","));
+                let r = ui.add_enabled(!follow, drag).on_hover_text("Durée du fondu quand la scène passe au programme");
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, !follow, "Durée du fondu"));
+                if r.changed() {
+                    action = Some(StripAction::Fade(Some((secs * 1000.0).round() as u32)));
                 }
             });
             let (g, tip) = if vertical {
@@ -560,6 +588,31 @@ fn volume_tip(strip: &Strip) -> String {
     format!("Volume : {} (molette pour ajuster)", db_text(strip.fader.db()))
 }
 
+/// Lier la source au mixeur de la scène au programme : la scène retient
+/// son volume et y revient en fondu quand elle repasse au programme.
+fn link_button(ui: &mut egui::Ui, strip: &Strip, fading: bool, program: &str, action: &mut Option<StripAction>) {
+    let (g, c, tip) = if strip.linked {
+        (
+            icon::LINK_SIMPLE,
+            if fading { ACCENT_LIGHT } else { ACCENT },
+            format!("Lié au mixeur de « {program} » : son volume y est retenu (cliquer pour délier)"),
+        )
+    } else {
+        (
+            icon::LINK_SIMPLE_BREAK,
+            ICON,
+            format!("Lier au mixeur de « {program} » : la scène retiendra ce volume et y reviendra en fondu"),
+        )
+    };
+    let r = icon_button(ui, g, c, &tip);
+    r.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, strip.linked, format!("Lier {}", strip.name))
+    });
+    if r.clicked() {
+        *action = Some(StripAction::Link(strip.uuid.clone()));
+    }
+}
+
 fn mute_button(ui: &mut egui::Ui, strip: &mut Strip) {
     let (g, c, tip) = if strip.muted {
         (icon::SPEAKER_SIMPLE_SLASH, WARNING, "Rétablir le son")
@@ -600,7 +653,13 @@ fn name_button(ui: &mut egui::Ui, rect: Rect, strip: &Strip, action: &mut Option
 
 /// Tranche horizontale : catégorie, nom et volume, vumètre gradué,
 /// curseur et sourdine.
-fn horizontal_strip(ui: &mut egui::Ui, strip: &mut Strip, action: &mut Option<StripAction>) {
+fn horizontal_strip(
+    ui: &mut egui::Ui,
+    strip: &mut Strip,
+    fading: bool,
+    program: &str,
+    action: &mut Option<StripAction>,
+) {
     egui::Frame::new().inner_margin(Margin { left: 8, right: 10, top: 6, bottom: 4 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), Sense::hover());
@@ -620,11 +679,12 @@ fn horizontal_strip(ui: &mut egui::Ui, strip: &mut Strip, action: &mut Option<St
             ui.allocate_exact_size(egui::vec2(ui.available_width() - 4.0, meter_extent(n) + TICKS_H), Sense::hover());
         meter(ui.painter(), rect, &strip.display, n, strip.muted, false, true);
         ui.horizontal(|ui| {
-            let w = ui.available_width() - 36.0;
+            let w = ui.available_width() - 66.0;
             let tip = volume_tip(strip);
             if let Some(def) = fader(ui, strip.fader.deflection(), egui::vec2(w, 22.0), strip.muted, false, &tip) {
                 strip.set_deflection(def);
             }
+            link_button(ui, strip, fading, program, action);
             mute_button(ui, strip);
         });
     });
@@ -632,7 +692,14 @@ fn horizontal_strip(ui: &mut egui::Ui, strip: &mut Strip, action: &mut Option<St
 
 /// Tranche verticale (mixeur vertical d'OBS) : catégorie, nom, volume,
 /// curseur et vumètre gradué côte à côte, sourdine en bas.
-fn vertical_strip(ui: &mut egui::Ui, strip: &mut Strip, height: f32, action: &mut Option<StripAction>) {
+fn vertical_strip(
+    ui: &mut egui::Ui,
+    strip: &mut Strip,
+    height: f32,
+    fading: bool,
+    program: &str,
+    action: &mut Option<StripAction>,
+) {
     let width = 86.0;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     let p = ui.painter().clone();
@@ -671,10 +738,13 @@ fn vertical_strip(ui: &mut egui::Ui, strip: &mut Strip, height: f32, action: &mu
         meter(&p, mr, &strip.display, n, strip.muted, true, true);
     }
 
-    // Sourdine.
+    // Sourdine et lien au mixeur de la scène.
     let br = Rect::from_center_size(Pos2::new(rect.left() + 22.0, rect.bottom() - 16.0), egui::vec2(28.0, 28.0));
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt(("muet", &strip.uuid)).max_rect(br));
     mute_button(&mut child, strip);
+    let lr = br.translate(egui::vec2(32.0, 0.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt(("lien", &strip.uuid)).max_rect(lr));
+    link_button(&mut child, strip, fading, program, action);
 }
 
 impl App {

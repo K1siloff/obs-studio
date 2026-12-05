@@ -592,9 +592,11 @@ impl App {
                 }
             }
         }
+        let mut relink = Vec::new();
         for s in &mut self.strips {
             let now = (s.fader.mul(), s.muted);
-            if now == s.saved {
+            // Un fondu écrit son volume à la fin, sans étape d'annulation.
+            if now == s.saved || self.fades.iter().any(|f| f.uuid == s.uuid) {
                 continue;
             }
             let label = if now.1 != s.saved.1 { "Sourdine" } else { "Volume" };
@@ -602,7 +604,14 @@ impl App {
                 src.volume = now.0;
                 src.muted = now.1;
             });
+            if now.0 != s.saved.0 {
+                relink.push((s.uuid.clone(), now.0));
+            }
             s.saved = now;
+        }
+        // Source liée : la scène retient le nouveau volume.
+        for (uuid, v) in relink {
+            self.relink_volume(&uuid, v);
         }
     }
 

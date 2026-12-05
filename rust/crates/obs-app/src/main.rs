@@ -34,6 +34,7 @@ mod pages;
 mod preview;
 mod props;
 mod scene_hotkeys;
+mod scene_mix;
 mod settings;
 mod settings_audio;
 mod settings_hotkeys;
@@ -256,6 +257,9 @@ struct App {
     hk_queue: scene_hotkeys::Queue,
     /// Raccourcis de l'interface, lus dans le profil.
     frontend_hk: Option<scene_hotkeys::FrontendHotkeys>,
+    /// Fondus du mixeur lié à la scène, et scène au programme qu'ils suivent.
+    fades: Vec<scene_mix::Fade>,
+    mix_program: String,
     /// Aperçu : ce que la souris tient (déplacer, étirer, rogner, tourner).
     pdrag: Option<xform::PreviewDrag>,
     /// Guides de magnétisme à dessiner, dans le canevas principal.
@@ -418,6 +422,8 @@ impl App {
             scene_hk: Vec::new(),
             hk_queue: Default::default(),
             frontend_hk: None,
+            fades: Vec::new(),
+            mix_program: String::new(),
             pdrag: None,
             guides: Vec::new(),
             sizes: std::collections::HashMap::new(),
@@ -492,6 +498,9 @@ impl App {
             Err(_) => String::new(),
         };
         self.program = self.scene.clone();
+        // La scène ouverte ne lance pas de fondu.
+        self.mix_program = self.program.clone();
+        self.fades.clear();
         self.rebuild_strips();
         self.sync_scene_hotkeys();
     }
@@ -787,6 +796,8 @@ impl eframe::App for App {
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.25);
         self.last_frame = now;
         let decay = self.profile.as_ref().map_or(DECAY_FAST, |p| p.meter_decay);
+        self.follow_program_mix();
+        self.run_fades(now);
         for s in &mut self.strips {
             s.tick(now, dt, decay);
         }

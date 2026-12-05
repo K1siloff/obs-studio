@@ -37,6 +37,10 @@ pub(crate) enum StripAction {
     Filters(String),
     Advanced,
     Properties(String),
+    /// Lier ou délier la source au mixeur de la scène au programme.
+    Link(String),
+    /// Durée du fondu de la scène au programme (`None` : la transition).
+    Fade(Option<u32>),
 }
 
 /// Le menu d'une tranche (nom à flèche, comme `VolumeName` d'OBS).
@@ -70,6 +74,8 @@ impl App {
                 }
             }
             StripAction::Properties(uuid) => self.open_properties(&uuid),
+            StripAction::Link(uuid) => self.toggle_link(&uuid),
+            StripAction::Fade(ms) => self.set_mix_fade(ms),
             StripAction::Advanced => {
                 if self.advanced_open {
                     self.focus_request = Some(advanced_viewport());
