@@ -75,6 +75,14 @@ pub struct Painter<'a> {
     pub hits: Vec<(String, [Pos2; 4])>,
     /// Cadre de l'élément choisi, dans le canevas principal.
     pub selected_frame: Option<Affine2>,
+    /// Canevas de la scène de l'élément choisi vers le canevas principal,
+    /// et ce canevas.
+    pub selected_parent: Option<(Affine2, Canvas)>,
+    /// Tailles connues des sources dessinées.
+    pub sizes: Vec<(String, (u32, u32))>,
+    /// Cadres englobants des éléments du premier niveau, dans le canevas
+    /// (magnétisme entre sources) : source, haut gauche, bas droit.
+    pub boxes: Vec<(String, obs_data::Vec2, obs_data::Vec2)>,
 }
 
 /// Le point est-il dans le quadrilatère convexe (sens quelconque) ?
@@ -182,8 +190,16 @@ impl Painter<'_> {
         selectable: bool,
     ) {
         let selected = selectable && self.selected == Some(src.uuid.as_str());
+        if selected {
+            self.selected_parent = Some((parent, canvas));
+        }
         match self.look(src) {
             Some(((w, h), look)) if w > 0 && h > 0 => {
+                self.sizes.push((src.uuid.clone(), (w, h)));
+                if depth == 0 {
+                    let (tl, br) = item.item_box(canvas, (w, h));
+                    self.boxes.push((src.uuid.clone(), tl, br));
+                }
                 let t = item.transform(canvas, w, h);
                 let draw = t.draw.then(&parent);
                 let (cw, ch) = (t.size.0 as f32, t.size.1 as f32);
@@ -248,6 +264,10 @@ impl Painter<'_> {
                     _ => icon::QUESTION,
                 };
                 if item.bounds_type != BoundsType::None {
+                    if depth == 0 {
+                        let (tl, br) = item.item_box(canvas, (0, 0));
+                        self.boxes.push((src.uuid.clone(), tl, br));
+                    }
                     let t = item.transform(canvas, 0, 0);
                     let frame = t.frame.then(&parent);
                     let quad =

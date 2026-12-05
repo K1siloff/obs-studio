@@ -14,7 +14,8 @@
 //! Variables : `OBS_RS_CONFIG` (autre dossier de configuration) ;
 //! `OBS_RS_SCREENSHOT` (capture PNG puis fermeture), avec `OBS_RS_SELECT`
 //! (numéro de la source à choisir), `OBS_RS_PAGE` (`stats`, `reglages`),
-//! `OBS_RS_STUDIO`, `OBS_RS_NAV` (`ouverte`), `OBS_RS_MIXER` (`vertical`).
+//! `OBS_RS_STUDIO`, `OBS_RS_NAV` (`ouverte`), `OBS_RS_MIXER` (`vertical`),
+//! `OBS_RS_TRANSFORM` (fenêtre Transformer ouverte).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -33,6 +34,7 @@ mod theme;
 #[cfg(test)]
 mod ui_tests;
 mod widgets;
+mod xform;
 
 use audio::{DECAY_FAST, Strip};
 use eframe::egui::{self, Align, Align2, FontId, Layout, Margin, Rect, RichText, Sense, Stroke};
@@ -229,6 +231,20 @@ struct App {
     obs_sys: sysinfo::System,
     /// Tests d'interface : pas de copie de sauvegarde dans `%APPDATA%`.
     test: bool,
+    /// Aperçu : ce que la souris tient (déplacer, étirer, rogner, tourner).
+    pdrag: Option<xform::PreviewDrag>,
+    /// Guides de magnétisme à dessiner, dans le canevas principal.
+    guides: Vec<obs_scene::ops::Guide>,
+    /// Tailles connues des sources (relevées au dessin de l'aperçu).
+    sizes: std::collections::HashMap<String, (u32, u32)>,
+    /// Magnétisme de l'aperçu (`user.ini`).
+    snapping: obs_scene::ops::Snapping,
+    /// Transformation copiée (Ctrl+Maj+C).
+    copied_transform: Option<obs_scene::ops::CopiedTransform>,
+    /// Fenêtre « Modification de la transformation » ouverte.
+    transform_open: bool,
+    /// Canevas principal vers l'écran, pour l'aperçu de la dernière image.
+    last_screen: Option<obs_scene::Affine2>,
 }
 
 fn channels_of(setup: &str) -> usize {
@@ -345,7 +361,15 @@ impl App {
             obs_check: None,
             obs_sys: sysinfo::System::new(),
             test,
+            pdrag: None,
+            guides: Vec::new(),
+            sizes: std::collections::HashMap::new(),
+            snapping: obs_scene::ops::Snapping::default(),
+            copied_transform: None,
+            transform_open: env("OBS_RS_TRANSFORM").is_some(),
+            last_screen: None,
         };
+        app.snapping = xform::snapping(app.dir.as_deref());
         if let Some(p) = collection {
             app.open(p);
         }
@@ -377,6 +401,8 @@ impl App {
         self.confirm = None;
         self.collection = Some(path);
         self.textures.clear();
+        self.sizes.clear();
+        self.pdrag = None;
         self.selected = None;
         self.group_toggled.clear();
         self.strips.clear();
@@ -694,6 +720,7 @@ impl eframe::App for App {
 
         self.chat.poll(&ctx);
         self.confirm_modal(&ctx);
+        self.transform_window(&ctx);
         self.sync_audio();
         if let Some(d) = self.doc.as_mut() {
             d.save_if_due();

@@ -4,35 +4,12 @@
 
 use crate::App;
 use crate::docks::source_icon;
-use crate::model::{self, Loaded};
+use crate::model;
 use crate::preview::{self, quad_contains};
 use crate::theme::*;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 use egui_phosphor::regular as icon;
-use obs_scene::{Affine2, Canvas, SceneItem};
-
-/// Élément de ce nom de source dans la scène ou ses groupes, avec le
-/// canevas qui le contient.
-fn find_item<'a>(l: &'a Loaded, scene: &str, uuid: &str, depth: usize) -> Option<(&'a SceneItem, Canvas)> {
-    let (_, s) = l.scene_or_group(scene)?;
-    let canvas = s.canvas(l.base);
-    for item in &s.items {
-        if item.source_uuid == uuid {
-            return Some((item, canvas));
-        }
-        if item.is_group
-            && depth < 4
-            && let Some(found) = find_item(l, &item.name, uuid, depth + 1)
-        {
-            return Some(found);
-        }
-    }
-    None
-}
-
-fn num(v: f32, decimals: usize) -> String {
-    format!("{v:.decimals$}").replace('.', ",")
-}
+use obs_scene::Affine2;
 
 impl App {
     /// Dessine une scène dans `area` ; `interactive` : survol et sélection.
@@ -77,25 +54,47 @@ impl App {
             labels: Vec::new(),
             hits: Vec::new(),
             selected_frame: None,
+            selected_parent: None,
+            sizes: Vec::new(),
+            boxes: Vec::new(),
         };
         p.scene(&scene, scene.canvas(base), Affine2::IDENTITY, 0, true);
-        let (hits, frame) = (p.hits, p.selected_frame);
+        let (hits, frame, parent, sizes, boxes) = (p.hits, p.selected_frame, p.selected_parent, p.sizes, p.boxes);
+        self.sizes.extend(sizes);
         if !interactive {
             return None;
         }
 
-        // Survol : un contour fin ; clic : choisit l'élément du dessus.
-        let resp = ui.interact(canvas, ui.scope_id().with(id), Sense::click());
+        // Survol : un contour fin. Clic : choisit l'élément du dessus ;
+        // glisser : déplace, étire, rogne (Alt) ou tourne (xform.rs).
+        // La zone et sa marge : les poignées dépassent du canevas, celle de
+        // rotation de 22 points au-dessus.
+        let zone = area.expand(26.0).intersect(ui.max_rect());
+        let resp = ui.interact(zone, ui.scope_id().with(id), Sense::click_and_drag());
+        self.last_screen = Some(screen);
         let top = |pos: Pos2| hits.iter().rev().find(|(_, q)| quad_contains(q, pos));
-        if let Some(pos) = resp.hover_pos()
+        if self.pdrag.is_none()
+            && let Some(pos) = resp.hover_pos()
             && let Some((uuid, q)) = top(pos)
             && self.selected.as_deref() != Some(uuid.as_str())
         {
             clipped.add(Shape::closed_line(q.to_vec(), Stroke::new(1.0, ACCENT.linear_multiply(0.6))));
         }
         if resp.clicked() {
-            self.selected = resp.interact_pointer_pos().and_then(top).map(|(u, _)| u.clone());
+            let picked = resp.interact_pointer_pos().and_then(top).map(|(u, _)| u.clone());
+            // Un clic dans l'élément choisi (même d'un groupe) le garde.
+            let inside = frame.is_some_and(|f| {
+                let q = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(x, y)| {
+                    let (x, y) = f.then(&screen).apply(x, y);
+                    Pos2::new(x, y)
+                });
+                resp.interact_pointer_pos().is_some_and(|p| quad_contains(&q, p))
+            });
+            if !inside {
+                self.selected = picked;
+            }
         }
+        self.preview_mouse(ui, &resp, screen, &hits, frame, parent, &boxes);
         frame
     }
 
@@ -170,7 +169,9 @@ impl App {
             }
             f
         } else {
-            self.canvas(ui, area.shrink(12.0), &scene, true, "apercu")
+            // Marge haute : place pour la poignée de rotation au-dessus du cadre.
+            let inner = Rect::from_min_max(area.min + Vec2::new(12.0, 30.0), area.max - Vec2::new(12.0, 12.0));
+            self.canvas(ui, inner, &scene, true, "apercu")
         };
 
         // Indication discrète : le rendu vidéo n'est pas encore porté.
@@ -195,59 +196,56 @@ impl App {
         }
     }
 
-    /// Barre de l'élément choisi : nom, type et transformation.
-    fn context_bar(&mut self, ui: &mut egui::Ui, rect: Rect, frame: Option<Affine2>) {
+    /// Barre de l'élément choisi : nom, type, puis position, taille et
+    /// rotation modifiables (au glisser ou au clavier), comme la fenêtre
+    /// Transformer d'OBS ; le bouton ouvre la fenêtre complète.
+    fn context_bar(&mut self, ui: &mut egui::Ui, rect: Rect, _frame: Option<Affine2>) {
         let Ok(l) = &self.loaded else { return };
         let Some(uuid) = self.selected.clone() else { return };
         let Some(src) = l.source(&uuid) else { return };
-        let Some((item, canvas)) = find_item(l, &self.scene, &uuid, 0) else { return };
-        let p = ui.painter();
+        let Some((scene, id, _)) = self.selected_item() else { return };
+        let Some((item, canvas)) = self.item_at(&scene, id) else { return };
+        let (src_id, type_label) = (src.id.clone(), model::type_label(&src.id).to_owned());
         let r = rect.shrink2(Vec2::new(12.0, 4.0));
-        p.rect_filled(r, 4.0, SECTION);
-        let y = r.center().y;
-        let mut x = r.left() + 14.0;
-        p.text(Pos2::new(x, y), Align2::LEFT_CENTER, source_icon(&src.id), FontId::proportional(16.0), ACCENT);
-        x += 26.0;
-        let g = p.layout_no_wrap(item.name.clone(), medium(14.0), TITLE);
-        let w = g.size().x;
-        p.galley(Pos2::new(x, y - g.size().y / 2.0), g, TITLE);
-        x += w + 10.0;
-        let g = p.layout_no_wrap(model::type_label(&src.id).to_owned(), FontId::proportional(12.0), ICON);
-        let w = g.size().x;
-        p.galley(Pos2::new(x, y - g.size().y / 2.0), g, ICON);
-        x += w + 22.0;
-
-        let pos = item.absolute_pos(canvas);
-        let mut fields: Vec<(&str, String)> = vec![("Position", format!("{} ; {}", num(pos.x, 0), num(pos.y, 0)))];
-        match frame {
-            Some(f) => {
-                let (w, h) = (f.a.hypot(f.b), f.c.hypot(f.d));
-                fields.push(("Taille", format!("{} × {}", num(w, 0), num(h, 0))));
-            }
-            None => fields.push(("Taille", "inconnue sans moteur vidéo".into())),
-        }
-        fields.push(("Rotation", format!("{} °", num(item.rot, 1))));
-        let c = item.crop;
-        if c.left != 0 || c.top != 0 || c.right != 0 || c.bottom != 0 {
-            fields.push(("Rognage", format!("{} {} {} {}", c.left, c.top, c.right, c.bottom)));
-        }
+        ui.painter().rect_filled(r, 4.0, SECTION);
+        let size = self.sizes.get(&uuid).copied();
+        let editable = self.can_edit() && !item.locked;
+        let mut changed = None;
+        let mut open = false;
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(r.shrink2(Vec2::new(14.0, 0.0)))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        child.spacing_mut().item_spacing.x = 6.0;
+        child.label(egui::RichText::new(source_icon(&src_id)).size(16.0).color(ACCENT));
+        child.add_space(4.0);
+        child.label(egui::RichText::new(&item.name).font(medium(14.0)).color(TITLE));
+        child.label(egui::RichText::new(type_label).size(12.0).color(ICON));
+        child.add_space(18.0);
+        child.add_enabled_ui(editable, |ui| {
+            changed = Self::transform_fields(ui, &item, canvas, size);
+        });
         if item.locked {
-            fields.push(("", format!("{}  Verrouillé", icon::LOCK_SIMPLE)));
+            child.add_space(10.0);
+            child.label(egui::RichText::new(format!("{}  Verrouillé", icon::LOCK_SIMPLE)).size(12.0).color(INFO));
         }
-        for (label, value) in fields {
-            if !label.is_empty() {
-                let g = p.layout_no_wrap(label.to_owned(), FontId::proportional(12.0), ICON);
-                let w = g.size().x;
-                p.galley(Pos2::new(x, y - g.size().y / 2.0), g, ICON);
-                x += w + 6.0;
+        child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if crate::widgets::icon_button(ui, icon::SLIDERS_HORIZONTAL, ICON, "Éditer la transformation (Ctrl+E)")
+                .clicked()
+            {
+                open = true;
             }
-            let g = p.layout_no_wrap(value, FontId::proportional(13.0), PARAGRAPH);
-            let w = g.size().x;
-            if x + w > r.right() - 10.0 {
-                break;
-            }
-            p.galley(Pos2::new(x, y - g.size().y / 2.0), g, PARAGRAPH);
-            x += w + 20.0;
+        });
+        if open {
+            self.transform_open = true;
+        }
+        if let Some(info) = changed
+            && let Some(doc) = self.doc.as_mut()
+        {
+            let label = format!("Transformer la source dans « {} »", self.scene);
+            doc.edit_item(&label, &scene, id, |it, c| it.set_info(&info, c));
+            self.refresh();
         }
     }
 }

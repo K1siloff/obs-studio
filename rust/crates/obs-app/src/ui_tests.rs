@@ -158,3 +158,113 @@ fn supprimer_avec_confirmation() {
     // Plus utilisée nulle part, la source disparaît comme dans OBS.
     assert!(!c.sources().iter().any(|s| s.name == "Fond"));
 }
+
+/// Point du canevas (pixels de la scène) vers l'écran de l'aperçu.
+fn on_screen(h: &Harness<'static, App>, x: f32, y: f32) -> egui::Pos2 {
+    let m = h.state().last_screen.expect("aperçu dessiné");
+    let (x, y) = m.apply(x, y);
+    egui::pos2(x, y)
+}
+
+fn item(c: &SceneCollection, scene: &str, name: &str) -> obs_scene::SceneItem {
+    let (_, s) = c.scenes().into_iter().find(|(s, _)| s.name == scene).unwrap();
+    s.items.into_iter().find(|i| i.name == name).unwrap()
+}
+
+const BASE: obs_scene::Canvas = obs_scene::Canvas { width: 1920, height: 1080 };
+
+#[test]
+fn deplacer_dans_l_apercu_puis_annuler() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    h.get_by_label("Fond").click();
+    h.run_steps(3);
+    let from = on_screen(&h, 960.0, 540.0);
+    let to = on_screen(&h, 1260.0, 690.0);
+    drag(&mut h, from, to);
+    let fond = item(&saved(&mut h, &dir), "A", "Fond");
+    let p = fond.absolute_pos(BASE);
+    assert!((p.x - 300.0).abs() < 4.0 && (p.y - 150.0).abs() < 4.0, "{p:?}");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(3);
+    let p = item(&saved(&mut h, &dir), "A", "Fond").absolute_pos(BASE);
+    assert_eq!((p.x, p.y), (0.0, 0.0));
+}
+
+#[test]
+fn etirer_par_le_coin_et_tourner() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    h.get_by_label("Fond").click();
+    h.run_steps(3);
+    // Coin bas droit ramené au milieu : moitié de la taille, proportions gardées.
+    let (corner, mid) = (on_screen(&h, 1920.0, 1080.0), on_screen(&h, 960.0, 540.0));
+    drag(&mut h, corner, mid);
+    let fond = item(&saved(&mut h, &dir), "A", "Fond");
+    let s = fond.canvas_scale(BASE);
+    assert!((s.x - 0.5).abs() < 0.01 && (s.y - 0.5).abs() < 0.01, "{s:?}");
+    // Poignée de rotation : 22 points au-dessus du milieu du bord haut.
+    let top = on_screen(&h, 480.0, 0.0);
+    let knob = top - egui::vec2(0.0, 22.0);
+    let center = on_screen(&h, 480.0, 270.0);
+    drag(&mut h, knob, center + egui::vec2(300.0, 0.0));
+    let fond = item(&saved(&mut h, &dir), "A", "Fond");
+    assert!((fond.rot - 90.0).abs() < 0.01, "{}", fond.rot);
+}
+
+#[test]
+fn raccourcis_du_menu_transformer() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    h.get_by_label("Fond").click();
+    h.run_steps(3);
+    // Flèches : 10 pixels avec Maj, 1 sans.
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowRight);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    let p = item(&saved(&mut h, &dir), "A", "Fond").absolute_pos(BASE);
+    assert_eq!((p.x, p.y), (10.0, 1.0));
+    // Ctrl+F : adapter à l'écran, avec un cadre.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    h.run_steps(3);
+    let fond = item(&saved(&mut h, &dir), "A", "Fond");
+    assert_eq!(fond.bounds_type, obs_scene::BoundsType::ScaleInner);
+    // Ctrl+R : réinitialiser.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::R);
+    h.run_steps(3);
+    let fond = item(&saved(&mut h, &dir), "A", "Fond");
+    assert_eq!(fond.bounds_type, obs_scene::BoundsType::None);
+    assert_eq!(fond.absolute_pos(BASE).x, 0.0);
+    // Ctrl+Maj+Z rétablit (et n'annule pas).
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z);
+    h.run_steps(3);
+    assert_eq!(item(&saved(&mut h, &dir), "A", "Fond").bounds_type, obs_scene::BoundsType::None);
+}
+
+#[test]
+fn menu_edition_transformer_et_fenetre() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    h.get_by_label("Fond").click();
+    h.run_steps(3);
+    h.get_by_label("Édition").click();
+    h.run_steps(3);
+    h.get_by_label("Transformer").click();
+    h.run_steps(3);
+    h.get_by_label("Rotation de 90° sens horaire").click();
+    h.run_steps(4);
+    let fond = item(&saved(&mut h, &dir), "A", "Fond");
+    assert_eq!(fond.rot, 90.0);
+    // Le coin haut gauche englobant n'a pas bougé (OBS : SetItemTL).
+    let (tl, _) = fond.item_box(BASE, (1920, 1080));
+    assert!(tl.x.abs() < 0.6 && tl.y.abs() < 0.6, "{tl:?}");
+    // Ctrl+E ouvre la fenêtre ; « Réinitialiser » remet tout à zéro.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::E);
+    h.run_steps(4);
+    h.get_by_label("Transformation de « Fond »");
+    h.get_by_label("Réinitialiser").click();
+    h.run_steps(4);
+    assert_eq!(item(&saved(&mut h, &dir), "A", "Fond").rot, 0.0);
+}

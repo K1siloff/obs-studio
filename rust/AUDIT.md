@@ -27,9 +27,9 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Menu Édition : annuler / rétablir | Fait | 50 étapes, Ctrl+Z / Ctrl+Y, nom de l'action dans le menu |
 | Copier / coller une source, une référence, un doublon | Absent | |
 | Copier / coller les filtres | Absent | |
-| Transformer : éditer, copier, coller, réinitialiser | Absent | |
-| Rotation 90° / 180°, miroirs | Absent | |
-| Ajuster à l'écran, étirer, centrer (H, V, les deux) | Absent | |
+| Transformer : éditer, copier, coller, réinitialiser | Fait | menu Édition et clic droit, Ctrl+E, Ctrl+Maj+C / V, Ctrl+R ; calculs d'OBS portés et testés |
+| Rotation 90° / 180°, miroirs | Fait | le coin haut gauche reste en place, comme OBS |
+| Ajuster à l'écran, étirer, centrer (H, V, les deux) | Fait | Ctrl+F, Ctrl+S, Ctrl+D ; centrer demande la taille de la source (images, couleurs, scènes, éléments avec cadre ; les captures l'auront avec le moteur vidéo) |
 | Ordre : monter, descendre, tout en haut, tout en bas | Fait | menu Édition, clic droit, barre ↑ ↓ |
 | Mise à l'échelle de l'aperçu (fenêtre, canevas, sortie), zoom | Absent | |
 | Verrouiller l'aperçu | Absent | |
@@ -99,11 +99,11 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Rendu vidéo des scènes | Absent | cadres vides avec le nom (phase 4) |
 | Images et couleurs dans l'aperçu | Partiel | dessinées par l'interface, pas par un moteur de rendu |
 | Cadres de sélection, placés au calcul près du C | Fait | |
-| Déplacer, redimensionner, tourner, rogner à la souris | Absent | |
-| Magnétisme (bords, centre, sources) | Absent | |
+| Déplacer, redimensionner, tourner, rogner à la souris | Fait | huit poignées (proportions gardées, Maj les libère), poignée de rotation (aimantée à 45°, Maj : 15°, Ctrl : libre), Alt + poignée rogne, flèches (Maj : 10 px) ; une capture sans cadre n'a pas de taille avant le moteur vidéo |
+| Magnétisme (bords, centre, sources) | Fait | réglages `[BasicWindow]` de `user.ini`, guides en pointillés, Ctrl le coupe |
 | Guides d'espacement | Absent | |
-| Barre de l'élément (position, taille, rotation, rognage) | Partiel | lecture seule |
-| Fenêtre Transformer | Absent | |
+| Barre de l'élément (position, taille, rotation, rognage) | Fait | position, taille (ou cadre) et rotation modifiables ; rognage dans la fenêtre Transformer |
+| Fenêtre Transformer | Fait | position, rotation, taille, alignement, type et alignement du cadre, rognage, réinitialiser |
 | Mode studio : aperçu et programme côte à côte | Fait | |
 | Mode studio : transition rendue | Absent | bascule instantanée, sans image |
 | Canevas vertical (deuxième canevas) | Absent | |
@@ -182,7 +182,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 |---|---|---|
 | Propriétés d'une source | Absent | |
 | Filtres (audio et vidéo) | Partiel | audio seulement |
-| Transformer | Absent | |
+| Transformer | Fait | voir Aperçu et éditeur |
 | Interagir | Absent | |
 | Ajouter une source | Absent | |
 | Propriétés audio avancées | Partiel | voir Audio |
@@ -289,6 +289,7 @@ ralentir (60 images/s, aucune animation qui retarde une action).
 | Changement de page (Éditeur, Statistiques, Réglages) en fondu | Fait | 0,22 s, sortie en douceur |
 | Ajout, suppression et déplacement d'une ligne animés dans les listes | Absent | |
 | Glisser-déposer des lignes avec aperçu de la place | Fait | fantôme soulevé qui suit le pointeur, barre d'insertion qui glisse, défilement automatique près des bords |
+| Poignées de l'aperçu qui grossissent au survol, curseurs adaptés | Fait | redimensionner, tourner, déplacer |
 | Blocs : survol des bords, aperçu de l'endroit où un bloc va se poser | Partiel | aperçu d'egui_dock, sans animation |
 | Vumètres : montée et retombée fluides | Fait | décroissance d'OBS, crête maintenue |
 | Faders : poignée qui suit la souris en douceur, molette animée | Absent | |
@@ -305,23 +306,23 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 
 | Domaine | Fait | Partiel | Absent | Total |
 |---|---|---|---|---|
-| 1. Fenêtre principale et menus | 4 | 3 | 24 | 31 |
+| 1. Fenêtre principale et menus | 7 | 3 | 21 | 31 |
 | 2. Bloc Scènes | 5 | 0 | 5 | 10 |
 | 3. Bloc Sources | 6 | 3 | 8 | 17 |
-| 4. Aperçu et éditeur | 2 | 2 | 9 | 13 |
+| 4. Aperçu et éditeur | 6 | 1 | 6 | 13 |
 | 5. Audio | 6 | 2 | 9 | 17 |
 | 6. Transitions | 1 | 0 | 4 | 5 |
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
 | 8. Paramètres | 0 | 3 | 7 | 10 |
-| 9. Fenêtres et dialogues d'OBS | 0 | 3 | 14 | 17 |
+| 9. Fenêtres et dialogues d'OBS | 1 | 3 | 13 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 1 | 3 | 12 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 2 | 0 | 11 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
-| 14. Motion design | 5 | 3 | 9 | 17 |
-| **Ensemble** | **36** | **25** | **140** | **201** |
+| 14. Motion design | 6 | 3 | 9 | 18 |
+| **Ensemble** | **45** | **24** | **133** | **202** |
 
-Sur 201 fonctions : 36 faites (18 %), 25 partielles (12 %), 140 absentes (70 %).
+Sur 202 fonctions : 45 faites (22 %), 24 partielles (12 %), 133 absentes (66 %).
 
 ## Ordre de travail
 

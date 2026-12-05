@@ -43,6 +43,10 @@ pub enum Cmd {
     Undo,
     Redo,
     Transition { name: String, ms: i64 },
+    /// Menu Transformer.
+    Transform { scene: String, id: i64, uuid: String, op: crate::xform::TOp },
+    CopyTransform { scene: String, id: i64 },
+    EditTransform,
 }
 
 impl App {
@@ -69,12 +73,26 @@ impl App {
         None
     }
 
-    fn notify(&mut self, text: impl Into<String>) {
+    pub(crate) fn notify(&mut self, text: impl Into<String>) {
         self.notice = Some((text.into(), Instant::now()));
     }
 
     /// Exécute une commande d'édition, puis relit la collection.
     pub(crate) fn run(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Transform { scene, id, uuid, op } => {
+                if self.apply_transform(&scene, id, &uuid, op) {
+                    self.refresh();
+                }
+                return;
+            }
+            Cmd::CopyTransform { scene, id } => return self.copy_transform(&scene, id),
+            Cmd::EditTransform => {
+                self.transform_open = true;
+                return;
+            }
+            _ => {}
+        }
         let Some(doc) = self.doc.as_mut() else { return };
         let scene = self.scene.clone();
         let mut select = None;
@@ -152,6 +170,7 @@ impl App {
                 doc.set_transition(&name, ms);
                 true
             }
+            Cmd::Transform { .. } | Cmd::CopyTransform { .. } | Cmd::EditTransform => false,
         };
         if changed {
             self.refresh();
@@ -242,34 +261,75 @@ impl App {
         }
     }
 
-    /// Raccourcis d'OBS : Ctrl+Z, Ctrl+Y (ou Ctrl+Maj+Z), Suppr, F2.
+    /// Raccourcis d'OBS : Ctrl+Z, Ctrl+Y (ou Ctrl+Maj+Z), Suppr, F2, ceux du
+    /// menu Transformer (Ctrl+E, Ctrl+Maj+C / V, Ctrl+R, Ctrl+F, Ctrl+S,
+    /// Ctrl+D) et les flèches (1 pixel, 10 avec Maj). egui ignore une Maj
+    /// en trop : les raccourcis avec Maj sont lus en premier.
     pub(crate) fn shortcuts(&mut self, ctx: &egui::Context) {
         if !self.can_edit() || self.renaming.is_some() || self.confirm.is_some() || ctx.egui_wants_keyboard_input() {
             return;
         }
-        let (undo, redo, del, f2) = ctx.input_mut(|i| {
-            (
-                i.consume_key(Modifiers::COMMAND, Key::Z),
-                i.consume_key(Modifiers::COMMAND, Key::Y)
-                    || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z),
-                i.consume_key(Modifiers::NONE, Key::Delete),
-                i.consume_key(Modifiers::NONE, Key::F2),
-            )
-        });
-        if undo {
-            self.run(Cmd::Undo);
-        }
-        if redo {
-            self.run(Cmd::Redo);
-        }
-        if (del || f2)
-            && let Some((scene, id, name)) = self.selected_item()
-        {
-            if del {
-                self.run(Cmd::RemoveItem { scene, id, name });
-            } else if let Some(u) = self.selected.clone() {
-                self.run(Cmd::Rename(u));
+        use crate::xform::TOp;
+        use obs_scene::ops::Center;
+        let mut cmds = Vec::new();
+        let target = self.target();
+        ctx.input_mut(|i| {
+            let redo = i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+                || i.consume_key(Modifiers::COMMAND, Key::Y);
+            if redo {
+                cmds.push(Cmd::Redo);
             }
+            if i.consume_key(Modifiers::COMMAND, Key::Z) {
+                cmds.push(Cmd::Undo);
+            }
+            let Some((scene, id, uuid)) = target.clone() else { return };
+            let op = |o: TOp| Cmd::Transform { scene: scene.clone(), id, uuid: uuid.clone(), op: o };
+            if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::C) {
+                cmds.push(Cmd::CopyTransform { scene: scene.clone(), id });
+            }
+            if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::V) {
+                cmds.push(op(TOp::Paste));
+            }
+            for (m, k, c) in [
+                (Modifiers::COMMAND, Key::R, op(TOp::Reset)),
+                (Modifiers::COMMAND, Key::F, op(TOp::Fit)),
+                (Modifiers::COMMAND, Key::S, op(TOp::Stretch)),
+                (Modifiers::COMMAND, Key::D, op(TOp::Center(Center::Both))),
+                (Modifiers::COMMAND, Key::E, Cmd::EditTransform),
+            ] {
+                if i.consume_key(m, k) {
+                    cmds.push(c);
+                }
+            }
+            for (k, dx, dy) in [
+                (Key::ArrowUp, 0.0, -1.0),
+                (Key::ArrowDown, 0.0, 1.0),
+                (Key::ArrowLeft, -1.0, 0.0),
+                (Key::ArrowRight, 1.0, 0.0),
+            ] {
+                if i.consume_key(Modifiers::SHIFT, k) {
+                    cmds.push(op(TOp::Nudge(dx * 10.0, dy * 10.0)));
+                } else if i.consume_key(Modifiers::NONE, k) {
+                    cmds.push(op(TOp::Nudge(dx, dy)));
+                }
+            }
+            if i.consume_key(Modifiers::NONE, Key::Delete) {
+                cmds.push(Cmd::RemoveItem { scene: scene.clone(), id, name: String::new() });
+            }
+            if i.consume_key(Modifiers::NONE, Key::F2) {
+                cmds.push(Cmd::Rename(uuid.clone()));
+            }
+        });
+        for c in cmds {
+            let c = match c {
+                // Nom affiché dans la confirmation.
+                Cmd::RemoveItem { scene, id, .. } => match self.selected_item() {
+                    Some((_, _, name)) => Cmd::RemoveItem { scene, id, name },
+                    None => continue,
+                },
+                c => c,
+            };
+            self.run(c);
         }
     }
 
@@ -321,6 +381,9 @@ impl App {
                 {
                     cmd = Some(Cmd::RemoveItem { scene, id, name });
                 }
+                ui.menu_button("Transformer", |ui| {
+                    crate::xform::transform_menu(ui, self.target(), self.copied_transform.is_some(), &mut cmd);
+                });
                 ui.menu_button("Ordre", |ui| {
                     for (label, to) in ORDER {
                         if ui.add_enabled(sel.is_some(), egui::Button::new(label)).clicked()
@@ -502,6 +565,7 @@ pub fn item_menu(
     uuid: &str,
     visible: bool,
     locked: bool,
+    can_paste: bool,
     cmd: &mut Option<Cmd>,
 ) {
     ui.set_min_width(210.0);
@@ -520,6 +584,10 @@ pub fn item_menu(
     if ui.button(format!("{g}  {t}")).clicked() {
         *cmd = Some(Cmd::Locked { scene: scene.to_owned(), id, on: !locked });
     }
+    ui.menu_button("Transformer", |ui| {
+        let target = Some((scene.to_owned(), id, uuid.to_owned()));
+        crate::xform::transform_menu(ui, target, can_paste, cmd);
+    });
     ui.menu_button("Ordre", |ui| {
         for (label, to) in ORDER {
             if ui.button(label).clicked() {

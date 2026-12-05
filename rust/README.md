@@ -36,6 +36,7 @@ données. Détails, conditions et méthode : [BENCHMARKS.md](BENCHMARKS.md).
 | `obs-audio::filters` | `plugins/obs-filters` (gain, inversion de polarité, noise gate, compresseur, limiteur, expandeur, égaliseur trois bandes, suppression du bruit) | filtres audio, réglages et valeurs par défaut compris ; les filtres qui retiennent l'audio (suppression du bruit, par tranches de 10 ms) passent par des paquets horodatés comme dans le C ; la chaîne latérale du compresseur reste à brancher |
 | `obs-audio::rnnoise` | `plugins/obs-filters/rnnoise` (RNNoise de Xiph, version de 2020 compilée par OBS) | débruitage par réseau de neurones : FFT, détection de hauteur, couches denses et GRU, filtre en peigne, synthèse ; le modèle d'origine est généré depuis `rnn_data.c` |
 | `obs-scene::transform` | `update_item_transform`, `calculate_bounds_data` | placement d'un élément dans le canevas : rognage, échelle, cadre (ajusté, couvrant, étiré…), rognage au cadre, alignement, rotation, cadre de sélection |
+| `obs-scene::ops` | `OBSBasic_SceneItems.cpp`, `OBSBasicTransform.cpp`, `OBSBasicPreview.cpp` | menu Transformer (rotation, miroirs, ajuster, étirer, centrer, réinitialiser, copier et coller), fenêtre Transformer (alignement, type de cadre), souris dans l'aperçu (déplacer avec magnétisme, étirer, rogner, tourner) |
 | `obs-chat` | — (docks de chat et d'activité de StreamElements) | multi-chat : chat Twitch lu sans compte (WebSocket IRC officiel) avec badges, couleurs, emotes, bits, abonnements, réabonnements, abonnements offerts, raids, annonces, suppressions de modération ; emotes 7TV, BetterTTV et FrankerFaceZ (globales et de la chaîne) ; lecteur Kick écrit, connexion à refaire |
 | `obs-app` | interface | fenêtre `obs-rs-studio` (ci-dessous) |
 | `obs-cli` | — | outil `obs-rs` (ci-dessous) |
@@ -272,6 +273,7 @@ fenêtre au bout de 4,5 s puis ferme, avec chaque bloc détaché dans
 | `OBS_RS_LAYOUT` | `streamlabs`, `mixeur`, ou `enregistree` pour reprendre la disposition gardée sans la modifier (OBS classique sinon). |
 | `OBS_RS_CHAT` | Chaînes à suivre pendant la capture, par exemple `twitch:chaine1,twitch:chaine2`. |
 | `OBS_RS_SHOT_DELAY` | Attente avant la capture, en millisecondes (4500 par défaut). |
+| `OBS_RS_TRANSFORM` | Ouvre la fenêtre Transformer (capture de vérification). |
 | `OBS_RS_DETACH` | Nom du bloc à détacher, par exemple `Mixeur audio`. |
 | `OBS_RS_PAGE` | `stats` ou `reglages`. |
 

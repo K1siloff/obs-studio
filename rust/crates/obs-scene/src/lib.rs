@@ -8,6 +8,7 @@
 
 pub mod collection;
 pub mod item;
+pub mod ops;
 pub mod scene;
 pub mod source;
 pub mod transform;

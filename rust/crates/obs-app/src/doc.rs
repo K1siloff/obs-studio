@@ -111,6 +111,20 @@ impl Doc {
         self.touch();
     }
 
+    /// La prochaine modification ouvre une nouvelle étape d'annulation,
+    /// même si elle porte le même nom (début d'un glisser dans l'aperçu).
+    pub fn new_step(&mut self) {
+        self.last_label.clear();
+    }
+
+    /// Garde l'étape en cours ouverte (glisser qui dure) : les
+    /// modifications suivantes s'y ajoutent et l'écriture attend la fin.
+    pub fn hold(&mut self) {
+        if self.last_change.is_some() {
+            self.last_change = Some(Instant::now());
+        }
+    }
+
     fn touch(&mut self) {
         self.last_change = Some(Instant::now());
         self.dirty = true;

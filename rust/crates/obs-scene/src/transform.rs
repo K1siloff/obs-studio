@@ -47,16 +47,16 @@ impl Affine2 {
         }
     }
 
-    fn scale(x: f32, y: f32) -> Self {
+    pub(crate) fn scale(x: f32, y: f32) -> Self {
         Affine2 { a: x, d: y, ..Self::IDENTITY }
     }
 
-    fn translate(x: f32, y: f32) -> Self {
+    pub(crate) fn translate(x: f32, y: f32) -> Self {
         Affine2 { tx: x, ty: y, ..Self::IDENTITY }
     }
 
     /// Rotation autour de l'axe z, en degrés (sens horaire à l'écran).
-    fn rotate(deg: f32) -> Self {
+    pub(crate) fn rotate(deg: f32) -> Self {
         let (s, c) = deg.to_radians().sin_cos();
         Affine2 { a: c, b: s, c: -s, d: c, tx: 0.0, ty: 0.0 }
     }

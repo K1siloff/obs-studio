@@ -253,6 +253,7 @@ impl App {
                 drag: dragging.as_ref(),
                 rows: &mut rows,
                 new_drag: &mut new_drag,
+                can_paste: self.copied_transform.is_some(),
             };
             for item in items.iter().rev() {
                 source_row(ui, &mut ctx, &scene, item, 0.0, &mut index, &mut act);
@@ -384,6 +385,8 @@ struct RowCtx<'a> {
     drag: Option<&'a Drag>,
     rows: &'a mut Vec<DropRow>,
     new_drag: &'a mut Option<Drag>,
+    /// Une transformation copiée peut être collée.
+    can_paste: bool,
 }
 
 /// Une ligne de la liste des sources, puis son contenu (groupe déplié) ou
@@ -460,7 +463,17 @@ fn source_row(
     }
     if c.editable {
         r.context_menu(|ui| {
-            item_menu(ui, scene, item.id, &item.name, &item.source_uuid, item.visible, item.locked, &mut act.cmd)
+            item_menu(
+                ui,
+                scene,
+                item.id,
+                &item.name,
+                &item.source_uuid,
+                item.visible,
+                item.locked,
+                c.can_paste,
+                &mut act.cmd,
+            )
         });
         if r.double_clicked() {
             act.cmd = Some(Cmd::Rename(item.source_uuid.clone()));
