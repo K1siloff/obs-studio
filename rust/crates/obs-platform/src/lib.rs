@@ -101,6 +101,89 @@ pub fn combination_to_string(hotkeys: &Hotkeys, combo: KeyCombination) -> String
     parts.join(" + ")
 }
 
+/// Fenêtre principale : afficher (restaurée si réduite, mise au premier
+/// plan) ou cacher, pour la zone de notification.
+#[cfg(windows)]
+pub fn show_window(hwnd: isize, show: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IsIconic, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+    };
+    let h = hwnd as windows_sys::Win32::Foundation::HWND;
+    // SAFETY : poignée d'une fenêtre de ce processus ; une poignée devenue
+    // invalide fait seulement échouer les appels.
+    unsafe {
+        if show {
+            ShowWindow(h, if IsIconic(h) != 0 { SW_RESTORE } else { SW_SHOW });
+            SetForegroundWindow(h);
+        } else {
+            ShowWindow(h, SW_HIDE);
+        }
+    }
+}
+
+/// Changement d'état de la fenêtre principale (`changeEvent` de Qt).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowChange {
+    Minimized,
+    Restored,
+    Shown(bool),
+}
+
+#[cfg(windows)]
+static WINDOW_WATCH: std::sync::OnceLock<fn(isize, WindowChange)> = std::sync::OnceLock::new();
+
+#[cfg(windows)]
+unsafe extern "system" fn watch_proc(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows_sys::Win32::Foundation::WPARAM,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+    _id: usize,
+    _data: usize,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED, WM_SHOWWINDOW, WM_SIZE,
+    };
+    // SAFETY : message transmis tel quel à la procédure suivante.
+    let r = unsafe { windows_sys::Win32::UI::Shell::DefSubclassProc(hwnd, msg, wparam, lparam) };
+    if let Some(f) = WINDOW_WATCH.get() {
+        match msg {
+            WM_SIZE if wparam as u32 == SIZE_MINIMIZED => f(hwnd as isize, WindowChange::Minimized),
+            WM_SIZE if wparam as u32 == SIZE_RESTORED || wparam as u32 == SIZE_MAXIMIZED => {
+                f(hwnd as isize, WindowChange::Restored)
+            }
+            WM_SHOWWINDOW => f(hwnd as isize, WindowChange::Shown(wparam != 0)),
+            _ => {}
+        }
+    }
+    r
+}
+
+/// Suit les réductions et affichages de la fenêtre principale (une seule
+/// fois) ; `f` est appelé sur le fil de la fenêtre.
+#[cfg(windows)]
+pub fn watch_window(hwnd: isize, f: fn(isize, WindowChange)) -> bool {
+    if WINDOW_WATCH.set(f).is_err() {
+        return false;
+    }
+    // SAFETY : fenêtre de ce fil ; `watch_proc` vit autant que le programme.
+    unsafe { windows_sys::Win32::UI::Shell::SetWindowSubclass(hwnd as _, Some(watch_proc), 1, 0) != 0 }
+}
+
+/// Fenêtre visible (pas cachée dans la zone de notification).
+#[cfg(windows)]
+pub fn window_visible(hwnd: isize) -> bool {
+    // SAFETY : lecture d'état, poignée invalide = faux.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd as _) != 0 }
+}
+
+/// Fenêtre réduite dans la barre des tâches.
+#[cfg(windows)]
+pub fn window_minimized(hwnd: isize) -> bool {
+    // SAFETY : lecture d'état, poignée invalide = faux.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(hwnd as _) != 0 }
+}
+
 /// `SetDisplayAffinity` d'OBS : masque (ou montre de nouveau) toutes les
 /// fenêtres de premier niveau de ce processus aux captures d'écran
 /// (`WDA_EXCLUDEFROMCAPTURE`, Windows 10 2004 et plus). Renvoie le nombre

@@ -67,6 +67,7 @@ mod settings_stream;
 mod stream_checks;
 mod theme;
 mod themes;
+mod tray;
 #[cfg(test)]
 mod ui_tests;
 mod updates;
@@ -371,6 +372,10 @@ struct App {
     journal: Option<journal::Journal>,
     /// Mises à jour (menu Aide, vérification au démarrage).
     updater: updates::Updater,
+    /// Réglages et icône de la zone de notification.
+    tray_cfg: tray::TrayCfg,
+    #[cfg(windows)]
+    tray: Option<tray::Tray>,
     /// Fenêtre « Convertir des enregistrements ».
     remux: Option<remux::RemuxDialog>,
     /// Fenêtre « Fichiers manquants » ouverte.
@@ -394,7 +399,19 @@ fn channels_of(setup: &str) -> usize {
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        Self::build(&cc.egui_ctx, model::config_dir(), false)
+        #[allow(unused_mut)]
+        let mut app = Self::build(&cc.egui_ctx, model::config_dir(), false);
+        // `SystemTray(true)` : icône créée au démarrage (pas en capture).
+        #[cfg(windows)]
+        if app.shot.is_none() {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(h) = cc.window_handle()
+                && let RawWindowHandle::Win32(w) = h.as_raw()
+            {
+                app.tray = tray::Tray::create(&cc.egui_ctx, w.hwnd.get());
+            }
+        }
+        app
     }
 
     /// `test` : dossier de configuration de test, rien n'est lu ni écrit
@@ -558,6 +575,9 @@ impl App {
             log_view: None,
             log_upload: None,
             journal: if test { None } else { journal::get().cloned() },
+            tray_cfg: tray::TrayCfg::default(),
+            #[cfg(windows)]
+            tray: None,
             updater: if test {
                 updates::Updater::new(None, "http://127.0.0.1:9/", None, false)
             } else {
@@ -570,6 +590,7 @@ impl App {
         };
         app.snapping = xform::snapping(app.dir.as_deref());
         app.general = settings_general::General::read(app.dir.as_deref());
+        app.tray_cfg = tray::TrayCfg::read(app.dir.as_deref());
         app.interface = a11y::startup(egui_ctx, app.dir.as_deref(), app.layout.ephemeral);
         app.view = view::ViewOptions::read(app.dir.as_deref());
         // Paramètres > Général : « Ouvrir la boîte de dialogue des
@@ -1016,6 +1037,10 @@ impl eframe::App for App {
         self.follow_program_mix();
         self.run_fades(now);
         self.hide_from_capture(now);
+        #[cfg(windows)]
+        if let Some(t) = self.tray.as_mut() {
+            t.update(&self.tray_cfg);
+        }
         for s in &mut self.strips {
             s.tick(now, dt, decay);
         }

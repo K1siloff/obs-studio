@@ -1115,6 +1115,7 @@ impl App {
                 return;
             }
             self.general = s.general.now;
+            self.tray_cfg = crate::tray::TrayCfg::read(self.dir.as_deref());
             self.snapping = crate::xform::snapping(self.dir.as_deref());
         }
         // Apparence : [Appearance] de user.ini (`SaveAppearanceSettings`),

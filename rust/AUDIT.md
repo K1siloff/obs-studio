@@ -50,7 +50,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Menu Aide : journaux (voir, envoyer), plantages, mises à jour, à propos, nouveautés | Fait | portail d'aide, site, Discord ; Fichiers journaux (dossier, envoi du journal actuel et précédent, journal actuel) ; Rapports d'erreurs (dossier, envoi du dernier rapport) ; mises à jour (releases `rust-vX.Y.Z` du dépôt : recherche manuelle et au démarrage tous les 4 jours selon `EnableAutoUpdates`, « Me le rappeler ultérieurement », « Ignorer la version », téléchargement vérifié par SHA-256, programme remplacé et relancé), « Vérifier l'intégrité du fichier » (empreinte du programme comparée à la version publiée, retéléchargé s'il diffère), « Nouveautés » (notes de la version, montrées une fois après une mise à jour) et « Notes de version » (`updates.rs`) ; À propos |
 | Mode sans échec, réparation | Partiel | réparation faite (« Vérifier l'intégrité du fichier ») ; le mode sans échec désactive plugins tiers, scripts et WebSocket, que ce programme n'exécute pas encore (lignes Absent plus bas) : il viendra avec eux |
 | Barre d'état : enregistrement, diffusion, images perdues, débit, processeur | Partiel | processeur, mémoire, passes, format ; pas de sorties |
-| Icône dans la zone de notification | Absent | |
+| Icône dans la zone de notification | Fait | `tray.rs` : icône et info-bulle d'OBS, clic pour afficher ou cacher, menu Restaurer / Réduire et « Quitter OBS » ; réglages d'OBS appliqués (`SysTrayEnabled`, `SysTrayWhenStarted`, `SysTrayMinimizeToTray` par les messages de la fenêtre) ; vérifié sur le vrai programme. Les entrées de sortie sont grisées comme le dock Commandes et les sous-menus des projecteurs viendront avec ces fonctions (lignes Absent) |
 | Traductions (choix de la langue) | Absent | interface en français seulement |
 | Thèmes (Yami, Classique, Acri, Rachni, Grey, Light, Dark) | Fait | fichiers .obt/.ovt d'OBS lus (`ParseThemeMeta`, `ParseThemeVariables`, alias résolus, dépendances `FindThemes`), thèmes de l'utilisateur (`obs-studio/themes`), ancienne clé `CurrentTheme3` migrée ; Yami et ses six styles (Default, Acri, Classic, Grey, Light, Rachni) donnent la palette et le rayon des coins de l'interface ; System caché comme dans OBS ; les règles QSS propres à Qt ne s'appliquent pas à egui |
 | Accessibilité : couleurs, densité, taille de police | Fait | couleurs (Paramètres > Accessibilité) ; densité (`getPaddingForDensityId` : marges, espacements, hauteur des contrôles) et taille de police (textes de l'interface) dans Paramètres > Apparence |
@@ -309,7 +309,7 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 
 | Domaine | Fait | Partiel | Absent | Total |
 |---|---|---|---|---|
-| 1. Fenêtre principale et menus | 22 | 2 | 7 | 31 |
+| 1. Fenêtre principale et menus | 23 | 2 | 6 | 31 |
 | 2. Bloc Scènes | 10 | 0 | 0 | 10 |
 | 3. Bloc Sources | 14 | 1 | 2 | 17 |
 | 4. Aperçu et éditeur | 11 | 1 | 4 | 16 |
@@ -323,9 +323,9 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 5 | 0 | 5 | 10 |
 | 14. Motion design | 16 | 0 | 2 | 18 |
-| **Ensemble** | **112** | **20** | **73** | **205** |
+| **Ensemble** | **113** | **20** | **72** | **205** |
 
-Sur 205 fonctions : 112 faites (55 %), 20 partielles (10 %), 73 absentes (36 %).
+Sur 205 fonctions : 113 faites (55 %), 20 partielles (10 %), 72 absentes (35 %).
 
 ## Ordre de travail
 
