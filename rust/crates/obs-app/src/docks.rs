@@ -143,7 +143,7 @@ impl App {
     pub(crate) fn sources_dock(&mut self, ui: &mut egui::Ui) {
         let Ok(l) = &self.loaded else { return };
         let items = l.scene(&self.scene).map(|(_, s)| s.items.clone()).unwrap_or_default();
-        header(ui, "Sources", |ui| {
+        header(ui, "", |ui| {
             ui.label(RichText::new(plural(items.len(), "élément", "éléments")).small().color(ICON));
         });
         let auto = self.shot.as_ref().and_then(|s| s.select);
@@ -172,7 +172,7 @@ impl App {
 
     pub(crate) fn mixer_dock(&mut self, ui: &mut egui::Ui) {
         let mut vertical = self.mixer_vertical;
-        header(ui, "Mixeur audio", |ui| {
+        header(ui, "", |ui| {
             let (g, tip) = if vertical {
                 (icon::ROWS, "Disposition horizontale")
             } else {
@@ -396,6 +396,89 @@ fn vertical_strip(ui: &mut egui::Ui, strip: &mut Strip, height: f32) {
     let br = Rect::from_center_size(Pos2::new(rect.center().x, rect.bottom() - 20.0), egui::vec2(28.0, 28.0));
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt(("muet", &strip.uuid)).max_rect(br));
     mute_button(&mut child, strip);
+}
+
+impl App {
+    /// Dock « Transitions de scène » : la transition enregistrée dans la
+    /// collection, le mode studio et le bouton de transition.
+    pub(crate) fn transitions_dock(&mut self, ui: &mut egui::Ui) {
+        let (name, ms) = match &self.loaded {
+            Ok(l) => (l.transition.clone(), l.transition_ms),
+            Err(_) => (String::new(), 0),
+        };
+        section_box(ui, "transitions", false, |ui| {
+            egui::Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
+                ui.label(RichText::new("Transition enregistrée").small().color(ICON));
+                let name = if name.is_empty() { "Aucune".to_owned() } else { name };
+                ui.label(RichText::new(format!("{}  {name}", icon::SHUFFLE)).font(medium(15.0)).color(TITLE));
+                ui.label(RichText::new(format!("Durée : {ms} ms")).color(PARAGRAPH));
+                ui.add_space(10.0);
+                let mut studio = self.studio;
+                if ui.checkbox(&mut studio, "Mode studio").changed() {
+                    self.set_studio(studio);
+                }
+                ui.add_space(6.0);
+                let b = egui::Button::new(
+                    RichText::new(format!("{}  Transition", icon::ARROW_FAT_LINES_RIGHT)).color(if self.studio {
+                        SECTION
+                    } else {
+                        ICON
+                    }),
+                )
+                .fill(if self.studio { TEAL } else { BORDER })
+                .min_size(egui::vec2(ui.available_width(), 32.0));
+                let r = ui.add_enabled(self.studio, b);
+                let r = r.on_disabled_hover_text("Active le mode studio pour préparer une scène avant de l'envoyer");
+                if r.on_hover_text("L'aperçu passe au programme").clicked() {
+                    self.transition();
+                }
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(
+                        "Le passage est immédiat tant que le moteur vidéo (phase 4) ne dessine pas les transitions.",
+                    )
+                    .small()
+                    .color(ICON),
+                );
+            });
+        });
+    }
+
+    /// Dock « Commandes », comme celui d'OBS.
+    pub(crate) fn controls_dock(&mut self, ui: &mut egui::Ui) {
+        section_box(ui, "commandes", false, |ui| {
+            egui::Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
+                let w = ui.available_width();
+                let tip = "Les sorties (encodeurs, enregistrement, diffusion) arrivent en phase 5";
+                for (g, t) in [(icon::BROADCAST, "Démarrer le streaming"), (icon::RECORD, "Démarrer l'enregistrement")]
+                {
+                    let b = egui::Button::new(RichText::new(format!("{g}  {t}"))).min_size(egui::vec2(w, 32.0));
+                    ui.add_enabled(false, b).on_disabled_hover_text(tip);
+                }
+                ui.add_space(4.0);
+                let studio_label = if self.studio { "Quitter le mode studio" } else { "Mode studio" };
+                let b = egui::Button::new(RichText::new(format!("{}  {studio_label}", icon::COLUMNS)).color(TITLE))
+                    .fill(if self.studio { TEAL.linear_multiply(0.35) } else { BORDER })
+                    .min_size(egui::vec2(w, 32.0));
+                if ui.add(b).clicked() {
+                    let on = !self.studio;
+                    self.set_studio(on);
+                }
+                let b = egui::Button::new(RichText::new(format!("{}  Réglages", icon::GEAR_SIX)).color(TITLE))
+                    .fill(BORDER)
+                    .min_size(egui::vec2(w, 32.0));
+                if ui.add(b).clicked() {
+                    self.page = crate::Page::Settings;
+                }
+                let b = egui::Button::new(RichText::new(format!("{}  Statistiques", icon::CHART_LINE)).color(TITLE))
+                    .fill(BORDER)
+                    .min_size(egui::vec2(w, 32.0));
+                if ui.add(b).on_hover_text("Ouvre le bloc Statistiques").clicked() {
+                    self.layout.show(crate::layout::Dock::Stats);
+                }
+            });
+        });
+    }
 }
 
 /// « 1 scène », « 3 scènes ».

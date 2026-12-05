@@ -165,8 +165,27 @@ cargo run --release -p obs-app      # ou target/release/obs-rs-studio.exe
 (`%APPDATA%\obs-studio`) sans rien y écrire.
 
 - **Barre latérale** repliable (50 ou 200 px, bouton sur toute la hauteur) :
-  Éditeur, Mode studio, Statistiques ; en bas Réglages, dossier d'OBS, code
-  source.
+  Éditeur, Mode studio, Statistiques, Disposition ; en bas Réglages, dossier
+  d'OBS, code source.
+- **Blocs déplaçables, comme dans OBS** : l'éditeur est fait de blocs
+  (Aperçu, Scènes, Sources, Mixeur audio, Transitions de scène, Commandes,
+  Statistiques). Chacun se glisse par son onglet pour être empilé avec un
+  autre ou placé sur un bord, et les séparations se redimensionnent.
+  - Un double-clic sur l'onglet, le menu de l'onglet ou un bloc lâché hors
+    de la fenêtre le **détache** dans une vraie fenêtre de Windows,
+    indépendante : elle a sa barre de titre, se redimensionne et peut
+    aller sur un autre écran. La fermer remet le bloc dans la
+    fenêtre principale.
+  - Le menu **Disposition** propose trois dispositions toutes prêtes :
+    Streamlabs, OBS classique avec 5 blocs en bas, et grand mixeur à droite.
+    Il permet aussi d'afficher ou masquer chaque bloc, et de **verrouiller**
+    les blocs pour ne plus rien déplacer par erreur.
+  - La disposition, avec la position et la taille des fenêtres détachées,
+    est gardée dans `%APPDATA%\obs-rs-studio\disposition.json` et reprise au
+    lancement suivant. `retain_tabs` d'egui_dock casse l'arbre quand le bloc
+    retiré a un voisin qui est lui-même découpé : les blocs sont donc
+    retirés un par un, et un fichier dont un bloc est détaché de la racine
+    est ignoré.
 - **Aperçu** : chaque élément est placé avec le calcul de transformation
   d'OBS. Images, couleurs, scènes imbriquées et groupes sont dessinés ; les
   captures montrent leur cadre ou leur point d'ancrage en attendant le
@@ -201,6 +220,18 @@ cargo run --release -p obs-app      # ou target/release/obs-rs-studio.exe
   contenir un jeton).
 - Les commandes d'enregistrement et de diffusion sont visibles mais
   désactivées jusqu'aux sorties (phase 5).
+
+Captures de vérification : `OBS_RS_SCREENSHOT=capture.png` enregistre la
+fenêtre au bout de 4,5 s puis ferme, avec chaque bloc détaché dans
+`capture_<bloc>.png`. Les variables suivantes servent pendant ces captures :
+
+| Variable | Rôle |
+|---|---|
+| `OBS_RS_LAYOUT` | `classique`, `mixeur`, ou `enregistree` pour reprendre la disposition gardée sans la modifier. |
+| `OBS_RS_DETACH` | Nom du bloc à détacher, par exemple `Mixeur audio`. |
+| `OBS_RS_PAGE` | `stats` ou `reglages`. |
+
+Une capture ne modifie jamais la disposition gardée.
 
 ## Utilisation
 

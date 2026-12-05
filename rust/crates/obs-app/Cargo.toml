@@ -21,6 +21,9 @@ egui-phosphor = "0.15"
 cpal = "0.18"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "tga", "webp"] }
 sysinfo = { version = "0.38", default-features = false, features = ["system", "disk"] }
+egui_dock = { version = "0.23", features = ["serde"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
 
 [lints]
 workspace = true

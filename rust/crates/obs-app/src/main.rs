@@ -21,6 +21,7 @@
 mod audio;
 mod docks;
 mod editor;
+mod layout;
 mod model;
 mod pages;
 mod preview;
@@ -34,7 +35,7 @@ use model::{Loaded, Profile};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use theme::*;
 use widgets::nav_item;
@@ -54,7 +55,8 @@ struct Shot {
     path: PathBuf,
     select: Option<usize>,
     requested: bool,
-    done: Arc<AtomicBool>,
+    /// Captures encore attendues (fenêtre principale et blocs détachés).
+    pending: Arc<AtomicUsize>,
 }
 
 /// Espace d'un disque : libre, total, point de montage.
@@ -152,7 +154,7 @@ fn disk_of(path: &Path) -> Option<DiskSpace> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Page {
+pub(crate) enum Page {
     Editor,
     Stats,
     Settings,
@@ -184,6 +186,7 @@ struct App {
     started: Instant,
     metrics: Metrics,
     shot: Option<Shot>,
+    layout: layout::Layout,
 }
 
 fn channels_of(setup: &str) -> usize {
@@ -223,13 +226,33 @@ impl App {
             path: PathBuf::from(p),
             select: env("OBS_RS_SELECT").and_then(|v| v.parse().ok()),
             requested: false,
-            done: Arc::new(AtomicBool::new(false)),
+            pending: Arc::new(AtomicUsize::new(0)),
         });
         let page = match env("OBS_RS_PAGE").as_deref() {
             Some("stats") => Page::Stats,
             Some("reglages") => Page::Settings,
             _ => Page::Editor,
         };
+        // Disposition : celle de la dernière fois, ou celle demandée pour une
+        // capture de vérification (`OBS_RS_LAYOUT` : classique, mixeur, ou
+        // enregistree pour capturer la disposition gardée sans la modifier).
+        let preset = match env("OBS_RS_LAYOUT").as_deref() {
+            Some("classique") => layout::Preset::Classic,
+            Some("mixeur") => layout::Preset::BigMixer,
+            _ => layout::Preset::Streamlabs,
+        };
+        let ephemeral = shot.is_some();
+        let keep_saved = env("OBS_RS_LAYOUT").as_deref() == Some("enregistree");
+        let file = if ephemeral && !keep_saved { None } else { layout::load() };
+        let (mut layout, saved) = layout::Layout::new(file, preset, ephemeral);
+        if let Some(d) = env("OBS_RS_DETACH") {
+            for dock in layout::Dock::ALL {
+                if dock.title().eq_ignore_ascii_case(&d) {
+                    layout.detach(dock, None);
+                }
+            }
+        }
+        let (saved_mixer, saved_nav) = saved.unwrap_or((false, false));
         let mut app = App {
             dir,
             collections,
@@ -242,10 +265,10 @@ impl App {
             program: String::new(),
             studio: env("OBS_RS_STUDIO").is_some(),
             page,
-            nav_open: env("OBS_RS_NAV").as_deref() == Some("ouverte"),
+            nav_open: env("OBS_RS_NAV").as_deref() == Some("ouverte") || saved_nav,
             selected: None,
             group_toggled: HashSet::new(),
-            mixer_vertical: env("OBS_RS_MIXER").as_deref() == Some("vertical"),
+            mixer_vertical: env("OBS_RS_MIXER").as_deref() == Some("vertical") || saved_mixer,
             strips: Vec::new(),
             textures: preview::Textures::default(),
             output_channels,
@@ -253,6 +276,7 @@ impl App {
             started: Instant::now(),
             metrics: Metrics::new(),
             shot,
+            layout,
         };
         if let Some(p) = collection {
             app.open(p);
@@ -360,6 +384,15 @@ impl App {
         if nav_item(ui, open, icon::CHART_LINE, "Statistiques", self.page == Page::Stats, "Statistiques").clicked() {
             self.page = Page::Stats;
         }
+        let resp = nav_item(
+            ui,
+            open,
+            icon::LAYOUT,
+            "Disposition",
+            false,
+            "Disposition : blocs affichés, dispositions prêtes, verrou",
+        );
+        egui::Popup::menu(&resp).show(|ui| self.layout_menu(ui));
 
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.add_space(8.0);
@@ -507,37 +540,9 @@ impl eframe::App for App {
 
         match self.page {
             Page::Editor => {
-                egui::Panel::bottom("blocs")
-                    .default_size(330.0)
-                    .min_size(220.0)
-                    .resizable(true)
-                    .show_separator_line(false)
-                    .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(Margin::same(8)))
-                    .show(ui, |ui| {
-                        ui.columns(3, |cols| {
-                            for (i, col) in cols.iter_mut().enumerate() {
-                                egui::Frame::new().inner_margin(Margin { left: 8, right: 8, top: 0, bottom: 8 }).show(
-                                    col,
-                                    |ui| {
-                                        ui.set_min_height(ui.available_height());
-                                        match i {
-                                            0 => self.scenes_dock(ui),
-                                            1 => self.sources_dock(ui),
-                                            _ => self.mixer_dock(ui),
-                                        }
-                                    },
-                                );
-                            }
-                        });
-                    });
                 egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(Margin {
-                        left: 16,
-                        right: 16,
-                        top: 16,
-                        bottom: 0,
-                    }))
-                    .show(ui, |ui| self.editor(ui));
+                    .frame(egui::Frame::new().fill(BACKGROUND))
+                    .show(ui, |ui| self.dock_area(ui));
             }
             Page::Stats => {
                 egui::CentralPanel::default()
@@ -551,22 +556,38 @@ impl eframe::App for App {
             }
         }
 
+        // Blocs détachés : chacun dans sa fenêtre, quelle que soit la page.
+        self.detached_windows(&ctx);
+        self.layout.save_if_changed(self.mixer_vertical, self.nav_open);
+
         // Capture de vérification (OBS_RS_SCREENSHOT).
         if let Some(shot) = &mut self.shot {
-            if shot.done.load(Ordering::Acquire) {
+            if shot.requested && shot.pending.load(Ordering::Acquire) == 0 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if !shot.requested && self.started.elapsed() > Duration::from_millis(4500) {
                 shot.requested = true;
-                let (path, done, c2) = (shot.path.clone(), shot.done.clone(), ctx.clone());
-                ctx.request_screenshot(move |img| {
-                    let [w, h] = img.resolution();
-                    let bytes: Vec<u8> = img.pixels().iter().flat_map(|p| p.to_array()).collect();
-                    if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, bytes) {
-                        let _ = buf.save(&path);
-                    }
-                    done.store(true, Ordering::Release);
-                    c2.request_repaint();
-                });
+                // La fenêtre principale, puis chaque bloc détaché dans un
+                // fichier à part (« capture_Mixeur audio.png »).
+                let mut targets = vec![(egui::ViewportId::ROOT, shot.path.clone())];
+                for d in &self.layout.detached {
+                    let stem = shot.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    let path = shot.path.with_file_name(format!("{stem}_{}.png", d.dock.title()));
+                    targets.push((crate::layout::viewport_id(d.dock), path));
+                }
+                shot.pending.store(targets.len(), Ordering::Release);
+                for (id, path) in targets {
+                    let (pending, c2) = (shot.pending.clone(), ctx.clone());
+                    let cb = egui::ScreenshotCallback::new(move |img: Arc<egui::ColorImage>| {
+                        let [w, h] = img.resolution();
+                        let bytes: Vec<u8> = img.pixels().iter().flat_map(|p| p.to_array()).collect();
+                        if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, bytes) {
+                            let _ = buf.save(&path);
+                        }
+                        pending.fetch_sub(1, Ordering::AcqRel);
+                        c2.request_repaint();
+                    });
+                    ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Screenshot(cb));
+                }
             }
         }
 
