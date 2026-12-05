@@ -266,6 +266,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 |---|---|---|
 | Lecture des collections et profils d'OBS | Fait | au bit près, testée contre le C |
 | Écriture des collections et profils | Fait | collections écrites (sauvegarde avant la première écriture) ; profils : nouveau, dupliquer, renommer, supprimer, importer, exporter (`manage.rs`), `basic.ini`, `service.json` et encodeurs écrits par les Paramètres |
+| Bascule OBS ↔ ce programme | Fait | mêmes fichiers qu'OBS ; tant qu'OBS est ouvert, un bandeau le dit et « Fermer OBS et continuer ici » ferme sa fenêtre principale comme sa croix (vérifié sur un vrai OBS : une seule fenêtre trouvée, docks flottants épargnés) ; OBS fermé, collection, profil et réglages qu'il a réécrits sont relus ; « Ouvrir dans OBS » (menu Fichier) enregistre et lance OBS sur la même collection, le même profil et la même scène ; `--collection`, `--profile` et `--scene` acceptés comme dans OBS (`switch.rs`) |
 | Raccourcis clavier (moteur) | Fait | pas d'interface |
 | WebSocket (Stream Deck, Touch Portal) | Absent | |
 | Scripts Lua / Python | Absent | |
@@ -321,11 +322,11 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 10. Types de sources (plugins Windows d'OBS) | 1 | 13 | 2 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
-| 13. Fond (fiabilité, distribution) | 5 | 0 | 5 | 10 |
+| 13. Fond (fiabilité, distribution) | 6 | 0 | 5 | 11 |
 | 14. Motion design | 16 | 0 | 2 | 18 |
-| **Ensemble** | **113** | **20** | **72** | **205** |
+| **Ensemble** | **114** | **20** | **72** | **206** |
 
-Sur 205 fonctions : 113 faites (55 %), 20 partielles (10 %), 72 absentes (35 %).
+Sur 206 fonctions : 114 faites (55 %), 20 partielles (10 %), 72 absentes (35 %).
 
 ## Ordre de travail
 

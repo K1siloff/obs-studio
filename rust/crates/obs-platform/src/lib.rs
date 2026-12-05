@@ -170,6 +170,58 @@ pub fn watch_window(hwnd: isize, f: fn(isize, WindowChange)) -> bool {
     unsafe { windows_sys::Win32::UI::Shell::SetWindowSubclass(hwnd as _, Some(watch_proc), 1, 0) != 0 }
 }
 
+/// Fenêtres principales des processus `pids` : sans propriétaire (même
+/// cachées dans la zone de notification) et dont le titre commence par
+/// `prefix`. Les fenêtres flottantes (docks, projecteurs) ont un
+/// propriétaire et ne sont pas retenues.
+#[cfg(windows)]
+pub fn find_main_windows(pids: &[u32], prefix: &str) -> Vec<isize> {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GW_OWNER, GetWindow, GetWindowTextW, GetWindowThreadProcessId,
+    };
+    use windows_sys::core::BOOL;
+
+    struct State<'a> {
+        pids: &'a [u32],
+        prefix: &'a str,
+        found: Vec<isize>,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY : `lparam` est le `State` passé à `EnumWindows`, vivant
+        // pendant tout l'appel.
+        let st = unsafe { &mut *(lparam as *mut State) };
+        let mut id = 0u32;
+        // SAFETY : `hwnd` vient de l'énumération.
+        unsafe { GetWindowThreadProcessId(hwnd, &mut id) };
+        // SAFETY : lecture d'état d'une fenêtre énumérée.
+        if !st.pids.contains(&id) || !unsafe { GetWindow(hwnd, GW_OWNER) }.is_null() {
+            return 1;
+        }
+        let mut buf = [0u16; 256];
+        // SAFETY : tampon de 256 caractères, taille donnée.
+        let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
+        if String::from_utf16_lossy(&buf[..n]).starts_with(st.prefix) {
+            st.found.push(hwnd as isize);
+        }
+        1
+    }
+    let mut st = State { pids, prefix, found: Vec::new() };
+    // SAFETY : rappel valide, `st` vit jusqu'au retour d'`EnumWindows`.
+    unsafe { EnumWindows(Some(each), &mut st as *mut State as LPARAM) };
+    st.found
+}
+
+/// Demande la fermeture (WM_CLOSE, comme la croix) de ces fenêtres.
+/// Renvoie le nombre de fenêtres prévenues.
+#[cfg(windows)]
+pub fn close_windows(windows: &[isize]) -> usize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    // SAFETY : message sans pointeur ; une fenêtre disparue fait échouer
+    // l'envoi sans effet.
+    windows.iter().filter(|h| unsafe { PostMessageW(**h as _, WM_CLOSE, 0, 0) } != 0).count()
+}
+
 /// Fenêtre visible (pas cachée dans la zone de notification).
 #[cfg(windows)]
 pub fn window_visible(hwnd: isize) -> bool {

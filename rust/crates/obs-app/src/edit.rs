@@ -673,6 +673,19 @@ impl App {
                     ));
                 }
                 ui.separator();
+                // Bascule vers OBS : même collection, même profil, même scène.
+                let can = !self.obs_open && (self.test || crate::switch::obs_exe().is_some());
+                let r = ui.add_enabled(can, egui::Button::new(format!("{}  Ouvrir dans OBS", icon::ARROW_SQUARE_OUT)));
+                let r = if self.obs_open {
+                    r.on_disabled_hover_text("OBS est déjà ouvert.")
+                } else {
+                    r.on_disabled_hover_text("OBS n'est pas installé sur cet ordinateur.")
+                };
+                if r.clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.switch_to_obs(&ctx);
+                }
+                ui.separator();
                 if ui.button(format!("{}  Paramètres", icon::GEAR_SIX)).clicked() {
                     self.page = crate::Page::Settings;
                 }

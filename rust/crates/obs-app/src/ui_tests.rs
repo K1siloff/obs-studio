@@ -2914,3 +2914,54 @@ fn mise_a_jour_du_programme() {
     wait(&mut h);
     assert!(h.query_by_label("Version 9.0.0").is_some());
 }
+
+/// Bascule OBS ↔ ce programme : bandeau tant qu'OBS est ouvert, puis à sa
+/// fermeture la collection qu'il a réécrite est reprise ; « Ouvrir dans
+/// OBS » lance OBS au même endroit (ici sans le lancer vraiment).
+#[test]
+fn bascule_avec_obs() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    h.set_size(egui::vec2(1400.0, 900.0));
+    h.run_steps(2);
+    // OBS ouvert (la vérification des processus est retenue).
+    h.state_mut().obs_open = true;
+    h.state_mut().obs_check = Some(std::time::Instant::now());
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("OBS est ouvert : il réécrira").is_some());
+    h.get_by_label_contains("Fermer OBS et continuer ici").click();
+    h.run_steps(2);
+    assert!(h.state().closing_obs.is_some());
+    assert!(h.query_by_label("Fermeture d'OBS…").is_some());
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT_SWITCH") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    // OBS se ferme en réécrivant sa collection : une scène de plus.
+    let file = dir.join("basic").join("scenes").join("Essai.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let text = text.replacen(r#"{"name": "C"}]"#, r#"{"name": "C"}, {"name": "D"}]"#, 1).replacen(
+        r#""sources": ["#,
+        r#""sources": [
+        {"name": "D", "uuid": "00000000-0000-4000-8000-00000000000d", "id": "scene", "versioned_id": "scene",
+         "settings": {"id_counter": 0, "items": []}},"#,
+        1,
+    );
+    std::fs::write(&file, text).unwrap();
+    h.state_mut().obs_check = None;
+    h.run_steps(3);
+    assert!(!h.state().obs_open && h.state().closing_obs.is_none());
+    assert!(h.query_by_label_contains("OBS est ouvert : il réécrira").is_none());
+    let order = h.state().loaded.as_ref().unwrap().order.clone();
+    assert_eq!(order, ["A", "B", "C", "D"]);
+    assert!(h.query_by_label_contains("OBS est fermé : collection et profil repris ici.").is_some());
+
+    // Fichier > Ouvrir dans OBS : même collection, même scène.
+    h.get_by_label("Fichier").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Ouvrir dans OBS").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().obs_launch.as_deref(),
+        Some(&["--collection".to_owned(), "Essai".into(), "--scene".into(), "A".into()][..])
+    );
+}

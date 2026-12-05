@@ -65,6 +65,7 @@ mod settings_hotkeys;
 mod settings_output;
 mod settings_stream;
 mod stream_checks;
+mod switch;
 mod theme;
 mod themes;
 mod tray;
@@ -86,6 +87,24 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use theme::*;
 use widgets::nav_item;
+
+/// Collection de départ, comme OBS : celle nommée dans `user.ini`, sinon
+/// son fichier (avec ou sans `.json`), sinon la première.
+fn pick_collection(collections: &[(String, PathBuf)], current: &model::Current) -> Option<PathBuf> {
+    let by_file = |f: &str| {
+        collections.iter().find(|(_, p)| {
+            p.file_name().is_some_and(|n| n.to_string_lossy() == f)
+                || p.file_stem().is_some_and(|n| n.to_string_lossy() == f)
+        })
+    };
+    current
+        .collection_name
+        .as_deref()
+        .and_then(|n| collections.iter().find(|(c, _)| c == n))
+        .or_else(|| current.collection_file.as_deref().and_then(by_file))
+        .or(collections.first())
+        .map(|(_, p)| p.clone())
+}
 
 fn main() -> eframe::Result {
     // Journal de ce lancement et rapports de plantage (`create_log_file`,
@@ -298,6 +317,10 @@ struct App {
     notice: Option<(String, Instant)>,
     /// OBS est ouvert (vérifié toutes les trois secondes).
     obs_open: bool,
+    /// « Fermer OBS et continuer ici » demandé (attente de sa fermeture).
+    closing_obs: Option<Instant>,
+    /// Arguments du dernier « Ouvrir dans OBS » (tests : OBS n'est pas lancé).
+    obs_launch: Option<Vec<String>>,
     obs_check: Option<Instant>,
     obs_sys: sysinfo::System,
     /// Tests d'interface : pas de copie de sauvegarde dans `%APPDATA%`.
@@ -427,7 +450,20 @@ impl App {
         }
         let (collections, current, profile) = match &dir {
             Some(d) => {
-                let cur = model::current(d);
+                let mut cur = model::current(d);
+                // `--collection` et `--profile`, comme OBS.
+                if !test {
+                    let a = switch::parse_args(&std::env::args().collect::<Vec<_>>());
+                    if let Some(c) = a.collection {
+                        cur.collection_name = Some(c);
+                        cur.collection_file = None;
+                    }
+                    if let Some(p) = a.profile
+                        && let Some(e) = manage::scan_profiles(d).into_iter().find(|e| e.name == p)
+                    {
+                        cur.profile_dir = e.path.file_name().map(|f| f.to_string_lossy().into_owned());
+                    }
+                }
                 let profile = cur.profile_dir.as_deref().and_then(|p| model::profile(d, p));
                 let list: Vec<(String, PathBuf)> =
                     manage::scan_collections(d).into_iter().map(|e| (e.name, e.path)).collect();
@@ -439,19 +475,7 @@ impl App {
         };
         // Comme OBS : la collection nommée dans `user.ini`, sinon son
         // fichier (avec ou sans `.json`), sinon la première.
-        let by_file = |f: &str| {
-            collections.iter().find(|(_, p)| {
-                p.file_name().is_some_and(|n| n.to_string_lossy() == f)
-                    || p.file_stem().is_some_and(|n| n.to_string_lossy() == f)
-            })
-        };
-        let collection = current
-            .collection_name
-            .as_deref()
-            .and_then(|n| collections.iter().find(|(c, _)| c == n))
-            .or_else(|| current.collection_file.as_deref().and_then(by_file))
-            .or(collections.first())
-            .map(|(_, p)| p.clone());
+        let collection = pick_collection(&collections, &current);
         let profiles = dir.as_deref().map(manage::scan_profiles).unwrap_or_default();
         let output_channels = profile.as_ref().map_or(2, |p| channels_of(&p.channels));
         let env = |k: &str| std::env::var(k).ok();
@@ -537,6 +561,8 @@ impl App {
             page_at: Instant::now(),
             notice: None,
             obs_open: false,
+            closing_obs: None,
+            obs_launch: None,
             obs_check: None,
             obs_sys: sysinfo::System::new(),
             test,
@@ -642,6 +668,13 @@ impl App {
         }
         if let Some(p) = collection {
             app.open(p);
+        }
+        // `--scene` : scène de départ.
+        if !test
+            && let Some(s) = switch::parse_args(&std::env::args().collect::<Vec<_>>()).scene
+            && app.loaded.as_ref().is_ok_and(|l| l.scene(&s).is_some())
+        {
+            app.pick_scene(s);
         }
         app
     }
@@ -1082,6 +1115,13 @@ impl eframe::App for App {
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::symmetric(6, 0)))
             .show(ui, |ui| self.menu_bar(ui));
+        if self.obs_open {
+            egui::Panel::top("obs-ouvert")
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(egui::Frame::new().fill(SECTION()).inner_margin(Margin::symmetric(10, 5)))
+                .show(ui, |ui| self.obs_banner(ui));
+        }
         // Barre latérale repliable (50 px fermée, 200 px ouverte), avec son
         // bouton de bascule sur toute la hauteur.
         let open = ctx.animate_bool_with_time(egui::Id::unique("nav-ouverte"), self.nav_open, motion_time(0.3));
@@ -1179,7 +1219,12 @@ impl eframe::App for App {
         if self.obs_check.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
             self.obs_check = Some(Instant::now());
             // Un dossier de test n'est pas celui d'OBS.
+            let was = self.obs_open;
             self.obs_open = !self.test && doc::obs_running(&mut self.obs_sys);
+            // OBS fermé : il a réécrit ses fichiers, tout est relu.
+            if was && !self.obs_open {
+                self.reload_from_disk();
+            }
         }
         // Blocs détachés : chacun dans sa fenêtre, quelle que soit la page.
         self.detached_windows(&ctx);
