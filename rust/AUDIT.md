@@ -31,7 +31,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Rotation 90° / 180°, miroirs | Fait | le coin haut gauche reste en place, comme OBS |
 | Ajuster à l'écran, étirer, centrer (H, V, les deux) | Fait | Ctrl+F, Ctrl+S, Ctrl+D ; centrer demande la taille de la source (images, couleurs, scènes, éléments avec cadre ; les captures l'auront avec le moteur vidéo) |
 | Ordre : monter, descendre, tout en haut, tout en bas | Fait | menu Édition, clic droit, barre ↑ ↓ |
-| Mise à l'échelle de l'aperçu (fenêtre, canevas, sortie), zoom | Absent | |
+| Mise à l'échelle de l'aperçu (fenêtre, canevas, sortie), zoom | Fait | Barre sous l'aperçu (Réduire, pourcentage, Agrandir, liste Adapter à la fenêtre / Canevas / Sortie, « Mise à l’échelle (LxH) » en zoom manuel, barres de défilement horizontale et verticale), sous-menu « Mise à l'échelle de l'aperçu » dans Édition et au clic droit de l'aperçu ; calculs d'OBS en pixels entiers (`GetScaleAndCenterPos`, `GetCenterPosFromFixedScale`, 8^(1/32) par cran, ±32 crans, `ClampScrollingOffsets`, décalage proportionnel au zoom). Espace maintenu : molette pour zoomer, glisser pour faire défiler, comme OBS. Non enregistré entre deux sessions, comme OBS. |
 | Verrouiller l'aperçu | Fait | Édition > Verrouiller la prévisualisation : ni choix ni déplacement à la souris dans l'aperçu ; rangé dans la collection (`preview_locked`) sans étape d'annulation, comme OBS |
 | Menu Profil : nouveau, dupliquer, renommer, supprimer, importer, exporter | Fait | comme OBS (dossier tiré du nom, `[General] Name`, `user.ini`) ; désactivé tant qu'OBS est ouvert ; sans l'assistant de configuration (absent) |
 | Menu Collection : nouvelle, dupliquer, renommer, supprimer, importer, exporter | Partiel | tout comme OBS (nom de fichier sûr, nouveaux uuid, export trié, `user.ini`) ; import des collections d'OBS Studio seulement (Streamlabs, XSplit, OBS Classic à porter) |
@@ -108,7 +108,9 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Mode studio : transition rendue | Absent | bascule instantanée, sans image |
 | Canevas vertical (deuxième canevas) | Absent | |
 | Multivue | Absent | |
-| Zones de sécurité, zoom de l'aperçu | Absent | |
+| Zoom de l'aperçu | Fait | voir Mise à l'échelle de l'aperçu |
+| Clic droit dans l'aperçu, Activer l'aperçu | Fait | menu de `CreateSourcePopupMenu` : Ajouter une source, Activer l'aperçu (grisé en mode studio), Verrouiller la prévisualisation, Mise à l'échelle de l'aperçu, puis le menu de l'élément sous le clic (choisi au passage). Aperçu désactivé : message d'OBS, clic droit pour le rallumer, rangé dans `PreviewEnabled` de user.ini. Le projecteur de l'aperçu viendra avec les projecteurs. |
+| Zones de sécurité | Absent | |
 
 ## 5. Audio
 
@@ -306,10 +308,10 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 
 | Domaine | Fait | Partiel | Absent | Total |
 |---|---|---|---|---|
-| 1. Fenêtre principale et menus | 15 | 4 | 12 | 31 |
+| 1. Fenêtre principale et menus | 16 | 4 | 11 | 31 |
 | 2. Bloc Scènes | 9 | 0 | 1 | 10 |
 | 3. Bloc Sources | 13 | 1 | 3 | 17 |
-| 4. Aperçu et éditeur | 6 | 1 | 6 | 13 |
+| 4. Aperçu et éditeur | 8 | 1 | 6 | 15 |
 | 5. Audio | 9 | 0 | 8 | 17 |
 | 6. Transitions | 1 | 0 | 4 | 5 |
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
@@ -320,9 +322,9 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 6 | 3 | 9 | 18 |
-| **Ensemble** | **73** | **29** | **100** | **202** |
+| **Ensemble** | **76** | **29** | **99** | **204** |
 
-Sur 202 fonctions : 73 faites (36 %), 29 partielles (14 %), 100 absentes (50 %).
+Sur 204 fonctions : 76 faites (37 %), 29 partielles (14 %), 99 absentes (49 %).
 
 ## Ordre de travail
 

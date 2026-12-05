@@ -667,18 +667,6 @@ impl App {
                 ui.menu_button("Transformer", |ui| {
                     crate::xform::transform_menu(ui, self.target(), self.copied_transform.is_some(), &mut cmd);
                 });
-                ui.separator();
-                let mut locked = self.doc.as_ref().is_some_and(|d| d.preview_locked());
-                if ui
-                    .add_enabled(
-                        self.doc.is_some(),
-                        egui::Checkbox::new(&mut locked, "Verrouiller la prévisualisation"),
-                    )
-                    .changed()
-                    && let Some(d) = self.doc.as_mut()
-                {
-                    d.set_preview_locked(locked);
-                }
                 ui.menu_button("Ordre", |ui| {
                     for (label, to) in ORDER {
                         if ui.add_enabled(sel.is_some(), egui::Button::new(label)).clicked()
@@ -688,6 +676,9 @@ impl App {
                         }
                     }
                 });
+                // Comme OBS : Transformer, Ordre, Mise à l'échelle, Verrouiller.
+                self.scaling_menu(ui);
+                self.lock_preview_toggle(ui);
             });
             ui.menu_button("Afficher", |ui| self.view_menu(ui));
             ui.menu_button("Docks", |ui| self.layout_menu(ui));

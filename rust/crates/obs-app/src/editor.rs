@@ -24,12 +24,23 @@ impl App {
     ) -> Option<Affine2> {
         let Ok(l) = &self.loaded else { return None };
         let base = l.base;
-        let aspect = base.width as f32 / base.height.max(1) as f32;
-        let mut size = Vec2::new(area.width(), area.width() / aspect);
-        if size.y > area.height() {
-            size = Vec2::new(area.height() * aspect, area.height());
-        }
-        let canvas = Rect::from_center_size(area.center(), size);
+        let canvas = if interactive {
+            // L'aperçu suit la mise à l'échelle choisie (`ResizePreview`) ;
+            // la zone vaut la vue d'OBS moins sa marge `PREVIEW_EDGE_SIZE`.
+            let ppp = ui.ctx().pixels_per_point();
+            let e = crate::preview_zoom::EDGE;
+            let view = ((area.width() * ppp) as i32 + e * 2, (area.height() * ppp) as i32 + e * 2);
+            let (x, y, scale) = self.zoom.layout((base.width, base.height), view);
+            let min = area.min + Vec2::new(x - e as f32, y - e as f32) / ppp;
+            Rect::from_min_size(min, Vec2::new(base.width as f32, base.height as f32) * scale / ppp)
+        } else {
+            let aspect = base.width as f32 / base.height.max(1) as f32;
+            let mut size = Vec2::new(area.width(), area.width() / aspect);
+            if size.y > area.height() {
+                size = Vec2::new(area.height() * aspect, area.height());
+            }
+            Rect::from_center_size(area.center(), size)
+        };
         let painter = ui.painter_at(area);
         painter.rect_filled(canvas, 0.0, Color32::BLACK);
         let screen = Affine2 {
@@ -81,6 +92,18 @@ impl App {
             clipped.add(Shape::closed_line(q.to_vec(), Stroke::new(1.0, ACCENT.linear_multiply(0.6))));
         }
         // Aperçu verrouillé : ni choix ni déplacement à la souris (`locked`).
+        // Espace maintenu : zoom et défilement, rien d'autre.
+        if self.zoom_input(ui, &resp) {
+            return frame;
+        }
+        // Clic droit : le menu de l'aperçu (`CreateSourcePopupMenu`).
+        if resp.secondary_clicked()
+            && let Some(pos) = resp.interact_pointer_pos()
+            && let Some((uuid, _)) = top(pos)
+        {
+            self.selected = Some(uuid.clone());
+        }
+        resp.context_menu(|ui| self.preview_menu(ui));
         let locked = self.doc.as_ref().is_some_and(|d| d.preview_locked());
         if resp.clicked() && !locked {
             let picked = resp.interact_pointer_pos().and_then(top).map(|(u, _)| u.clone());
@@ -122,10 +145,19 @@ impl App {
             return;
         }
         let bar = if self.selected.is_some() && self.view.context_bar { 44.0 } else { 0.0 };
-        let area = Rect::from_min_max(avail.min, Pos2::new(avail.right(), avail.bottom() - bar));
+        // Sous l'aperçu, la barre de zoom ; à droite, le défilement vertical
+        // (`previewXContainer`, `previewYScrollBar`).
+        let (zoom_h, side_w) = (30.0, 14.0);
+        let full = Rect::from_min_max(avail.min, Pos2::new(avail.right(), avail.bottom() - bar));
+        let area = Rect::from_min_max(full.min, Pos2::new(full.right() - side_w, full.bottom() - zoom_h));
+        let zoom_rect = Rect::from_min_max(Pos2::new(full.left(), area.bottom()), full.max);
+        let side = Rect::from_min_max(Pos2::new(area.right(), full.top()), Pos2::new(full.right(), area.bottom()));
         let (scene, program) = (self.scene.clone(), self.program.clone());
 
-        let frame = if self.studio {
+        let frame = if !self.studio && !self.view.preview {
+            self.preview_disabled(ui, area);
+            None
+        } else if self.studio {
             // Côte à côte, ou l'un au-dessus de l'autre (`StudioPortraitLayout`).
             let mid = 76.0;
             let opts = self.general.studio;
@@ -220,9 +252,104 @@ impl App {
              leur point d'ancrage en attendant le moteur vidéo. Clique sur un élément pour le choisir.",
         );
 
+        if self.studio || self.view.preview {
+            self.zoom_bar(ui, zoom_rect, side);
+        }
         if bar > 0.0 {
             let br = Rect::from_min_max(Pos2::new(avail.left(), avail.bottom() - bar), avail.max);
             self.context_bar(ui, br, frame);
+        }
+    }
+
+    /// Aperçu désactivé : le message d'OBS, et son clic droit pour le
+    /// réactiver (`previewDisabledWidget`).
+    fn preview_disabled(&mut self, ui: &mut egui::Ui, area: Rect) {
+        let p = ui.painter();
+        p.text(
+            area.center() - Vec2::new(0.0, 16.0),
+            Align2::CENTER_CENTER,
+            icon::EYE_SLASH,
+            FontId::proportional(34.0),
+            ICON,
+        );
+        p.text(
+            area.center() + Vec2::new(0.0, 20.0),
+            Align2::CENTER_CENTER,
+            "L'aperçu est actuellement désactivé",
+            medium(14.0),
+            PARAGRAPH,
+        );
+        let resp = ui.interact(area, ui.scope_id().with("apercu-desactive"), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "L'aperçu est actuellement désactivé"));
+        resp.context_menu(|ui| {
+            let mut on = false;
+            if ui.checkbox(&mut on, "Activer l'aperçu").changed() {
+                self.set_view(crate::view::ViewOptions { preview: true, ..self.view });
+                ui.close();
+            }
+        });
+    }
+
+    /// « Verrouiller la prévisualisation » (menu Édition et menu de
+    /// l'aperçu) : rangé dans la collection, sans étape d'annulation.
+    pub(crate) fn lock_preview_toggle(&mut self, ui: &mut egui::Ui) {
+        let mut locked = self.doc.as_ref().is_some_and(|d| d.preview_locked());
+        if ui
+            .add_enabled(self.doc.is_some(), egui::Checkbox::new(&mut locked, "Verrouiller la prévisualisation"))
+            .changed()
+            && let Some(d) = self.doc.as_mut()
+        {
+            d.set_preview_locked(locked);
+        }
+    }
+
+    /// Le menu de l'aperçu (`CreateSourcePopupMenu` avec `preview`) :
+    /// ajouter une source, activer et verrouiller l'aperçu, mise à
+    /// l'échelle, puis le menu de l'élément choisi.
+    fn preview_menu(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(240.0);
+        let mut cmd = None;
+        if self.can_edit()
+            && let Ok(l) = &self.loaded
+        {
+            let existing = crate::docks::addable_sources(l, &self.scene);
+            ui.menu_button(format!("{}  Ajouter une source", icon::PLUS), |ui| {
+                crate::edit::add_source_menu(ui, &existing, &mut cmd)
+            });
+            ui.separator();
+        }
+        // Le mode studio garde l'aperçu allumé (`IsPreviewProgramMode`).
+        let mut on = self.view.preview;
+        if ui.add_enabled(!self.studio, egui::Checkbox::new(&mut on, "Activer l'aperçu")).changed() {
+            self.set_view(crate::view::ViewOptions { preview: on, ..self.view });
+        }
+        self.lock_preview_toggle(ui);
+        self.scaling_menu(ui);
+        if self.can_edit()
+            && let Some((scene, id, _)) = self.selected_item()
+            && let Some((item, _)) = self.item_at(&scene, id)
+            && let Ok(l) = &self.loaded
+        {
+            ui.separator();
+            let src = l.source(&item.source_uuid);
+            crate::edit::item_menu(
+                ui,
+                &scene,
+                id,
+                &item.name,
+                &item.source_uuid,
+                item.visible,
+                item.locked,
+                (item.is_group, item.in_group),
+                crate::item_color::ItemColor::of(&item),
+                src.map(|s| (&item, s, crate::item_transition::frontend_ms(l.transition_ms))),
+                &self.clip(),
+                src.map_or(0, |s| s.filters.len()),
+                &mut cmd,
+            );
+        }
+        if let Some(c) = cmd {
+            self.run(c);
         }
     }
 

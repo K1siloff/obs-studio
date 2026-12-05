@@ -35,6 +35,7 @@ mod manage;
 mod model;
 mod pages;
 mod preview;
+mod preview_zoom;
 mod props;
 mod props_transitions;
 mod scene_hotkeys;
@@ -297,6 +298,8 @@ struct App {
     transform_open: bool,
     /// Canevas principal vers l'écran, pour l'aperçu de la dernière image.
     last_screen: Option<obs_scene::Affine2>,
+    /// Mise à l'échelle et zoom de l'aperçu.
+    zoom: preview_zoom::PreviewZoom,
     /// Sources copiées (Ctrl+C).
     clipboard: Vec<doc::Copied>,
     /// Source dont les filtres ont été copiés.
@@ -462,6 +465,7 @@ impl App {
             copied_transform: None,
             transform_open: env("OBS_RS_TRANSFORM").is_some(),
             last_screen: None,
+            zoom: Default::default(),
             clipboard: Vec::new(),
             copied_filters: None,
             props_win: None,

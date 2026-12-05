@@ -1267,3 +1267,113 @@ fn transition_forcee_et_multivue() {
     // Comme OBS, pas d'étape d'annulation.
     assert_eq!(h.state().doc.as_ref().unwrap().undo_label(), None);
 }
+
+#[test]
+fn mise_a_l_echelle_et_zoom_de_l_apercu() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    // Adapté à la fenêtre au départ ; le bouton + passe à l'échelle fixe.
+    assert!(!h.state().zoom.fixed);
+    let from = h.state().zoom.level;
+    h.get_by_label("Agrandir").click();
+    h.run_steps(2);
+    let z = h.state().zoom;
+    assert!(z.fixed);
+    assert_eq!(z.level, from + 1);
+    assert!(h.query_by_label(&z.percent()).is_some());
+    // Édition > Mise à l'échelle de l'aperçu > Canevas : 100 %.
+    h.get_by_label("Édition").click();
+    h.run_steps(2);
+    h.get_by_label("Mise à l'échelle de l'aperçu").click();
+    h.run_steps(2);
+    h.get_by_label_contains("Canevas (").click();
+    h.run_steps(3);
+    assert_eq!((h.state().zoom.level, h.state().zoom.amount), (0, 1.0));
+    assert!(h.query_by_label("100%").is_some());
+    // Espace maintenu : la molette zoome, le glisser fait défiler.
+    let at = egui::pos2(640.0, 300.0);
+    h.hover_at(at);
+    h.step();
+    h.key_down(egui::Key::Space);
+    h.step();
+    for _ in 0..2 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, 1.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    assert_eq!(h.state().zoom.level, 2);
+    let before = h.state().zoom.scroll;
+    h.drag_at(at);
+    h.step();
+    h.hover_at(at + egui::vec2(-120.0, -60.0));
+    h.step();
+    h.drop_at(at + egui::vec2(-120.0, -60.0));
+    h.run_steps(2);
+    h.key_up(egui::Key::Space);
+    h.run_steps(2);
+    let after = h.state().zoom.scroll;
+    assert!(after.0 < before.0 && after.1 < before.1, "{before:?} -> {after:?}");
+    // Le glisser n'a pas déplacé d'élément.
+    assert_eq!(h.state().doc.as_ref().unwrap().undo_label(), None);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        h.run_steps(2);
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    // Réinitialiser le zoom : 100 % et vue recentrée.
+    h.get_by_label("Édition").click();
+    h.run_steps(2);
+    h.get_by_label("Mise à l'échelle de l'aperçu").click();
+    h.run_steps(2);
+    h.get_by_label("Réinitialiser le zoom").click();
+    h.run_steps(3);
+    let z = h.state().zoom;
+    assert_eq!((z.level, z.scroll), (0, (0.0, 0.0)));
+    // Clic droit dans l'aperçu : le menu d'OBS, puis Activer l'aperçu.
+    h.get_by_label("Réduire").click();
+    h.run_steps(2);
+    assert_eq!(h.state().zoom.level, -1);
+    h.hover_at(egui::pos2(640.0, 300.0));
+    h.step();
+    h.event(egui::Event::PointerButton {
+        pos: egui::pos2(640.0, 300.0),
+        button: egui::PointerButton::Secondary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.event(egui::Event::PointerButton {
+        pos: egui::pos2(640.0, 300.0),
+        button: egui::PointerButton::Secondary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(3);
+    assert!(h.query_by_label("Verrouiller la prévisualisation").is_some());
+    assert_eq!(h.query_all_by_label_contains("Ajouter une source").count(), 2);
+    // L'élément sous le clic est choisi et son menu suit.
+    assert!(h.state().selected.is_some());
+    assert!(h.query_by_label_contains("Définir la couleur").is_some());
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT2") {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        h.run_steps(2);
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Activer l'aperçu").click();
+    h.run_steps(3);
+    assert!(!h.state().view.preview);
+    assert!(h.query_by_label("L'aperçu est actuellement désactivé").is_some());
+    let u = obs_config::Config::open(dir.join("user.ini"), obs_config::OpenType::Existing).unwrap();
+    assert!(!u.get_bool("BasicWindow", "PreviewEnabled"));
+    // Clic droit sur le message : Activer l'aperçu.
+    h.get_by_label("L'aperçu est actuellement désactivé").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Activer l'aperçu").click();
+    h.run_steps(3);
+    assert!(h.state().view.preview);
+    assert!(h.query_by_label("L'aperçu est actuellement désactivé").is_none());
+}

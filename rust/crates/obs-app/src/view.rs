@@ -17,6 +17,8 @@ pub(crate) struct ViewOptions {
     pub always_on_top: bool,
     /// Scènes en grille (`gridMode`).
     pub grid: bool,
+    /// Aperçu activé (`PreviewEnabled`, clic droit > Activer l'aperçu).
+    pub preview: bool,
 }
 
 impl Default for ViewOptions {
@@ -29,17 +31,33 @@ impl Default for ViewOptions {
             status_bar: true,
             always_on_top: false,
             grid: false,
+            preview: true,
         }
     }
 }
 
 const SECTION: &str = "BasicWindow";
-const KEYS: [&str; 6] =
-    ["ShowListboxToolbars", "ShowContextToolbars", "ShowSourceIcons", "ShowStatusBar", "AlwaysOnTop", "gridMode"];
+const KEYS: [&str; 7] = [
+    "ShowListboxToolbars",
+    "ShowContextToolbars",
+    "ShowSourceIcons",
+    "ShowStatusBar",
+    "AlwaysOnTop",
+    "gridMode",
+    "PreviewEnabled",
+];
 
 impl ViewOptions {
     fn get(&self, i: usize) -> bool {
-        [self.toolbars, self.context_bar, self.source_icons, self.status_bar, self.always_on_top, self.grid][i]
+        [
+            self.toolbars,
+            self.context_bar,
+            self.source_icons,
+            self.status_bar,
+            self.always_on_top,
+            self.grid,
+            self.preview,
+        ][i]
     }
 
     fn get_mut(&mut self, i: usize) -> &mut bool {
@@ -49,7 +67,8 @@ impl ViewOptions {
             2 => &mut self.source_icons,
             3 => &mut self.status_bar,
             4 => &mut self.always_on_top,
-            _ => &mut self.grid,
+            5 => &mut self.grid,
+            _ => &mut self.preview,
         }
     }
 
