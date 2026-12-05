@@ -23,6 +23,7 @@
 mod a11y;
 mod audio;
 mod chat;
+mod context_bar;
 mod doc;
 mod docks;
 mod edit;
@@ -327,6 +328,9 @@ struct App {
     log_view: Option<help::LogView>,
     /// Fenêtre « Fichiers manquants » ouverte.
     missing: Option<missing::Dialog>,
+    /// Barre d'outils Sources : propriétés de la source choisie, boîte ouverte.
+    ctx_cache: Option<context_bar::Cache>,
+    ctx_dialog: Option<context_bar::Dialog>,
 }
 
 fn channels_of(setup: &str) -> usize {
@@ -495,6 +499,8 @@ impl App {
             about: None,
             log_view: None,
             missing: None,
+            ctx_cache: None,
+            ctx_dialog: None,
         };
         app.snapping = xform::snapping(app.dir.as_deref());
         app.general = settings_general::General::read(app.dir.as_deref());
@@ -1004,6 +1010,7 @@ impl eframe::App for App {
         self.transition_props_window(&ctx);
         self.help_windows(&ctx);
         self.missing_window(&ctx);
+        self.context_dialogs(&ctx);
         self.sync_audio();
         self.run_hotkey_actions();
         if let Some(d) = self.doc.as_mut() {

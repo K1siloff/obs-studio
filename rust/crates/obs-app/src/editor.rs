@@ -3,8 +3,6 @@
 //! (position, taille, rotation, rognage), comme la barre de contexte d'OBS.
 
 use crate::App;
-use crate::docks::source_icon;
-use crate::model;
 use crate::preview::{self, quad_contains};
 use crate::theme::*;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2};
@@ -148,7 +146,8 @@ impl App {
             ui.painter().text(avail.center(), Align2::CENTER_CENTER, msg, FontId::proportional(15.0), ICON);
             return;
         }
-        let bar = if self.selected.is_some() && self.view.context_bar { 44.0 } else { 0.0 };
+        // Barre d'outils Sources, même sans source choisie (comme OBS).
+        let bar = if self.view.context_bar { 44.0 } else { 0.0 };
         // Sous l'aperçu, la barre de zoom ; à droite, le défilement vertical
         // (`previewXContainer`, `previewYScrollBar`).
         let (zoom_h, side_w) = (30.0, 14.0);
@@ -158,7 +157,8 @@ impl App {
         let side = Rect::from_min_max(Pos2::new(area.right(), full.top()), Pos2::new(full.right(), area.bottom()));
         let (scene, program) = (self.scene.clone(), self.program.clone());
 
-        let frame = if !self.studio && !self.view.preview {
+        // Le cadre rendu ne sert plus qu'au dessin ; la barre n'en a pas besoin.
+        let _frame = if !self.studio && !self.view.preview {
             self.preview_disabled(ui, area);
             None
         } else if self.studio {
@@ -261,7 +261,7 @@ impl App {
         }
         if bar > 0.0 {
             let br = Rect::from_min_max(Pos2::new(avail.left(), avail.bottom() - bar), avail.max);
-            self.context_bar(ui, br, frame);
+            self.context_bar(ui, br);
         }
     }
 
@@ -423,59 +423,6 @@ impl App {
         }
         if let Some(c) = cmd {
             self.run(c);
-        }
-    }
-
-    /// Barre de l'élément choisi : nom, type, puis position, taille et
-    /// rotation modifiables (au glisser ou au clavier), comme la fenêtre
-    /// Transformer d'OBS ; le bouton ouvre la fenêtre complète.
-    fn context_bar(&mut self, ui: &mut egui::Ui, rect: Rect, _frame: Option<Affine2>) {
-        let Ok(l) = &self.loaded else { return };
-        let Some(uuid) = self.selected.clone() else { return };
-        let Some(src) = l.source(&uuid) else { return };
-        let Some((scene, id, _)) = self.selected_item() else { return };
-        let Some((item, canvas)) = self.item_at(&scene, id) else { return };
-        let (src_id, type_label) = (src.id.clone(), model::type_label(&src.id).to_owned());
-        let r = rect.shrink2(Vec2::new(12.0, 4.0));
-        ui.painter().rect_filled(r, 4.0, SECTION);
-        let size = self.sizes.get(&uuid).copied();
-        let editable = self.can_edit() && !item.locked;
-        let mut changed = None;
-        let mut open = false;
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(r.shrink2(Vec2::new(14.0, 0.0)))
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
-        child.spacing_mut().item_spacing.x = 6.0;
-        child.label(egui::RichText::new(source_icon(&src_id)).size(16.0).color(ACCENT));
-        child.add_space(4.0);
-        child.label(egui::RichText::new(&item.name).font(medium(14.0)).color(TITLE));
-        child.label(egui::RichText::new(type_label).size(12.0).color(ICON));
-        child.add_space(18.0);
-        child.add_enabled_ui(editable, |ui| {
-            changed = Self::transform_fields(ui, &item, canvas, size);
-        });
-        if item.locked {
-            child.add_space(10.0);
-            child.label(egui::RichText::new(format!("{}  Verrouillé", icon::LOCK_SIMPLE)).size(12.0).color(INFO));
-        }
-        child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if crate::widgets::icon_button(ui, icon::SLIDERS_HORIZONTAL, ICON, "Éditer la transformation (Ctrl+E)")
-                .clicked()
-            {
-                open = true;
-            }
-        });
-        if open {
-            self.transform_open = true;
-        }
-        if let Some(info) = changed
-            && let Some(doc) = self.doc.as_mut()
-        {
-            let label = format!("Transformer la source dans « {} »", self.scene);
-            doc.edit_item(&label, &scene, id, |it, c| it.set_info(&info, c));
-            self.refresh();
         }
     }
 }

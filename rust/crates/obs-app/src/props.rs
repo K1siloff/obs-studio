@@ -1463,6 +1463,16 @@ fn list_combo(ui: &mut egui::Ui, enabled: bool, key: &str, d: &obs_properties::L
     edit
 }
 
+/// Choix de police déplié (« Choisir une police » de la barre d'outils
+/// Sources) : familles, taille et styles ; `filter` : recherche.
+pub(crate) fn font_chooser(ui: &mut egui::Ui, key: &str, s: &Data, filter: &mut String) -> Option<Edit> {
+    let mut st =
+        ViewState { font_open: Some(key.to_owned()), font_filter: std::mem::take(filter), ..Default::default() };
+    let e = font_cell(ui, true, key, s, &mut st);
+    *filter = st.font_filter;
+    e
+}
+
 fn font_cell(ui: &mut egui::Ui, enabled: bool, key: &str, s: &Data, st: &mut ViewState) -> Option<Edit> {
     let font = s.get_obj(key).cloned().unwrap_or_default();
     let face = font.get_string("face").to_owned();
@@ -1723,7 +1733,7 @@ pub(crate) struct PropsWindow {
 }
 
 /// Nom de l'étape d'annulation (`Undo.Properties`).
-fn undo_label(name: &str) -> String {
+pub(crate) fn undo_label(name: &str) -> String {
     format!("Changement de propriété sur « {name} »")
 }
 

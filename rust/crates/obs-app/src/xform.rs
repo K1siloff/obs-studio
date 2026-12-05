@@ -509,52 +509,7 @@ impl App {
         }
     }
 
-    // ---------------------------------------------- champs de transformation
-
-    /// Champs modifiables de la barre de l'élément : position, taille,
-    /// rotation. Rend la nouvelle transformation si elle a changé.
-    pub(crate) fn transform_fields(
-        ui: &mut egui::Ui,
-        item: &SceneItem,
-        canvas: Canvas,
-        size: Option<(u32, u32)>,
-    ) -> Option<obs_scene::ops::TransformInfo> {
-        let mut info = item.info(canvas);
-        let before = info;
-        let label = |ui: &mut egui::Ui, t: &str| {
-            ui.label(RichText::new(t).size(12.0).color(ICON));
-        };
-        let drag = |ui: &mut egui::Ui, v: &mut f32, suffix: &str, name: &str| {
-            ui.add(egui::DragValue::new(v).speed(1.0).max_decimals(1).suffix(suffix)).on_hover_text(name).changed()
-        };
-        label(ui, "Position");
-        drag(ui, &mut info.pos.x, " px", "Position X");
-        drag(ui, &mut info.pos.y, " px", "Position Y");
-        ui.add_space(10.0);
-        if info.bounds_type != BoundsType::None {
-            label(ui, "Cadre");
-            drag(ui, &mut info.bounds.x, " px", "Largeur du cadre");
-            drag(ui, &mut info.bounds.y, " px", "Hauteur du cadre");
-        } else if let Some((w, h)) = size.filter(|(w, h)| *w > 0 && *h > 0) {
-            label(ui, "Taille");
-            let (mut sw, mut sh) = (info.scale.x * w as f32, info.scale.y * h as f32);
-            if drag(ui, &mut sw, " px", "Largeur") {
-                info.scale.x = (f64::from(sw) / f64::from(w)) as f32;
-            }
-            if drag(ui, &mut sh, " px", "Hauteur") {
-                info.scale.y = (f64::from(sh) / f64::from(h)) as f32;
-            }
-        } else {
-            label(ui, "Taille");
-            ui.label(RichText::new("inconnue sans moteur vidéo").size(12.0).color(PARAGRAPH))
-                .on_hover_text("Ajoute un cadre (Ctrl+E) pour lui donner une taille.");
-        }
-        ui.add_space(10.0);
-        label(ui, "Rotation");
-        ui.add(egui::DragValue::new(&mut info.rot).speed(0.5).max_decimals(2).suffix(" °").range(-360.0..=360.0))
-            .on_hover_text("Rotation");
-        (info != before).then_some(info)
-    }
+    // ---------------------------------------------- fenêtre Transformer
 
     /// Fenêtre « Modification de la transformation » (`OBSBasicTransform`)
     /// pour l'élément choisi.

@@ -89,7 +89,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Transition d'affichage / de masquage | Fait | Clic droit : Transition à l'affichage / de masquage comme `CreateVisibilityTransitionMenu` (Aucune et les 7 types d'obs-transitions dans leur ordre, nom « Source Transition à l'affichage », durée 50 à 20000 ms sans étape d'annulation, Copier, Coller avec `obs_source_duplicate`, Propriétés), rangées dans `show_transition` / `hide_transition` avec les lignes d'annulation d'OBS. Propriétés des transitions réglables portées d'obs-transitions (balayage, glissement, stinger avec cache de piste, fondu vers couleur, balayage luma et ses 34 images) ; un type réglable choisi ouvre sa fenêtre, comme OBS. L'aperçu les jouera avec le moteur de rendu. |
 | Mode de fusion, filtre de mise à l'échelle, désentrelacement | Fait | Clic droit d'une source à image : Filtre de mise à l'échelle (6), Mode de fusion (7), Méthode de fusion (2), Désentrelacement (9 modes et ordre des champs, vidéo asynchrone seulement), libellés et lignes d'annulation d'OBS ; rangés dans l'élément (`scale_filter`, `blend_type`, `blend_method`) et la source (`deinterlace_mode`, `deinterlace_field_order`). OBS les applique ; l'aperçu d'ici les appliquera avec le moteur de rendu (ligne « Rendu vidéo des scènes »). |
 | Couleur de l'élément | Fait | Clic droit d'une source > Définir la couleur : Effacer, Couleur personnalisée (sélecteur saturation/luminosité, teinte, opacité, code `#aarrggbb`, aperçu en direct sur la ligne, Annuler rend l'ancienne), 8 pastilles d'OBS à 33 %. Rangée dans `private_settings` (`color-preset`, `color`) comme OBS ; une étape d'annulation par choix. |
-| Barres d'outils contextuelles par type (média, texte, image, capture…) | Absent | |
+| Barres d'outils contextuelles par type (média, texte, image, capture…) | Partiel | Barre Sources d'OBS (`context_bar.rs`) : nom, Propriétés, Filtres, réduite à 740 et 600 px ; audio (Périphérique), fenêtre, écran, capture de jeu (Mode, Fenêtre), caméra (Activer/Désactiver), image (fichier, Parcourir), couleur, texte (police, couleur, texte) ; chaque modification annulable. Restent les contrôles média, Actualiser du navigateur et Interagir, qui attendent le moteur. |
 | Contrôles média (lecture, pause, avance) | Absent | |
 
 ## 4. Aperçu et éditeur
@@ -311,7 +311,7 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 |---|---|---|---|---|
 | 1. Fenêtre principale et menus | 18 | 5 | 8 | 31 |
 | 2. Bloc Scènes | 9 | 0 | 1 | 10 |
-| 3. Bloc Sources | 13 | 1 | 3 | 17 |
+| 3. Bloc Sources | 13 | 2 | 2 | 17 |
 | 4. Aperçu et éditeur | 11 | 1 | 4 | 16 |
 | 5. Audio | 9 | 0 | 8 | 17 |
 | 6. Transitions | 1 | 0 | 4 | 5 |
@@ -323,9 +323,9 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 15 | 1 | 2 | 18 |
-| **Ensemble** | **93** | **30** | **82** | **205** |
+| **Ensemble** | **93** | **31** | **81** | **205** |
 
-Sur 205 fonctions : 93 faites (45 %), 30 partielles (15 %), 82 absentes (40 %).
+Sur 205 fonctions : 93 faites (45 %), 31 partielles (15 %), 81 absentes (40 %).
 
 ## Ordre de travail
 

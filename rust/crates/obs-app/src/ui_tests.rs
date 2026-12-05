@@ -332,7 +332,9 @@ fn proprietes_ok_annuler_et_valeurs_par_defaut() {
     // Clic droit sur la source > Propriétés.
     h.get_by_label("Fond").click_secondary();
     h.run_steps(3);
-    h.get_by_label(&format!("{}  Propriétés", egui_phosphor::regular::GEAR_SIX)).click();
+    // Le menu (sous la ligne) et non la barre d'outils Sources (au-dessus).
+    let label = format!("{}  Propriétés", egui_phosphor::regular::GEAR_SIX);
+    h.get_all_by_label(&label).max_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap().click();
     h.run_steps(4);
     assert!(h.query_by_label("Propriétés pour « Fond »").is_some());
     assert!(h.query_by_label("Largeur").is_some() && h.query_by_label("Hauteur").is_some());
@@ -1796,4 +1798,49 @@ fn importateur_de_collections() {
     assert_eq!(v["name"], "Soirée SL");
     assert_eq!(v["current_scene"], "Jeu");
     assert_eq!(v["sources"][0]["id"], "scene");
+}
+
+/// Barre d'outils Sources : sans source, puis texte (champ, couleur) et
+/// couleur ; chaque changement est une étape « Changement de propriété ».
+#[test]
+fn barre_d_outils_sources() {
+    use egui::accesskit::Role;
+    let dir = fixture();
+    let mut h = harness(&dir);
+    h.set_size(egui::vec2(1400.0, 900.0));
+    h.run_steps(2);
+    assert!(h.query_by_label("Aucune source sélectionnée").is_some());
+    h.get_by_role_and_label(Role::ListItem, "Titre").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Sélectionner la police").is_some());
+    h.get_by_label("Texte de la source").focus();
+    h.run_steps(1);
+    h.get_by_label("Texte de la source").type_text("Salut");
+    h.run_steps(3);
+    let titre = |h: &mut Harness<'static, App>| {
+        let c = saved(h, &dir);
+        c.data.get_array("sources").unwrap().iter().find(|s| s.get_string("name") == "Titre").cloned().unwrap()
+    };
+    assert_eq!(titre(&mut h).get_obj("settings").unwrap().get_string("text"), "Salut");
+    assert_eq!(h.state().doc.as_ref().unwrap().undo_label(), Some("Changement de propriété sur « Titre »"));
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    // Couleur du texte : code tapé puis OK.
+    h.get_by_label("Sélectionner une couleur").click();
+    h.run_steps(3);
+    h.get_by_label("Code de la couleur").focus();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("Code de la couleur").type_text("#ff0000");
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let color = titre(&mut h).get_obj("settings").unwrap().get_int("color") as u32;
+    assert_eq!(color & 0x00ff_ffff, 0x0000_00ff, "{color:08x}");
+    // Source Couleur : aperçu et bouton.
+    h.get_by_role_and_label(Role::ListItem, "Fond").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Sélectionner une couleur").is_some());
+    assert!(h.query_by_label("Texte de la source").is_none());
 }
