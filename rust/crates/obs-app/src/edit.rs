@@ -771,6 +771,13 @@ impl App {
             ui.menu_button("Docks", |ui| self.layout_menu(ui));
             ui.menu_button("Profil", |ui| self.manage_menu(ui, crate::manage::Kind::Profile));
             ui.menu_button("Collection de scènes", |ui| self.manage_menu(ui, crate::manage::Kind::Collection));
+            ui.menu_button("Outils", |ui| {
+                ui.set_min_width(240.0);
+                if ui.add_enabled(self.can_edit(), egui::Button::new("Commutateur de scène automatique")).clicked() {
+                    self.open_scene_switcher();
+                    ui.close();
+                }
+            });
             ui.menu_button("Aide", |ui| self.help_menu(ui));
         });
         if let Some(c) = cmd {

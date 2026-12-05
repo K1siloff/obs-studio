@@ -3113,3 +3113,45 @@ fn docks_internet_personnalises() {
     let ini = obs_config::Config::open(dir.join("user.ini"), obs_config::OpenType::Existing).unwrap();
     assert_eq!(ini.get_string("BasicWindow", "ExtraBrowserDocks"), Some("[]"));
 }
+
+/// Outils > Commutateur de scène automatique : une règle ajoutée, le
+/// commutateur démarré puis Fermer ; réglages rangés dans `modules` de la
+/// collection comme OBS, et la fenêtre active choisit la scène.
+#[test]
+fn commutateur_de_scene_automatique() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    h.get_by_label("Outils").click();
+    h.run_steps(3);
+    h.get_by_label("Commutateur de scène automatique").click();
+    h.run_steps(3);
+    let b = h.state().loaded.as_ref().unwrap().scene("B").unwrap().0.uuid.clone();
+    h.state_mut().switcher_dialog.as_mut().unwrap().scene = b.clone();
+    h.get_by_label("Fenêtre").click();
+    h.run_steps(1);
+    h.get_by_label("Fenêtre").type_text("Bloc-notes.*");
+    h.run_steps(2);
+    h.get_by_label(egui_phosphor::regular::PLUS).click();
+    h.run_steps(2);
+    assert!(h.query_by_label("[B]: Bloc-notes.*").is_some());
+    h.get_by_label("Démarrer").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Actif").is_some());
+    h.get_by_label("Fermer").click();
+    h.run_steps(3);
+    assert!(h.state().switcher_dialog.is_none());
+    let c = saved(&mut h, &dir);
+    let m = c.data.get_obj("modules").unwrap().get_obj("auto-scene-switcher").unwrap();
+    assert_eq!((m.get_int("interval"), m.get_bool("active")), (300, true));
+    let first = m.get_array("switches").unwrap().iter().next().unwrap().clone();
+    assert_eq!((first.get_string("scene"), first.get_string("window_title")), ("B", "Bloc-notes.*"));
+
+    // Fenêtre active « Bloc-notes - sans titre » : scène B.
+    h.state_mut().apply_window_title("Bloc-notes - sans titre");
+    assert_eq!(h.state().scene, "B");
+    // Collection rechargée : réglages relus.
+    let path = h.state().collection.clone().unwrap();
+    h.state_mut().open(path);
+    assert!(h.state().switcher.settings.active);
+    assert_eq!(h.state().switcher.settings.switches[0].scene, b);
+}

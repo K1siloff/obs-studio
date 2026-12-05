@@ -3518,6 +3518,7 @@ dependencies = [
  "obs-properties",
  "obs-scene",
  "raw-window-handle",
+ "regex",
  "rfd",
  "roxmltree",
  "semver",

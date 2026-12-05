@@ -57,6 +57,7 @@ mod props_transitions;
 mod remux;
 mod scene_hotkeys;
 mod scene_mix;
+mod scene_switcher;
 mod scene_transition;
 mod services;
 mod settings;
@@ -327,6 +328,9 @@ struct App {
     /// Docks Internet personnalisés (`ExtraBrowserDocks`).
     browser_docks: Vec<browser_docks::BrowserDock>,
     browser_dialog: Option<browser_docks::Dialog>,
+    /// Commutateur de scène automatique (Outils).
+    switcher: scene_switcher::Switcher,
+    switcher_dialog: Option<scene_switcher::Dialog>,
     #[cfg(windows)]
     browser_views: browser_docks::Views,
     /// Fenêtre principale (HWND), parente des pages des docks Internet.
@@ -584,6 +588,8 @@ impl App {
             obs_launch: None,
             browser_docks: Vec::new(),
             browser_dialog: None,
+            switcher: scene_switcher::Switcher::default(),
+            switcher_dialog: None,
             #[cfg(windows)]
             browser_views: browser_docks::Views::default(),
             main_hwnd: 0,
@@ -769,6 +775,7 @@ impl App {
         }
         // `ClearSceneData` puis `SaveProjectors` coché : projecteurs rouverts.
         self.load_saved_projectors();
+        self.load_scene_switcher();
     }
 
     /// Canevas vidéo : résolution de base du profil.
@@ -1103,6 +1110,7 @@ impl eframe::App for App {
         self.follow_program_mix();
         self.run_fades(now);
         self.hide_from_capture(now);
+        self.scene_switcher_tick(&ctx, now);
         #[cfg(windows)]
         if let Some(t) = self.tray.as_mut() {
             t.update(&self.tray_cfg);
@@ -1268,6 +1276,7 @@ impl eframe::App for App {
         }
         self.projector_windows(&ctx);
         self.browser_dialog_window(&ctx);
+        self.scene_switcher_window(&ctx);
         // Pages des docks Internet : cachées si leur bloc n'est plus dessiné.
         self.browser_end_frame(&ctx);
         // Propriétés audio avancées (roue du mixeur).

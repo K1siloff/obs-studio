@@ -97,6 +97,84 @@ pub fn app_in_focus() -> bool {
     }
 }
 
+#[cfg(windows)]
+fn window_title(w: windows_sys::Win32::Foundation::HWND) -> Option<String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowTextLengthW, GetWindowTextW};
+    // SAFETY : longueur puis tampon de `len + 1` caractères.
+    unsafe {
+        let len = GetWindowTextLengthW(w).max(0) as usize;
+        let mut buf = vec![0u16; len + 1];
+        let n = GetWindowTextW(w, buf.as_mut_ptr(), buf.len() as i32);
+        // Titre vide : `GetWindowTextW` renvoie 0, fenêtre ignorée.
+        if n <= 0 {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&buf[..n as usize]))
+    }
+}
+
+/// `GetCurrentWindowTitle` du sélecteur de scène automatique : titre de la
+/// fenêtre active, vide si elle appartient à ce programme.
+pub fn foreground_title() -> String {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+        // SAFETY : fenêtre éventuellement nulle, identifiant écrit en sortie.
+        unsafe {
+            let w = GetForegroundWindow();
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(w, &mut pid);
+            if w.is_null() || pid == std::process::id() {
+                return String::new();
+            }
+            window_title(w).unwrap_or_default()
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        String::new()
+    }
+}
+
+/// `GetWindowList` : titres des fenêtres de premier niveau visibles des
+/// autres programmes (ni fenêtres d'outils ni fenêtres enfants), dans
+/// l'ordre d'empilement.
+pub fn top_window_titles() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GW_CHILD, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GetDesktopWindow, GetWindow, GetWindowLongPtrW,
+            GetWindowThreadProcessId, IsWindowVisible, WS_CHILD, WS_EX_TOOLWINDOW,
+        };
+        let mut out = Vec::new();
+        // SAFETY : parcours des fenêtres du bureau ; chaque HWND vient de
+        // `GetWindow`.
+        unsafe {
+            let mut w = GetWindow(GetDesktopWindow(), GW_CHILD);
+            while !w.is_null() {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(w, &mut pid);
+                let style = GetWindowLongPtrW(w, GWL_STYLE) as u32;
+                let ex = GetWindowLongPtrW(w, GWL_EXSTYLE) as u32;
+                if IsWindowVisible(w) != 0
+                    && pid != std::process::id()
+                    && ex & WS_EX_TOOLWINDOW == 0
+                    && style & WS_CHILD == 0
+                    && let Some(t) = window_title(w)
+                {
+                    out.push(t);
+                }
+                w = GetWindow(w, GW_HWNDNEXT);
+            }
+        }
+        out
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
 /// Langues d'affichage préférées de l'utilisateur, dans l'ordre
 /// (`GetUserPreferredUILanguages`, noms comme « fr-FR »).
 pub fn preferred_ui_languages() -> Vec<String> {
