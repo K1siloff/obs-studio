@@ -54,7 +54,7 @@ pub struct FfInfo {
 }
 
 #[cfg(windows)]
-mod imp {
+pub(crate) mod imp {
     use super::{FfCodec, FfFormat, FfInfo};
     use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
     use std::path::Path;
@@ -102,10 +102,10 @@ mod imp {
     type GetTag = unsafe extern "C" fn(*const *const c_void, c_int) -> c_uint;
     type FindEncoder = unsafe extern "C" fn(c_int) -> *const AvCodec;
 
-    struct Lib(Handle);
+    pub(crate) struct Lib(Handle);
 
     impl Lib {
-        fn open(path: &Path) -> Option<Self> {
+        pub(crate) fn open(path: &Path) -> Option<Self> {
             use std::os::windows::ffi::OsStrExt;
             let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
             // SAFETY : chemin terminé par un zéro ; les dépendances sont
@@ -121,7 +121,7 @@ mod imp {
         }
 
         /// Adresse d'une fonction exportée.
-        fn sym(&self, name: &CStr) -> Option<*mut c_void> {
+        pub(crate) fn sym(&self, name: &CStr) -> Option<*mut c_void> {
             // SAFETY : module chargé, nom terminé par un zéro.
             let p = unsafe { GetProcAddress(self.0, name.as_ptr()) };
             (!p.is_null()).then_some(p)

@@ -50,6 +50,7 @@ mod preview_zoom;
 mod props;
 mod props_filters;
 mod props_transitions;
+mod remux;
 mod scene_hotkeys;
 mod scene_mix;
 mod scene_transition;
@@ -354,6 +355,8 @@ struct App {
     about: Option<help::AboutTab>,
     /// Fenêtre « Voir les logs » ouverte.
     log_view: Option<help::LogView>,
+    /// Fenêtre « Convertir des enregistrements ».
+    remux: Option<remux::RemuxDialog>,
     /// Fenêtre « Fichiers manquants » ouverte.
     missing: Option<missing::Dialog>,
     /// Barre d'outils Sources : propriétés de la source choisie, boîte ouverte.
@@ -537,6 +540,7 @@ impl App {
             props_auto: env("OBS_RS_PROPS").is_some(),
             about: None,
             log_view: None,
+            remux: None,
             missing: None,
             ctx_cache: None,
             ctx_dialog: None,
@@ -1096,6 +1100,11 @@ impl eframe::App for App {
         self.props_window(&ctx);
         self.transition_props_window(&ctx);
         self.help_windows(&ctx);
+        if let Some(r) = self.remux.as_mut()
+            && !r.show(&ctx)
+        {
+            self.remux = None;
+        }
         self.missing_window(&ctx);
         self.context_dialogs(&ctx);
         self.sync_audio();

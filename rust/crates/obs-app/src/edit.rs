@@ -634,6 +634,16 @@ impl App {
                 {
                     crate::help::open_folder(p);
                 }
+                // `on_actionRemux_triggered` : dossier d'enregistrement du profil.
+                if ui.button(format!("{}  Convertir des enregistrements", icon::FILE_VIDEO)).clicked()
+                    && self.remux.is_none()
+                {
+                    let path = self.profile.as_ref().and_then(|p| p.rec_path.clone()).unwrap_or_default();
+                    self.remux = Some(crate::remux::RemuxDialog::new(
+                        path.to_string_lossy().into_owned(),
+                        crate::encoder_props::obs_bin_dir(),
+                    ));
+                }
                 ui.separator();
                 if ui.button(format!("{}  Paramètres", icon::GEAR_SIX)).clicked() {
                     self.page = crate::Page::Settings;

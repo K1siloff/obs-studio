@@ -1919,6 +1919,59 @@ fn listes_animees() {
     crate::theme::set_reduced_motion(&h.ctx.clone(), false);
 }
 
+/// Fichier > Convertir des enregistrements : un fichier ajouté, sa cible
+/// proposée, puis la conversion réelle avec le FFmpeg d'OBS quand une vidéo
+/// d'essai est fournie (`OBS_RS_REMUX_IN`).
+#[test]
+fn convertir_des_enregistrements() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    h.set_size(egui::vec2(1400.0, 900.0));
+    h.run_steps(2);
+    h.get_by_label("Fichier").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Convertir des enregistrements").click();
+    h.run_steps(4);
+    assert!(h.state().remux.is_some());
+    let video = std::env::var_os("OBS_RS_REMUX_IN").map(std::path::PathBuf::from);
+    let input = match &video {
+        Some(v) => {
+            let p = dir.join("essai.mkv");
+            std::fs::copy(v, &p).unwrap();
+            p
+        }
+        None => {
+            let p = dir.join("essai.mkv");
+            std::fs::write(&p, b"x").unwrap();
+            p
+        }
+    };
+    h.state_mut().remux.as_mut().unwrap().drop_paths(std::slice::from_ref(&input));
+    h.run_steps(3);
+    let target = h.state().remux.as_ref().unwrap().queue[0].target.clone();
+    assert!(target.ends_with("essai.mp4"), "{target}");
+    assert!(h.query_by_label("Fichier cible 1").is_some());
+    if video.is_none() {
+        return;
+    }
+    h.get_by_label("Convertir").click();
+    let t = std::time::Instant::now();
+    while h.query_by_label("Conversion terminée").is_none() && t.elapsed().as_secs() < 30 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        h.run_steps(1);
+    }
+    assert!(h.query_by_label("L'enregistrement a été converti").is_some());
+    assert!(std::fs::metadata(&target).unwrap().len() > 1000);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    h.get_by_label("Fermer").click();
+    h.run_steps(3);
+    assert!(h.state().remux.is_none());
+}
+
 /// Menus Fichier et Aide : enregistrements, dossiers, journaux d'OBS
 /// (dernier journal dans sa visionneuse) et fenêtre « À propos ».
 #[test]

@@ -23,7 +23,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 
 | Fonction | Statut | Remarque |
 |---|---|---|
-| Menu Fichier : afficher les enregistrements, remux, paramètres, dossiers | Partiel | ordre d'OBS : afficher les enregistrements (dossier du profil, grisé sans dossier), paramètres, dossier des paramètres, dossier du profil, fichier de la collection, quitter ; pas de remux |
+| Menu Fichier : afficher les enregistrements, remux, paramètres, dossiers | Fait | ordre d'OBS : afficher les enregistrements (dossier du profil, grisé sans dossier), convertir des enregistrements, paramètres, dossier des paramètres, dossier du profil, fichier de la collection, quitter |
 | Menu Édition : annuler / rétablir | Fait | 50 étapes, Ctrl+Z / Ctrl+Y, nom de l'action dans le menu |
 | Copier / coller une source, une référence, un doublon | Fait | Ctrl+C, Ctrl+V (référence), Coller (Dupliquer) ; transformation, rognage, fusion, transitions et filtres repris comme OBS ; captures et périphériques en référence seulement |
 | Copier / coller les filtres | Fait | sources et scènes, noms « Filtre 2 » en cas de doublon, ordre d'OBS |
@@ -191,7 +191,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Propriétés audio avancées | Fait | voir Audio |
 | Statistiques | Partiel | interface et disque ; pas de sorties |
 | Journal (voir, envoyer) | Partiel | visionneuse du dernier journal d'OBS (menu Aide) ; pas d'envoi en ligne |
-| Remux | Absent | |
+| Remux | Fait | Fichier > Convertir des enregistrements (`OBSRemux`) : file d'OBS (ligne d'insertion, chemins saisis ou choisis, plusieurs fichiers d'un coup, X pour retirer), cible proposée comme `checkInputPath` (`.mp4`, ou `.remuxed.<ext>` pour MP4 / MOV), dépôt de fichiers et de dossiers (vidéos des sous-dossiers), remplacement confirmé, progression, arrêt confirmé (conversion en pause pendant la question), états terminé / erreur / chemin introuvable, effacer terminés / tout ; conversion de `media-remux.c` portée sur le FFmpeg d'OBS (copie des flux, étiquette `hvc1` du HEVC, 5 canaux en 4.1, paquets non valides sautés), vérifiée sur H.264 / AAC et HEVC 5 canaux |
 | Fichiers manquants | Fait | au chargement et par Collection de scènes > Vérifier les fichiers manquants : détection des greffons d'OBS (image, média local, diaporama, VLC, textes lus d'un fichier, masque, LUT, stinger), nouveau fichier par ligne (les voisins du même dossier proposés), recherche dans un dossier (trois niveaux sans trouvaille), effacement, Appliquer en une étape d'annulation ; `--disable-missing-files-check` |
 | Importateur (OBS Studio, OBS Classic, Streamlabs, XSplit) | Fait | les quatre importateurs d'OBS portés à l'identique (détection dans l'ordre d'OBS, noms proposés, raccourcis et filtres Streamlabs, XML XSplit à la résolution de base, format `.xconfig` de Classic), `TranslateOSStudio` et chemins relatifs ; fenêtre d'OBS : recherche aux emplacements connus (question à la première ouverture, réglage dans Paramètres > Général > Importateurs), Parcourir, glisser-déposer de fichiers ou dossiers, application détectée, nom modifiable. OBS n'a pas d'importateur Twitch Studio |
 | Assistant de configuration automatique | Absent | |
@@ -309,7 +309,7 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 
 | Domaine | Fait | Partiel | Absent | Total |
 |---|---|---|---|---|
-| 1. Fenêtre principale et menus | 20 | 3 | 8 | 31 |
+| 1. Fenêtre principale et menus | 21 | 2 | 8 | 31 |
 | 2. Bloc Scènes | 10 | 0 | 0 | 10 |
 | 3. Bloc Sources | 14 | 1 | 2 | 17 |
 | 4. Aperçu et éditeur | 11 | 1 | 4 | 16 |
@@ -317,15 +317,15 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 6. Transitions | 1 | 0 | 4 | 5 |
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
 | 8. Paramètres | 10 | 0 | 0 | 10 |
-| 9. Fenêtres et dialogues d'OBS | 6 | 3 | 8 | 17 |
+| 9. Fenêtres et dialogues d'OBS | 7 | 3 | 7 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 1 | 13 | 2 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 15 | 1 | 2 | 18 |
-| **Ensemble** | **104** | **25** | **76** | **205** |
+| **Ensemble** | **106** | **24** | **75** | **205** |
 
-Sur 205 fonctions : 104 faites (51 %), 25 partielles (12 %), 76 absentes (37 %).
+Sur 205 fonctions : 106 faites (52 %), 24 partielles (12 %), 75 absentes (37 %).
 
 ## Ordre de travail
 
