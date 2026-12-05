@@ -36,11 +36,11 @@ pub fn default_quick() -> Vec<QuickDef> {
     ]
 }
 
-/// `LoadQuickTransitions` : celles dont la transition existe ; aucune,
-/// les trois par défaut.
+/// `LoadQuickTransitions` : celles dont la transition existe (une
+/// collection qui n'en a pas n'en a aucune ; les trois par défaut ne
+/// viennent qu'avec une collection neuve, `CreateDefaultScene`).
 pub fn load_quick(data: &Data, names: &[String]) -> Vec<QuickDef> {
-    let list: Vec<QuickDef> = data
-        .get_array("quick_transitions")
+    data.get_array("quick_transitions")
         .into_iter()
         .flatten()
         .filter_map(|d| {
@@ -53,8 +53,7 @@ pub fn load_quick(data: &Data, names: &[String]) -> Vec<QuickDef> {
                 ftb: d.get_bool("fade_to_black"),
             })
         })
-        .collect();
-    if list.is_empty() { default_quick() } else { list }
+        .collect()
 }
 
 /// `MakeQuickTransitionText` : nom (ou « Fondu au noir »), puis la durée
@@ -336,11 +335,37 @@ impl App {
 
     /// Enregistre les transitions rapides dans la collection
     /// (`SaveQuickTransitions`).
-    fn save_quick(&mut self) {
+    pub(crate) fn save_quick(&mut self) {
+        self.sync_quick_hotkeys();
         let list = self.quick.clone();
+        let f = &self.frontend_hk;
         if let Some(d) = self.doc.as_mut() {
-            d.set_quick_transitions(&list);
+            d.set_quick_transitions(&list, |q| f.as_ref()?.quick_bindings(q));
         }
+    }
+
+    /// Raccourcis « Transition rapide : … » (`AddQuickTransitionHotkey`,
+    /// `RemoveQuickTransitionHotkey`) ; touches lues dans la collection.
+    pub(crate) fn sync_quick_hotkeys(&mut self) {
+        let (Ok(l), Some(f)) = (&self.loaded, self.frontend_hk.as_mut()) else { return };
+        let saved: Vec<obs_data::Data> = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.coll.data.get_array("quick_transitions"))
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect();
+        let list: Vec<(i64, String, Option<obs_data::DataArray>)> = self
+            .quick
+            .iter()
+            .map(|q| {
+                let fx = !q.ftb && crate::scene_transition::definition(l, &q.name).is_some_and(|d| fixed(&d.0));
+                let keys = saved.iter().find(|d| d.get_int("id") == q.id).and_then(|d| d.get_array("hotkeys").cloned());
+                (q.id, quick_text(q, fx), keys)
+            })
+            .collect();
+        f.sync_quick(&list);
     }
 
     /// Menu d'une transition rapide ou du bouton « + »
@@ -546,9 +571,9 @@ mod tests {
     #[test]
     fn transitions_rapides_comme_obs() {
         let names = vec!["Coupure".to_owned(), "Fondu".to_owned()];
-        // Rien d'enregistré : les trois par défaut.
-        let q = load_quick(&Data::new(), &names);
-        assert_eq!(q, default_quick());
+        // Rien d'enregistré : aucune (`LoadQuickTransitions`).
+        assert!(load_quick(&Data::new(), &names).is_empty());
+        let q = default_quick();
         assert_eq!(quick_text(&q[0], true), "Coupure");
         assert_eq!(quick_text(&q[1], false), "Fondu (300ms)");
         assert_eq!(quick_text(&q[2], false), "Fondu au noir (300ms)");

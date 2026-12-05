@@ -1030,6 +1030,14 @@ impl App {
         let frontend_changed: Vec<obs_hotkey::HotkeyId> =
             changes.iter().filter(|(_, _, u)| u.is_none()).map(|(id, _, _)| *id).collect();
         let frontend = &self.frontend_hk;
+        // Transitions rapides : leurs touches vont aussi dans la collection
+        // (`SaveQuickTransitions`).
+        if let Some(f) = frontend
+            && frontend_changed.iter().any(|&i| f.is_quick(i))
+            && let Some(d) = self.doc.as_mut()
+        {
+            d.set_quick_transitions(&self.quick, |q| f.quick_bindings(q));
+        }
         let mut user_cfg = None;
         let mut stream_err = None;
         let result = write(&s.path, &mut |c| {

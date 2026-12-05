@@ -3588,6 +3588,15 @@ fn dock_des_transitions_ajouter_renommer_supprimer() {
 #[test]
 fn mode_studio_barre_en_t_et_fondu_au_noir() {
     let dir = fixture();
+    // Les trois transitions rapides d'une collection neuve d'OBS.
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    json["quick_transitions"] = serde_json::json!([
+        {"name": "Coupure", "duration": 300, "hotkeys": [], "id": 1, "fade_to_black": false},
+        {"name": "Fondu", "duration": 300, "hotkeys": [], "id": 2, "fade_to_black": false},
+        {"name": "Fondu", "duration": 300, "hotkeys": [], "id": 3, "fade_to_black": true}
+    ]);
+    std::fs::write(&path, json.to_string()).unwrap();
     let mut h = harness(&dir);
     let Some(v) = crate::video::Video::new(None) else {
         eprintln!("pas de GPU : test sauté");
@@ -3680,4 +3689,101 @@ fn mode_studio_barre_en_t_et_fondu_au_noir() {
     assert!(h.state().ftb.is_none());
     assert_eq!(h.state().program, "A");
     assert_eq!(center(&h), [0xD1, 0xD1, 0xD1, 255]);
+}
+
+/// Raccourcis des transitions rapides (`AddQuickTransitionHotkey`) : touches
+/// lues dans « quick_transitions » de la collection, nom « Transition
+/// rapide : … » dans la page Raccourcis, la touche lance la transition en
+/// mode studio, et les touches changées retournent dans la collection.
+#[test]
+fn raccourcis_des_transitions_rapides() {
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    json["quick_transitions"] = serde_json::json!([
+        {"name": "Coupure", "duration": 300, "hotkeys": [], "id": 4, "fade_to_black": false},
+        {"name": "Fondu", "duration": 500, "hotkeys": [{"key": "OBS_KEY_F4"}], "id": 7, "fade_to_black": false}
+    ]);
+    std::fs::write(&path, json.to_string()).unwrap();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(
+        prof.join("basic.ini"),
+        "[General]
+Name=Essai
+",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]
+SceneCollection=Essai
+SceneCollectionFile=Essai
+Profile=Essai
+ProfileDir=Essai
+",
+    )
+    .unwrap();
+    let mut h = harness(&dir);
+    h.set_size(egui::vec2(1500.0, 1500.0));
+    let hk = h.state().hotkeys.clone();
+    let desc: Vec<String> = h
+        .state()
+        .frontend_hk
+        .as_ref()
+        .unwrap()
+        .ids()
+        .iter()
+        .map(|&i| hk.info(i).unwrap().description.to_string())
+        .collect();
+    assert_eq!(desc[desc.len() - 2..], ["Transition rapide : Coupure", "Transition rapide : Fondu (500ms)"]);
+    assert!(hk.bindings().iter().any(|b| b.key.key == obs_hotkey::Key::F4));
+    // Hors mode studio : rien. En mode studio : l'aperçu passe au programme.
+    let press = |k: obs_hotkey::Key| {
+        hk.query(|_| false);
+        hk.query(|x| x == k);
+        hk.query(|_| false);
+    };
+    press(obs_hotkey::Key::F4);
+    h.run_steps(2);
+    assert_eq!(h.state().program, "A");
+    h.state_mut().set_studio(true);
+    h.state_mut().pick_scene("B".into());
+    h.run_steps(1);
+    press(obs_hotkey::Key::F4);
+    h.run_steps(2);
+    assert_eq!(h.state().program, "B");
+    // Page Raccourcis : la ligne existe, une touche changée est écrite
+    // dans la collection et dans [Hotkeys].
+    h.state_mut().page = crate::Page::Settings;
+    h.run_steps(4);
+    h.get_by_label("Raccourcis clavier").click();
+    h.run_steps(30);
+    h.get_by_label("Touches de « Transition rapide : Coupure »").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::F8);
+    h.run_steps(2);
+    h.get_by_label("Appliquer").click();
+    h.run_steps(3);
+    let c = saved(&mut h, &dir);
+    let q = c.data.get_array("quick_transitions").unwrap();
+    let keys = |id: i64| {
+        q.iter()
+            .find(|d| d.get_int("id") == id)
+            .unwrap()
+            .get_array("hotkeys")
+            .unwrap()
+            .iter()
+            .map(|b| b.get_string("key").to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(4), ["OBS_KEY_F8"]);
+    assert_eq!(keys(7), ["OBS_KEY_F4"]);
+    let ini = obs_config::Config::open(prof.join("basic.ini"), obs_config::OpenType::Existing).unwrap();
+    assert_eq!(ini.get_string("Hotkeys", "OBSBasic.QuickTransition.4"), Some(r#"{"bindings":[{"key":"OBS_KEY_F8"}]}"#));
+    // Transition rapide retirée : son raccourci aussi.
+    let n = hk.hotkeys().len();
+    h.state_mut().quick.retain(|q| q.id != 4);
+    h.state_mut().save_quick();
+    assert_eq!(hk.hotkeys().len(), n - 1);
 }

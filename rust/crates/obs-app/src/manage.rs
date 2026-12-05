@@ -163,13 +163,14 @@ pub fn new_collection(dir: &Path, name: &str, base: (u32, u32)) -> Result<PathBu
     data.set_int("transition_duration", 300);
     data.set_array("transitions", DataArray::new());
     let mut quick = DataArray::new();
-    for (i, (name, black)) in [("Coupure", false), ("Fondu", false), ("Fondu", true)].into_iter().enumerate() {
+    // `CreateDefaultQuickTransitions`
+    for def in crate::studio_options::default_quick() {
         let mut q = Data::new();
-        q.set_string("name", name);
-        q.set_int("duration", 300);
+        q.set_string("name", &def.name);
+        q.set_int("duration", def.duration);
         q.set_array("hotkeys", DataArray::new());
-        q.set_int("id", i as i64 + 1);
-        q.set_bool("fade_to_black", black);
+        q.set_int("id", def.id);
+        q.set_bool("fade_to_black", def.ftb);
         quick.push(q);
     }
     data.set_array("quick_transitions", quick);

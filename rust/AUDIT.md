@@ -96,8 +96,8 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 
 | Fonction | Statut | Remarque |
 |---|---|---|
-| Rendu vidéo des scènes | Absent | cadres vides avec le nom (phase 4) |
-| Images et couleurs dans l'aperçu | Partiel | dessinées par l'interface, pas par un moteur de rendu |
+| Rendu vidéo des scènes | Fait | moteur wgpu (obs-video) : couleur, image, texte, scènes imbriquées et groupes, transformations, recadrage, alpha prémultiplié comme libobs ; les autres sources ont leur ligne |
+| Images et couleurs dans l'aperçu | Fait | rendues par le moteur vidéo, plus par l'interface |
 | Cadres de sélection, placés au calcul près du C | Fait | |
 | Déplacer, redimensionner, tourner, rogner à la souris | Fait | huit poignées (proportions gardées, Maj les libère), poignée de rotation (aimantée à 45°, Maj : 15°, Ctrl : libre), Alt + poignée rogne, flèches (Maj : 10 px) ; une capture sans cadre n'a pas de taille avant le moteur vidéo |
 | Magnétisme (bords, centre, sources) | Fait | réglages `[BasicWindow]` de `user.ini`, guides en pointillés, Ctrl le coupe |
@@ -105,7 +105,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Barre de l'élément (position, taille, rotation, rognage) | Fait | position, taille (ou cadre) et rotation modifiables ; rognage dans la fenêtre Transformer |
 | Fenêtre Transformer | Fait | position, rotation, taille, alignement, type et alignement du cadre, rognage, réinitialiser |
 | Mode studio : aperçu et programme côte à côte | Fait | |
-| Mode studio : transition rendue | Absent | bascule instantanée, sans image |
+| Mode studio : transition rendue | Fait | TransitionToScene : copie privée (dupliquer la scène / les sources), échange des scènes, transition forcée par scène, blocage pendant une transition ; testé |
 | Canevas vertical (deuxième canevas) | Absent | |
 | Multivue | Fait | `multiview.rs` : les dix dispositions de `MultiviewLayout` avec les mesures de `Multiview.cpp` (cases, bordures de 6 px, couleurs : programme rouge, aperçu vert en mode studio, fond gris), scènes dans l'ordre sauf « Afficher dans la multivue » décoché, étiquettes centrées (taille `h / 9.81`), zones sûres sur l'aperçu (`MultiviewDrawAreas`), noms (`MultiviewDrawNames`) ; clic sur une scène = aperçu (`MultiviewMouseSwitch`), double-clic en mode studio = programme (`TransitionOnDoubleClick`). Vérifié sur le vrai programme |
 | Zoom de l'aperçu | Fait | voir Mise à l'échelle de l'aperçu |
@@ -140,10 +140,10 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Fonction | Statut | Remarque |
 |---|---|---|
 | Choix de la transition, durée | Fait | enregistrés dans la collection |
-| Coupure, fondu, glissement, balayage, fondu vers une couleur, luma, déplacement | Absent | aucun rendu |
+| Coupure, fondu, glissement, balayage, fondu vers une couleur, luma | Fait | shaders d'obs-transitions portés en WGSL, 34 images luma intégrées, courbes cubic_ease_in_out et smoothstep ; vérifiés sur le GPU |
 | Stinger (vidéo) | Absent | |
-| Ajouter, renommer, supprimer, propriétés | Absent | |
-| Transitions rapides du mode studio | Absent | |
+| Ajouter, renommer, supprimer, propriétés | Fait | dock comme OBS (nom libre « (2) », avertissements, confirmation), propriétés avec aperçu A/B et « Prévisualiser la transition » |
+| Transitions rapides du mode studio | Fait | Coupure, Fondu, Fondu au noir (aller-retour, prevFTBSource), menus + et ▾, durées, barre en T manuelle (couple, annulation, fin), raccourcis « Transition rapide : … » lus et écrits dans la collection |
 
 ## 7. Commandes et sorties
 
@@ -211,14 +211,14 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Périphérique de capture vidéo (webcam, carte) | Partiel | énumération DirectShow portée de libdshowcapture (périphériques, capacités, audio) et propriétés complètes ; pas encore d'image |
 | Capture audio d'entrée / de sortie | Fait | mesure, filtres, propriétés (choix du périphérique) ; pas de mixage vers une sortie |
 | Capture audio d'une application | Partiel | propriétés d'OBS (fenêtre, critères) ; pas de capture |
-| Image | Partiel | affichée dans l'aperçu, propriétés modifiables ; pas de moteur |
+| Image | Fait | rendue (alpha prémultiplié ou sRGB linéaire), GIF animés (délais, boucles NETSCAPE2.0, redémarrage), rechargement à la modification, déchargement quand cachée |
 | Diaporama | Partiel | propriétés d'OBS modifiables (fichiers, transitions, durées) ; pas de rendu |
-| Couleur | Partiel | affichée dans l'aperçu, propriétés modifiables ; pas de moteur |
-| Texte (GDI+) | Partiel | propriétés d'OBS modifiables (police, contour, dégradé…) ; pas de rendu |
+| Couleur | Fait | rendue par le moteur vidéo |
+| Texte (GDI+) | Fait | rendu GDI+ (police, contour, dégradé, fond, étendue, vertical, fichier, journal) |
 | Source média (FFmpeg) | Partiel | propriétés d'OBS modifiables ; pas de lecture |
 | Source VLC | Absent | |
 | Navigateur | Partiel | propriétés d'OBS modifiables ; pas de moteur navigateur |
-| Scène imbriquée, groupe | Partiel | structure lue et affichée, pas de rendu |
+| Scène imbriquée, groupe | Fait | rendus récursivement, transitions d'affichage des éléments (et des enfants d'un groupe) |
 | Filtres vidéo (chroma key, clé couleur, correction, LUT, rognage, défilement, netteté, masque, mise à l'échelle, délai, HDR) | Partiel | `get_defaults` et `get_properties` des 15 filtres vidéo d'obs-filters portés (`props_filters.rs`, v1 et v2, rappels compris, LUT de l'OBS installé, résolutions de la base) : ajout, réglages et ordre enregistrés comme OBS. Pas encore d'image filtrée : moteur de rendu (phase 4). |
 | Filtres NVIDIA (fond, écran vert) | Absent | |
 
@@ -301,7 +301,7 @@ ralentir (60 images/s, aucune animation qui retarde une action).
 | Nouvel événement de l'activité mis en valeur | Fait | il glisse en place, puis garde 4 s un fond et un repère à gauche de la couleur de sa famille qui s'éteignent ; fixe si les animations sont réduites |
 | Barre d'état : changement d'état (enregistrement, erreurs) en fondu | Fait | « Enregistrement… », « Enregistrée », erreurs et notifications : le nouveau texte monte en fondu, l'ancien s'efface |
 | Indicateur « en direct » / « enregistrement » animé | Absent | arrive avec les sorties |
-| Transitions de scène animées dans l'aperçu | Absent | moteur vidéo |
+| Transitions de scène animées dans l'aperçu | Fait | transitions rendues au programme et dans les propriétés |
 | Réglage « réduire les animations » (accessibilité) | Fait | Paramètres > Accessibilité > Animations : fondus, glissés, apparitions, barre de navigation et animations d'egui deviennent instantanés ; rangé dans `%APPDATA%\obs-rs-studio\interface.json` (OBS n'a pas ce réglage) |
 
 ## Totaux
@@ -313,20 +313,20 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 1. Fenêtre principale et menus | 25 | 3 | 3 | 31 |
 | 2. Bloc Scènes | 10 | 0 | 0 | 10 |
 | 3. Bloc Sources | 14 | 1 | 2 | 17 |
-| 4. Aperçu et éditeur | 12 | 1 | 3 | 16 |
+| 4. Aperçu et éditeur | 15 | 0 | 1 | 16 |
 | 5. Audio | 9 | 0 | 8 | 17 |
-| 6. Transitions | 1 | 0 | 4 | 5 |
+| 6. Transitions | 4 | 0 | 1 | 5 |
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
 | 8. Paramètres | 10 | 0 | 0 | 10 |
 | 9. Fenêtres et dialogues d'OBS | 10 | 1 | 6 | 17 |
-| 10. Types de sources (plugins Windows d'OBS) | 1 | 13 | 2 | 16 |
+| 10. Types de sources (plugins Windows d'OBS) | 5 | 9 | 2 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 7 | 0 | 4 | 11 |
-| 14. Motion design | 16 | 0 | 2 | 18 |
-| **Ensemble** | **119** | **21** | **66** | **206** |
+| 14. Motion design | 17 | 0 | 1 | 18 |
+| **Ensemble** | **130** | **16** | **60** | **206** |
 
-Sur 206 fonctions : 119 faites (58 %), 21 partielles (10 %), 66 absentes (32 %).
+Sur 206 fonctions : 130 faites (63 %), 16 partielles (8 %), 60 absentes (29 %).
 
 ## Ordre de travail
 

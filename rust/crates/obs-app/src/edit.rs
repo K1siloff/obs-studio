@@ -823,6 +823,7 @@ impl App {
                         self.transition();
                     }
                 }
+                crate::scene_hotkeys::Action::Quick(id) => self.trigger_quick(id),
             }
         }
         if changed {

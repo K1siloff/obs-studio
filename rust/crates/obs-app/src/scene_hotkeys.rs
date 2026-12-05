@@ -31,6 +31,8 @@ pub(crate) enum Action {
     Studio(bool),
     /// `TransitionClicked` : en mode studio, l'aperçu passe au programme.
     Transition,
+    /// `TriggerQuickTransition` : transition rapide par son identifiant.
+    Quick(i64),
 }
 
 pub(crate) type Queue = Arc<Mutex<Vec<Action>>>;
@@ -181,6 +183,8 @@ const STUDIO: [&str; 2] = ["OBSBasic.EnablePreviewProgram", "OBSBasic.DisablePre
 /// Ancien nom, repris pour les deux membres de la paire (`LoadHotkeyPair`).
 const STUDIO_OLD: &str = "OBSBasic.TogglePreviewProgram";
 const TRANSITION: &str = "OBSBasic.Transition";
+/// `QuickTransitions.HotkeyName` (`%1` : texte du bouton).
+const QUICK: &str = "Transition rapide : %1";
 
 /// `LoadHotkeyData` : « bindings » du JSON rangé sous [Hotkeys].
 fn ini_bindings(ini: Option<&Config>, name: &str) -> Option<DataArray> {
@@ -197,6 +201,10 @@ pub(crate) struct FrontendHotkeys {
     transition: HotkeyId,
     /// Mode studio vu par le fil des raccourcis (le bouton le change aussi).
     pub studio_on: Arc<AtomicBool>,
+    queue: Queue,
+    /// `OBSBasic.QuickTransition.%d` de chaque transition rapide
+    /// (`AddQuickTransitionHotkey`), par identifiant.
+    quick: Vec<(i64, HotkeyId)>,
 }
 
 impl FrontendHotkeys {
@@ -232,13 +240,59 @@ impl FrontendHotkeys {
         if let Some(a) = ini_bindings(ini, TRANSITION) {
             hk.load(transition, &a);
         }
-        Self { hotkeys: hk.clone(), studio, transition, studio_on: flag }
+        Self { hotkeys: hk.clone(), studio, transition, studio_on: flag, queue: queue.clone(), quick: Vec::new() }
+    }
+
+    /// Suit les transitions rapides : (identifiant, texte du bouton,
+    /// touches de la collection). Le nom affiché est fixé à
+    /// l'enregistrement, comme dans OBS ; les touches viennent de
+    /// « hotkeys » de l'entrée (`LoadQuickTransitions`).
+    pub fn sync_quick(&mut self, list: &[(i64, String, Option<DataArray>)]) {
+        let hk = self.hotkeys.clone();
+        self.quick.retain(|(q, id)| {
+            let keep = list.iter().any(|(l, _, _)| l == q);
+            if !keep {
+                hk.unregister(*id);
+            }
+            keep
+        });
+        for (q, text, bindings) in list {
+            if self.quick.iter().any(|(x, _)| x == q) {
+                continue;
+            }
+            let (queue, qid) = (self.queue.clone(), *q);
+            let id = hk.register_frontend(
+                &format!("OBSBasic.QuickTransition.{q}"),
+                &QUICK.replace("%1", text),
+                move |_, _, pressed| {
+                    if pressed {
+                        push(&queue, Action::Quick(qid));
+                    }
+                },
+            );
+            if let Some(b) = bindings {
+                hk.load(id, b);
+            }
+            self.quick.push((qid, id));
+        }
+    }
+
+    /// `obs_hotkey_save` du raccourci d'une transition rapide.
+    pub fn quick_bindings(&self, q: i64) -> Option<DataArray> {
+        let (_, id) = self.quick.iter().find(|(x, _)| *x == q)?;
+        self.hotkeys.save(*id)
+    }
+
+    /// Raccourci d'une transition rapide ?
+    pub fn is_quick(&self, id: HotkeyId) -> bool {
+        self.quick.iter().any(|(_, i)| *i == id)
     }
 
     /// Dans l'ordre d'enregistrement.
     pub fn ids(&self) -> Vec<HotkeyId> {
         let mut ids: Vec<HotkeyId> = self.hotkeys.pair(self.studio).map(|p| p.id.to_vec()).unwrap_or_default();
         ids.push(self.transition);
+        ids.extend(self.quick.iter().map(|(_, i)| *i));
         ids.retain(|&i| i != obs_hotkey::INVALID_HOTKEY_ID);
         ids
     }
@@ -265,6 +319,9 @@ impl Drop for FrontendHotkeys {
     fn drop(&mut self) {
         self.hotkeys.unregister_pair(self.studio);
         self.hotkeys.unregister(self.transition);
+        for (_, id) in &self.quick {
+            self.hotkeys.unregister(*id);
+        }
     }
 }
 

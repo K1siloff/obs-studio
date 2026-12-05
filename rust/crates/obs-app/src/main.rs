@@ -839,6 +839,11 @@ impl App {
         self.fades.clear();
         self.rebuild_strips();
         self.sync_scene_hotkeys();
+        // `LoadQuickTransitions` : raccourcis repris de zéro.
+        if let Some(f) = self.frontend_hk.as_mut() {
+            f.sync_quick(&[]);
+        }
+        self.sync_quick_hotkeys();
         // Comme OBS au chargement : fichiers manquants, sauf captures et
         // `--disable-missing-files-check`.
         self.missing = None;
@@ -895,6 +900,7 @@ impl App {
         }
         self.rebuild_strips();
         self.sync_scene_hotkeys();
+        self.sync_quick_hotkeys();
     }
 
     /// `ClearHotkeys` puis `CreateHotkeys` : raccourcis de l'interface,
@@ -904,6 +910,7 @@ impl App {
         let ini = self.profile_ini().and_then(|p| obs_config::Config::open(p, obs_config::OpenType::Existing).ok());
         self.frontend_hk =
             Some(scene_hotkeys::FrontendHotkeys::new(&self.hotkeys, &self.hk_queue, self.studio, ini.as_ref()));
+        self.sync_quick_hotkeys();
     }
 
     /// Raccourcis de chaque scène et groupe de la collection, comme libobs

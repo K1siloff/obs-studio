@@ -606,17 +606,21 @@ impl Doc {
     /// `SaveQuickTransitions` : nom de la transition, durée, identifiant,
     /// fondu au noir ; les touches déjà rangées pour cet identifiant sont
     /// gardées.
-    pub fn set_quick_transitions(&mut self, list: &[crate::studio_options::QuickDef]) {
+    /// `hotkeys` : touches actuelles d'un raccourci (`obs_hotkey_save`),
+    /// sinon celles déjà rangées.
+    pub fn set_quick_transitions(
+        &mut self,
+        list: &[crate::studio_options::QuickDef],
+        hotkeys: impl Fn(i64) -> Option<obs_data::DataArray>,
+    ) {
         let old: Vec<Data> = self.coll.data.get_array("quick_transitions").into_iter().flatten().cloned().collect();
         let mut a = obs_data::DataArray::new();
         for q in list {
             let mut d = Data::new();
             d.set_string("name", &q.name);
             d.set_int("duration", q.duration);
-            let hotkeys = old
-                .iter()
-                .find(|o| o.get_int("id") == q.id)
-                .and_then(|o| o.get_array("hotkeys").cloned())
+            let hotkeys = hotkeys(q.id)
+                .or_else(|| old.iter().find(|o| o.get_int("id") == q.id).and_then(|o| o.get_array("hotkeys").cloned()))
                 .unwrap_or_default();
             d.set_array("hotkeys", hotkeys);
             d.set_int("id", q.id);
