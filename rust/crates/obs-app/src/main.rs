@@ -245,6 +245,10 @@ struct App {
     transform_open: bool,
     /// Canevas principal vers l'écran, pour l'aperçu de la dernière image.
     last_screen: Option<obs_scene::Affine2>,
+    /// Sources copiées (Ctrl+C).
+    clipboard: Vec<doc::Copied>,
+    /// Source dont les filtres ont été copiés.
+    copied_filters: Option<String>,
 }
 
 fn channels_of(setup: &str) -> usize {
@@ -368,6 +372,8 @@ impl App {
             copied_transform: None,
             transform_open: env("OBS_RS_TRANSFORM").is_some(),
             last_screen: None,
+            clipboard: Vec::new(),
+            copied_filters: None,
         };
         app.snapping = xform::snapping(app.dir.as_deref());
         if let Some(p) = collection {

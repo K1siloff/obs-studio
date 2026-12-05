@@ -205,6 +205,12 @@ impl Doc {
     fn names(&self) -> Vec<String> {
         let mut n: Vec<String> = self.coll.sources().into_iter().map(|s| s.name).collect();
         n.extend(self.coll.groups().into_iter().map(|s| s.name));
+        // Les périphériques audio globaux sont aussi des sources nommées.
+        for key in crate::model::GLOBAL_AUDIO {
+            if let Some(d) = self.coll.data.get_obj(key) {
+                n.push(d.get_string("name").to_owned());
+            }
+        }
         n
     }
 
@@ -623,6 +629,18 @@ impl Doc {
     /// Ajoute un élément d'une source existante en haut de la scène ;
     /// renvoie son numéro.
     pub fn add_item(&mut self, scene: &str, uuid: &str) -> Option<i64> {
+        self.add_item_as("Ajouter une source", scene, uuid, |_, _| {})
+    }
+
+    /// `obs_scene_add` puis `setup` sur l'élément neuf, dans l'action
+    /// d'annulation `label`.
+    fn add_item_as(
+        &mut self,
+        label: &str,
+        scene: &str,
+        uuid: &str,
+        setup: impl FnOnce(&mut SceneItem, Canvas),
+    ) -> Option<i64> {
         let kinds = self.kinds();
         let (is_scene, is_group, name) = kinds.get(uuid).cloned()?;
         if is_scene && self.nests(uuid, scene) {
@@ -630,7 +648,7 @@ impl Doc {
         }
         let mut new_id = None;
         let in_group = self.read_scene(scene).is_some_and(|(s, _)| s.is_group());
-        self.edit_scene("Ajouter une source", scene, |s, canvas| {
+        self.edit_scene(label, scene, |s, canvas| {
             s.id_counter += 1;
             let mut d = Data::new();
             d.set_string("name", &name);
@@ -641,6 +659,7 @@ impl Doc {
             item.visible = true;
             let (w, h) = canvas.size_f32();
             item.scale_ref = Vec2::new(w, h);
+            setup(&mut item, canvas);
             s.items.push(item);
             new_id = Some(s.id_counter);
         });
@@ -680,6 +699,196 @@ impl Doc {
         // L'ajout de l'élément se fond dans la même action « Annuler ».
         let item = self.add_item(scene, &uuid)?;
         Some((uuid, item))
+    }
+}
+
+/// Types qu'OBS ne duplique pas (`OBS_SOURCE_DO_NOT_DUPLICATE`) : seule
+/// une référence peut en être collée.
+pub const NO_DUPLICATE: [&str; 11] = [
+    "dshow_input",
+    "wasapi_input_capture",
+    "wasapi_output_capture",
+    "wasapi_process_output_capture",
+    "monitor_capture",
+    "game_capture",
+    "ffmpeg_source",
+    "vlc_source",
+    "decklink-input",
+    "aja_source",
+    "asio_input_capture",
+];
+
+/// Une source copiée (`SourceCopyInfo`) : la source et l'élément d'où elle
+/// vient (transformation, rognage, fusion, transitions…).
+#[derive(Clone, Debug)]
+pub struct Copied {
+    pub uuid: String,
+    pub item: SceneItem,
+    pub canvas: Canvas,
+}
+
+/// Ce que le presse-papiers permet de coller (`getItemPasteType`).
+pub fn paste_kinds(doc: &Doc, clip: &[Copied]) -> (bool, bool) {
+    let all: Vec<Source> = doc.coll.sources().into_iter().chain(doc.coll.groups()).collect();
+    let (mut reference, mut duplicate) = (true, true);
+    let mut any = false;
+    for c in clip {
+        let Some(s) = all.iter().find(|s| s.uuid == c.uuid) else { continue };
+        any = true;
+        if NO_DUPLICATE.contains(&s.id.as_str()) {
+            duplicate = false;
+        }
+        if s.is_group() {
+            reference = false;
+        }
+    }
+    (any && reference, any && duplicate)
+}
+
+impl Doc {
+    fn source_by_uuid(&self, uuid: &str) -> Option<Source> {
+        self.coll.sources().into_iter().chain(self.coll.groups()).find(|s| s.uuid == uuid)
+    }
+
+    /// `obs_source_duplicate` pour une source ordinaire : réglages, volume,
+    /// sourdine, pistes, décalage, drapeaux, réglages privés et filtres ; le
+    /// reste prend les valeurs d'`obs_source_create`.
+    fn duplicate_plain(&self, s: &Source, name: &str) -> Source {
+        let mut n = Source::from_data(&self.new_source_data(name, &s.id, &s.versioned_id));
+        n.settings = s.settings.clone();
+        n.mixers = s.mixers;
+        n.sync = s.sync;
+        n.volume = s.volume;
+        n.muted = s.muted;
+        n.flags = s.flags;
+        n.private_settings = s.private_settings.clone();
+        n.filters = self.duplicate_filters(&[], &s.filters);
+        n
+    }
+
+    /// `obs_scene_duplicate` d'un groupe (`OBS_SCENE_DUP_COPY`) : mêmes
+    /// réglages de taille, filtres et réglages privés ; les éléments
+    /// gardent leurs sources (jamais dupliquées dans un groupe) et sont
+    /// renumérotés dans l'ordre, comme `obs_scene_add`.
+    fn duplicate_group(&self, s: &Source, name: &str) -> Source {
+        let mut n = Source::from_data(&self.new_source_data(name, &s.id, &s.versioned_id));
+        let mut settings = Data::new();
+        settings.set_bool("custom_size", s.settings.get_bool("custom_size"));
+        settings.set_int("cx", s.settings.get_int("cx"));
+        settings.set_int("cy", s.settings.get_int("cy"));
+        let mut items = DataArray::new();
+        let mut count = 0;
+        if let Some(a) = s.settings.get_array("items") {
+            for it in a.iter() {
+                count += 1;
+                let mut it = it.clone();
+                it.set_int("id", count);
+                items.push(it);
+            }
+        }
+        settings.set_array("items", items);
+        settings.set_int("id_counter", count);
+        n.settings = settings;
+        n.private_settings = s.private_settings.clone();
+        n.filters = self.duplicate_filters(&[], &s.filters);
+        n
+    }
+
+    /// `duplicate_filters` : copies des filtres de `from` pour une source
+    /// qui a déjà `existing` ; un nom déjà pris devient « nom 2 », « nom 3 »…
+    /// Dans le fichier, les copies suivent les filtres existants.
+    fn duplicate_filters(&self, existing: &[Source], from: &[Source]) -> Vec<Source> {
+        let mut out: Vec<Source> = existing.to_vec();
+        for f in from {
+            let taken = |n: &str, out: &[Source]| out.iter().any(|o| o.name == n);
+            let mut name = f.name.clone();
+            let mut inc = 0;
+            while taken(&name, &out) {
+                inc += 1;
+                name = format!("{} {}", f.name, inc + 1);
+            }
+            let mut d = self.duplicate_plain(f, &name);
+            d.enabled = f.enabled;
+            d.filters.clear();
+            out.push(d);
+        }
+        out
+    }
+
+    /// `obs_source_copy_filters` (Coller les filtres). Rend `false` si rien
+    /// n'a changé.
+    pub fn paste_filters(&mut self, from: &str, to: &str) -> bool {
+        if from == to {
+            return false;
+        }
+        let (Some(src), Some(dst)) = (self.source_by_uuid(from), self.source_by_uuid(to)) else { return false };
+        if src.filters.is_empty() {
+            return false;
+        }
+        let filters = self.duplicate_filters(&dst.filters, &src.filters);
+        let label = if src.filters.len() == 1 {
+            format!("Copier le filtre de « {} » vers « {} »", src.name, dst.name)
+        } else {
+            format!("Copier les filtres de « {} » vers « {} »", src.name, dst.name)
+        };
+        self.edit_source(&label, to, |s| s.filters = filters)
+    }
+
+    /// Colle une source copiée dans `scene` (`pasteSceneItem`) : une
+    /// référence, ou un doublon (`name 2`…). Rend l'UUID collé et le numéro
+    /// de l'élément ; `None` si la source n'existe plus ou ne peut pas être
+    /// collée là.
+    pub fn paste(&mut self, scene: &str, c: &Copied, duplicate: bool) -> Option<(String, i64)> {
+        let src = self.source_by_uuid(&c.uuid)?;
+        // Pas deux références du même groupe dans une scène.
+        if !duplicate
+            && src.is_group()
+            && self.read_scene(scene).is_some_and(|(_, sc)| sc.items.iter().any(|i| i.source_uuid == src.uuid))
+        {
+            return None;
+        }
+        let label = if duplicate {
+            format!("Coller les sources dans « {scene} »")
+        } else {
+            format!("Coller les références de sources dans « {scene} »")
+        };
+        let uuid = if duplicate && !src.is_scene() && !NO_DUPLICATE.contains(&src.id.as_str()) {
+            let name = self.unique_name(&src.name);
+            let (new, key) = if src.is_group() {
+                (self.duplicate_group(&src, &name), "groups")
+            } else {
+                (self.duplicate_plain(&src, &name), "sources")
+            };
+            let uuid = new.uuid.clone();
+            self.begin(&label);
+            self.push_source(new.to_data(), key);
+            uuid
+        } else {
+            // Une scène se colle toujours en référence (`obs_source_duplicate`).
+            src.uuid.clone()
+        };
+        let info = c.item.info(c.canvas);
+        let from = c.item.clone();
+        let id = self.add_item_as(&label, scene, &uuid, |it, canvas| {
+            it.set_info(&info, canvas);
+            it.crop = from.crop;
+            it.blend_method = from.blend_method;
+            it.blend_type = from.blend_type;
+            it.scale_filter = from.scale_filter;
+            // Les transitions sont recréées sous le nom de leur type.
+            let copy = |t: &obs_scene::ItemTransition| obs_scene::ItemTransition {
+                transition: t.transition.as_ref().map(|r| obs_scene::TransitionRef {
+                    name: r.id.clone(),
+                    ..r.clone()
+                }),
+                duration: t.duration,
+            };
+            it.show_transition = copy(&from.show_transition);
+            it.hide_transition = copy(&from.hide_transition);
+            it.visible = from.visible;
+            it.private_settings = from.private_settings.clone();
+        })?;
+        Some((uuid, id))
     }
 }
 
@@ -830,5 +1039,79 @@ mod tests {
         d.add_scene("X", None);
         d.save_now();
         assert!(!d.is_dirty() && d.saved_at.is_none());
+    }
+
+    #[test]
+    fn copier_coller_reference_doublon_et_filtres() {
+        let mut d = doc();
+        // « Seule » avec un filtre et une transformation.
+        d.edit_source("essai", SEULE, |s| {
+            s.volume = 0.5;
+            s.balance = 0.2;
+            let mut f = Source::from_data(&Data::new());
+            f.name = "Gain".into();
+            f.uuid = "00000000-0000-4000-8000-0000000000f1".into();
+            f.id = "gain_filter".into();
+            f.versioned_id = "gain_filter".into();
+            f.enabled = false;
+            s.filters = vec![f];
+        });
+        d.edit_item("essai", "B", 1, |it, c| {
+            it.set_abs_pos(Vec2::new(100.0, 50.0), c);
+            it.rot = 30.0;
+        });
+        let (item, canvas) = {
+            let (_, s) = d.read_scene("B").unwrap();
+            (s.items[0].clone(), s.canvas(d.base()))
+        };
+        let c = Copied { uuid: SEULE.into(), item, canvas };
+        assert_eq!(paste_kinds(&d, std::slice::from_ref(&c)), (true, true));
+
+        // Référence : même source, même transformation, en haut de A.
+        let (u, _) = d.paste("A", &c, false).unwrap();
+        assert_eq!(u, SEULE);
+        let (_, a) = d.read_scene("A").unwrap();
+        let top = a.items.last().unwrap();
+        assert_eq!((top.source_uuid.as_str(), top.rot), (SEULE, 30.0));
+        assert_eq!(top.absolute_pos(canvas).x, 100.0);
+
+        // Doublon : « Seule 2 », nouvel UUID, réglages copiés sauf la balance.
+        let (u2, _) = d.paste("A", &c, true).unwrap();
+        assert_ne!(u2, SEULE);
+        let dup = d.coll.sources().into_iter().find(|s| s.uuid == u2).unwrap();
+        assert_eq!(dup.name, "Seule 2");
+        assert_eq!((dup.volume, dup.balance), (0.5, 0.5));
+        assert_eq!(dup.filters.len(), 1);
+        assert_eq!(dup.filters[0].name, "Gain");
+        assert!(!dup.filters[0].enabled);
+        assert_ne!(dup.filters[0].uuid, "00000000-0000-4000-8000-0000000000f1");
+        // Une seule étape d'annulation par collage.
+        assert_eq!(d.undo_label(), Some("Coller les sources dans « A »"));
+        assert!(d.undo());
+        assert!(!d.coll.sources().iter().any(|s| s.uuid == u2));
+
+        // Coller les filtres sur Image ; deux fois : « Gain 2 ».
+        assert!(d.paste_filters(SEULE, IMG));
+        d.new_step();
+        assert!(d.paste_filters(SEULE, IMG));
+        let img = d.coll.sources().into_iter().find(|s| s.uuid == IMG).unwrap();
+        let names: Vec<_> = img.filters.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, vec!["Gain", "Gain 2"]);
+        assert!(!d.paste_filters(IMG, IMG));
+    }
+
+    #[test]
+    fn capture_collee_en_reference_seulement() {
+        let mut d = doc();
+        d.edit_source("essai", IMG, |s| s.id = "dshow_input".into());
+        let (item, canvas) = {
+            let (_, s) = d.read_scene("A").unwrap();
+            (s.items[0].clone(), s.canvas(d.base()))
+        };
+        let c = Copied { uuid: IMG.into(), item, canvas };
+        assert_eq!(paste_kinds(&d, std::slice::from_ref(&c)), (true, false));
+        // Même demandé en doublon, une capture reste une référence.
+        let (u, _) = d.paste("B", &c, true).unwrap();
+        assert_eq!(u, IMG);
     }
 }

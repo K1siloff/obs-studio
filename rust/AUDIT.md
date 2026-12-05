@@ -25,8 +25,8 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 |---|---|---|
 | Menu Fichier : afficher les enregistrements, remux, paramètres, dossiers | Partiel | dossier des paramètres, fichier de la collection, quitter ; pas d'enregistrements ni de remux |
 | Menu Édition : annuler / rétablir | Fait | 50 étapes, Ctrl+Z / Ctrl+Y, nom de l'action dans le menu |
-| Copier / coller une source, une référence, un doublon | Absent | |
-| Copier / coller les filtres | Absent | |
+| Copier / coller une source, une référence, un doublon | Fait | Ctrl+C, Ctrl+V (référence), Coller (Dupliquer) ; transformation, rognage, fusion, transitions et filtres repris comme OBS ; captures et périphériques en référence seulement |
+| Copier / coller les filtres | Fait | sources et scènes, noms « Filtre 2 » en cas de doublon, ordre d'OBS |
 | Transformer : éditer, copier, coller, réinitialiser | Fait | menu Édition et clic droit, Ctrl+E, Ctrl+Maj+C / V, Ctrl+R ; calculs d'OBS portés et testés |
 | Rotation 90° / 180°, miroirs | Fait | le coin haut gauche reste en place, comme OBS |
 | Ajuster à l'écran, étirer, centrer (H, V, les deux) | Fait | Ctrl+F, Ctrl+S, Ctrl+D ; centrer demande la taille de la source (images, couleurs, scènes, éléments avec cadre ; les captures l'auront avec le moteur vidéo) |
@@ -80,7 +80,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Afficher / masquer un élément (œil) | Fait | enregistré dans la collection |
 | Verrouiller un élément | Fait | |
 | Ajouter une source (menu des types, existante ou nouvelle) | Partiel | 13 types d'OBS et sources existantes ; réglages par défaut tant que la fenêtre Propriétés n'existe pas |
-| Supprimer, renommer, dupliquer | Partiel | supprimer et renommer ; dupliquer manque |
+| Supprimer, renommer, dupliquer | Fait | dupliquer = Copier puis Coller (Dupliquer), comme OBS |
 | Réordonner (glisser, flèches) | Fait | glisser-déposer animé (dans la scène ou le groupe), flèches, menu |
 | Grouper, dégrouper | Absent | |
 | Propriétés d'une source | Absent | la fenêtre n'existe pas |
@@ -306,9 +306,9 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 
 | Domaine | Fait | Partiel | Absent | Total |
 |---|---|---|---|---|
-| 1. Fenêtre principale et menus | 7 | 3 | 21 | 31 |
+| 1. Fenêtre principale et menus | 9 | 3 | 19 | 31 |
 | 2. Bloc Scènes | 5 | 0 | 5 | 10 |
-| 3. Bloc Sources | 6 | 3 | 8 | 17 |
+| 3. Bloc Sources | 7 | 2 | 8 | 17 |
 | 4. Aperçu et éditeur | 6 | 1 | 6 | 13 |
 | 5. Audio | 6 | 2 | 9 | 17 |
 | 6. Transitions | 1 | 0 | 4 | 5 |
@@ -320,9 +320,9 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 6 | 3 | 9 | 18 |
-| **Ensemble** | **45** | **24** | **133** | **202** |
+| **Ensemble** | **48** | **23** | **131** | **202** |
 
-Sur 202 fonctions : 45 faites (22 %), 24 partielles (12 %), 133 absentes (66 %).
+Sur 202 fonctions : 48 faites (24 %), 23 partielles (11 %), 131 absentes (65 %).
 
 ## Ordre de travail
 

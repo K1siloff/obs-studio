@@ -117,6 +117,7 @@ impl App {
         {
             self.open(p);
         }
+        let clip = self.clip();
         let Ok(l) = &self.loaded else { return };
         // Une scène qui vient d'être créée passe directement en renommage.
         if let Some(n) = self.start_rename_scene.take()
@@ -176,7 +177,8 @@ impl App {
                     go = true;
                 }
                 if editable {
-                    r.context_menu(|ui| scene_menu(ui, name, uuid, &mut cmd));
+                    let filters = l.source(uuid).map_or(0, |s| s.filters.len());
+                    r.context_menu(|ui| scene_menu(ui, name, uuid, &clip, filters, &mut cmd));
                 }
             }
         });
@@ -212,6 +214,7 @@ impl App {
     }
 
     pub(crate) fn sources_dock(&mut self, ui: &mut egui::Ui) {
+        let clip = self.clip();
         let Ok(l) = &self.loaded else { return };
         let items = l.scene(&self.scene).map(|(_, s)| s.items.clone()).unwrap_or_default();
         header(ui, "", |ui| {
@@ -253,7 +256,7 @@ impl App {
                 drag: dragging.as_ref(),
                 rows: &mut rows,
                 new_drag: &mut new_drag,
-                can_paste: self.copied_transform.is_some(),
+                clip: clip.clone(),
             };
             for item in items.iter().rev() {
                 source_row(ui, &mut ctx, &scene, item, 0.0, &mut index, &mut act);
@@ -385,8 +388,8 @@ struct RowCtx<'a> {
     drag: Option<&'a Drag>,
     rows: &'a mut Vec<DropRow>,
     new_drag: &'a mut Option<Drag>,
-    /// Une transformation copiée peut être collée.
-    can_paste: bool,
+    /// Ce que le presse-papiers permet de coller.
+    clip: crate::edit::Clip,
 }
 
 /// Une ligne de la liste des sources, puis son contenu (groupe déplié) ou
@@ -471,7 +474,8 @@ fn source_row(
                 &item.source_uuid,
                 item.visible,
                 item.locked,
-                c.can_paste,
+                &c.clip,
+                c.l.source(&item.source_uuid).map_or(0, |s| s.filters.len()),
                 &mut act.cmd,
             )
         });

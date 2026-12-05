@@ -47,6 +47,22 @@ pub enum Cmd {
     Transform { scene: String, id: i64, uuid: String, op: crate::xform::TOp },
     CopyTransform { scene: String, id: i64 },
     EditTransform,
+    /// Copier (Ctrl+C) : la source et son élément.
+    CopySource { scene: String, id: i64, uuid: String },
+    /// Coller (Référence) ou Coller (Dupliquer) dans la scène affichée.
+    Paste { duplicate: bool },
+    CopyFilters(String),
+    PasteFilters(String),
+}
+
+/// Ce que les menus peuvent coller (`OBSBasic::UpdateEditMenu`).
+#[derive(Clone, Debug, Default)]
+pub struct Clip {
+    pub transform: bool,
+    pub reference: bool,
+    pub duplicate: bool,
+    /// Source dont les filtres ont été copiés.
+    pub filters: Option<String>,
 }
 
 impl App {
@@ -73,6 +89,18 @@ impl App {
         None
     }
 
+    /// Ce que les menus peuvent coller.
+    pub(crate) fn clip(&self) -> Clip {
+        let (reference, duplicate) =
+            self.doc.as_ref().map_or((false, false), |d| crate::doc::paste_kinds(d, &self.clipboard));
+        Clip {
+            transform: self.copied_transform.is_some(),
+            reference,
+            duplicate,
+            filters: self.copied_filters.clone(),
+        }
+    }
+
     pub(crate) fn notify(&mut self, text: impl Into<String>) {
         self.notice = Some((text.into(), Instant::now()));
     }
@@ -91,8 +119,21 @@ impl App {
                 self.transform_open = true;
                 return;
             }
+            Cmd::CopySource { scene, id, uuid } => {
+                if let Some((item, canvas)) = self.item_at(&scene, id) {
+                    self.notify(format!("« {} » copiée.", item.name));
+                    self.clipboard = vec![crate::doc::Copied { uuid, item, canvas }];
+                }
+                return;
+            }
+            Cmd::CopyFilters(uuid) => {
+                self.copied_filters = Some(uuid);
+                return;
+            }
             _ => {}
         }
+        let clipboard = self.clipboard.clone();
+        let filters_from = self.copied_filters.clone();
         let Some(doc) = self.doc.as_mut() else { return };
         let scene = self.scene.clone();
         let mut select = None;
@@ -170,7 +211,34 @@ impl App {
                 doc.set_transition(&name, ms);
                 true
             }
-            Cmd::Transform { .. } | Cmd::CopyTransform { .. } | Cmd::EditTransform => false,
+            Cmd::Paste { duplicate } => {
+                // Comme `pasteSceneItem` : du dernier copié au premier.
+                let mut last = None;
+                for c in clipboard.iter().rev() {
+                    if let Some((uuid, _)) = doc.paste(&scene, c, duplicate) {
+                        last = Some(uuid);
+                    }
+                }
+                match last {
+                    Some(u) => {
+                        select = Some(u);
+                        true
+                    }
+                    None => {
+                        self.notify("Rien à coller ici (source supprimée, ou groupe déjà présent dans la scène).");
+                        false
+                    }
+                }
+            }
+            Cmd::PasteFilters(to) => match filters_from {
+                Some(from) => doc.paste_filters(&from, &to),
+                None => false,
+            },
+            Cmd::Transform { .. }
+            | Cmd::CopyTransform { .. }
+            | Cmd::EditTransform
+            | Cmd::CopySource { .. }
+            | Cmd::CopyFilters(_) => false,
         };
         if changed {
             self.refresh();
@@ -282,6 +350,13 @@ impl App {
             if i.consume_key(Modifiers::COMMAND, Key::Z) {
                 cmds.push(Cmd::Undo);
             }
+            // Ctrl+V (egui le change parfois en événement « Coller ») ;
+            // Ctrl+Maj+V colle une transformation.
+            let shift = i.modifiers.shift;
+            let paste_event = i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)));
+            if !shift && (i.consume_key(Modifiers::COMMAND, Key::V) || paste_event) {
+                cmds.push(Cmd::Paste { duplicate: false });
+            }
             let Some((scene, id, uuid)) = target.clone() else { return };
             let op = |o: TOp| Cmd::Transform { scene: scene.clone(), id, uuid: uuid.clone(), op: o };
             if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::C) {
@@ -289,6 +364,10 @@ impl App {
             }
             if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::V) {
                 cmds.push(op(TOp::Paste));
+            }
+            if !shift && (i.consume_key(Modifiers::COMMAND, Key::C) || i.events.iter().any(|e| matches!(e, egui::Event::Copy)))
+            {
+                cmds.push(Cmd::CopySource { scene: scene.clone(), id, uuid: uuid.clone() });
             }
             for (m, k, c) in [
                 (Modifiers::COMMAND, Key::R, op(TOp::Reset)),
@@ -369,6 +448,10 @@ impl App {
                 }
                 ui.separator();
                 let sel = self.selected_item();
+                let clip = self.clip();
+                let target = self.target();
+                clipboard_items(ui, target.as_ref(), &clip, self.selected_filters(), &mut cmd);
+                ui.separator();
                 if ui.add_enabled(sel.is_some(), egui::Button::new("Renommer la source").shortcut_text("F2")).clicked()
                     && let Some(u) = self.selected.clone()
                 {
@@ -534,8 +617,8 @@ pub const ORDER: [(&str, Move); 4] =
     [("Monter", Move::Up), ("Descendre", Move::Down), ("Tout en haut", Move::Top), ("Tout en bas", Move::Bottom)];
 
 /// Menu contextuel d'une scène.
-pub fn scene_menu(ui: &mut egui::Ui, name: &str, uuid: &str, cmd: &mut Option<Cmd>) {
-    ui.set_min_width(200.0);
+pub fn scene_menu(ui: &mut egui::Ui, name: &str, uuid: &str, clip: &Clip, filters: usize, cmd: &mut Option<Cmd>) {
+    ui.set_min_width(220.0);
     if ui.button(format!("{}  Renommer", icon::PENCIL_SIMPLE)).clicked() {
         *cmd = Some(Cmd::Rename(uuid.to_owned()));
     }
@@ -546,6 +629,8 @@ pub fn scene_menu(ui: &mut egui::Ui, name: &str, uuid: &str, cmd: &mut Option<Cm
         *cmd = Some(Cmd::RemoveScene(name.to_owned()));
     }
     ui.separator();
+    filter_items(ui, uuid, clip, filters, cmd);
+    ui.separator();
     ui.menu_button("Ordre", |ui| {
         for (label, to) in ORDER {
             if ui.button(label).clicked() {
@@ -553,6 +638,47 @@ pub fn scene_menu(ui: &mut egui::Ui, name: &str, uuid: &str, cmd: &mut Option<Cm
             }
         }
     });
+}
+
+/// Copier les filtres de `uuid`, ou y coller ceux copiés.
+fn filter_items(ui: &mut egui::Ui, uuid: &str, clip: &Clip, filters: usize, cmd: &mut Option<Cmd>) {
+    if ui.add_enabled(filters > 0, egui::Button::new("Copier les filtres")).clicked() {
+        *cmd = Some(Cmd::CopyFilters(uuid.to_owned()));
+    }
+    let can = clip.filters.as_deref().is_some_and(|f| f != uuid);
+    if ui.add_enabled(can, egui::Button::new("Coller les filtres")).clicked() {
+        *cmd = Some(Cmd::PasteFilters(uuid.to_owned()));
+    }
+}
+
+/// Copier, Coller (Référence), Coller (Dupliquer), puis les filtres (menu
+/// Édition d'OBS et clic droit d'une source).
+pub fn clipboard_items(
+    ui: &mut egui::Ui,
+    target: Option<&crate::xform::Target>,
+    clip: &Clip,
+    filters: usize,
+    cmd: &mut Option<Cmd>,
+) {
+    if ui.add_enabled(target.is_some(), egui::Button::new("Copier").shortcut_text("Ctrl+C")).clicked()
+        && let Some((scene, id, uuid)) = target.cloned()
+    {
+        *cmd = Some(Cmd::CopySource { scene, id, uuid });
+    }
+    if ui.add_enabled(clip.reference, egui::Button::new("Coller (Référence)").shortcut_text("Ctrl+V")).clicked() {
+        *cmd = Some(Cmd::Paste { duplicate: false });
+    }
+    if ui.add_enabled(clip.duplicate, egui::Button::new("Coller (Dupliquer)")).clicked() {
+        *cmd = Some(Cmd::Paste { duplicate: true });
+    }
+    ui.separator();
+    match target {
+        Some((_, _, uuid)) => filter_items(ui, uuid, clip, filters, cmd),
+        None => {
+            ui.add_enabled(false, egui::Button::new("Copier les filtres"));
+            ui.add_enabled(false, egui::Button::new("Coller les filtres"));
+        }
+    }
 }
 
 /// Menu contextuel d'un élément de la liste des sources.
@@ -565,10 +691,11 @@ pub fn item_menu(
     uuid: &str,
     visible: bool,
     locked: bool,
-    can_paste: bool,
+    clip: &Clip,
+    filters: usize,
     cmd: &mut Option<Cmd>,
 ) {
-    ui.set_min_width(210.0);
+    ui.set_min_width(230.0);
     if ui.button(format!("{}  Renommer", icon::PENCIL_SIMPLE)).clicked() {
         *cmd = Some(Cmd::Rename(uuid.to_owned()));
     }
@@ -584,9 +711,12 @@ pub fn item_menu(
     if ui.button(format!("{g}  {t}")).clicked() {
         *cmd = Some(Cmd::Locked { scene: scene.to_owned(), id, on: !locked });
     }
+    ui.separator();
+    let target = (scene.to_owned(), id, uuid.to_owned());
+    clipboard_items(ui, Some(&target), clip, filters, cmd);
+    ui.separator();
     ui.menu_button("Transformer", |ui| {
-        let target = Some((scene.to_owned(), id, uuid.to_owned()));
-        crate::xform::transform_menu(ui, target, can_paste, cmd);
+        crate::xform::transform_menu(ui, Some(target.clone()), clip.transform, cmd);
     });
     ui.menu_button("Ordre", |ui| {
         for (label, to) in ORDER {

@@ -188,6 +188,12 @@ impl App {
         s.items.iter().find(|i| i.id == id).map(|i| (i.clone(), canvas))
     }
 
+    /// Nombre de filtres de la source choisie.
+    pub(crate) fn selected_filters(&self) -> usize {
+        let (Ok(l), Some(u)) = (&self.loaded, &self.selected) else { return 0 };
+        l.source(u).map_or(0, |s| s.filters.len())
+    }
+
     /// Élément choisi, avec la source, pour les menus.
     pub(crate) fn target(&self) -> Option<Target> {
         let (scene, id, _) = self.selected_item()?;

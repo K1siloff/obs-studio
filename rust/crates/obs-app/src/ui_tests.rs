@@ -268,3 +268,28 @@ fn menu_edition_transformer_et_fenetre() {
     h.run_steps(4);
     assert_eq!(item(&saved(&mut h, &dir), "A", "Fond").rot, 0.0);
 }
+
+#[test]
+fn copier_coller_une_source() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    h.get_by_label("Fond").click();
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::C);
+    h.run_steps(2);
+    h.get_by_label("B").click();
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::V);
+    h.run_steps(3);
+    h.get_by_label("Édition").click();
+    h.run_steps(3);
+    h.get_by_label("Coller (Dupliquer)").click();
+    h.run_steps(4);
+    let c = saved(&mut h, &dir);
+    assert_eq!(items(&c, "B"), vec!["Fond", "Fond 2"]);
+    let (_, b) = c.scenes().into_iter().find(|(s, _)| s.name == "B").unwrap();
+    // La référence garde la source ; le doublon en est une nouvelle.
+    assert_eq!(b.items[0].source_uuid, "00000000-0000-4000-8000-0000000000c1");
+    assert_ne!(b.items[1].source_uuid, "00000000-0000-4000-8000-0000000000c1");
+    assert!(c.sources().iter().any(|s| s.name == "Fond 2" && s.id == "color_source"));
+}
