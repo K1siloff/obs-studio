@@ -1169,6 +1169,8 @@ fn rows(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edi
                         ui.add(egui::DragValue::new(&mut v).range(range).speed(f64::from(d.step.max(1))).suffix(suffix))
                     }
                 });
+                let name = p.description().unwrap_or(p.name()).to_owned();
+                r.inner.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, p.enabled(), &name));
                 if r.inner.changed() {
                     edit = Some(Edit::Int(v));
                 }
@@ -1301,7 +1303,7 @@ fn rows(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edi
                 let warning = d.combo_type != ComboType::Editable
                     && d.items.iter().any(|it| it.disabled && list_value_eq(&it.value, s, &key));
                 label_cell_colored(ui, p, true, if warning { WARNING() } else { PARAGRAPH() });
-                edit = list_combo(ui, p.enabled(), &key, d, s);
+                edit = list_combo(ui, p.enabled(), &key, p.description().unwrap_or(p.name()), d, s);
             }
             PropertyKind::Color | PropertyKind::ColorAlpha => {
                 label_cell(ui, p, true);
@@ -1404,7 +1406,14 @@ fn list_edit(v: &ListValue) -> Edit {
     }
 }
 
-fn list_combo(ui: &mut egui::Ui, enabled: bool, key: &str, d: &obs_properties::ListData, s: &Data) -> Option<Edit> {
+fn list_combo(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    key: &str,
+    name: &str,
+    d: &obs_properties::ListData,
+    s: &Data,
+) -> Option<Edit> {
     let mut edit = None;
     ui.add_enabled_ui(enabled, |ui| {
         if d.combo_type == ComboType::Editable {
@@ -1455,7 +1464,7 @@ fn list_combo(ui: &mut egui::Ui, enabled: bool, key: &str, d: &obs_properties::L
                 _ => s.get_string(key).to_owned(),
             },
         };
-        egui::ComboBox::from_id_salt(("liste", key)).selected_text(text).width(360.0).show_ui(ui, |ui| {
+        let r = egui::ComboBox::from_id_salt(("liste", key)).selected_text(text).width(360.0).show_ui(ui, |ui| {
             for (i, it) in d.items.iter().enumerate() {
                 let sel = idx == Some(i);
                 let name = match &auto_name {
@@ -1467,6 +1476,7 @@ fn list_combo(ui: &mut egui::Ui, enabled: bool, key: &str, d: &obs_properties::L
                 }
             }
         });
+        r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, name));
     });
     edit
 }

@@ -6,13 +6,16 @@
 //!
 //! Les encodeurs proposés sont ceux qu'OBS a chargés (voir `encoders`).
 
+use crate::encoder_props::{self, NvCaps};
 use crate::encoders::{Encoders, codec_of};
+use crate::props::ViewState;
 use crate::settings::group;
 use crate::settings_general::check;
 use crate::settings_stream::StreamForm;
 use crate::theme::*;
 use eframe::egui::{self, RichText};
 use obs_config::Config;
+use obs_data::Data;
 
 /// Formats d'enregistrement (`LoadFormats`) ; HLS n'existe qu'en avancé.
 const FORMATS: [(&str, &str); 10] = [
@@ -362,8 +365,9 @@ pub(crate) struct OutputForm {
     pub tab: AdvTab,
     /// Confirmation de la qualité sans perte (`SimpleRecordingQualityLosslessWarning`).
     ask_lossless: bool,
-    stream_bitrate: (i64, String),
-    rec_bitrate: (i64, String),
+    /// Réglages des encodeurs vidéo (`streamEncoder.json`, `recordEncoder.json`).
+    pub stream_props: EncEdit,
+    pub rec_props: EncEdit,
     /// Piste de VOD proposée (service Twitch, ou serveur personnalisé
     /// quand `EnableCustomServerVodTrack` est coché) : `UpdateVodTrackSetting`.
     pub vod_offered: bool,
@@ -373,21 +377,87 @@ pub(crate) struct OutputForm {
     last_quality: String,
 }
 
-/// `bitrate` et `rate_control` d'un fichier d'encodeur du profil.
-fn encoder_rate(profile_dir: &std::path::Path, file: &str, id: &str) -> (i64, String) {
-    let (mut b, rc) = crate::encoders::default_rate(id);
-    let mut rc = rc.to_owned();
-    if let Ok(text) = std::fs::read_to_string(profile_dir.join(file))
-        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
-    {
-        if let Some(x) = v.get("bitrate").and_then(serde_json::Value::as_i64) {
-            b = x;
-        }
-        if let Some(x) = v.get("rate_control").and_then(serde_json::Value::as_str) {
-            rc = x.to_owned();
+/// Réglages d'un encodeur vidéo du mode avancé
+/// (`CreateEncoderPropertyView`) : ceux du fichier du profil pour
+/// l'encodeur enregistré, vides dès qu'on en choisit un autre.
+pub(crate) struct EncEdit {
+    /// Réglages lus dans le fichier du profil.
+    file: Data,
+    /// Encodeur affiché et ses valeurs (celles de l'utilisateur seules).
+    id: String,
+    pub data: Data,
+    /// L'encodeur a changé depuis le chargement : il repart de zéro.
+    reset: bool,
+    /// Une propriété a été modifiée.
+    pub edited: bool,
+    /// Vue pas encore dessinée : ses premières écritures (valeur absente
+    /// d'une liste remplacée par le premier élément) viennent de la
+    /// construction de la vue d'OBS, pas de l'utilisateur.
+    fresh: bool,
+    view: ViewState,
+}
+
+impl EncEdit {
+    fn load(path: &std::path::Path, id: &str) -> Self {
+        let file = Data::from_json_file_safe(path, Some("bak")).unwrap_or_default();
+        Self {
+            data: file.clone(),
+            file,
+            id: id.to_owned(),
+            reset: false,
+            edited: false,
+            fresh: true,
+            view: ViewState::default(),
         }
     }
-    (b, rc)
+
+    /// Suit l'encodeur choisi (`on_advOutEncoder_currentIndexChanged`).
+    fn sync(&mut self, id: &str) {
+        if self.id != id {
+            self.id = id.to_owned();
+            self.data = Data::new();
+            self.reset = true;
+            self.edited = false;
+            self.fresh = true;
+            self.view = ViewState::default();
+        }
+    }
+
+    fn changed(&self) -> bool {
+        self.reset || self.edited
+    }
+
+    /// Réglages effectifs : valeurs de l'utilisateur sur les défauts.
+    fn effective(&self, caps: &NvCaps) -> Data {
+        let mut s = self.data.clone();
+        encoder_props::defaults(&self.id, caps, &mut s);
+        s
+    }
+
+    /// `bitrate` et `rate_control` effectifs.
+    fn rate(&self, caps: &NvCaps) -> (i64, String) {
+        if encoder_props::ported(&self.id) {
+            let e = self.effective(caps);
+            return (e.get_int("bitrate"), e.get_string("rate_control").to_owned());
+        }
+        let (mut b, rc) = crate::encoders::default_rate(&self.id);
+        let mut rc = rc.to_owned();
+        if self.data.has_user_value("bitrate") {
+            b = self.data.get_int("bitrate");
+        }
+        if self.data.has_user_value("rate_control") {
+            self.data.get_string("rate_control").clone_into(&mut rc);
+        }
+        (b, rc)
+    }
+
+    /// `WriteJsonData` : réglages enregistrés quand ils ont changé.
+    fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        if self.reset || (self.edited && self.data != self.file) {
+            self.data.save_json_safe(path, "tmp", Some("bak"))?;
+        }
+        Ok(())
+    }
 }
 
 impl OutputForm {
@@ -526,8 +596,8 @@ impl OutputForm {
         }
         let mut sys = sysinfo::System::new();
         sys.refresh_memory();
-        let stream_bitrate = encoder_rate(profile_dir, "streamEncoder.json", &shown.stream.encoder);
-        let rec_bitrate = encoder_rate(profile_dir, "recordEncoder.json", &shown.rec.encoder);
+        let stream_props = EncEdit::load(&profile_dir.join("streamEncoder.json"), &shown.stream.encoder);
+        let rec_props = EncEdit::load(&profile_dir.join("recordEncoder.json"), &shown.rec.encoder);
         let mut raw = raw;
         // Les champs de mise à l'échelle préremplis ne comptent pas comme
         // modifiés (OBS ne les enregistre que s'ils sont touchés).
@@ -544,8 +614,8 @@ impl OutputForm {
             mem_total: sys.total_memory(),
             tab: AdvTab::Streaming,
             ask_lossless: false,
-            stream_bitrate,
-            rec_bitrate,
+            stream_props,
+            rec_props,
             vod_offered: false,
             custom_vod,
             profile_dir: profile_dir.to_owned(),
@@ -553,36 +623,27 @@ impl OutputForm {
         }
     }
 
-    /// `WriteJsonData` : un encodeur changé repart de ses réglages par
-    /// défaut (`CreateEncoderPropertyView` sans fichier), enregistrés vides.
-    pub fn save_encoder_files(&self) -> std::io::Result<()> {
-        let empty = obs_data::Data::new();
-        if self.now.stream.encoder != self.raw.stream.encoder {
-            empty.save_json_safe(self.profile_dir.join("streamEncoder.json"), "tmp", Some("bak"))?;
-        }
-        if self.now.rec.encoder != self.raw.rec.encoder && self.now.rec.encoder != "none" {
-            empty.save_json_safe(self.profile_dir.join("recordEncoder.json"), "tmp", Some("bak"))?;
+    /// `WriteJsonData` des deux encodeurs vidéo.
+    pub fn save_encoder_files(&mut self) -> std::io::Result<()> {
+        self.sync_encoders();
+        self.stream_props.save(&self.profile_dir.join("streamEncoder.json"))?;
+        if self.now.rec.encoder != "none" {
+            self.rec_props.save(&self.profile_dir.join("recordEncoder.json"))?;
         }
         Ok(())
+    }
+
+    /// Aligne les réglages d'encodeur sur les encodeurs choisis.
+    pub fn sync_encoders(&mut self) {
+        self.stream_props.sync(&self.now.stream.encoder);
+        self.rec_props.sync(&self.now.rec.encoder);
     }
 
     /// Débit et contrôle du débit de l'encodeur d'enregistrement
     /// (`AdvReplayBufferChanged`).
     fn rec_rate(&self) -> (i64, String) {
-        let n = &self.now;
-        if n.rec.encoder == "none" {
-            if n.stream.encoder == self.raw.stream.encoder {
-                self.stream_bitrate.clone()
-            } else {
-                let (b, r) = crate::encoders::default_rate(&n.stream.encoder);
-                (b, r.to_owned())
-            }
-        } else if n.rec.encoder == self.raw.rec.encoder {
-            self.rec_bitrate.clone()
-        } else {
-            let (b, r) = crate::encoders::default_rate(&n.rec.encoder);
-            (b, r.to_owned())
-        }
+        let caps = encoder_props::nvenc_caps().unwrap_or_default();
+        if self.now.rec.encoder == "none" { self.stream_props.rate(&caps) } else { self.rec_props.rate(&caps) }
     }
 
     /// Plafond de mémoire (75 % de la mémoire installée).
@@ -591,7 +652,7 @@ impl OutputForm {
     }
 
     pub fn any(&self) -> bool {
-        self.now != self.original
+        self.now != self.original || self.stream_props.changed() || self.rec_props.changed()
     }
 
     /// Encodeurs vidéo du mode simple pour la diffusion (`ResetEncoders`).
@@ -1044,6 +1105,7 @@ fn estimate_note(ui: &mut egui::Ui, seconds: i64, kbps: i64, max_mb: i64) {
 
 pub(crate) fn output_page(ui: &mut egui::Ui, f: &mut OutputForm, stream: &StreamForm) {
     f.vod_offered = stream.service_name() == Some("Twitch") || (f.custom_vod && stream.is_custom());
+    f.sync_encoders();
     let o = f.original.clone();
     group(ui, "", |ui| {
         grid(ui, "sortie-mode", |ui| {
@@ -1457,9 +1519,26 @@ fn rescale_row(ui: &mut egui::Ui, salt: &str, filter: &mut i64, res: &mut String
     });
 }
 
-/// Réglages enregistrés de l'encodeur (débit, contrôle du débit).
-fn encoder_summary(ui: &mut egui::Ui, rate: &(i64, String), file: &str, changed: bool) {
-    let t = if changed {
+/// Propriétés de l'encodeur (`CreateEncoderPropertyView`) ; pour un
+/// encodeur non porté, son débit et son contrôle du débit.
+fn encoder_view(ui: &mut egui::Ui, e: &mut EncEdit, file: &str) {
+    let caps = encoder_props::nvenc_caps().unwrap_or_default();
+    if let Some(mut props) = encoder_props::properties(&e.id, &caps) {
+        let mut eff = e.effective(&caps);
+        props.apply_settings(&mut eff);
+        let mut edits = Vec::new();
+        ui.push_id(file, |ui| crate::props::view(ui, &props, &eff, &mut e.view, &mut edits));
+        if !edits.is_empty() {
+            for (k, v) in edits {
+                crate::props::apply(&mut e.data, &k, v);
+            }
+            e.edited |= !e.fresh;
+        }
+        e.fresh = false;
+        return;
+    }
+    let rate = e.rate(&caps);
+    let t = if e.reset {
         "Nouvel encodeur : il repartira de ses réglages par défaut.".to_owned()
     } else if rate.0 > 0 || !rate.1.is_empty() {
         format!("Débit : {} Kbps · Contrôle du débit : {} ({file})", rate.0, rate.1.to_uppercase())
@@ -1531,8 +1610,7 @@ fn adv_streaming(ui: &mut egui::Ui, f: &mut OutputForm, stream: &StreamForm, o: 
         });
     });
     group(ui, "Paramètres de l'encodeur", |ui| {
-        let changed = f.now.stream.encoder != f.raw.stream.encoder;
-        encoder_summary(ui, &f.stream_bitrate, "streamEncoder.json", changed);
+        encoder_view(ui, &mut f.stream_props, "streamEncoder.json");
     });
 }
 
@@ -1701,8 +1779,7 @@ fn adv_recording(ui: &mut egui::Ui, f: &mut OutputForm, o: &OutputValues) {
     });
     if f.now.rec.encoder != "none" {
         group(ui, "Paramètres de l'encodeur", |ui| {
-            let changed = f.now.rec.encoder != f.raw.rec.encoder;
-            encoder_summary(ui, &f.rec_bitrate, "recordEncoder.json", changed);
+            encoder_view(ui, &mut f.rec_props, "recordEncoder.json");
         });
     }
 }

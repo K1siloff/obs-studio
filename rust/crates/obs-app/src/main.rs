@@ -28,6 +28,7 @@ mod doc;
 mod docks;
 mod edit;
 mod editor;
+mod encoder_props;
 mod encoders;
 mod filters_dialog;
 mod filters_ui;

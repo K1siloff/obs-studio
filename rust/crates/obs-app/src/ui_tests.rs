@@ -340,7 +340,7 @@ fn proprietes_ok_annuler_et_valeurs_par_defaut() {
     h.get_all_by_label(&label).max_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap().click();
     h.run_steps(4);
     assert!(h.query_by_label("Propriétés pour « Fond »").is_some());
-    assert!(h.query_by_label("Largeur").is_some() && h.query_by_label("Hauteur").is_some());
+    assert!(h.query_all_by_label("Largeur").next().is_some() && h.query_all_by_label("Hauteur").next().is_some());
     // Deux changements : une seule étape d'annulation, même espacés.
     h.state_mut().apply_props(vec![("width".into(), Edit::Int(640))]);
     h.run_steps(2);
@@ -2047,10 +2047,11 @@ fn fenetre_filtres() {
     assert_eq!(label(&h).as_deref(), Some("Ajouter « Rogner / Encadrer »"));
 
     // Ses propriétés : « Relatif » décoché, X et Y à la place de gauche/haut.
-    assert!(h.query_by_label("À gauche").is_some());
+    assert!(h.query_all_by_label("À gauche").next().is_some());
     h.get_by_label("Relatif").click();
     h.run_steps(3);
-    assert!(h.query_by_label("X").is_some() && h.query_by_label("Largeur").is_some());
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::SpinButton, "X").is_some());
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::SpinButton, "Largeur").is_some());
     let f = fond(&mut h);
     assert!(!f.get_array("filters").unwrap().iter().next().unwrap().get_obj("settings").unwrap().get_bool("relative"));
     assert_eq!(label(&h).as_deref(), Some("les modifications du filtre pour « Rogner / Encadrer »"));
@@ -2156,7 +2157,7 @@ fn fenetre_filtres() {
     let f = a.get_array("filters").unwrap().iter().next().cloned().unwrap();
     assert_eq!(f.get_string("versioned_id"), "chroma_key_filter_v2");
     // Couleur-clé cachée tant que le type n'est pas « Couleur personnalisée ».
-    assert!(h.query_by_label("Similitude (1-1000)").is_some() && h.query_by_label("Couleur-clé").is_none());
+    assert!(h.query_all_by_label("Similitude (1-1000)").next().is_some() && h.query_by_label("Couleur-clé").is_none());
 }
 
 #[test]
@@ -2213,11 +2214,20 @@ fn parametres_sortie_appliques() {
     h.run_steps(3);
     h.get_by_label("Avancé").click();
     h.run_steps(3);
-    assert!(h.query_by_label_contains("Débit : 8000 Kbps").is_some());
+    // Propriétés du x264 enregistré : le débit du fichier du profil.
+    assert_eq!(h.state().settings.as_ref().unwrap().output.stream_props.data.get_int("bitrate"), 8000);
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::SpinButton, "Débit").is_some());
     h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Encodeur vidéo").click();
     h.run_steps(3);
     h.get_by_label("NVIDIA NVENC H.264").click();
     h.run_steps(3);
+    // Propriétés de NVENC : QP constant, le débit laisse place au QP.
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Contrôle du débit").click();
+    h.run_steps(3);
+    h.get_by_label("QP Constant").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::SpinButton, "Débit").is_none());
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::SpinButton, "QP Constant").is_some());
     if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT2") {
         h.render().expect("rendu wgpu").save(p).unwrap();
     }
@@ -2237,6 +2247,9 @@ fn parametres_sortie_appliques() {
     assert_eq!(c.get_int("SimpleOutput", "RecTracks"), 1);
     // Valeurs non touchées : pas écrites.
     assert!(c.get_string("SimpleOutput", "VBitrate").is_none());
-    // Nouvel encodeur : ses réglages repartent de zéro.
-    assert_eq!(std::fs::read_to_string(prof.join("streamEncoder.json")).unwrap().trim(), "{}");
+    // Nouvel encodeur : ses réglages repartent de zéro, seul le contrôle
+    // du débit choisi est enregistré.
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(prof.join("streamEncoder.json")).unwrap()).unwrap();
+    assert_eq!(json, serde_json::json!({ "rate_control": "CQP" }));
 }
