@@ -1844,3 +1844,162 @@ fn barre_d_outils_sources() {
     assert!(h.query_by_label("Sélectionner une couleur").is_some());
     assert!(h.query_by_label("Texte de la source").is_none());
 }
+
+/// Fenêtre Filtres d'OBS sur une source vidéo : ajouter (nom demandé),
+/// régler, monter, masquer, renommer, supprimer, copier puis coller sur une
+/// autre source ; tout est écrit dans la collection, chaque fois avec son
+/// étape d'annulation.
+#[test]
+fn fenetre_filtres() {
+    use egui::accesskit::Role;
+    use egui_phosphor::regular as ic;
+    let dir = fixture();
+    let mut h = harness(&dir);
+    h.set_size(egui::vec2(1400.0, 900.0));
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::ListItem, "Fond").click();
+    h.run_steps(3);
+    h.get_by_label(&format!("{}  Filtres", ic::FUNNEL)).click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Filtres pour « Fond »").is_some());
+    assert!(h.query_by_label("Filtres d'effets").is_some());
+    assert!(h.query_by_label("Filtres audio/vidéo").is_none(), "couleur : ni audio ni vidéo asynchrone");
+    let fond = |h: &mut Harness<'static, App>| {
+        let c = saved(h, &dir);
+        c.data.get_array("sources").unwrap().iter().find(|s| s.get_string("name") == "Fond").cloned().unwrap()
+    };
+    let names = |d: &obs_data::Data| -> Vec<String> {
+        d.get_array("filters").map(|a| a.iter().map(|f| f.get_string("name").to_owned()).collect()).unwrap_or_default()
+    };
+    let label = |h: &Harness<'static, App>| h.state().doc.as_ref().unwrap().undo_label().map(str::to_owned);
+
+    // Ajouter > Rogner / Encadrer, nom proposé gardé.
+    let add = |h: &mut Harness<'static, App>, what: &str| {
+        h.get_by_label("Ajouter").click();
+        h.run_steps(3);
+        h.get_by_label(what).click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Veuillez préciser le nom du filtre").is_some());
+        h.get_by_label("OK").click();
+        h.run_steps(4);
+    };
+    add(&mut h, "Rogner / Encadrer");
+    let f = fond(&mut h);
+    let crop = f.get_array("filters").unwrap().iter().next().cloned().unwrap();
+    assert_eq!(crop.get_string("name"), "Rogner / Encadrer");
+    assert_eq!((crop.get_string("id"), crop.get_string("versioned_id")), ("crop_filter", "crop_filter"));
+    assert!(crop.get_bool("enabled"));
+    assert_eq!(label(&h).as_deref(), Some("Ajouter « Rogner / Encadrer »"));
+
+    // Ses propriétés : « Relatif » décoché, X et Y à la place de gauche/haut.
+    assert!(h.query_by_label("À gauche").is_some());
+    h.get_by_label("Relatif").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("X").is_some() && h.query_by_label("Largeur").is_some());
+    let f = fond(&mut h);
+    assert!(!f.get_array("filters").unwrap().iter().next().unwrap().get_obj("settings").unwrap().get_bool("relative"));
+    assert_eq!(label(&h).as_deref(), Some("les modifications du filtre pour « Rogner / Encadrer »"));
+
+    // Un deuxième, monté au-dessus du premier.
+    add(&mut h, "Accentuer");
+    h.get_by_label("Déplacer vers le haut").click();
+    h.run_steps(3);
+    assert_eq!(names(&fond(&mut h)), vec!["Accentuer", "Rogner / Encadrer"]);
+    assert_eq!(label(&h).as_deref(), Some("Monter « Accentuer » d'un cran dans « Fond »"));
+
+    // Masquer avec l'œil.
+    h.get_by_label("Visible : Rogner / Encadrer").click();
+    h.run_steps(3);
+    let f = fond(&mut h);
+    assert!(!f.get_array("filters").unwrap().iter().nth(1).unwrap().get_bool("enabled"));
+    assert_eq!(label(&h).as_deref(), Some("Masquer « Rogner / Encadrer » dans « Fond »"));
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+
+    // Renommer depuis le clic droit.
+    // La liste des sources montre aussi les filtres : la ligne de la fenêtre
+    // est la plus haute.
+    fn row<'a>(h: &'a Harness<'static, App>, name: &'a str) -> egui_kittest::Node<'a> {
+        h.get_all_by_role_and_label(Role::ListItem, name)
+            .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+            .unwrap()
+    }
+    row(&h, "Rogner / Encadrer").click_secondary();
+    h.run_steps(3);
+    h.get_by_label(&format!("{}  Renommer F2", ic::PENCIL_SIMPLE)).click();
+    h.run_steps(3);
+    // Le champ a le focus, son texte est sélectionné : la saisie le remplace.
+    h.event(egui::Event::Text("Recadrage".into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(names(&fond(&mut h)), vec!["Accentuer", "Recadrage"]);
+    assert_eq!(label(&h).as_deref(), Some("Renommer « Recadrage »"));
+
+    // Supprimer « Accentuer » (confirmation d'OBS).
+    row(&h, "Accentuer").click();
+    h.run_steps(2);
+    h.get_by_label("Supprimer").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Êtes-vous sûr de vouloir supprimer « Accentuer » ?").is_some());
+    h.get_by_label("Oui").click();
+    h.run_steps(3);
+    assert_eq!(names(&fond(&mut h)), vec!["Recadrage"]);
+    assert_eq!(label(&h).as_deref(), Some("Supprimer « Accentuer »"));
+
+    // Copier, fermer, puis coller dans les filtres de « Titre ».
+    row(&h, "Recadrage").click_secondary();
+    h.run_steps(3);
+    h.get_by_label(&format!("{}  Copier", ic::COPY_SIMPLE)).click();
+    h.run_steps(2);
+    h.get_by_label("Fermer").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Filtres pour « Fond »").is_none());
+    h.state_mut().open_filters("00000000-0000-4000-8000-0000000000c2");
+    h.run_steps(4);
+    let title = h.get_by_label("Filtres d'effets").rect();
+    let at = egui::pos2(title.center().x, title.bottom() + 60.0);
+    h.hover_at(at);
+    h.step();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.run_steps(3);
+    h.get_by_label(&format!("{}  Coller", ic::CLIPBOARD_TEXT)).click();
+    h.run_steps(3);
+    let c = saved(&mut h, &dir);
+    let titre = c.data.get_array("sources").unwrap().iter().find(|s| s.get_string("name") == "Titre").cloned().unwrap();
+    let pasted = titre.get_array("filters").unwrap().iter().next().cloned().unwrap();
+    assert_eq!(pasted.get_string("name"), "Recadrage");
+    assert!(!pasted.get_bool("enabled"), "l'état du modèle suit");
+    assert!(!pasted.get_obj("settings").unwrap().get_bool("relative"));
+    assert_eq!(label(&h).as_deref(), Some("Copier le filtre de « Recadrage » vers « Titre »"));
+    // Annuler retire le filtre collé.
+    h.state_mut().doc.as_mut().unwrap().undo();
+    let c = saved(&mut h, &dir);
+    let titre = c.data.get_array("sources").unwrap().iter().find(|s| s.get_string("name") == "Titre").cloned().unwrap();
+    assert!(titre.get_array("filters").is_none_or(|a| a.is_empty()));
+
+    // Filtres d'une scène : même fenêtre, liste d'effets seule.
+    h.state_mut().open_filters("00000000-0000-4000-8000-00000000000a");
+    h.run_steps(4);
+    assert!(h.query_by_label("Filtres pour « A »").is_some());
+    h.get_all_by_label("Ajouter").last().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Incrustation par chrominance (Chroma Key)").click();
+    h.run_steps(3);
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    let c = saved(&mut h, &dir);
+    let a = c.data.get_array("sources").unwrap().iter().find(|s| s.get_string("name") == "A").cloned().unwrap();
+    let f = a.get_array("filters").unwrap().iter().next().cloned().unwrap();
+    assert_eq!(f.get_string("versioned_id"), "chroma_key_filter_v2");
+    // Couleur-clé cachée tant que le type n'est pas « Couleur personnalisée ».
+    assert!(h.query_by_label("Similitude (1-1000)").is_some() && h.query_by_label("Couleur-clé").is_none());
+}

@@ -158,6 +158,8 @@ pub enum Cmd {
     PasteFilters(String),
     /// Fenêtre « Propriétés » d'une source.
     Properties(String),
+    /// Fenêtre « Filtres » d'une source ou d'une scène.
+    Filters(String),
 }
 
 /// Ce que les menus peuvent coller (`OBSBasic::UpdateEditMenu`).
@@ -239,6 +241,7 @@ impl App {
                 return;
             }
             Cmd::Properties(uuid) => return self.open_properties(&uuid),
+            Cmd::Filters(uuid) => return self.open_filters(&uuid),
             Cmd::CustomColor { scene, id } => return self.open_color_dialog(scene, id),
             Cmd::CopyTransition(t) => {
                 self.copied_transition = Some(t);
@@ -433,7 +436,8 @@ impl App {
             | Cmd::CustomColor { .. }
             | Cmd::CopyTransition(_)
             | Cmd::TransitionProps { .. }
-            | Cmd::Properties(_) => false,
+            | Cmd::Properties(_)
+            | Cmd::Filters(_) => false,
         };
         if changed {
             self.refresh();
@@ -939,6 +943,9 @@ pub fn scene_menu(
     }
     ui.separator();
     filter_items(ui, uuid, clip, filters, cmd);
+    if ui.button(format!("{}  Filtres", icon::FUNNEL)).clicked() {
+        *cmd = Some(Cmd::Filters(uuid.to_owned()));
+    }
     ui.separator();
     ui.menu_button("Ordre", |ui| {
         for (label, to) in ORDER {
@@ -1067,6 +1074,9 @@ pub fn item_menu(
         *cmd = Some(Cmd::Group { scene: scene.to_owned(), id });
     }
     ui.separator();
+    if ui.button(format!("{}  Filtres", icon::FUNNEL)).clicked() {
+        *cmd = Some(Cmd::Filters(uuid.to_owned()));
+    }
     if ui.button(format!("{}  Propriétés", icon::GEAR_SIX)).clicked() {
         *cmd = Some(Cmd::Properties(uuid.to_owned()));
     }

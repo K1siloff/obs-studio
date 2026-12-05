@@ -1204,14 +1204,22 @@ fn rows(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edi
             PropertyKind::Text(d) => {
                 if d.text_type == TextType::Info {
                     // Message (avertissement de compatibilité…) : texte long,
-                    // sinon description, avec ses liens.
-                    ui.label(RichText::new(p.description().unwrap_or("")).color(PARAGRAPH));
+                    // sinon valeur, avec ses liens. Sans valeur ni texte long,
+                    // la description prend la place de la valeur et la ligne
+                    // n'a pas de libellé (`AddText`, `OBS_TEXT_INFO`).
+                    let bare = s.get_string(&key).is_empty() && p.long_description().is_none();
+                    let desc = p.description().unwrap_or("");
+                    ui.label(RichText::new(if bare { "" } else { desc }).color(PARAGRAPH));
                     let (glyph, c) = match d.info_type {
                         TextInfoType::Warning => (icon::WARNING, INFO),
                         TextInfoType::Error => (icon::WARNING_OCTAGON, WARNING),
                         TextInfoType::Normal => (icon::INFO, PARAGRAPH),
                     };
-                    let text = p.long_description().unwrap_or(s.get_string(&key)).to_owned();
+                    let text = if bare {
+                        desc.to_owned()
+                    } else {
+                        p.long_description().unwrap_or(s.get_string(&key)).to_owned()
+                    };
                     if text.is_empty() {
                         ui.label("");
                     } else {

@@ -992,6 +992,142 @@ impl Doc {
         self.edit_source(&label, to, |s| s.filters = filters)
     }
 
+    /// Un filtre et la source qui le porte, cherchés partout.
+    pub fn filter_by_uuid(&self, uuid: &str) -> Option<(Source, Source)> {
+        let mut all = self.coll.sources();
+        all.extend(self.coll.groups());
+        for key in crate::model::GLOBAL_AUDIO {
+            if let Some(d) = self.coll.data.get_obj(key) {
+                all.push(Source::from_data(d));
+            }
+        }
+        all.into_iter().find_map(|s| {
+            let f = s.filters.iter().find(|f| f.uuid == uuid)?.clone();
+            Some((s, f))
+        })
+    }
+
+    /// Ajoute un filtre neuf en fin de liste (`obs_source_create` puis
+    /// `obs_source_filter_add`) ; rend son UUID.
+    pub fn add_filter(&mut self, parent: &str, id: &str, versioned: &str, name: &str) -> Option<String> {
+        let f = Source::from_data(&self.new_source_data(name, id, versioned));
+        let uuid = f.uuid.clone();
+        self.edit_source(&format!("Ajouter « {name} »"), parent, |s| s.filters.push(f)).then_some(uuid)
+    }
+
+    /// « Dupliquer » de la fenêtre Filtres : `obs_source_duplicate` puis
+    /// l'état activé du modèle.
+    pub fn duplicate_filter(&mut self, parent: &str, filter: &str, name: &str) -> Option<String> {
+        let src = self.source_by_uuid(parent)?;
+        let from = src.filters.iter().find(|f| f.uuid == filter)?;
+        let mut d = self.duplicate_plain(from, name);
+        d.enabled = from.enabled;
+        d.filters.clear();
+        let uuid = d.uuid.clone();
+        self.edit_source(&format!("Ajouter « {name} »"), parent, |s| s.filters.push(d)).then_some(uuid)
+    }
+
+    fn filter_name(&self, parent: &str, filter: &str) -> Option<(String, String)> {
+        let src = self.source_by_uuid(parent)?;
+        let f = src.filters.iter().find(|f| f.uuid == filter)?;
+        Some((src.name.clone(), f.name.clone()))
+    }
+
+    pub fn remove_filter(&mut self, parent: &str, filter: &str) -> bool {
+        let Some((_, name)) = self.filter_name(parent, filter) else { return false };
+        self.edit_source(&format!("Supprimer « {name} »"), parent, |s| s.filters.retain(|f| f.uuid != filter))
+    }
+
+    pub fn rename_filter(&mut self, parent: &str, filter: &str, name: &str) -> bool {
+        self.edit_source(&format!("Renommer « {name} »"), parent, |s| {
+            if let Some(f) = s.filters.iter_mut().find(|f| f.uuid == filter) {
+                f.name = name.to_owned();
+            }
+        })
+    }
+
+    /// Case de visibilité d'un filtre (`obs_source_set_enabled`).
+    pub fn set_filter_enabled(&mut self, parent: &str, filter: &str, on: bool) -> bool {
+        let Some((src, name)) = self.filter_name(parent, filter) else { return false };
+        let label = if on {
+            format!("Afficher « {name} » dans « {src} »")
+        } else {
+            format!("Masquer « {name} » dans « {src} »")
+        };
+        self.edit_source(&label, parent, |s| {
+            if let Some(f) = s.filters.iter_mut().find(|f| f.uuid == filter) {
+                f.enabled = on;
+            }
+        })
+    }
+
+    /// Monter ou descendre un filtre parmi ceux de sa liste
+    /// (`move_filter_dir` : les filtres de l'autre liste sont sautés).
+    pub fn move_filter(&mut self, parent: &str, filter: &str, up: bool) -> bool {
+        let Some((src, name)) = self.filter_name(parent, filter) else { return false };
+        let label = if up {
+            format!("Monter « {name} » d'un cran dans « {src} »")
+        } else {
+            format!("Descendre « {name} » d'un cran dans « {src} »")
+        };
+        self.edit_source(&label, parent, |s| {
+            let kind = |f: &Source| crate::props_filters::is_async(filter_type(f));
+            let Some(i) = s.filters.iter().position(|f| f.uuid == filter) else { return };
+            let k = kind(&s.filters[i]);
+            let to = if up {
+                (0..i).rev().find(|&j| kind(&s.filters[j]) == k)
+            } else {
+                (i + 1..s.filters.len()).find(|&j| kind(&s.filters[j]) == k)
+            };
+            if let Some(j) = to {
+                let f = s.filters.remove(i);
+                s.filters.insert(j, f);
+            }
+        })
+    }
+
+    /// Réglages d'un filtre (`FilterChangeUndoRedo`) ; les changements
+    /// rapprochés du même filtre forment une seule étape.
+    pub fn edit_filter(&mut self, parent: &str, filter: &str, f: impl FnOnce(&mut Data)) -> bool {
+        let Some((_, name)) = self.filter_name(parent, filter) else { return false };
+        self.edit_source(&format!("les modifications du filtre pour « {name} »"), parent, |s| {
+            if let Some(x) = s.filters.iter_mut().find(|x| x.uuid == filter) {
+                f(&mut x.settings);
+            }
+        })
+    }
+
+    /// Valeurs posées par les rappels du filtre, sans étape d'annulation.
+    pub fn edit_filter_quiet(&mut self, parent: &str, filter: &str, f: impl FnOnce(&mut Data)) -> bool {
+        self.edit_source_quiet(parent, |s| {
+            if let Some(x) = s.filters.iter_mut().find(|x| x.uuid == filter) {
+                f(&mut x.settings);
+            }
+        })
+    }
+
+    /// Coller un filtre copié (`obs_source_copy_single_filter`) : refusé
+    /// si la source n'a pas ce qu'il demande, nom libre « nom 2 »…
+    pub fn paste_filter(&mut self, filter: &str, to: &str) -> bool {
+        let Some((_, f)) = self.filter_by_uuid(filter) else { return false };
+        let Some(dst) = self.source_by_uuid(to) else { return false };
+        let flags = crate::props_filters::info(filter_type(&f)).map_or(0, |t| t.flags);
+        if !crate::props_filters::source_accepts(crate::props_filters::source_flags(&dst.id), flags) {
+            return false;
+        }
+        let mut name = f.name.clone();
+        let mut inc = 0;
+        while dst.filters.iter().any(|x| x.name == name) {
+            inc += 1;
+            name = format!("{} {}", f.name, inc + 1);
+        }
+        let mut d = self.duplicate_plain(&f, &name);
+        d.enabled = f.enabled;
+        d.filters.clear();
+        let label = format!("Copier le filtre de « {} » vers « {} »", f.name, dst.name);
+        self.edit_source(&label, to, |s| s.filters.push(d))
+    }
+
     /// Colle une source copiée dans `scene` (`pasteSceneItem`) : une
     /// référence, ou un doublon (`name 2`…). Rend l'UUID collé et le numéro
     /// de l'élément ; `None` si la source n'existe plus ou ne peut pas être
@@ -1065,6 +1201,11 @@ pub fn obs_running(sys: &mut sysinfo::System) -> bool {
         let n = p.name().to_string_lossy().to_ascii_lowercase();
         n == "obs64.exe" || n == "obs32.exe" || n == "obs.exe"
     })
+}
+
+/// Identifiant versionné d'un filtre (l'ancien format n'en a pas).
+pub(crate) fn filter_type(f: &Source) -> &str {
+    if f.versioned_id.is_empty() { &f.id } else { &f.versioned_id }
 }
 
 #[cfg(test)]

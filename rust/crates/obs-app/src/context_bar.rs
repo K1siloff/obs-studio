@@ -148,10 +148,7 @@ impl App {
         {
             open_props = true;
         }
-        let audio = self.strips.iter().any(|s| s.uuid == src.uuid);
-        let f = ui.add_enabled(audio, egui::Button::new(button_text(icon::FUNNEL, "Filtres", size)));
-        let f = if audio { f } else { f.on_disabled_hover_text("Filtres vidéo : pas encore portés") };
-        if f.clicked() {
+        if ui.add(egui::Button::new(button_text(icon::FUNNEL, "Filtres", size))).clicked() {
             open_filters = true;
         }
         let mut edits: Vec<(&'static str, Edit)> = Vec::new();
@@ -174,7 +171,7 @@ impl App {
             self.open_properties(&src.uuid);
         }
         if open_filters {
-            self.strip_action(crate::filters_ui::StripAction::Filters(src.uuid.clone()));
+            self.open_filters(&src.uuid);
         }
         if !edits.is_empty() {
             self.ctx_edit(&src.uuid, &src.name, edits);

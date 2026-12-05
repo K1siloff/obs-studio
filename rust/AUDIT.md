@@ -63,7 +63,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Changer de scène au clic | Fait | |
 | Ajouter, supprimer, renommer, dupliquer une scène | Fait | renommage sur place, suppression confirmée, annulable |
 | Réordonner (glisser, flèches) | Fait | glisser-déposer animé, flèches, menu |
-| Filtres de scène | Absent | |
+| Filtres de scène | Fait | Clic droit d'une scène > Filtres : la fenêtre Filtres d'OBS (voir « Filtres d'une source »), liste d'effets seule comme pour une source sans audio. L'image filtrée attend le moteur de rendu (ligne « Filtres vidéo »). |
 | Transition propre à une scène, durée | Fait | Clic droit d'une scène > Forcer une transition (Aucune, les transitions de la collection, durée 50 à 20000 ms), rangée comme OBS dans `private_settings` (`transition`, `transition_duration`, 300 par défaut) sans étape d'annulation. OBS l'applique ; le passage au programme d'ici reste instantané tant qu'il n'y a pas de moteur de rendu. |
 | Afficher dans la multivue | Fait | Case du clic droit d'une scène, rangée comme OBS (`show_in_multiview`, vrai par défaut) ; la multivue elle-même est la ligne « Multivue ». |
 | Raccourcis de scène | Fait | « Passer à la scène » pour chaque scène (programme hors mode studio, aperçu en mode studio) et paire « Afficher / Cacher » pour chaque élément (`libobs.show_scene_item.<id>`), touches lues dans « hotkeys » de la scène ou du groupe, libellés suivis au renommage ; un appui ne crée pas d'étape d'annulation, comme OBS |
@@ -84,7 +84,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Réordonner (glisser, flèches) | Fait | glisser-déposer animé (dans la scène ou le groupe), flèches, menu |
 | Grouper, dégrouper | Fait | Clic droit > Grouper les éléments sélectionnés / Dissocier, portés de libobs (`obs_scene_insert_group`, `obs_sceneitem_group_ungroup`, `resize_group`, `get_ungrouped_transform`, `apply_group_transform`, `matrix4_inv`, ordre des additions de `vec4_dot`) : le groupe prend la place de l'élément le plus haut, rien ne bouge à l'écran, nom « Groupe », « Groupe 2 »… à saisir aussitôt ; dissocier renumérote et déplace les raccourcis Afficher/Masquer ; copies dégroupées réécrites à chaque enregistrement comme OBS. Les éléments d'un groupe se placent sur le canevas principal (`get_scene_dimensions`), corrigé au passage. Une seule source choisie à la fois (pas encore de sélection multiple) ; taille du groupe calculée avec les tailles connues de l'aperçu, OBS la recalcule à l'exécution. Pas de collection écrite par OBS avec groupes sous la main pour comparer octet par octet. |
 | Propriétés d'une source | Fait | fenêtre d'OBS (aperçu, Valeurs par défaut, OK, Annuler, une étape d'annulation) ; couleur, image, diaporama, texte GDI+, média, navigateur, capture audio d'entrée et de sortie (périphérique rouvert aussitôt), captures d'écran, de fenêtre, de jeu et audio d'application (vraies listes de fenêtres et d'écrans, base de compatibilité d'OBS) avec les listes d'OBS ; webcam et carte d'acquisition (vrais périphériques DirectShow, résolutions, FPS et formats tirés de leurs capacités, sélection automatique d'OBS) ; les boutons Activer / Configurer la vidéo / Réglages des entrées attendent la capture DirectShow |
-| Filtres d'une source | Partiel | filtres audio seulement (fenêtre Filtres audio) |
+| Filtres d'une source | Fait | Fenêtre « Filtres pour « … » » d'`OBSBasicFilters` (`filters_dialog.rs`) ouverte par la barre Sources, le clic droit d'une source ou d'une scène et le menu d'une tranche du mixeur : listes « Filtres audio/vidéo » (ou « Filtres audio ») et « Filtres d'effets » selon les drapeaux de la source, menu Ajouter trié par nom avec la compatibilité d'OBS, nom demandé (vide ou pris refusé), œil, monter/descendre en sautant l'autre liste (`move_filter_dir`), renommage sur place (double-clic, F2), Supprimer confirmé, clic droit Dupliquer/Copier/Coller (`obs_source_copy_single_filter`), aperçu, propriétés du filtre, Valeurs par défaut confirmées ; tout écrit dans la collection avec l'étape d'annulation d'OBS. Les filtres audio suivent la collection et s'appliquent au son mesuré. |
 | Interagir (navigateur, fenêtre) | Absent | |
 | Transition d'affichage / de masquage | Fait | Clic droit : Transition à l'affichage / de masquage comme `CreateVisibilityTransitionMenu` (Aucune et les 7 types d'obs-transitions dans leur ordre, nom « Source Transition à l'affichage », durée 50 à 20000 ms sans étape d'annulation, Copier, Coller avec `obs_source_duplicate`, Propriétés), rangées dans `show_transition` / `hide_transition` avec les lignes d'annulation d'OBS. Propriétés des transitions réglables portées d'obs-transitions (balayage, glissement, stinger avec cache de piste, fondu vers couleur, balayage luma et ses 34 images) ; un type réglable choisi ouvre sa fenêtre, comme OBS. L'aperçu les jouera avec le moteur de rendu. |
 | Mode de fusion, filtre de mise à l'échelle, désentrelacement | Fait | Clic droit d'une source à image : Filtre de mise à l'échelle (6), Mode de fusion (7), Méthode de fusion (2), Désentrelacement (9 modes et ordre des champs, vidéo asynchrone seulement), libellés et lignes d'annulation d'OBS ; rangés dans l'élément (`scale_filter`, `blend_type`, `blend_method`) et la source (`deinterlace_mode`, `deinterlace_field_order`). OBS les applique ; l'aperçu d'ici les appliquera avec le moteur de rendu (ligne « Rendu vidéo des scènes »). |
@@ -184,7 +184,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Fenêtre | Statut | Remarque |
 |---|---|---|
 | Propriétés d'une source | Fait | 13 types sur 13 ; double-clic, clic droit, roue de la barre, double-clic dans l'aperçu, menu d'une tranche du mixeur |
-| Filtres (audio et vidéo) | Partiel | audio seulement |
+| Filtres (audio et vidéo) | Fait | voir Bloc Sources > Filtres d'une source |
 | Transformer | Fait | voir Aperçu et éditeur |
 | Interagir | Absent | |
 | Ajouter une source | Absent | |
@@ -219,7 +219,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Source VLC | Absent | |
 | Navigateur | Partiel | propriétés d'OBS modifiables ; pas de moteur navigateur |
 | Scène imbriquée, groupe | Partiel | structure lue et affichée, pas de rendu |
-| Filtres vidéo (chroma key, clé couleur, correction, LUT, rognage, défilement, netteté, masque, mise à l'échelle, délai, HDR) | Absent | |
+| Filtres vidéo (chroma key, clé couleur, correction, LUT, rognage, défilement, netteté, masque, mise à l'échelle, délai, HDR) | Partiel | `get_defaults` et `get_properties` des 15 filtres vidéo d'obs-filters portés (`props_filters.rs`, v1 et v2, rappels compris, LUT de l'OBS installé, résolutions de la base) : ajout, réglages et ordre enregistrés comme OBS. Pas encore d'image filtrée : moteur de rendu (phase 4). |
 | Filtres NVIDIA (fond, écran vert) | Absent | |
 
 ## 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux)
@@ -288,7 +288,7 @@ ralentir (60 images/s, aucune animation qui retarde une action).
 | Survol des lignes, boutons et icônes en fondu | Fait | lignes, indicateurs, boutons-icônes (appui compris), barre latérale |
 | Sélection d'une ligne qui glisse d'une ligne à l'autre | Fait | listes Scènes et Sources : un seul surlignage qui glisse vers la ligne choisie en 0,18 s (reprise en route sans saut), apparaît et s'efface en fondu ; repère de page de la barre latérale qui grandit |
 | Menus et listes déroulantes qui s'ouvrent en fondu et en glissé | Fait | toute zone flottante qui apparaît (menus, sous-menus, listes, menus contextuels, boîtes) descend de 8 points en 0,22 s avec sortie cubique, en plus du fondu d'egui (transformation de couche, la souris suit) |
-| Fenêtres (Filtres, Propriétés, confirmation) qui apparaissent en fondu | Fait | fenêtres internes (Propriétés, Transformer, confirmations) en fondu et glissé ; fenêtres séparées (Filtres audio, Propriétés audio avancées, docks détachés) : contenu en fondu à chaque ouverture |
+| Fenêtres (Filtres, Propriétés, confirmation) qui apparaissent en fondu | Fait | fenêtres internes (Filtres, Propriétés, Transformer, confirmations) en fondu et glissé ; fenêtres séparées (Propriétés audio avancées, docks détachés) : contenu en fondu à chaque ouverture |
 | Changement de page (Éditeur, Statistiques, Réglages) en fondu | Fait | 0,22 s, sortie en douceur |
 | Ajout, suppression et déplacement d'une ligne animés dans les listes | Fait | Scènes et Sources (filtres et contenu des groupes compris) : chaque ligne glisse de sa position dessinée vers la nouvelle (ajout, suppression, déplacement, groupe replié), une ligne nouvelle entre en glissé et en fondu ; seule l'image bouge, les zones cliquables restent en place |
 | Glisser-déposer des lignes avec aperçu de la place | Fait | fantôme soulevé qui suit le pointeur, barre d'insertion qui glisse, défilement automatique près des bords |
@@ -310,22 +310,22 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | Domaine | Fait | Partiel | Absent | Total |
 |---|---|---|---|---|
 | 1. Fenêtre principale et menus | 18 | 5 | 8 | 31 |
-| 2. Bloc Scènes | 9 | 0 | 1 | 10 |
-| 3. Bloc Sources | 13 | 2 | 2 | 17 |
+| 2. Bloc Scènes | 10 | 0 | 0 | 10 |
+| 3. Bloc Sources | 14 | 1 | 2 | 17 |
 | 4. Aperçu et éditeur | 11 | 1 | 4 | 16 |
 | 5. Audio | 9 | 0 | 8 | 17 |
 | 6. Transitions | 1 | 0 | 4 | 5 |
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
 | 8. Paramètres | 4 | 3 | 3 | 10 |
-| 9. Fenêtres et dialogues d'OBS | 5 | 4 | 8 | 17 |
-| 10. Types de sources (plugins Windows d'OBS) | 1 | 12 | 3 | 16 |
+| 9. Fenêtres et dialogues d'OBS | 6 | 3 | 8 | 17 |
+| 10. Types de sources (plugins Windows d'OBS) | 1 | 13 | 2 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 15 | 1 | 2 | 18 |
-| **Ensemble** | **93** | **31** | **81** | **205** |
+| **Ensemble** | **96** | **30** | **79** | **205** |
 
-Sur 205 fonctions : 93 faites (45 %), 31 partielles (15 %), 81 absentes (40 %).
+Sur 205 fonctions : 96 faites (47 %), 30 partielles (15 %), 79 absentes (39 %).
 
 ## Ordre de travail
 

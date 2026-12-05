@@ -38,32 +38,7 @@ pub fn source_icon(id: &str) -> &'static str {
 }
 
 pub(crate) fn filter_label(id: &str) -> &str {
-    match id {
-        "noise_suppress_filter" | "noise_suppress_filter_v2" => "Suppression du bruit",
-        "noise_gate_filter" => "Noise gate",
-        "gain_filter" => "Gain",
-        "compressor_filter" => "Compresseur",
-        "limiter_filter" => "Limiteur",
-        "expander_filter" => "Expandeur",
-        "upward_compressor_filter" => "Compresseur ascendant",
-        "invert_polarity_filter" => "Inverser la polarité",
-        "basic_eq_filter" => "Égaliseur 3 bandes",
-        "vst_filter" => "Plugin VST 2",
-        "color_filter" | "color_filter_v2" => "Correction des couleurs",
-        "chroma_key_filter" | "chroma_key_filter_v2" => "Incrustation (chroma key)",
-        "color_key_filter" | "color_key_filter_v2" => "Incrustation par couleur",
-        "luma_key_filter" | "luma_key_filter_v2" => "Incrustation par luminance",
-        "crop_filter" => "Rogner / remplir",
-        "mask_filter" | "mask_filter_v2" => "Masque d'image",
-        "sharpness_filter" | "sharpness_filter_v2" => "Netteté",
-        "scroll_filter" => "Défilement",
-        "scale_filter" => "Mise à l'échelle",
-        "async_delay_filter" => "Délai vidéo",
-        "gpu_delay" => "Délai de rendu",
-        "hdr_tonemap_filter" => "Mappage HDR",
-        "nv_greenscreen_filter" | "nvidia_greenscreen_filter" => "Suppression d'arrière-plan",
-        other => other,
-    }
+    crate::props_filters::display_name(id)
 }
 
 /// Ce que la liste des sources demande à l'application.

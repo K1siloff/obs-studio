@@ -1,6 +1,6 @@
 //! Motion design commun : ouverture des menus, listes déroulantes,
 //! fenêtres et boîtes en glissé (le fondu vient d'egui), apparition des
-//! fenêtres séparées (Filtres, Propriétés audio avancées, docks détachés)
+//! fenêtres séparées (Propriétés audio avancées, docks détachés)
 //! en fondu, lignes nouvelles (chat, activité) qui glissent en place.
 
 use crate::theme::appear;

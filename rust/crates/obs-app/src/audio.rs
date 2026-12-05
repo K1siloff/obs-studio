@@ -406,20 +406,6 @@ pub fn is_audio_filter(id: &str) -> bool {
     FILTER_IDS.contains(&id) || is_noise_suppress(id) || UNPORTED_AUDIO_FILTERS.contains(&id)
 }
 
-/// Filtres qu'on peut ajouter depuis la fenêtre Filtres : ceux qui sont
-/// portés.
-pub const ADDABLE_FILTERS: [&str; 9] = [
-    "noise_suppress_filter_v2",
-    "noise_gate_filter",
-    "gain_filter",
-    "compressor_filter",
-    "limiter_filter",
-    "expander_filter",
-    "upward_compressor_filter",
-    "basic_eq_filter",
-    "invert_polarity_filter",
-];
-
 /// Un filtre audio de la source.
 pub struct FilterSlot {
     pub name: String,
@@ -437,18 +423,14 @@ impl FilterSlot {
     }
 }
 
-/// Les filtres audio d'une tranche, dans l'ordre d'OBS. Partagés entre la
-/// fenêtre Filtres, qui les modifie, et le fil de capture, qui les applique
-/// avant le vumètre.
+/// Les filtres audio d'une tranche, dans l'ordre d'OBS. Lus dans la
+/// collection (la fenêtre Filtres les y écrit) et appliqués par le fil de
+/// capture avant le vumètre.
 #[derive(Default)]
 pub struct Chain {
     /// Format du périphérique ouvert (`None` : pas de moteur).
     info: Option<AudioInfo>,
     pub slots: Vec<FilterSlot>,
-    /// Filtres vidéo de la source, laissés de côté.
-    pub video_filters: usize,
-    /// Modifiée depuis la lecture du fichier d'OBS.
-    pub edited: bool,
 }
 
 impl Chain {
@@ -457,10 +439,39 @@ impl Chain {
             .filters
             .iter()
             .filter(|f| is_audio_filter(&f.id))
-            .map(|f| FilterSlot::new(f.name.clone(), f.id.clone(), f.enabled, f.settings.clone()))
+            .map(|f| {
+                FilterSlot::new(f.name.clone(), crate::doc::filter_type(f).to_owned(), f.enabled, f.settings.clone())
+            })
             .collect();
-        let video_filters = source.filters.len() - slots.len();
-        Self { info: None, slots, video_filters, edited: false }
+        Self { info: None, slots }
+    }
+
+    /// Suit les filtres audio de la source tels que la collection les a :
+    /// mêmes filtres dans le même ordre, chacun relit ses réglages
+    /// (`update` d'OBS, son état est gardé) ; sinon la chaîne est refaite.
+    pub fn sync(&mut self, source: &Source) {
+        let want: Vec<&Source> = source.filters.iter().filter(|f| is_audio_filter(&f.id)).collect();
+        let same = want.len() == self.slots.len()
+            && want.iter().zip(&self.slots).all(|(f, s)| crate::doc::filter_type(f) == s.id);
+        if !same {
+            let info = self.info;
+            *self = Self::from_source(source);
+            if let Some(info) = info {
+                self.set_info(info);
+            }
+            return;
+        }
+        for (i, f) in want.into_iter().enumerate() {
+            let slot = &mut self.slots[i];
+            slot.name.clone_from(&f.name);
+            slot.enabled = f.enabled;
+            let mut settings = f.settings.clone();
+            filters::defaults(&slot.id, &mut settings);
+            if settings != slot.settings {
+                slot.settings = settings;
+                self.settings_changed(i);
+            }
+        }
     }
 
     pub fn info(&self) -> Option<AudioInfo> {
@@ -484,7 +495,6 @@ impl Chain {
     /// Les réglages d'un filtre ont changé : il les relit (`update` d'OBS),
     /// ou il est recréé quand il n'existait pas ou que sa méthode change.
     pub fn settings_changed(&mut self, i: usize) {
-        self.edited = true;
         let slot = &mut self.slots[i];
         let wants_rnnoise = slot.settings.get_string("method") == "rnnoise";
         let method_changed = is_noise_suppress(&slot.id) && slot.filter.is_some() != wants_rnnoise;
@@ -492,37 +502,6 @@ impl Chain {
             Some(f) if !method_changed => f.update(&mut slot.settings),
             _ => self.build(i),
         }
-    }
-
-    pub fn set_enabled(&mut self, i: usize, on: bool) {
-        self.slots[i].enabled = on;
-        self.edited = true;
-    }
-
-    /// Ajoute un filtre porté en fin de liste, avec un nom libre.
-    pub fn add(&mut self, id: &str, label: &str) -> usize {
-        let mut name = label.to_owned();
-        let mut n = 2;
-        while self.slots.iter().any(|s| s.name == name) {
-            name = format!("{label} {n}");
-            n += 1;
-        }
-        self.slots.push(FilterSlot::new(name, id.to_owned(), true, Data::new()));
-        let i = self.slots.len() - 1;
-        self.build(i);
-        self.edited = true;
-        i
-    }
-
-    pub fn remove(&mut self, i: usize) {
-        self.slots.remove(i);
-        self.edited = true;
-    }
-
-    /// Échange deux filtres voisins (`a` < `b`).
-    pub fn swap(&mut self, a: usize, b: usize) {
-        self.slots.swap(a, b);
-        self.edited = true;
     }
 
     /// Passe un paquet par les filtres actifs ; `false` quand l'un d'eux
@@ -972,12 +951,23 @@ mod tests {
         Levels { magnitude: [peak - 3.0; 8], peak: [peak; 8], input_peak: [input; 8] }
     }
 
-    /// Les changements de la fenêtre Filtres s'appliquent au paquet suivant.
+    fn filtre(name: &str, versioned: &str, settings: Data) -> Source {
+        let mut f = Source::from_data(&Data::new());
+        f.name = name.into();
+        f.id = versioned.trim_end_matches("_v2").into();
+        f.versioned_id = versioned.into();
+        f.enabled = true;
+        f.settings = settings;
+        f
+    }
+
+    /// Les filtres écrits dans la collection s'appliquent au paquet suivant.
     #[test]
-    fn chaine_modifiable_en_direct() {
-        let mut c = Chain::default();
-        let g = c.add("gain_filter", "Gain");
-        assert!(c.problem(g).is_none(), "sans périphérique, le gain attend sans erreur");
+    fn chaine_suit_la_collection() {
+        let mut src = Source::from_data(&Data::new());
+        src.filters.push(filtre("Gain", "gain_filter", Data::new()));
+        let mut c = Chain::from_source(&src);
+        assert!(c.problem(0).is_none(), "sans périphérique, le gain attend sans erreur");
         c.set_info(AudioInfo { sample_rate: 48000, channels: 1 });
         let run = |c: &mut Chain| {
             let mut p = AudioPacket { planes: vec![vec![0.1; 480]], frames: 480, timestamp: 1 };
@@ -985,32 +975,32 @@ mod tests {
             p.planes[0][0]
         };
         assert_eq!(run(&mut c), 0.1);
-        c.slots[g].settings.set_double("db", 20.0);
-        c.settings_changed(g);
+        src.filters[0].settings.set_double("db", 20.0);
+        c.sync(&src);
         assert!((run(&mut c) - 1.0).abs() < 1e-6, "+20 dB multiplie par 10");
-        c.set_enabled(g, false);
+        src.filters[0].enabled = false;
+        c.sync(&src);
         assert_eq!(run(&mut c), 0.1, "désactivé, le son passe tel quel");
 
-        // Speex est ignoré avec sa raison ; revenir à RNNoise recrée le filtre.
-        let n = c.add("noise_suppress_filter_v2", "Suppression du bruit");
-        assert!(c.problem(n).is_none());
-        c.slots[n].settings.set_string("method", "speex");
-        c.settings_changed(n);
-        assert!(c.problem(n).is_some_and(|p| p.contains("Speex")));
-        assert_eq!(c.skipped().len(), 1);
-        c.slots[n].settings.set_string("method", "rnnoise");
-        c.settings_changed(n);
-        assert!(c.problem(n).is_none());
-        assert_eq!(c.applied(), vec!["Suppression du bruit".to_owned()]);
-
-        // Noms libres, ordre et suppression.
-        let g2 = c.add("gain_filter", "Gain");
-        assert_eq!(c.slots[g2].name, "Gain 2");
-        c.swap(0, 1);
-        assert_eq!(c.slots[0].id, "noise_suppress_filter_v2");
-        c.remove(2);
+        // Suppression du bruit v2 sans réglage : RNNoise par défaut, comme
+        // OBS (la v1 serait en Speex). Un filtre vidéo est laissé de côté.
+        src.filters.push(filtre("Netteté", "sharpness_filter_v2", Data::new()));
+        src.filters.push(filtre("Suppression du bruit", "noise_suppress_filter_v2", Data::new()));
+        c.sync(&src);
         assert_eq!(c.slots.len(), 2);
-        assert!(c.edited);
+        assert!(c.problem(1).is_none());
+        src.filters[2].settings.set_string("method", "speex");
+        c.sync(&src);
+        assert!(c.problem(1).is_some_and(|p| p.contains("Speex")));
+        assert_eq!(c.skipped().len(), 1);
+        src.filters[2].settings.set_string("method", "rnnoise");
+        c.sync(&src);
+        assert!(c.problem(1).is_none());
+        assert_eq!(c.applied(), vec!["Suppression du bruit".to_owned()]);
+        // Renommé dans la collection : la tranche suit.
+        src.filters[2].name = "Micro propre".into();
+        c.sync(&src);
+        assert_eq!(c.applied(), vec!["Micro propre".to_owned()]);
     }
 
     #[test]

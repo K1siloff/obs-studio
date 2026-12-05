@@ -28,6 +28,7 @@ mod doc;
 mod docks;
 mod edit;
 mod editor;
+mod filters_dialog;
 mod filters_ui;
 mod help;
 mod importers;
@@ -45,6 +46,7 @@ mod preview;
 mod preview_guides;
 mod preview_zoom;
 mod props;
+mod props_filters;
 mod props_transitions;
 mod scene_hotkeys;
 mod scene_mix;
@@ -231,13 +233,15 @@ struct App {
     metrics: Metrics,
     shot: Option<Shot>,
     layout: layout::Layout,
-    /// Fenêtres « Filtres audio » ouvertes.
-    filter_windows: Vec<filters_ui::FilterWindow>,
+    /// Fenêtres « Filtres » ouvertes, une par source.
+    filter_dialogs: Vec<filters_dialog::Dialog>,
+    /// Filtre copié (clic droit d'une fenêtre Filtres > Copier).
+    copied_filter: Option<String>,
     /// Fenêtre « Propriétés audio avancées » ouverte.
     advanced_open: bool,
     /// Fenêtre déjà ouverte à ramener devant.
     focus_request: Option<egui::ViewportId>,
-    /// Fenêtre Filtres à ouvrir dès que la tranche existe (`OBS_RS_FILTERS`).
+    /// Fenêtre Filtres à ouvrir pour la source de ce nom (`OBS_RS_FILTERS`).
     open_filters_for: Option<String>,
     /// Multi-chat et activité.
     chat: chat::Chat,
@@ -447,7 +451,8 @@ impl App {
             metrics: Metrics::new(),
             shot,
             layout,
-            filter_windows: Vec::new(),
+            filter_dialogs: Vec::new(),
+            copied_filter: None,
             advanced_open: env("OBS_RS_ADVANCED").is_some(),
             focus_request: None,
             open_filters_for: env("OBS_RS_FILTERS"),
@@ -616,6 +621,7 @@ impl App {
                     s.apply_props(props);
                 }
                 s.follow_device(src, self.output_channels);
+                s.chain.lock().unwrap_or_else(|e| e.into_inner()).sync(src);
             }
         }
         self.loaded = Ok(l);
@@ -1006,6 +1012,19 @@ impl eframe::App for App {
         self.color_modal(&ctx);
         self.manage_window(&ctx);
         self.transform_window(&ctx);
+        if let Some(name) = self.open_filters_for.clone()
+            && let Some(uuid) = self.loaded.as_ref().ok().and_then(|l| {
+                l.sources
+                    .iter()
+                    .chain(l.globals.iter().map(|(_, g)| g))
+                    .find(|s| s.name == name)
+                    .map(|s| s.uuid.clone())
+            })
+        {
+            self.open_filters_for = None;
+            self.open_filters(&uuid);
+        }
+        self.filter_dialogs(&ctx);
         self.props_window(&ctx);
         self.transition_props_window(&ctx);
         self.help_windows(&ctx);
@@ -1023,14 +1042,7 @@ impl eframe::App for App {
         }
         // Blocs détachés : chacun dans sa fenêtre, quelle que soit la page.
         self.detached_windows(&ctx);
-        // Fenêtres des sources audio (roue du mixeur).
-        if let Some(name) = self.open_filters_for.clone()
-            && let Some(uuid) = self.strips.iter().find(|s| s.name == name).map(|s| s.uuid.clone())
-        {
-            self.open_filters_for = None;
-            self.strip_action(filters_ui::StripAction::Filters(uuid));
-        }
-        self.filter_windows(&ctx);
+        // Propriétés audio avancées (roue du mixeur).
         self.advanced_window(&ctx);
         self.layout.save_if_changed(self.mixer_vertical, self.nav_open);
 
@@ -1050,10 +1062,6 @@ impl eframe::App for App {
                     .iter()
                     .map(|d| (layout::viewport_id(d.dock), d.dock.title().to_owned()))
                     .collect();
-                for w in &self.filter_windows {
-                    let name = self.strips.iter().find(|s| s.uuid == w.uuid).map_or("?", |s| s.name.as_str());
-                    others.push((filters_ui::filters_viewport(&w.uuid), format!("Filtres {name}").replace('/', "-")));
-                }
                 if self.advanced_open {
                     others.push((filters_ui::advanced_viewport(), "Propriétés avancées".to_owned()));
                 }
