@@ -548,3 +548,64 @@ fn parametres_audio_appliques() {
     assert!(src.push_to_talk && !src.push_to_mute);
     assert_eq!(h.state().doc.as_ref().unwrap().undo_label(), None);
 }
+
+/// Paramètres, Raccourcis : V pour « Appuyer-pour-parler » de la source,
+/// Ctrl+Z saisi comme combinaison n'annule rien, puis « Appliquer » écrit
+/// les touches dans « hotkeys » de la source et dans le gestionnaire.
+#[test]
+fn parametres_raccourcis_appliques() {
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(prof.join("basic.ini"), "[General]
+Name=Essai
+").unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]
+SceneCollection=Essai
+SceneCollectionFile=Essai
+Profile=Essai
+ProfileDir=Essai
+",
+    )
+    .unwrap();
+    let path = dir.join("basic/scenes/Essai.json");
+    let json = std::fs::read_to_string(&path).unwrap().replace(
+        r#"{"name": "Titre", "source_uuid": "00000000-0000-4000-8000-0000000000c2", "id": 2, "visible": true, "locked": false}]}},"#,
+        r#"{"name": "Titre", "source_uuid": "00000000-0000-4000-8000-0000000000c2", "id": 2, "visible": true, "locked": false},
+            {"name": "Musique", "source_uuid": "00000000-0000-4000-8000-0000000000c3", "id": 3, "visible": true, "locked": false}]}},
+        {"name": "Musique", "uuid": "00000000-0000-4000-8000-0000000000c3", "id": "ffmpeg_source", "versioned_id": "ffmpeg_source",
+         "settings": {}, "mixers": 1, "hotkeys": {"libobs.mute": [{"key": "OBS_KEY_M", "control": true}]}},"#,
+    );
+    std::fs::write(&path, json).unwrap();
+    let mut h = harness(&dir);
+    h.set_size(egui::vec2(1500.0, 1500.0));
+    h.state_mut().page = crate::Page::Settings;
+    h.run_steps(4);
+    h.get_by_label("Raccourcis clavier").click();
+    h.run_steps(30);
+    // La touche lue dans la collection est affichée.
+    assert!(h.state().settings.as_ref().unwrap().hotkeys.rows.iter().any(|r| r.full_name == "Couper l'Audio" && !r.original.is_empty()));
+    h.get_by_label("Touches de « Appuyer-pour-parler »").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(2);
+    assert_eq!(h.state().doc.as_ref().unwrap().undo_label(), None);
+    h.key_press(egui::Key::V);
+    h.run_steps(2);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Appliquer").click();
+    h.run_steps(3);
+    let c = saved(&mut h, &dir);
+    let src = c.sources().into_iter().find(|s| s.name == "Musique").unwrap();
+    let ptt = src.hotkeys.get_array("libobs.push-to-talk").expect("touches écrites");
+    assert_eq!(ptt.len(), 1);
+    assert_eq!(ptt.iter().next().unwrap().get_string("key"), "OBS_KEY_V");
+    let mute = src.hotkeys.get_array("libobs.mute").unwrap();
+    assert_eq!(mute.iter().next().unwrap().get_string("key"), "OBS_KEY_M");
+    assert!(mute.iter().next().unwrap().get_bool("control"));
+    assert!(h.state().hotkeys.bindings().iter().any(|b| b.key.key == obs_hotkey::Key::from_name("OBS_KEY_V")));
+}

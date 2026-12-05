@@ -11,7 +11,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use obs_audio::filters::{self, AudioFilter, AudioInfo, AudioPacket, FILTER_IDS};
 use obs_audio::{Fader, FaderType, Levels, MAX_AUDIO_CHANNELS, PeakMeterType, Volmeter};
 use obs_data::Data;
-use obs_hotkey::{ContextId, Hotkeys, PairFn, RegistererType};
+use obs_hotkey::{ContextId, HotkeyId, Hotkeys, PairFn, RegistererType};
 use obs_scene::Source;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -89,7 +89,78 @@ pub fn now_ns() -> u64 {
 /// quand la tranche disparaît.
 pub struct StripHotkeys {
     hotkeys: Arc<Hotkeys>,
-    ctx: ContextId,
+    pub ctx: ContextId,
+    /// Raccourcis de la source, dans l'ordre d'enregistrement.
+    pub ids: Vec<HotkeyId>,
+}
+
+impl StripHotkeys {
+    /// Ce que `obs_save_source` écrit dans « hotkeys ».
+    pub fn data(&self) -> Data {
+        self.hotkeys.save_context_data(self.ctx)
+    }
+}
+
+/// Contrôle audio d'une source de la collection : son état partagé
+/// (sourdine, appuyer pour parler…) et ses raccourcis. Comme dans libobs,
+/// chaque source audio a ses raccourcis, qu'elle soit dans la scène
+/// affichée ou non ; une tranche du mixeur réutilise ce même état.
+pub struct AudioCtl {
+    pub uuid: String,
+    pub name: String,
+    pub meter: Arc<Mutex<Meter>>,
+    pub hotkeys: Option<StripHotkeys>,
+}
+
+impl AudioCtl {
+    pub fn new(source: &Source, true_peak: bool, hk: Option<&Arc<Hotkeys>>) -> Self {
+        let meter = Meter::for_source(source, true_peak);
+        let hotkeys = hk.map(|hk| register_hotkeys(hk, source, &meter));
+        Self { uuid: source.uuid.clone(), name: source.name.clone(), meter, hotkeys }
+    }
+
+    /// Reprend les réglages « appuyer pour couper / parler » de la source
+    /// (page Audio des paramètres) sans toucher aux touches enfoncées.
+    pub fn apply_push(&mut self, source: &Source) {
+        self.name = source.name.clone();
+        let mut m = lock(&self.meter);
+        let p = push_of(source);
+        m.push.ptm_enabled = p.ptm_enabled;
+        m.push.ptm_delay = p.ptm_delay;
+        m.push.ptt_enabled = p.ptt_enabled;
+        m.push.ptt_delay = p.ptt_delay;
+    }
+
+    /// Sourdine et écoute changées par un raccourci depuis le dernier appel.
+    pub fn take_hotkey_change(&self) -> Option<(bool, bool)> {
+        let mut m = lock(&self.meter);
+        if !m.hotkey_changed {
+            return None;
+        }
+        m.hotkey_changed = false;
+        Some((m.muted, m.monitoring))
+    }
+}
+
+impl Meter {
+    /// Vumètre et état audio d'une source, tels qu'enregistrés.
+    pub fn for_source(source: &Source, true_peak: bool) -> Arc<Mutex<Meter>> {
+        // Le mixeur d'OBS utilise la courbe logarithmique.
+        let mut volmeter = Volmeter::new(FaderType::Log);
+        volmeter.set_volume(source.volume);
+        volmeter.set_peak_meter_type(if true_peak { PeakMeterType::True } else { PeakMeterType::Sample });
+        Arc::new(Mutex::new(Meter {
+            volmeter,
+            pending: None,
+            last_update: None,
+            muted: source.muted,
+            balance: source.balance,
+            mono: source.flags & (1 << 1) != 0,
+            push: push_of(source),
+            monitoring: source.monitoring_enabled,
+            hotkey_changed: false,
+        }))
+    }
 }
 
 impl Drop for StripHotkeys {
@@ -126,7 +197,8 @@ pub fn register_hotkeys(hk: &Arc<Hotkeys>, source: &Source, meter: &Arc<Mutex<Me
         m.hotkey_changed = true;
         true
     };
-    hk.register_pair(
+    let mut ids = Vec::new();
+    let p = hk.register_pair(
         Some(ctx),
         RegistererType::Source,
         None,
@@ -134,7 +206,8 @@ pub fn register_hotkeys(hk: &Arc<Hotkeys>, source: &Source, meter: &Arc<Mutex<Me
         ["Couper l'Audio", "Restaurer l'Audio"],
         [pair(mute, true), pair(mute, false)],
     );
-    hk.register_pair(
+    ids.extend(hk.pair(p).map(|p| p.id).unwrap_or_default());
+    let p = hk.register_pair(
         Some(ctx),
         RegistererType::Source,
         None,
@@ -142,25 +215,27 @@ pub fn register_hotkeys(hk: &Arc<Hotkeys>, source: &Source, meter: &Arc<Mutex<Me
         ["Activer la surveillance", "Désactiver la surveillance"],
         [pair(monitor, true), pair(monitor, false)],
     );
+    ids.extend(hk.pair(p).map(|p| p.id).unwrap_or_default());
     let m = meter.clone();
-    hk.register(
+    ids.push(hk.register(
         Some(ctx),
         RegistererType::Source,
         None,
         "libobs.push-to-mute",
         "Push-to-mute",
         Arc::new(move |_, _, pressed| lock(&m).push.ptm_pressed = pressed),
-    );
+    ));
     let m = meter.clone();
-    hk.register(
+    ids.push(hk.register(
         Some(ctx),
         RegistererType::Source,
         None,
         "libobs.push-to-talk",
         "Appuyer-pour-parler",
         Arc::new(move |_, _, pressed| lock(&m).push.ptt_pressed = pressed),
-    );
-    StripHotkeys { hotkeys: hk.clone(), ctx }
+    ));
+    ids.retain(|&i| i != obs_hotkey::INVALID_HOTKEY_ID);
+    StripHotkeys { hotkeys: hk.clone(), ctx, ids }
 }
 
 /// Balance (loi du sinus) puis mono forcé, appliqués au son de la source
@@ -545,7 +620,6 @@ pub struct Strip {
     pub saved: (f32, bool),
     /// Périphérique ouvert (`device_id`) : s'il change, la capture rouvre.
     pub device: String,
-    _hotkeys: Option<StripHotkeys>,
     _stream: Option<cpal::Stream>,
 }
 
@@ -556,26 +630,11 @@ impl Strip {
         source: &Source,
         global: bool,
         output_channels: usize,
-        true_peak: bool,
-        hotkeys: Option<&Arc<Hotkeys>>,
+        meter: Arc<Mutex<Meter>>,
     ) -> Self {
         // Le mixeur d'OBS utilise la courbe logarithmique.
         let mut fader = Fader::new(FaderType::Log);
         fader.source_volume_changed(source.volume);
-        let mut volmeter = Volmeter::new(FaderType::Log);
-        volmeter.set_volume(source.volume);
-        volmeter.set_peak_meter_type(if true_peak { PeakMeterType::True } else { PeakMeterType::Sample });
-        let meter = Arc::new(Mutex::new(Meter {
-            volmeter,
-            pending: None,
-            last_update: None,
-            muted: source.muted,
-            balance: source.balance,
-            mono: source.flags & (1 << 1) != 0,
-            push: push_of(source),
-            monitoring: source.monitoring_enabled,
-            hotkey_changed: false,
-        }));
 
         let chain = Arc::new(Mutex::new(Chain::from_source(source)));
         let (stream, capture, channels) = match source.id.as_str() {
@@ -586,7 +645,6 @@ impl Strip {
             "browser_source" => (None, Capture::NotPorted("navigateur"), output_channels),
             _ => (None, Capture::NotPorted("capture vidéo"), output_channels),
         };
-        let strip_hotkeys = hotkeys.map(|hk| register_hotkeys(hk, source, &meter));
         Self {
             name: source.name.clone(),
             uuid: source.uuid.clone(),
@@ -601,7 +659,6 @@ impl Strip {
             props: AudioProps::of(source),
             saved: (source.volume, source.muted),
             device: source.settings.get_string("device_id").to_owned(),
-            _hotkeys: strip_hotkeys,
             _stream: stream,
         }
     }
@@ -645,27 +702,6 @@ impl Strip {
         let mut m = self.meter.lock().unwrap_or_else(|e| e.into_inner());
         m.balance = p.balance;
         m.mono = p.mono;
-    }
-
-    /// Reprend les réglages « appuyer pour couper / parler » de la source
-    /// (page Audio des paramètres) sans toucher aux touches enfoncées.
-    pub fn apply_push(&mut self, source: &Source) {
-        let mut m = lock(&self.meter);
-        let p = push_of(source);
-        m.push.ptm_enabled = p.ptm_enabled;
-        m.push.ptm_delay = p.ptm_delay;
-        m.push.ptt_enabled = p.ptt_enabled;
-        m.push.ptt_delay = p.ptt_delay;
-    }
-
-    /// Sourdine et écoute changées par un raccourci depuis le dernier appel.
-    pub fn take_hotkey_change(&mut self) -> Option<(bool, bool)> {
-        let mut m = lock(&self.meter);
-        if !m.hotkey_changed {
-            return None;
-        }
-        m.hotkey_changed = false;
-        Some((m.muted, m.monitoring))
     }
 
     /// Règle le volume depuis le curseur (déflexion de 0 à 1).

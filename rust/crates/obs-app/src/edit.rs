@@ -499,18 +499,22 @@ impl App {
     /// Volume et sourdine changés dans le mixeur : écrits dans la source.
     pub(crate) fn sync_audio(&mut self) {
         let Some(doc) = self.doc.as_mut() else { return };
-        for s in &mut self.strips {
-            // Raccourci (couper / restaurer, surveillance) : écrit sans étape
-            // d'annulation, comme OBS.
-            if let Some((muted, monitoring)) = s.take_hotkey_change() {
-                s.muted = muted;
-                s.saved.1 = muted;
-                s.props.monitoring = monitoring;
-                doc.edit_source_quiet(&s.uuid, |src| {
+        // Raccourci (couper / restaurer, surveillance) : écrit sans étape
+        // d'annulation, comme OBS ; la tranche affichée suit.
+        for c in &self.audio_ctl {
+            if let Some((muted, monitoring)) = c.take_hotkey_change() {
+                doc.edit_source_quiet(&c.uuid, |src| {
                     src.muted = muted;
                     src.monitoring_enabled = monitoring;
                 });
+                if let Some(s) = self.strips.iter_mut().find(|s| s.uuid == c.uuid) {
+                    s.muted = muted;
+                    s.saved.1 = muted;
+                    s.props.monitoring = monitoring;
+                }
             }
+        }
+        for s in &mut self.strips {
             let now = (s.fader.mul(), s.muted);
             if now == s.saved {
                 continue;

@@ -7,6 +7,7 @@
 use crate::App;
 use crate::model::Loaded;
 use crate::settings_audio::*;
+use crate::settings_hotkeys::{HotkeysForm, hotkeys_page};
 use crate::theme::*;
 use eframe::egui::{self, Margin, RichText, Stroke};
 use obs_config::{Config, OpenType};
@@ -366,6 +367,7 @@ fn default_output(cx: u32, cy: u32) -> (u32, u32) {
 pub(crate) enum Tab {
     Video,
     Audio,
+    Hotkeys,
     Summary,
 }
 
@@ -374,6 +376,7 @@ pub(crate) struct SettingsState {
     pub tab: Tab,
     pub video: VideoForm,
     pub audio: AudioForm,
+    pub hotkeys: HotkeysForm,
     /// `basic.ini` du profil.
     pub path: PathBuf,
     /// `user.ini` (réglages de l'application).
@@ -389,7 +392,13 @@ fn screens() -> (Vec<(u32, u32)>, (u32, u32)) {
 }
 
 impl SettingsState {
-    pub fn load(profile_ini: &Path, user_ini: &Path, tab: Tab, l: Option<&Loaded>) -> Result<Self, String> {
+    pub fn load(
+        profile_ini: &Path,
+        user_ini: &Path,
+        tab: Tab,
+        l: Option<&Loaded>,
+        hotkeys: HotkeysForm,
+    ) -> Result<Self, String> {
         let c = Config::open(profile_ini, OpenType::Always).map_err(|e| format!("{e:?}"))?;
         let u = Config::open(user_ini, OpenType::Always).map_err(|e| format!("{e:?}"))?;
         let (list, primary) = screens();
@@ -397,6 +406,7 @@ impl SettingsState {
             tab,
             video: VideoForm::load(&c, &list, primary),
             audio: AudioForm::load(&c, &u, l),
+            hotkeys,
             path: profile_ini.to_owned(),
             user_path: user_ini.to_owned(),
             error: None,
@@ -404,7 +414,7 @@ impl SettingsState {
     }
 
     fn dirty(&self) -> bool {
-        self.video.changed.any() || self.audio.any()
+        self.video.changed.any() || self.audio.any() || self.hotkeys.any()
     }
 }
 
@@ -692,7 +702,8 @@ impl App {
     fn load_settings(&self, tab: Tab) -> Result<SettingsState, String> {
         let path = self.profile_ini().ok_or("aucun profil")?;
         let user = self.dir.as_ref().ok_or("aucun dossier")?.join("user.ini");
-        SettingsState::load(&path, &user, tab, self.loaded.as_ref().ok())
+        let hotkeys = HotkeysForm::load(&self.hotkeys, &self.audio_ctl);
+        SettingsState::load(&path, &user, tab, self.loaded.as_ref().ok(), hotkeys)
     }
 
     /// Charge le formulaire s'il ne l'est pas (premier affichage, profil
@@ -758,7 +769,22 @@ impl App {
                 doc.reset_audio_device(key, id, &s.audio.devices[i].current, name);
             }
         }
+        // `SaveHotkeySettings` : nouvelles combinaisons, puis « hotkeys » de
+        // chaque source touchée réécrit dans la collection.
+        let changes = s.hotkeys.changes();
         let tab = s.tab;
+        for (id, combos, _) in &changes {
+            self.hotkeys.load_bindings(*id, combos);
+        }
+        if let Some(doc) = self.doc.as_mut() {
+            for c in &self.audio_ctl {
+                let Some(h) = &c.hotkeys else { continue };
+                if changes.iter().any(|(_, _, u)| u.as_deref() == Some(c.uuid.as_str())) {
+                    let data = h.data();
+                    doc.edit_source_quiet(&c.uuid, |src| src.hotkeys = data);
+                }
+            }
+        }
         if let (Some(dir), Some(p)) = (self.dir.clone(), self.profile_dir.clone()) {
             self.profile = crate::model::profile(&dir, &p);
         }
@@ -780,12 +806,18 @@ impl App {
         let can_write = self.can_manage();
         let obs_open = self.obs_open;
         let ctx = ui.ctx().clone();
+        let hk = self.hotkeys.clone();
         let Some(s) = self.settings_state() else {
             ui.label(RichText::new("Aucun profil d'OBS trouvé.").color(ICON));
             return;
         };
         ui.horizontal(|ui| {
-            for (t, name) in [(Tab::Video, "Vidéo"), (Tab::Audio, "Audio"), (Tab::Summary, "Résumé du profil")] {
+            for (t, name) in [
+                (Tab::Video, "Vidéo"),
+                (Tab::Audio, "Audio"),
+                (Tab::Hotkeys, "Raccourcis clavier"),
+                (Tab::Summary, "Résumé du profil"),
+            ] {
                 let on = s.tab == t;
                 let b = egui::Button::new(RichText::new(name).color(if on { TITLE } else { ICON }))
                     .fill(if on { BORDER } else { SECTION })
@@ -803,6 +835,7 @@ impl App {
                 audio_page(ui, &mut s.audio);
                 audio_modal(&ctx, &mut s.audio);
             }
+            Tab::Hotkeys => group(ui, "", |ui| hotkeys_page(ui, &mut s.hotkeys, &hk)),
         }
         let dirty = s.dirty();
         if let Some(e) = &s.error {

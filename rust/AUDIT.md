@@ -127,7 +127,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Rééchantillonnage (hors 48 kHz) | Absent | |
 | Propriétés audio avancées | Fait | tout modifiable et enregistré avec les libellés d'annulation d'OBS ; balance (loi du sinus) et mono forcé appliqués au son capté comme libobs ; décalage, écoute et pistes agiront avec les sorties (lignes dédiées) |
 | Écoute (monitoring) vers un casque | Absent | |
-| Appuyer pour parler / pour couper | Partiel | `source_muted` porté (délais compris) et appliqué au son capté ; raccourcis audio de libobs (couper/restaurer, surveillance, appuyer pour couper/parler) chargés depuis la collection et lus par le fil clavier toutes les 25 ms ; activation et délais dans Paramètres > Audio ; attribuer une touche demande encore la page Raccourcis |
+| Appuyer pour parler / pour couper | Fait | `source_muted` porté (délais compris) et appliqué au son capté ; raccourcis audio de libobs (couper/restaurer, surveillance, appuyer pour couper/parler) chargés depuis la collection et lus par le fil clavier toutes les 25 ms ; activation et délais dans Paramètres > Audio, touches dans Paramètres > Raccourcis |
 | Pistes 1 à 6 vers les sorties | Absent | pas de sortie |
 | Mixeur par scène avec fondu (demandé) | Absent | |
 | Volumes et sourdines enregistrés dans la collection | Fait | annulables |
@@ -171,10 +171,10 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Sortie (simple / avancé, encodeurs, enregistrement, relecture) | Partiel | quelques valeurs lues |
 | Audio (fréquence, canaux, périphériques globaux, vumètres) | Fait | page portée d'OBS : fréquence et canaux (message de redémarrage, confirmation du multicanal), tampon faible latence (user.ini), vumètres appliqués aux tranches ouvertes, six périphériques globaux (`ResetAudioDevice` : création « Mic/Aux (2) », changement, retrait), appuyer-pour-couper/parler et délais par source |
 | Vidéo (résolutions, filtre de réduction, images/s) | Fait | page portée d'OBS : écrans réels, réductions proposées et sortie la plus proche, format d'image, filtre indisponible à résolution égale, trois modes d'images/s ; seules les valeurs touchées sont écrites dans basic.ini ; le canevas suit la base comme libobs |
-| Raccourcis | Absent | |
+| Raccourcis | Partiel | raccourcis audio de chaque source (paires marquées « * » avec leur infobulle), saisie au clavier avec modificateurs, plusieurs combinaisons par action (+ / − / effacer), filtre par nom et par touche, doublons signalés sauf entre membres d'une paire ; Appliquer écrit « hotkeys » dans la collection et recharge le gestionnaire ; manquent les raccourcis de l'interface (diffusion, enregistrement, transitions), des scènes et des éléments, et les boutons de souris |
 | Accessibilité | Absent | |
 | Avancé (priorité, rendu, couleurs, cache, réseau, remux auto) | Absent | |
-| Enregistrer un réglage | Partiel | pages Vidéo et Audio (Appliquer / Annuler, refusé tant qu'OBS est ouvert) ; les autres pages restent en lecture seule |
+| Enregistrer un réglage | Partiel | pages Vidéo, Audio et Raccourcis (Appliquer / Annuler, refusé tant qu'OBS est ouvert) ; Général, Apparence, Diffusion, Sortie, Accessibilité et Avancé restent en lecture seule |
 
 ## 9. Fenêtres et dialogues d'OBS
 
@@ -310,19 +310,19 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 2. Bloc Scènes | 5 | 0 | 5 | 10 |
 | 3. Bloc Sources | 9 | 1 | 7 | 17 |
 | 4. Aperçu et éditeur | 6 | 1 | 6 | 13 |
-| 5. Audio | 7 | 1 | 9 | 17 |
+| 5. Audio | 8 | 0 | 9 | 17 |
 | 6. Transitions | 1 | 0 | 4 | 5 |
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
-| 8. Paramètres | 2 | 2 | 6 | 10 |
+| 8. Paramètres | 2 | 3 | 5 | 10 |
 | 9. Fenêtres et dialogues d'OBS | 3 | 2 | 12 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 1 | 12 | 3 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 2 | 0 | 11 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 6 | 3 | 9 | 18 |
-| **Ensemble** | **57** | **29** | **116** | **202** |
+| **Ensemble** | **58** | **29** | **115** | **202** |
 
-Sur 202 fonctions : 57 faites (28 %), 29 partielles (14 %), 116 absentes (57 %).
+Sur 202 fonctions : 58 faites (29 %), 29 partielles (14 %), 115 absentes (57 %).
 
 ## Ordre de travail
 

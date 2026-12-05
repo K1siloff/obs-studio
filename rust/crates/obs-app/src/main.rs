@@ -39,6 +39,7 @@ mod widgets;
 mod props;
 mod settings;
 mod settings_audio;
+mod settings_hotkeys;
 mod xform;
 
 use audio::{DECAY_FAST, Strip};
@@ -246,6 +247,9 @@ struct App {
     /// Raccourcis clavier (`obs->hotkeys`) et fil qui lit le clavier.
     hotkeys: std::sync::Arc<obs_hotkey::Hotkeys>,
     hotkey_thread: Option<obs_hotkey::HotkeyThread>,
+    /// Contrôle audio (état partagé et raccourcis) de chaque source audio
+    /// de la collection.
+    audio_ctl: Vec<audio::AudioCtl>,
     /// Aperçu : ce que la souris tient (déplacer, étirer, rogner, tourner).
     pdrag: Option<xform::PreviewDrag>,
     /// Guides de magnétisme à dessiner, dans le canevas principal.
@@ -406,6 +410,7 @@ impl App {
             test,
             hotkeys: std::sync::Arc::new(obs_hotkey::Hotkeys::new(None)),
             hotkey_thread: None,
+            audio_ctl: Vec::new(),
             pdrag: None,
             guides: Vec::new(),
             sizes: std::collections::HashMap::new(),
@@ -419,6 +424,14 @@ impl App {
             props_auto: env("OBS_RS_PROPS").is_some(),
         };
         app.snapping = xform::snapping(app.dir.as_deref());
+        // Noms de touches d'OBS en français (`obs_hotkeys_set_translations`) ;
+        // les autres viennent de Windows, dans la langue du système.
+        app.hotkeys.set_key_translation(obs_hotkey::Key::PAUSE, Some("Pause"));
+        app.hotkeys.set_key_translation(obs_hotkey::Key::META, Some("Windows"));
+        for n in 0..29 {
+            let key = obs_hotkey::Key(obs_hotkey::Key::MOUSE1.0 + n);
+            app.hotkeys.set_key_translation(key, Some(&format!("Souris {}", n + 1)));
+        }
         // Le clavier est lu toutes les 25 ms (pas pendant une capture ni un
         // test : les touches de la machine ne doivent pas s'en mêler).
         if !app.test && app.shot.is_none() {
@@ -499,7 +512,6 @@ impl App {
             let src = l.source(&s.uuid).or_else(|| l.globals.iter().map(|(_, g)| g).find(|g| g.uuid == s.uuid));
             if let Some(src) = src {
                 s.apply_saved(src.volume, src.muted);
-                s.apply_push(src);
                 let props = audio::AudioProps::of(src);
                 if props != s.props {
                     s.apply_props(props);
@@ -532,6 +544,16 @@ impl App {
         for name in scenes {
             wanted.extend(l.sources_in_scene(name).into_iter().filter(|s| model::has_audio(s)).map(|s| (s, false)));
         }
+        // Toutes les sources audio ont leurs raccourcis, comme dans libobs.
+        let all: Vec<&obs_scene::Source> =
+            l.globals.iter().map(|(_, s)| s).chain(l.sources.iter().filter(|s| model::has_audio(s))).collect();
+        self.audio_ctl.retain(|c| all.iter().any(|s| s.uuid == c.uuid));
+        for s in &all {
+            match self.audio_ctl.iter_mut().find(|c| c.uuid == s.uuid) {
+                Some(c) => c.apply_push(s),
+                None => self.audio_ctl.push(audio::AudioCtl::new(s, true_peak, Some(&self.hotkeys))),
+            }
+        }
         let mut old = std::mem::take(&mut self.strips);
         for (src, global) in wanted {
             if self.strips.iter().any(|s| s.uuid == src.uuid) {
@@ -540,7 +562,11 @@ impl App {
             match old.iter().position(|s| s.uuid == src.uuid) {
                 Some(i) => self.strips.push(old.swap_remove(i)),
                 None => {
-                    self.strips.push(Strip::new(src, global, self.output_channels, true_peak, Some(&self.hotkeys)))
+                    let meter = match self.audio_ctl.iter().find(|c| c.uuid == src.uuid) {
+                        Some(c) => c.meter.clone(),
+                        None => audio::Meter::for_source(src, true_peak),
+                    };
+                    self.strips.push(Strip::new(src, global, self.output_channels, meter))
                 }
             }
         }
@@ -725,6 +751,21 @@ impl eframe::App for App {
         // Les vumètres et les mesures se rafraîchissent en continu.
         ctx.request_repaint_after(Duration::from_millis(16));
 
+        // Saisie d'un raccourci (Paramètres > Raccourcis) : les touches vont
+        // au champ et à rien d'autre (Ctrl+Z ne doit pas annuler).
+        if let Some(s) = self.settings.as_mut()
+            && s.hotkeys.listening.is_some()
+        {
+            s.hotkeys.capture(&ctx);
+            ctx.input_mut(|i| {
+                i.events.retain(|e| {
+                    !matches!(
+                        e,
+                        egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_)
+                    )
+                })
+            });
+        }
         self.shortcuts(&ctx);
         egui::Panel::top("menus")
             .exact_size(26.0)
