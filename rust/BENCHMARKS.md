@@ -6,34 +6,36 @@ Les deux moteurs traitent **exactement les mêmes données**, et le test de pari
 
 | Opération | C (libobs) | Rust | Accélération |
 |---|---:|---:|---:|
-| Lire une collection de scènes (JSON) | 5.35 ms <sub>±1 %</sub><br><sub>85 Mo/s</sub> | 1.22 ms <sub>±1 %</sub><br><sub>373 Mo/s</sub> | **4.40×** |
-| Lire un petit réglage (JSON) | 3.89 µs <sub>±3 %</sub><br><sub>43 Mo/s</sub> | 1.23 µs <sub>±2 %</sub><br><sub>137 Mo/s</sub> | **3.17×** |
-| Écrire une collection (JSON indenté) | 2.54 ms <sub>±3 %</sub><br><sub>178 Mo/s</sub> | 1.18 ms <sub>±1 %</sub><br><sub>385 Mo/s</sub> | **2.16×** |
-| Écrire une collection (JSON compact) | 2.17 ms <sub>±2 %</sub><br><sub>209 Mo/s</sub> | 1.00 ms <sub>±2 %</sub><br><sub>452 Mo/s</sub> | **2.16×** |
-| Créer, écrire et lire 96 réglages | 14.46 µs <sub>±1 %</sub> | 9.29 µs <sub>±1 %</sub> | **1.56×** |
-| Copie profonde (obs_data_apply) | 1.30 ms <sub>±2 %</sub> | 879.53 µs <sub>±2 %</sub> | **1.47×** |
-| Lire basic.ini | 15.26 µs <sub>±2 %</sub><br><sub>97 Mo/s</sub> | 9.33 µs <sub>±5 %</sub><br><sub>159 Mo/s</sub> | **1.64×** |
-| 12 lectures de clés .ini | 1.36 µs <sub>±2 %</sub> | 664 ns <sub>±2 %</sub> | **2.04×** |
-| Analyser les 125 déclarations | 131.59 µs <sub>±2 %</sub> | 41.38 µs <sub>±3 %</sub> | **3.18×** |
-| Émettre un signal (40 signaux, 4 abonnés) | 180 ns <sub>±2 %</sub> | 129 ns <sub>±1 %</sub> | **1.39×** |
-| Appeler une procédure par son nom | 130 ns <sub>±3 %</sub> | 67 ns <sub>±1 %</sub> | **1.94×** |
-| Paramètres du signal « volume » | 39 ns <sub>±1 %</sub> | 42 ns <sub>±1 %</sub> | **0.94×** |
-| Paramètres du signal « rename » | 166 ns <sub>±2 %</sub> | 87 ns <sub>±1 %</sub> | **1.90×** |
-| Créer les propriétés d'une source (30) | 13.90 µs <sub>±1 %</sub> | 8.18 µs <sub>±2 %</sub> | **1.70×** |
-| 30 recherches de propriété par nom | 352 ns <sub>±2 %</sub> | 336 ns <sub>±2 %</sub> | **1.05×** |
-| Appliquer des réglages (5 rappels modified) | 158 ns <sub>±2 %</sub> | 85 ns <sub>±2 %</sub> | **1.85×** |
-| Passage du fil des raccourcis (200 raccourcis) | 411 ns <sub>±2 %</sub> | 124 ns <sub>±2 %</sub> | **3.30×** |
-| Injecter une touche (200 raccourcis) | 148 ns <sub>±5 %</sub> | 110 ns <sub>±4 %</sub> | **1.35×** |
-| Enregistrer puis retirer 100 raccourcis | 41.32 µs <sub>±1 %</sub> | 44.34 µs <sub>±1 %</sub> | **0.93×** |
-| Lire les traductions de l'interface (fr-FR) | 671.22 µs <sub>±2 %</sub> | 451.29 µs <sub>±1 %</sub> | **1.49×** |
-| Chercher 40 modules sur le disque | 1.89 ms <sub>±1 %</sub> | 1.14 ms <sub>±2 %</sub> | **1.67×** |
-| Reconnaître un plugin (DLL, 500 exports) | 49.44 µs <sub>±3 %</sub> | 44.16 µs <sub>±3 %</sub> | **1.12×** |
-| Mixer un tic audio (8 sources, 2 sorties) | 17.78 µs <sub>±1 %</sub> | 6.81 µs <sub>±2 %</sub> | **2.61×** |
-| Filtre audio : noise gate (1024 échantillons, stéréo) | 8.14 µs <sub>±1 %</sub> | 3.57 µs <sub>±1 %</sub> | **2.28×** |
-| Filtre audio : compresseur (1024 échantillons, stéréo) | 17.82 µs <sub>±1 %</sub> | 17.79 µs <sub>±1 %</sub> | **1.00×** |
-| Filtre audio : limiteur (1024 échantillons, stéréo) | 10.66 µs <sub>±1 %</sub> | 6.40 µs <sub>±0 %</sub> | **1.66×** |
-| Filtre audio : expandeur (1024 échantillons, stéréo) | 88.35 µs <sub>±0 %</sub> | 86.52 µs <sub>±1 %</sub> | **1.02×** |
-| Filtre audio : compresseur ascendant (1024 échantillons, stéréo) | 75.37 µs <sub>±1 %</sub> | 74.83 µs <sub>±1 %</sub> | **1.01×** |
+| Lire une collection de scènes (JSON) | 5.72 ms <sub>±2 %</sub><br><sub>79 Mo/s</sub> | 1.29 ms <sub>±1 %</sub><br><sub>351 Mo/s</sub> | **4.43×** |
+| Lire un petit réglage (JSON) | 3.81 µs <sub>±1 %</sub><br><sub>44 Mo/s</sub> | 1.14 µs <sub>±2 %</sub><br><sub>147 Mo/s</sub> | **3.33×** |
+| Écrire une collection (JSON indenté) | 2.27 ms <sub>±2 %</sub><br><sub>200 Mo/s</sub> | 1.16 ms <sub>±1 %</sub><br><sub>390 Mo/s</sub> | **1.95×** |
+| Écrire une collection (JSON compact) | 2.13 ms <sub>±1 %</sub><br><sub>213 Mo/s</sub> | 1.05 ms <sub>±2 %</sub><br><sub>432 Mo/s</sub> | **2.03×** |
+| Créer, écrire et lire 96 réglages | 14.90 µs <sub>±2 %</sub> | 10.13 µs <sub>±2 %</sub> | **1.47×** |
+| Copie profonde (obs_data_apply) | 1.45 ms <sub>±1 %</sub> | 866.60 µs <sub>±1 %</sub> | **1.68×** |
+| Lire basic.ini | 15.44 µs <sub>±2 %</sub><br><sub>96 Mo/s</sub> | 8.65 µs <sub>±2 %</sub><br><sub>172 Mo/s</sub> | **1.78×** |
+| 12 lectures de clés .ini | 1.26 µs <sub>±2 %</sub> | 615 ns <sub>±3 %</sub> | **2.04×** |
+| Analyser les 125 déclarations | 129.18 µs <sub>±2 %</sub> | 42.36 µs <sub>±2 %</sub> | **3.05×** |
+| Émettre un signal (40 signaux, 4 abonnés) | 157 ns <sub>±1 %</sub> | 124 ns <sub>±1 %</sub> | **1.27×** |
+| Appeler une procédure par son nom | 124 ns <sub>±2 %</sub> | 64 ns <sub>±1 %</sub> | **1.94×** |
+| Paramètres du signal « volume » | 43 ns <sub>±2 %</sub> | 41 ns <sub>±1 %</sub> | **1.05×** |
+| Paramètres du signal « rename » | 157 ns <sub>±2 %</sub> | 84 ns <sub>±1 %</sub> | **1.88×** |
+| Créer les propriétés d'une source (30) | 14.02 µs <sub>±1 %</sub> | 8.11 µs <sub>±1 %</sub> | **1.73×** |
+| 30 recherches de propriété par nom | 365 ns <sub>±1 %</sub> | 324 ns <sub>±2 %</sub> | **1.13×** |
+| Appliquer des réglages (5 rappels modified) | 152 ns <sub>±1 %</sub> | 85 ns <sub>±1 %</sub> | **1.78×** |
+| Passage du fil des raccourcis (200 raccourcis) | 379 ns <sub>±1 %</sub> | 118 ns <sub>±2 %</sub> | **3.22×** |
+| Injecter une touche (200 raccourcis) | 118 ns <sub>±2 %</sub> | 112 ns <sub>±2 %</sub> | **1.05×** |
+| Enregistrer puis retirer 100 raccourcis | 41.50 µs <sub>±1 %</sub> | 42.81 µs <sub>±1 %</sub> | **0.97×** |
+| Lire les traductions de l'interface (fr-FR) | 594.75 µs <sub>±1 %</sub> | 376.53 µs <sub>±2 %</sub> | **1.58×** |
+| Chercher 40 modules sur le disque | 1.49 ms <sub>±1 %</sub> | 935.24 µs <sub>±1 %</sub> | **1.59×** |
+| Reconnaître un plugin (DLL, 500 exports) | 34.71 µs <sub>±2 %</sub> | 31.49 µs <sub>±2 %</sub> | **1.10×** |
+| Mixer un tic audio (8 sources, 2 sorties) | 15.89 µs <sub>±1 %</sub> | 5.75 µs <sub>±1 %</sub> | **2.76×** |
+| Filtre audio : noise gate (1024 échantillons, stéréo) | 8.37 µs <sub>±2 %</sub> | 3.87 µs <sub>±2 %</sub> | **2.16×** |
+| Filtre audio : compresseur (1024 échantillons, stéréo) | 17.62 µs <sub>±2 %</sub> | 17.03 µs <sub>±1 %</sub> | **1.03×** |
+| Filtre audio : limiteur (1024 échantillons, stéréo) | 10.56 µs <sub>±2 %</sub> | 6.30 µs <sub>±0 %</sub> | **1.68×** |
+| Filtre audio : expandeur (1024 échantillons, stéréo) | 86.40 µs <sub>±1 %</sub> | 83.90 µs <sub>±1 %</sub> | **1.03×** |
+| Filtre audio : compresseur ascendant (1024 échantillons, stéréo) | 73.93 µs <sub>±1 %</sub> | 74.69 µs <sub>±2 %</sub> | **0.99×** |
+| Filtre audio : égaliseur trois bandes (1024 échantillons, stéréo) | 9.16 µs <sub>±1 %</sub> | 9.06 µs <sub>±2 %</sub> | **1.01×** |
+| Filtre audio : suppression du bruit RNNoise (1024 échantillons, stéréo) | 514.68 µs <sub>±1 %</sub> | 501.02 µs <sub>±1 %</sub> | **1.03×** |
 
 Temps moyen par opération, avec la demi-largeur de l'intervalle de confiance à 95 % de Criterion. Accélération = temps C ÷ temps Rust.
 
@@ -44,7 +46,7 @@ Temps moyen par opération, avec la demi-largeur de l'intervalle de confiance à
 - Rust : rustc 1.99.1 (58cf8f9c3 2026-10-13)
 - C : MSVC (`cl.exe`), optimisation `/O2` via la crate `cc` (profil `bench`)
 - Mesure : Criterion 0.5, 1 s de chauffe et 4 s de mesure par cas
-- Commit : `141c7e0c9` (2026-12-05)
+- Commit : `398908ac8` (2026-12-05)
 
 ## Données
 

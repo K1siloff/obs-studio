@@ -153,8 +153,8 @@ impl App {
                     ui.label(RichText::new("Aucune source audio dans la scène affichée.").color(ICON));
                     return;
                 }
-                egui::Grid::new("audio").num_columns(5).spacing([28.0, 8.0]).striped(false).show(ui, |ui| {
-                    for h in ["Source", "État", "Format", "Crête d'entrée", "Volume"] {
+                egui::Grid::new("audio").num_columns(6).spacing([28.0, 8.0]).striped(false).show(ui, |ui| {
+                    for h in ["Source", "État", "Format", "Crête d'entrée", "Volume", "Filtres"] {
                         ui.label(RichText::new(h).small().color(ICON));
                     }
                     ui.end_row();
@@ -181,6 +181,21 @@ impl App {
                         ui.label(RichText::new(peak).color(PARAGRAPH));
                         let vol = if s.muted { "coupé".to_owned() } else { db_text(s.fader.db()) };
                         ui.label(RichText::new(vol).color(if s.muted { WARNING } else { PARAGRAPH }));
+                        ui.vertical(|ui| {
+                            if s.applied_filters.is_empty() && s.skipped_filters.is_empty() {
+                                ui.label(RichText::new("—").color(PARAGRAPH));
+                            }
+                            if !s.applied_filters.is_empty() {
+                                ui.label(RichText::new(s.applied_filters.join(", ")).color(PARAGRAPH))
+                                    .on_hover_text("Appliqués avant le vumètre, au bit près comme OBS");
+                            }
+                            if !s.skipped_filters.is_empty() {
+                                ui.label(
+                                    RichText::new(format!("Ignorés : {}", s.skipped_filters.join(", "))).color(WARNING),
+                                )
+                                .on_hover_text("Pas encore portés, ou pas avec ces réglages");
+                            }
+                        });
                         ui.end_row();
                     }
                 });

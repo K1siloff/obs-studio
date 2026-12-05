@@ -130,7 +130,9 @@ fn main() {
     // une cale (c/filters_*.c), qui ne remplace que les appels au moteur.
     let filters = root.join("plugins/obs-filters");
     build.include(&filters);
-    for f in ["filters_simple.c", "filters_compressor.c", "filters_limiter.c", "filters_expander.c"] {
+    build.include(filters.join("rnnoise/include"));
+    for f in ["filters_simple.c", "filters_compressor.c", "filters_limiter.c", "filters_expander.c", "filters_noise.c"]
+    {
         build.file(manifest.join("c").join(f));
         println!("cargo:rerun-if-changed={}", manifest.join("c").join(f).display());
     }
@@ -141,9 +143,25 @@ fn main() {
         "compressor-filter.c",
         "limiter-filter.c",
         "expander-filter.c",
+        "eq-filter.c",
+        "noise-suppress-filter.c",
     ] {
         println!("cargo:rerun-if-changed={}", filters.join(f).display());
     }
+
+    // RNNoise fourni avec OBS (plugins/obs-filters/rnnoise), compilé comme
+    // le fait cmake/rnnoise.cmake : COMPILE_OPUS, sans config.h.
+    let rnnoise = filters.join("rnnoise");
+    let rnnoise_srcs = ["celt_lpc.c", "denoise.c", "kiss_fft.c", "pitch.c", "rnn.c", "rnn_data.c"];
+    cc::Build::new()
+        .include(rnnoise.join("include"))
+        .include(rnnoise.join("src"))
+        .define("COMPILE_OPUS", None)
+        .define("_CRT_SECURE_NO_WARNINGS", None)
+        .warnings(false)
+        .files(rnnoise_srcs.iter().map(|f| rnnoise.join("src").join(f)))
+        .compile("obs_rnnoise");
+    println!("cargo:rerun-if-changed={}", rnnoise.display());
 
     if cfg!(windows) {
         // Table touche -> code virtuel Windows : la fonction get_virtual_key

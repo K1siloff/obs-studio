@@ -290,9 +290,10 @@ impl Loaded {
         self.scenes.iter().find(|(s, _)| s.name == name)
     }
 
-    /// Nombre de filtres de toute la collection.
+    /// Nombre de filtres de toute la collection, périphériques audio
+    /// globaux compris.
     pub fn filter_count(&self) -> usize {
-        self.sources.iter().map(|s| s.filters.len()).sum()
+        self.sources.iter().chain(self.globals.iter().map(|(_, s)| s)).map(|s| s.filters.len()).sum()
     }
 
     pub fn source(&self, uuid: &str) -> Option<&Source> {

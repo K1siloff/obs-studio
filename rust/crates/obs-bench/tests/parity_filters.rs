@@ -1,5 +1,6 @@
 //! Parité des filtres audio avec obs-filters (gain, inversion de polarité,
-//! noise gate, compresseur, limiteur, expandeur, compresseur ascendant) :
+//! noise gate, compresseur, limiteur, expandeur, compresseur ascendant,
+//! égaliseur trois bandes) :
 //! les fichiers C d'OBS sont compilés tels quels, avec le vrai obs-data.c
 //! pour les réglages et leurs valeurs par défaut.
 //!
@@ -92,6 +93,11 @@ fn settings(rng: &mut Rng, id: &str) -> String {
             put("detector", format!("\"{d}\""));
             if up {
                 put("knee_width", rng.int(0, 20).to_string());
+            }
+        }
+        "basic_eq_filter" => {
+            for k in ["low", "mid", "high"] {
+                put(k, format!("{}", rng.range(-20.0, 20.0)));
             }
         }
         _ => {}

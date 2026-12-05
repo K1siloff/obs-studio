@@ -1125,6 +1125,21 @@ mod flt_ffi {
         flt_c_limiter_new flt_c_limiter_update flt_c_limiter_filter flt_c_limiter_free;
         flt_c_expander_new flt_c_expander_update flt_c_expander_filter flt_c_expander_free;
         flt_c_upward_new flt_c_upward_update flt_c_upward_filter flt_c_upward_free;
+        flt_c_eq_new flt_c_eq_update flt_c_eq_filter flt_c_eq_free;
+        flt_c_ns_new flt_c_ns_update flt_c_ns_filter flt_c_ns_free;
+    }
+    unsafe extern "C" {
+        #[allow(clippy::too_many_arguments)]
+        pub fn flt_c_ns_packet(
+            f: *mut c_void,
+            planes: *mut *mut f32,
+            nplanes: usize,
+            frames: u32,
+            ts: u64,
+            out: *mut *mut f32,
+            out_frames: *mut u32,
+            out_ts: *mut u64,
+        ) -> i32;
     }
 }
 
@@ -1161,6 +1176,8 @@ impl CFilter {
             "upward_compressor_filter" => {
                 (flt_c_upward_new, flt_c_upward_update, flt_c_upward_filter, flt_c_upward_free)
             }
+            "basic_eq_filter" => (flt_c_eq_new, flt_c_eq_update, flt_c_eq_filter, flt_c_eq_free),
+            "noise_suppress_filter_v2" => (flt_c_ns_new, flt_c_ns_update, flt_c_ns_filter, flt_c_ns_free),
             _ => return None,
         };
         let json = std::ffi::CString::new(json).ok()?;
@@ -1178,6 +1195,44 @@ impl CFilter {
         assert!(planes.len() <= 8 && planes.iter().all(|p| p.len() >= frames as usize));
         let mut ptrs: Vec<*mut f32> = planes.iter_mut().map(|p| p.as_mut_ptr()).collect();
         unsafe { (self.filter)(self.ptr, ptrs.as_mut_ptr(), ptrs.len(), frames) }
+    }
+}
+
+impl CFilter {
+    /// Suppression du bruit seulement : un paquet horodaté ; `None` quand
+    /// le filtre retient l'audio, sinon (plans, échantillons, horodatage).
+    pub fn filter_packet(&mut self, planes: &mut [Vec<f32>], frames: u32, ts: u64) -> Option<(Vec<Vec<f32>>, u64)> {
+        assert!(planes.len() <= 8 && planes.iter().all(|p| p.len() >= frames as usize));
+        let mut ptrs: Vec<*mut f32> = planes.iter_mut().map(|p| p.as_mut_ptr()).collect();
+        let mut out = [std::ptr::null_mut::<f32>(); 8];
+        let (mut out_frames, mut out_ts) = (0u32, 0u64);
+        let r = unsafe {
+            flt_ffi::flt_c_ns_packet(
+                self.ptr,
+                ptrs.as_mut_ptr(),
+                ptrs.len(),
+                frames,
+                ts,
+                out.as_mut_ptr(),
+                &mut out_frames,
+                &mut out_ts,
+            )
+        };
+        if r == 0 {
+            return None;
+        }
+        let planes = out
+            .iter()
+            .take(self.channels)
+            .map(|&p| {
+                if out_frames == 0 || p.is_null() {
+                    Vec::new()
+                } else {
+                    unsafe { std::slice::from_raw_parts(p, out_frames as usize) }.to_vec()
+                }
+            })
+            .collect();
+        Some((planes, out_ts))
     }
 }
 

@@ -8,7 +8,7 @@
 //! moteur : leur tranche le dit.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use obs_audio::filters::{self, AudioFilter, AudioInfo, FILTER_IDS};
+use obs_audio::filters::{self, AudioFilter, AudioInfo, AudioPacket, FILTER_IDS};
 use obs_audio::{Fader, FaderType, Levels, MAX_AUDIO_CHANNELS, PeakMeterType, Volmeter};
 use obs_scene::Source;
 use std::sync::{Arc, Mutex};
@@ -145,8 +145,29 @@ impl Display {
 }
 
 /// Filtres audio d'OBS qui ne sont pas encore portés.
-const UNPORTED_AUDIO_FILTERS: [&str; 5] =
-    ["noise_suppress_filter", "noise_suppress_filter_v2", "basic_eq_filter", "vst_filter", "async_delay_filter"];
+const UNPORTED_AUDIO_FILTERS: [&str; 2] = ["vst_filter", "async_delay_filter"];
+
+/// Suppression du bruit (versions 1 et 2) : portée avec RNNoise à 48 kHz.
+fn is_noise_suppress(id: &str) -> bool {
+    id == "noise_suppress_filter" || id == "noise_suppress_filter_v2"
+}
+
+/// Pourquoi un filtre audio connu n'est pas appliqué, ou `None` s'il n'est
+/// pas audio.
+fn skip_reason(f: &Source, rate: Option<u32>) -> Option<String> {
+    if is_noise_suppress(&f.id) {
+        let mut s = f.settings.clone();
+        filters::defaults(&f.id, &mut s);
+        return Some(if s.get_string("method") != "rnnoise" {
+            format!("{} (méthode Speex)", f.name)
+        } else if rate.is_some_and(|r| r != 48000) {
+            format!("{} (périphérique hors 48 kHz)", f.name)
+        } else {
+            f.name.clone()
+        });
+    }
+    UNPORTED_AUDIO_FILTERS.contains(&f.id.as_str()).then(|| f.name.clone())
+}
 
 /// Une tranche du mixeur.
 pub struct Strip {
@@ -178,18 +199,22 @@ impl Strip {
         volmeter.set_peak_meter_type(if true_peak { PeakMeterType::True } else { PeakMeterType::Sample });
         let meter = Arc::new(Mutex::new(Meter { volmeter, pending: None, last_update: None, muted: source.muted }));
 
+        // Sans périphérique ouvert, les filtres portés sont listés comme ils
+        // le seraient ; `open` refait la liste avec ce qui est vraiment créé.
         let mut applied_filters = Vec::new();
         let mut skipped_filters = Vec::new();
         for f in source.filters.iter().filter(|f| f.enabled) {
-            if FILTER_IDS.contains(&f.id.as_str()) {
+            let rnnoise = is_noise_suppress(&f.id) && skip_reason(f, None).as_deref() == Some(f.name.as_str());
+            if FILTER_IDS.contains(&f.id.as_str()) || rnnoise {
                 applied_filters.push(f.name.clone());
-            } else if UNPORTED_AUDIO_FILTERS.contains(&f.id.as_str()) {
-                skipped_filters.push(f.name.clone());
+            } else if let Some(r) = skip_reason(f, None) {
+                skipped_filters.push(r);
             }
         }
+        let mut lists = (&mut applied_filters, &mut skipped_filters);
         let (stream, capture, channels) = match source.id.as_str() {
-            "wasapi_input_capture" => open(source, false, &meter, output_channels),
-            "wasapi_output_capture" => open(source, true, &meter, output_channels),
+            "wasapi_input_capture" => open(source, false, &meter, output_channels, &mut lists),
+            "wasapi_output_capture" => open(source, true, &meter, output_channels, &mut lists),
             "wasapi_process_output_capture" => (None, Capture::NotPorted("audio d'une application"), output_channels),
             "ffmpeg_source" | "vlc_source" => (None, Capture::NotPorted("lecture de médias"), output_channels),
             "browser_source" => (None, Capture::NotPorted("navigateur"), output_channels),
@@ -263,6 +288,7 @@ fn open(
     loopback: bool,
     meter: &Arc<Mutex<Meter>>,
     output_channels: usize,
+    lists: &mut (&mut Vec<String>, &mut Vec<String>),
 ) -> (Option<cpal::Stream>, Capture, usize) {
     let fail = |msg: String| (None, Capture::Failed(msg), output_channels);
     let host = cpal::default_host();
@@ -292,33 +318,47 @@ fn open(
     // Les filtres audio actifs de la source, dans l'ordre d'OBS, au format
     // du périphérique (le moteur n'a pas encore de rééchantillonnage).
     let info = AudioInfo { sample_rate: rate, channels: n };
-    let mut chain: Vec<Box<dyn AudioFilter>> = source
-        .filters
-        .iter()
-        .filter(|f| f.enabled)
-        .filter_map(|f| filters::create(&f.id, &mut f.settings.clone(), info))
-        .collect();
+    let (applied, skipped) = lists;
+    applied.clear();
+    skipped.clear();
+    let mut chain: Vec<Box<dyn AudioFilter>> = Vec::new();
+    for f in source.filters.iter().filter(|f| f.enabled) {
+        match filters::create(&f.id, &mut f.settings.clone(), info) {
+            Some(c) => {
+                chain.push(c);
+                applied.push(f.name.clone());
+            }
+            None => skipped.extend(skip_reason(f, Some(rate))),
+        }
+    }
 
     let meter = meter.clone();
     let mut planes: Vec<Vec<f32>> = vec![Vec::new(); n];
+    // Horodatage des paquets, au fil des échantillons (la suppression du
+    // bruit s'en sert pour repérer les coupures).
+    let mut timestamp: u64 = 1;
     let stream = device.build_input_stream(
         config.into(),
         move |data: &[f32], _: &cpal::InputCallbackInfo| {
             let frames = data.len() / channels as usize;
+            planes.resize(n, Vec::new());
             for (ch, plane) in planes.iter_mut().enumerate() {
                 plane.clear();
                 plane.extend(data.chunks_exact(channels as usize).map(|f| f[ch]));
             }
-            if !chain.is_empty() {
-                let mut refs: Vec<&mut [f32]> = planes.iter_mut().map(Vec::as_mut_slice).collect();
-                for f in &mut chain {
-                    f.filter_audio(&mut refs, frames);
-                }
+            let mut packet = AudioPacket { planes: std::mem::take(&mut planes), frames, timestamp };
+            timestamp += frames as u64 * 1_000_000_000 / rate.max(1) as u64;
+            // Un filtre qui retient l'audio (comme le C qui renvoie NULL) :
+            // la source ne sort rien pour ce paquet.
+            let out = chain.iter_mut().all(|f| f.filter_packet(&mut packet));
+            planes = packet.planes;
+            if !out {
+                return;
             }
             let refs: Vec<&[f32]> = planes.iter().map(Vec::as_slice).collect();
             let mut m = meter.lock().unwrap_or_else(|e| e.into_inner());
             let silenced = m.muted;
-            let levels = m.volmeter.process(&refs, frames as u32, silenced);
+            let levels = m.volmeter.process(&refs, packet.frames as u32, silenced);
             m.pending = Some(match m.pending {
                 Some(prev) => merge(prev, levels),
                 None => levels,

@@ -1,6 +1,6 @@
 //! Filtres audio de base d'OBS (`plugins/obs-filters`) : gain, inversion
-//! de polarité, noise gate, compresseur, limiteur, expandeur et compresseur
-//! ascendant.
+//! de polarité, noise gate, compresseur, limiteur, expandeur, compresseur
+//! ascendant, égaliseur trois bandes et suppression du bruit (RNNoise).
 //!
 //! Chaque filtre reprend les réglages (`update`, avec les valeurs par
 //! défaut de `get_defaults`) et le traitement (`filter_audio`) du C, dans
@@ -10,7 +10,12 @@
 //! Le format du moteur (fréquence, nombre de canaux) est celui que les
 //! filtres lisent dans `audio_output_get_*` : il est passé à la création.
 //! La chaîne latérale (« sidechain ») du compresseur n'est pas encore
-//! branchée : elle demande l'audio d'une autre source.
+//! branchée : elle demande l'audio d'une autre source. La suppression du
+//! bruit n'est portée qu'avec RNNoise à 48 kHz (Speex et le
+//! rééchantillonnage des autres fréquences restent à faire).
+
+mod noise_suppress;
+pub use noise_suppress::NoiseSuppress;
 
 use crate::MAX_AUDIO_CHANNELS;
 use crate::format::{db_to_mul, mul_to_db};
@@ -23,17 +28,36 @@ pub struct AudioInfo {
     pub channels: usize,
 }
 
-/// Un filtre audio : réglages puis traitement en place.
+/// Un paquet audio tel que les filtres le reçoivent (`obs_audio_data`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AudioPacket {
+    pub planes: Vec<Vec<f32>>,
+    pub frames: usize,
+    pub timestamp: u64,
+}
+
+/// Un filtre audio : réglages puis traitement.
 pub trait AudioFilter: Send {
     /// Relit les réglages (`update` du C ; l'expandeur peut les réécrire
     /// quand le préréglage change).
     fn update(&mut self, settings: &mut Data);
-    /// Traite `frames` échantillons de chaque plan présent (`filter_audio`).
+    /// Traite `frames` échantillons de chaque plan présent, en place
+    /// (`filter_audio` des filtres qui rendent le paquet reçu).
     fn filter_audio(&mut self, planes: &mut [&mut [f32]], frames: usize);
+    /// `filter_audio` du C pour un paquet entier : un filtre peut retenir
+    /// l'audio (`false`, le C renvoie NULL et la source ne sort rien pour
+    /// ce paquet) ou rendre un paquet d'une autre taille et d'un autre
+    /// horodatage (suppression du bruit, qui travaille par tranches).
+    fn filter_packet(&mut self, packet: &mut AudioPacket) -> bool {
+        let frames = packet.frames;
+        let mut refs: Vec<&mut [f32]> = packet.planes.iter_mut().map(|p| p.as_mut_slice()).collect();
+        self.filter_audio(&mut refs, frames);
+        true
+    }
 }
 
 /// Identifiants des filtres portés.
-pub const FILTER_IDS: [&str; 7] = [
+pub const FILTER_IDS: [&str; 8] = [
     "gain_filter",
     "invert_polarity_filter",
     "noise_gate_filter",
@@ -41,6 +65,7 @@ pub const FILTER_IDS: [&str; 7] = [
     "limiter_filter",
     "expander_filter",
     "upward_compressor_filter",
+    "basic_eq_filter",
 ];
 
 /// Applique les valeurs par défaut du filtre (`get_defaults`).
@@ -67,6 +92,20 @@ pub fn defaults(id: &str, s: &mut Data) {
             s.set_default_int("release_time", 60);
         }
         "expander_filter" => expander_defaults(s),
+        "noise_suppress_filter" => {
+            // Version 1, obsolète : Speex par défaut quand OBS a les deux.
+            s.set_default_int("suppress_level", -30);
+            s.set_default_string("method", "speex");
+        }
+        "noise_suppress_filter_v2" => {
+            s.set_default_int("suppress_level", -30);
+            s.set_default_string("method", "rnnoise");
+        }
+        "basic_eq_filter" => {
+            s.set_default_double("low", 0.0);
+            s.set_default_double("mid", 0.0);
+            s.set_default_double("high", 0.0);
+        }
         "upward_compressor_filter" => {
             s.set_default_double("ratio", 0.5);
             s.set_default_double("threshold", -20.0);
@@ -81,9 +120,14 @@ pub fn defaults(id: &str, s: &mut Data) {
 }
 
 /// Crée un filtre comme `obs_source_create` : valeurs par défaut, puis
-/// `create` (qui appelle `update`). `None` si le filtre n'est pas porté.
+/// `create` (qui appelle `update`). `None` si le filtre n'est pas porté,
+/// ou pas avec ces réglages (suppression du bruit par Speex, ou hors de
+/// 48 kHz).
 pub fn create(id: &str, settings: &mut Data, info: AudioInfo) -> Option<Box<dyn AudioFilter>> {
     defaults(id, settings);
+    if id.starts_with("noise_suppress_filter") {
+        return NoiseSuppress::create(settings, info).map(|f| Box::new(f) as Box<dyn AudioFilter>);
+    }
     let mut f: Box<dyn AudioFilter> = match id {
         "gain_filter" => Box::new(Gain { info, channels: 0, multiple: 0.0 }),
         "invert_polarity_filter" => Box::new(InvertPolarity),
@@ -92,6 +136,7 @@ pub fn create(id: &str, settings: &mut Data, info: AudioInfo) -> Option<Box<dyn 
         "limiter_filter" => Box::new(Compressor::new(info, true)),
         "expander_filter" => Box::new(Expander::new(info, settings, false)),
         "upward_compressor_filter" => Box::new(Expander::new(info, settings, true)),
+        "basic_eq_filter" => Box::new(Eq::new(info)),
         _ => return None,
     };
     f.update(settings);
@@ -636,5 +681,86 @@ impl AudioFilter for Expander {
         }
         self.analyze_envelope(planes, frames);
         self.process_expansion(planes, frames);
+    }
+}
+
+// ------------------------------------------------- égaliseur trois bandes
+
+const EQ_LOW_FREQ: f32 = 800.0;
+const EQ_HIGH_FREQ: f32 = 5000.0;
+/// `1.0f / 4294967295.0f` (le diviseur arrondi en `float` vaut 2^32).
+const EQ_EPSILON: f32 = 1.0 / 4294967295.0;
+
+#[derive(Clone, Copy, Default)]
+struct EqChannel {
+    lf: [f32; 4],
+    hf: [f32; 4],
+    sample_delay: [f32; 3],
+}
+
+/// `eq-filter.c` : trois bandes séparées par deux filtres passe-bas du
+/// quatrième ordre (800 Hz et 5 kHz), l'aigu retardé de trois échantillons.
+pub struct Eq {
+    channels: usize,
+    eqs: [EqChannel; MAX_AUDIO_CHANNELS],
+    lf: f32,
+    hf: f32,
+    low_gain: f32,
+    mid_gain: f32,
+    high_gain: f32,
+}
+
+impl Eq {
+    fn new(info: AudioInfo) -> Self {
+        let freq = info.sample_rate as f32;
+        // `2.0f * sinf(M_PI * LOW_FREQ / freq)`, tout en float : M_PI est un
+        // float dans libobs (graphics/math-defs.h).
+        let coef = |f: f32| 2.0 * (std::f32::consts::PI * f / freq).sin();
+        Self {
+            channels: info.channels,
+            eqs: [EqChannel::default(); MAX_AUDIO_CHANNELS],
+            lf: coef(EQ_LOW_FREQ),
+            hf: coef(EQ_HIGH_FREQ),
+            low_gain: 0.0,
+            mid_gain: 0.0,
+            high_gain: 0.0,
+        }
+    }
+}
+
+impl AudioFilter for Eq {
+    fn update(&mut self, s: &mut Data) {
+        self.low_gain = db_to_mul(s.get_double("low") as f32);
+        self.mid_gain = db_to_mul(s.get_double("mid") as f32);
+        self.high_gain = db_to_mul(s.get_double("high") as f32);
+    }
+
+    fn filter_audio(&mut self, planes: &mut [&mut [f32]], frames: usize) {
+        let (lf, hf) = (self.lf, self.hf);
+        let (lg, mg, hg) = (self.low_gain, self.mid_gain, self.high_gain);
+        for (plane, c) in planes.iter_mut().zip(self.eqs.iter_mut()).take(self.channels) {
+            for x in &mut plane[..frames] {
+                let sample = *x;
+                c.lf[0] += lf * (sample - c.lf[0]) + EQ_EPSILON;
+                c.lf[1] += lf * (c.lf[0] - c.lf[1]);
+                c.lf[2] += lf * (c.lf[1] - c.lf[2]);
+                c.lf[3] += lf * (c.lf[2] - c.lf[3]);
+                let l = c.lf[3];
+
+                c.hf[0] += hf * (sample - c.hf[0]) + EQ_EPSILON;
+                c.hf[1] += hf * (c.hf[0] - c.hf[1]);
+                c.hf[2] += hf * (c.hf[1] - c.hf[2]);
+                c.hf[3] += hf * (c.hf[2] - c.hf[3]);
+
+                let h = c.sample_delay[2] - c.hf[3];
+                let m = c.sample_delay[2] - (h + l);
+
+                c.sample_delay[2] = c.sample_delay[1];
+                c.sample_delay[1] = c.sample_delay[0];
+                c.sample_delay[0] = sample;
+
+                *x = l * lg + m * mg + h * hg;
+            }
+        }
     }
 }

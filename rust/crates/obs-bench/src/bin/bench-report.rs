@@ -248,6 +248,8 @@ fn main() {
         "audio/filtre limiteur ",
         "audio/filtre expandeur ",
         "audio/filtre compresseur ascendant ",
+        "audio/filtre égaliseur trois bandes ",
+        "audio/filtre suppression du bruit ",
     ];
     // Une entrée terminée par une espace désigne un préfixe (nombre variable).
     let matches = |w: &str, g: &str| if w.ends_with(' ') { g.starts_with(w) } else { g == w };

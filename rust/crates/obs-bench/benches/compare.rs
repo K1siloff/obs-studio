@@ -535,6 +535,7 @@ fn filters(cr: &mut Criterion) {
         ("limiter_filter", "limiteur"),
         ("expander_filter", "expandeur"),
         ("upward_compressor_filter", "compresseur ascendant"),
+        ("basic_eq_filter", "égaliseur trois bandes"),
     ] {
         let mut g = cr.benchmark_group(format!("audio/filtre {name} (1024 échantillons, stéréo)"));
         g.throughput(Throughput::Elements(1024));
@@ -565,6 +566,36 @@ fn filters(cr: &mut Criterion) {
         });
         g.finish();
     }
+
+    // Suppression du bruit : RNNoise par tranches de 10 ms, paquets horodatés.
+    let mut g = cr.benchmark_group("audio/filtre suppression du bruit RNNoise (1024 échantillons, stéréo)");
+    g.throughput(Throughput::Elements(1024));
+    let id = "noise_suppress_filter_v2";
+    let step = 1024 * 1_000_000_000 / 48_000;
+    let mut cf = c::CFilter::new(id, "{}", 48_000, 2).expect("filtre C");
+    let mut work = src.clone();
+    let mut ts = 1u64;
+    g.bench_function(BenchmarkId::from_parameter(C_NAME), |b| {
+        b.iter(|| {
+            for (w, s) in work.iter_mut().zip(&src) {
+                w.copy_from_slice(s);
+            }
+            ts += step;
+            black_box(cf.filter_packet(&mut work, 1024, ts));
+        })
+    });
+    let mut settings = obs_data::Data::new();
+    let mut rf_ = rf::create(id, &mut settings, AudioInfo { sample_rate: 48_000, channels: 2 }).expect("filtre Rust");
+    let mut ts = 1u64;
+    g.bench_function(BenchmarkId::from_parameter(RUST_NAME), |b| {
+        b.iter(|| {
+            ts += step;
+            let mut p = rf::AudioPacket { planes: src.clone(), frames: 1024, timestamp: ts };
+            black_box(rf_.filter_packet(&mut p));
+            black_box(&p);
+        })
+    });
+    g.finish();
 }
 
 fn config() -> Criterion {
