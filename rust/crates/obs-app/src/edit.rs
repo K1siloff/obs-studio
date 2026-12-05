@@ -98,6 +98,7 @@ impl App {
                     false
                 } else {
                     self.confirm = Some(Confirm::Scene(name));
+                    self.confirm_at = Instant::now();
                     false
                 }
             }
@@ -135,6 +136,7 @@ impl App {
             },
             Cmd::RemoveItem { scene, id, name } => {
                 self.confirm = Some(Confirm::Item { scene, id, name });
+                self.confirm_at = Instant::now();
                 false
             }
             Cmd::MoveItem { scene, id, to } => doc.move_item(&scene, id, to),
@@ -199,8 +201,11 @@ impl App {
             Confirm::Item { name, .. } => ("Supprimer la source", format!("Supprimer « {name} » de la scène ?")),
         };
         let mut answer = None;
+        let t = ease_out(self.confirm_at.elapsed().as_secs_f32() / APPEAR_TIME);
         egui::Modal::new(egui::Id::unique("confirmation")).show(ctx, |ui| {
+            ui.multiply_opacity(t);
             ui.set_width(360.0);
+            ui.add_space(6.0 * (1.0 - t));
             ui.label(RichText::new(title).font(medium(15.0)).color(TITLE));
             ui.add_space(8.0);
             ui.label(text);

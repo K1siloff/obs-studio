@@ -212,6 +212,11 @@ struct App {
     /// Scène à renommer dès qu'elle s'affiche (juste créée).
     start_rename_scene: Option<String>,
     confirm: Option<edit::Confirm>,
+    /// Ouverture de la confirmation, pour son fondu.
+    confirm_at: Instant,
+    /// Page affichée à l'image précédente, et moment du changement (fondu).
+    shown_page: Page,
+    page_at: Instant,
     /// Message bref de la barre d'état.
     notice: Option<(String, Instant)>,
     /// OBS est ouvert (vérifié toutes les trois secondes).
@@ -320,6 +325,9 @@ impl App {
             renaming: None,
             start_rename_scene: None,
             confirm: None,
+            confirm_at: Instant::now(),
+            shown_page: page,
+            page_at: Instant::now(),
             notice: None,
             obs_open: false,
             obs_check: None,
@@ -643,6 +651,13 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(Margin::symmetric(4, 0)))
             .show(ui, |ui| self.footer(ui));
 
+        // Changement de page : le contenu apparaît en fondu.
+        if self.page != self.shown_page {
+            self.shown_page = self.page;
+            self.page_at = Instant::now();
+        }
+        let appear = ease_out(self.page_at.elapsed().as_secs_f32() / APPEAR_TIME);
+        ui.multiply_opacity(appear);
         match self.page {
             Page::Editor => {
                 egui::CentralPanel::default()

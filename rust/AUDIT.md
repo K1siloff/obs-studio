@@ -281,11 +281,11 @@ ralentir (60 images/s, aucune animation qui retarde une action).
 | Fonction | Statut | Remarque |
 |---|---|---|
 | Barre latérale qui s'ouvre et se ferme en glissant | Fait | 0,3 s |
-| Survol des lignes, boutons et icônes en fondu | Absent | changement instantané |
-| Sélection d'une ligne qui glisse d'une ligne à l'autre | Absent | |
+| Survol des lignes, boutons et icônes en fondu | Fait | lignes, indicateurs, boutons-icônes (appui compris), barre latérale |
+| Sélection d'une ligne qui glisse d'une ligne à l'autre | Partiel | fondu de la sélection et repère de page qui grandit ; pas encore de glissé |
 | Menus et listes déroulantes qui s'ouvrent en fondu et en glissé | Absent | |
-| Fenêtres (Filtres, Propriétés, confirmation) qui apparaissent en fondu | Absent | |
-| Changement de page (Éditeur, Statistiques, Réglages) en fondu | Absent | |
+| Fenêtres (Filtres, Propriétés, confirmation) qui apparaissent en fondu | Partiel | confirmation seulement |
+| Changement de page (Éditeur, Statistiques, Réglages) en fondu | Fait | 0,22 s, sortie en douceur |
 | Ajout, suppression et déplacement d'une ligne animés dans les listes | Absent | |
 | Glisser-déposer des lignes avec aperçu de la place | Absent | |
 | Blocs : survol des bords, aperçu de l'endroit où un bloc va se poser | Partiel | aperçu d'egui_dock, sans animation |
@@ -317,10 +317,10 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 2 | 0 | 11 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 2 | 1 | 6 | 9 |
-| 14. Motion design | 2 | 1 | 14 | 17 |
-| **Ensemble** | **30** | **25** | **145** | **200** |
+| 14. Motion design | 4 | 3 | 10 | 17 |
+| **Ensemble** | **32** | **27** | **141** | **200** |
 
-Sur 200 fonctions : 30 faites (15 %), 25 partielles (12 %), 145 absentes (72 %).
+Sur 200 fonctions : 32 faites (16 %), 27 partielles (14 %), 141 absentes (70 %).
 
 ## Ordre de travail
 

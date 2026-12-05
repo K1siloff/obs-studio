@@ -28,19 +28,18 @@ pub fn row_ex(
 ) -> (egui::Response, bool, Option<usize>) {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::click());
     let p = ui.painter();
-    // Sélection et survol des listes d'OBS.
-    if selected {
-        p.rect(rect, 2.0, PRIMARY, Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
-    } else if resp.hovered() {
-        p.rect(rect, 2.0, HOVER, Stroke::new(1.0, BUTTON), egui::StrokeKind::Inside);
+    // Sélection et survol des listes d'OBS, en fondu : le survol apparaît
+    // vite, la sélection se pose un peu plus lentement.
+    let ctx = ui.ctx();
+    let h = fade(ctx, resp.id.with("survol"), resp.hovered(), HOVER_TIME);
+    let s = fade(ctx, resp.id.with("choix"), selected, SELECT_TIME);
+    if h > 0.0 || s > 0.0 {
+        let fill = mix(HOVER.gamma_multiply(h), PRIMARY, s);
+        let stroke = mix(BUTTON.gamma_multiply(h), ACCENT, s);
+        p.rect(rect, 2.0, fill, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
     }
-    let text_color = if dim {
-        ICON
-    } else if selected {
-        TITLE
-    } else {
-        PARAGRAPH
-    };
+    let base = if dim { ICON } else { PARAGRAPH };
+    let text_color = mix(base, TITLE, s.max(h * 0.5));
     let mut left = rect.left() + 12.0 + indent;
     let mut caret_clicked = false;
     if let Some(open) = caret {
@@ -56,7 +55,7 @@ pub fn row_ex(
         Align2::LEFT_CENTER,
         glyph,
         FontId::proportional(15.0),
-        if selected { TITLE } else { PARAGRAPH },
+        mix(PARAGRAPH, TITLE, s),
     );
     let mut x = rect.right() - 10.0;
     let mut hover_tip = None;
@@ -64,10 +63,11 @@ pub fn row_ex(
     for (k, (g, c, tip)) in right.iter().enumerate().rev() {
         let r = Rect::from_center_size(Pos2::new(x - 7.0, rect.center().y), egui::vec2(20.0, 20.0));
         let hovered = ui.rect_contains_pointer(r);
-        if hovered {
-            p.rect_filled(r, 3.0, BORDER);
+        let t = fade(ui.ctx(), resp.id.with(("indicateur", k)), hovered, HOVER_TIME);
+        if t > 0.0 {
+            p.rect_filled(r, 3.0, BORDER.gamma_multiply(t));
         }
-        p.text(r.center(), Align2::CENTER_CENTER, *g, FontId::proportional(14.0), if hovered { TITLE } else { *c });
+        p.text(r.center(), Align2::CENTER_CENTER, *g, FontId::proportional(14.0), mix(*c, TITLE, t));
         if hovered && !tip.is_empty() {
             hover_tip = Some(*tip);
         }
@@ -124,11 +124,13 @@ pub fn section_box<R>(ui: &mut egui::Ui, id: &str, horizontal: bool, add: impl F
 /// Bouton-icône carré, comme ceux des en-têtes et du mixeur.
 pub fn icon_button(ui: &mut egui::Ui, glyph: &str, color: Color32, tip: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(rect, 4.0, BORDER);
+    let t = fade(ui.ctx(), resp.id.with("survol"), resp.hovered() && ui.is_enabled(), HOVER_TIME);
+    let pressed = fade(ui.ctx(), resp.id.with("appui"), resp.is_pointer_button_down_on(), 0.06);
+    if t > 0.0 {
+        ui.painter().rect_filled(rect.shrink(pressed), 4.0, BORDER.gamma_multiply(t));
     }
-    let c = if resp.hovered() { TITLE } else { color };
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(17.0), c);
+    let c = if ui.is_enabled() { mix(color, TITLE, t) } else { color.gamma_multiply(0.4) };
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(17.0 - pressed), c);
     resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -387,17 +389,19 @@ pub fn fader(ui: &mut egui::Ui, def: f32, size: Vec2, muted: bool, vertical: boo
 pub fn nav_item(ui: &mut egui::Ui, open: f32, glyph: &str, label: &str, active: bool, tip: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 42.0), Sense::click());
     let p = ui.painter();
-    let color = if active {
-        ACCENT
-    } else if resp.hovered() {
-        TITLE
-    } else {
-        PARAGRAPH
-    };
-    if active {
-        p.rect_filled(Rect::from_min_size(rect.left_top() + egui::vec2(0.0, 8.0), egui::vec2(3.0, 26.0)), 1.5, ACCENT);
+    let ctx = ui.ctx();
+    let h = fade(ctx, resp.id.with("survol"), resp.hovered(), HOVER_TIME);
+    let a = fade(ctx, resp.id.with("actif"), active, SELECT_TIME);
+    let color = mix(mix(PARAGRAPH, TITLE, h), ACCENT, a);
+    if h > 0.0 {
+        p.rect_filled(rect.shrink2(egui::vec2(6.0, 3.0)), 4.0, HOVER.gamma_multiply(h * 0.6));
     }
-    let size = if resp.hovered() && open < 0.5 { 21.0 } else { 18.0 };
+    // Repère de la page active : il grandit depuis le centre.
+    if a > 0.0 {
+        let bar = Rect::from_center_size(Pos2::new(rect.left() + 1.5, rect.center().y), egui::vec2(3.0, 26.0 * a));
+        p.rect_filled(bar, 1.5, ACCENT);
+    }
+    let size = 18.0 + 3.0 * h * (1.0 - open.min(1.0));
     let icon_center = Pos2::new(rect.left() + 25.0, rect.center().y);
     p.text(icon_center, Align2::CENTER_CENTER, glyph, FontId::proportional(size), color);
     if open > 0.05 {

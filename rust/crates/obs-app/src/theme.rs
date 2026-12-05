@@ -73,6 +73,30 @@ pub fn setup_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+/// Durées du motion design (secondes) : survols vifs, sélections et
+/// apparitions un peu plus lentes. Jamais plus de 0,25 s, pour qu'aucune
+/// animation ne retarde une action.
+pub const HOVER_TIME: f32 = 0.12;
+pub const SELECT_TIME: f32 = 0.18;
+pub const APPEAR_TIME: f32 = 0.22;
+
+/// Valeur animée de 0 à 1 (ou de 1 à 0) avec une sortie en douceur
+/// (cubique), à partir d'un état vrai / faux.
+pub fn fade(ctx: &egui::Context, id: egui::Id, on: bool, secs: f32) -> f32 {
+    let t = ctx.animate_bool_with_time(id, on, secs);
+    ease_out(t)
+}
+
+/// Sortie en douceur (cubique) : rapide au début, posée à la fin.
+pub fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
+/// Mélange de deux couleurs (`t` = 0 : `a`, 1 : `b`).
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    a.lerp_to_gamma(b, t.clamp(0.0, 1.0))
+}
+
 pub fn setup_style(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
     v.panel_fill = BACKGROUND;
@@ -109,6 +133,9 @@ pub fn setup_style(ctx: &egui::Context) {
         s.spacing.item_spacing = egui::vec2(6.0, 4.0);
         s.spacing.button_padding = egui::vec2(10.0, 4.0);
         s.spacing.interact_size.y = 26.0;
+        // Les animations propres à egui (repli, défilement, survol des
+        // widgets) un peu plus longues que par défaut, comme le reste.
+        s.animation_time = SELECT_TIME;
         s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(13.0));
         s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(13.0));
         s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(11.0));
