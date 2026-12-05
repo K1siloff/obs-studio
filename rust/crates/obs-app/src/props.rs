@@ -25,6 +25,9 @@ use obs_properties::{
 use std::collections::{BTreeSet, HashMap};
 use std::sync::OnceLock;
 
+mod dshow;
+pub use dshow::set_obs_fps;
+
 // ------------------------------------------------------------ schémas
 
 /// `image_filter` d'`image-source.c` (Windows).
@@ -61,6 +64,7 @@ fn vis(props: &mut Properties, name: &str, on: bool) {
 pub fn defaults(versioned_id: &str, base: (u32, u32), s: &mut Data) {
     let _ = base;
     match versioned_id {
+        "dshow_input" => dshow::defaults(s),
         "color_source" => {
             s.set_default_int("color", 0xFFFF_FFFF);
             s.set_default_int("width", 400);
@@ -176,6 +180,9 @@ pub fn defaults(versioned_id: &str, base: (u32, u32), s: &mut Data) {
 /// `get_properties` du type (versionné), `None` s'il n'est pas encore porté.
 /// `s` : réglages effectifs (chemins de départ des sélecteurs).
 pub fn properties(versioned_id: &str, s: &Data, base: (u32, u32)) -> Option<Properties> {
+    if versioned_id == "dshow_input" {
+        return Some(dshow::properties(dshow::devices()));
+    }
     let mut p = Properties::new();
     match versioned_id {
         "color_source" | "color_source_v2" | "color_source_v3" => {
@@ -1099,9 +1106,14 @@ pub(crate) fn view(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut Vie
 }
 
 fn label_cell(ui: &mut egui::Ui, p: &obs_properties::Property, with_text: bool) {
+    label_cell_colored(ui, p, with_text, PARAGRAPH);
+}
+
+/// `errorLabel` d'OBS : libellé en rouge quand l'élément choisi est grisé.
+fn label_cell_colored(ui: &mut egui::Ui, p: &obs_properties::Property, with_text: bool, color: Color32) {
     ui.horizontal(|ui| {
         if with_text {
-            ui.label(RichText::new(p.description().unwrap_or(p.name())).color(PARAGRAPH));
+            ui.label(RichText::new(p.description().unwrap_or(p.name())).color(color));
         }
         if let Some(tip) = p.long_description() {
             ui.label(RichText::new(icon::INFO).color(ICON)).on_hover_text(tip);
@@ -1260,7 +1272,9 @@ fn rows(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edi
                 });
             }
             PropertyKind::List(d) => {
-                label_cell(ui, p, true);
+                let warning = d.combo_type != ComboType::Editable
+                    && d.items.iter().any(|it| it.disabled && list_value_eq(&it.value, s, &key));
+                label_cell_colored(ui, p, true, if warning { WARNING } else { PARAGRAPH });
                 edit = list_combo(ui, p.enabled(), &key, d, s);
             }
             PropertyKind::Color | PropertyKind::ColorAlpha => {
@@ -1341,6 +1355,17 @@ fn list_value_eq(v: &ListValue, s: &Data, key: &str) -> bool {
     }
 }
 
+/// La valeur autoselect de la clé vaut-elle cet élément ?
+fn autoselect_eq(v: &ListValue, s: &Data, key: &str) -> bool {
+    s.has_autoselect_value(key)
+        && match v {
+            ListValue::Int(i) => s.get_autoselect_int(key) == *i,
+            ListValue::Float(f) => (s.get_autoselect_double(key) - f).abs() < 1e-9,
+            ListValue::Bool(b) => s.get_autoselect_bool(key) == *b,
+            ListValue::String(t) => s.get_autoselect_string(key) == t.as_deref().unwrap_or(""),
+        }
+}
+
 fn list_edit(v: &ListValue) -> Edit {
     match v {
         ListValue::Int(i) => Edit::Int(*i),
@@ -1376,8 +1401,28 @@ fn list_combo(
             });
             return;
         }
-        let current = d.items.iter().find(|it| list_value_eq(&it.value, s, key));
+        let idx = d.items.iter().position(|it| list_value_eq(&it.value, s, key));
+        let current = idx.map(|i| &d.items[i]);
+        // Valeur choisie par le type (`obs_data_set_autoselect_*`) : OBS
+        // l'ajoute au nom de l'élément choisi.
+        let auto_name = idx.and_then(|i| {
+            let a = d.items.iter().position(|it| autoselect_eq(&it.value, s, key))?;
+            (a != i).then(|| {
+                format!(
+                    "{} (sélection automatique : {})",
+                    d.items[i].name.as_deref().unwrap_or(""),
+                    d.items[a].name.as_deref().unwrap_or("")
+                )
+            })
+        });
+        // Valeur absente d'une liste non vide : OBS prend le premier élément.
+        if idx.is_none()
+            && let Some(first) = d.items.first()
+        {
+            edit = Some(list_edit(&first.value));
+        }
         let text = match current {
+            Some(_) if auto_name.is_some() => auto_name.clone().unwrap_or_default(),
             Some(it) => it.name.as_deref().unwrap_or("").to_owned(),
             // Valeur absente de la liste : montrée telle quelle, comme OBS.
             None => match d.format {
@@ -1388,9 +1433,12 @@ fn list_combo(
             },
         };
         egui::ComboBox::from_id_salt(("liste", key)).selected_text(text).width(360.0).show_ui(ui, |ui| {
-            for it in &d.items {
-                let sel = current.is_some_and(|c| c == it);
-                let name = it.name.as_deref().unwrap_or("");
+            for (i, it) in d.items.iter().enumerate() {
+                let sel = idx == Some(i);
+                let name = match &auto_name {
+                    Some(n) if sel => n.as_str(),
+                    _ => it.name.as_deref().unwrap_or(""),
+                };
                 if ui.add_enabled(!it.disabled, egui::Button::selectable(sel, name)).clicked() && !sel {
                     edit = Some(list_edit(&it.value));
                 }
@@ -1620,6 +1668,18 @@ fn editable_list(
 
 // ------------------------------------------------------------ fenêtre
 
+/// Valeurs utilisateur posées par les rappels (`last_video_device_id`,
+/// `last_resolution`…) : OBS les écrit dans les réglages mêmes de la source.
+pub(crate) fn callback_writes(settings: &Data, eff: &Data) -> Vec<(String, obs_data::Value)> {
+    use obs_data::Slot;
+    eff.iter()
+        .filter_map(|(k, it)| {
+            let v = it.value(Slot::User)?;
+            (settings.item(k).and_then(|i| i.value(Slot::User)) != Some(v)).then(|| (k.to_owned(), v.clone()))
+        })
+        .collect()
+}
+
 /// Une fenêtre « Propriétés » ouverte.
 pub(crate) struct PropsWindow {
     pub uuid: String,
@@ -1729,7 +1789,11 @@ impl App {
             return;
         };
         let base = (l.base.width, l.base.height);
+        if let Some(p) = &self.profile {
+            set_obs_fps(p.fps_frac.0, p.fps_frac.1);
+        }
         let built = build(&src.versioned_id, &src.settings, base);
+        let writes = built.as_ref().map(|(_, eff)| callback_writes(&src.settings, eff)).unwrap_or_default();
         let mut edits = Vec::new();
         let mut defaults_clicked = false;
         let mut close: Option<Close> = None;
@@ -1845,6 +1909,18 @@ impl App {
                 close = Some(Close::Keep);
             }
         }
+        // Écrites sans étape d'annulation : la source les aurait posées
+        // d'elle-même, comme dans OBS.
+        if !writes.is_empty()
+            && let Some(doc) = self.doc.as_mut()
+            && doc.edit_source_quiet(&uuid, |s| {
+                for (k, v) in writes {
+                    s.settings.set_value(obs_data::Slot::User, &k, v);
+                }
+            })
+        {
+            self.refresh();
+        }
         if !edits.is_empty() {
             self.apply_props(edits);
         }
@@ -1915,7 +1991,10 @@ mod tests {
         assert_eq!(items, vec!["2560x1440".to_owned()]);
         assert_eq!(eff.get_string("playback_mode"), "loop");
         assert_eq!(effective("browser_source", &s, (1, 1)).get_int("webpage_control_level"), 1);
-        assert!(properties("dshow_input", &s, (1, 1)).is_none());
+        assert!(properties("vlc_source", &s, (1, 1)).is_none());
+        let cam = effective("dshow_input", &s, (1, 1));
+        assert_eq!(cam.get_int("frame_interval"), -1);
+        assert!(cam.get_bool("autorotation") && !cam.get_bool("hw_decode"));
         // `GetWASAPIDefaultsInput` / `GetWASAPIDefaultsDeviceOutput`.
         assert!(!effective("wasapi_input_capture", &s, (1, 1)).get_bool("use_device_timing"));
         assert!(effective("wasapi_output_capture", &s, (1, 1)).get_bool("use_device_timing"));
@@ -1996,6 +2075,21 @@ mod tests {
     struct ObsList(Vec<String>);
     fn list_of(p: &Properties, key: &str) -> ObsList {
         ObsList(p.get(key).unwrap().list().unwrap().items.iter().map(|i| i.name.as_deref().unwrap().to_owned()).collect())
+    }
+
+    #[test]
+    fn ecritures_des_rappels() {
+        let mut settings = Data::new();
+        settings.set_string("video_device_id", "Cam:x");
+        let mut eff = settings.clone();
+        eff.set_default_int("res_type", 0);
+        eff.set_autoselect_string("resolution", "640x480");
+        eff.set_string("last_video_device_id", "Cam:x");
+        // Seules les valeurs utilisateur nouvelles comptent (pas les
+        // valeurs par défaut ni autoselect).
+        let w = callback_writes(&settings, &eff);
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0].0, "last_video_device_id");
     }
 
     #[test]

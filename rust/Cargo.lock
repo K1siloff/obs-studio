@@ -3033,6 +3033,7 @@ name = "obs-platform"
 version = "0.1.0"
 dependencies = [
  "obs-hotkey",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

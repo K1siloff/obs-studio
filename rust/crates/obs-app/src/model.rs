@@ -70,6 +70,8 @@ pub struct Profile {
     pub base: (u32, u32),
     pub output: (u32, u32),
     pub fps: String,
+    /// Fréquence d'images en fraction (`GetConfigFPS`).
+    pub fps_frac: (u32, u32),
     pub sample_rate: u32,
     pub channels: String,
     /// Décroissance des vumètres en dB/s (`MeterDecayRate`, rapide par défaut).
@@ -142,6 +144,22 @@ fn decay_label(v: f64) -> &'static str {
     }
 }
 
+/// `GetFPSCommon`
+fn fps_common(v: &str) -> (u32, u32) {
+    match v {
+        "10" => (10, 1),
+        "20" => (20, 1),
+        "24 NTSC" => (24000, 1001),
+        "25 PAL" => (25, 1),
+        "29.97" => (30000, 1001),
+        "48" => (48, 1),
+        "50 PAL" => (50, 1),
+        "59.94" => (60000, 1001),
+        "60" => (60, 1),
+        _ => (30, 1),
+    }
+}
+
 pub fn profile(dir: &Path, profile_dir: &str) -> Option<Profile> {
     let c = Config::open(dir.join("basic/profiles").join(profile_dir).join("basic.ini"), OpenType::Existing).ok()?;
     let int = |s: &str, k: &str, d: i64| if c.get_string(s, k).is_some() { c.get_int(s, k) } else { d };
@@ -152,6 +170,11 @@ pub fn profile(dir: &Path, profile_dir: &str) -> Option<Profile> {
             format!("{:.3} i/s", n as f64 / d as f64)
         }
         _ => format!("{} i/s", c.get_string("Video", "FPSCommon").unwrap_or("30")),
+    };
+    let fps_frac = match int("Video", "FPSType", 0) {
+        1 => (int("Video", "FPSInt", 30) as u32, 1),
+        2 => (int("Video", "FPSNum", 30) as u32, int("Video", "FPSDen", 1) as u32),
+        _ => fps_common(c.get_string("Video", "FPSCommon").unwrap_or("30")),
     };
     let base = (int("Video", "BaseCX", 1920) as u32, int("Video", "BaseCY", 1080) as u32);
     let output = (int("Video", "OutputCX", 1920) as u32, int("Video", "OutputCY", 1080) as u32);
@@ -226,6 +249,7 @@ pub fn profile(dir: &Path, profile_dir: &str) -> Option<Profile> {
         base,
         output,
         fps,
+        fps_frac,
         sample_rate,
         channels,
         meter_decay: decay as f32,

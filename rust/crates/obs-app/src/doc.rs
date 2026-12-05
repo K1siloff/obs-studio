@@ -319,6 +319,22 @@ impl Doc {
         true
     }
 
+    /// Modifie une source sans étape d'annulation : valeurs que le type de
+    /// la source écrit lui-même (rappels de ses propriétés).
+    pub fn edit_source_quiet(&mut self, uuid: &str, f: impl FnOnce(&mut Source)) -> bool {
+        let Some(d) = self.source_data_mut(uuid) else { return false };
+        let mut s = Source::from_data(d);
+        let before = s.clone();
+        f(&mut s);
+        if s == before {
+            return false;
+        }
+        let d = self.source_data_mut(uuid).expect("source trouvée juste avant");
+        s.save_into(d);
+        self.touch();
+        true
+    }
+
     /// Modifie une scène ou un groupe par son modèle typé.
     pub fn edit_scene(&mut self, label: &str, name: &str, f: impl FnOnce(&mut Scene, Canvas)) -> bool {
         let Some((_, mut scene)) = self.read_scene(name) else { return false };
@@ -1028,6 +1044,18 @@ mod tests {
         while d.undo() {}
         assert_eq!(items(&d, "A"), vec!["Image", "B"]);
         assert!(d.read_scene("A").unwrap().1.items[0].visible);
+    }
+
+    #[test]
+    fn ecriture_silencieuse_sans_etape() {
+        let mut d = doc();
+        assert!(d.edit_source_quiet(IMG, |s| s.settings.set_string("last_resolution", "1920x1080")));
+        assert_eq!(d.undo_label(), None);
+        assert!(d.is_dirty());
+        // Rien de neuf : pas d'écriture.
+        assert!(!d.edit_source_quiet(IMG, |s| s.settings.set_string("last_resolution", "1920x1080")));
+        let src = d.source_by_uuid(IMG).unwrap();
+        assert_eq!(src.settings.get_string("last_resolution"), "1920x1080");
     }
 
     #[test]

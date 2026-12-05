@@ -5,6 +5,7 @@
 //! n'existe pas.
 
 pub mod capture;
+pub mod dshow;
 
 use obs_hotkey::{Hotkeys, Key, KeyCombination, modifiers};
 
