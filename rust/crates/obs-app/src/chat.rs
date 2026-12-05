@@ -441,7 +441,7 @@ impl Chat {
                         } else {
                             "Aucun message ne correspond."
                         };
-                        ui.label(RichText::new(text).font(chat_font(13.0)).color(CHAT_MUTED));
+                        ui.label(RichText::new(text).font(chat_font(13.0)).color(CHAT_MUTED()));
                     }
                 },
             );
@@ -453,14 +453,14 @@ impl Chat {
         let live = self.status.values().filter(|s| **s == Status::Connected).count();
         let broken = self.status.values().any(|s| matches!(s, Status::Retrying(_)));
         let (dot, text) = match total {
-            0 => (ICON, "aucune chaîne".to_owned()),
+            0 => (ICON(), "aucune chaîne".to_owned()),
             n => (
                 if broken {
-                    WARNING
+                    WARNING()
                 } else if live == n {
-                    METER_GREEN
+                    METER_GREEN()
                 } else {
-                    INFO
+                    INFO()
                 },
                 format!(
                     "{n} chaîne{} · {live} connectée{}",
@@ -471,7 +471,7 @@ impl Chat {
         };
         let (r, _) = bar.allocate_exact_size(Vec2::new(8.0, 8.0), Sense::hover());
         bar.painter().circle_filled(r.center(), 3.5, dot);
-        bar.label(RichText::new(text).small().color(ICON));
+        bar.label(RichText::new(text).small().color(ICON()));
         bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let opts = ui.add(egui::Button::new(RichText::new(format!("Options  {}", icon::CARET_DOWN)).small()));
             egui::Popup::menu(&opts)
@@ -490,16 +490,16 @@ impl Chat {
         ui.set_min_width(300.0);
         let mut remove = None;
         if !self.settings.channels.is_empty() {
-            ui.label(RichText::new("Chaînes suivies").small().color(ICON));
+            ui.label(RichText::new("Chaînes suivies").small().color(ICON()));
             for c in &self.settings.channels {
                 let (dot, text) = status_text(self.status.get(c));
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(Vec2::new(10.0, 18.0), Sense::hover());
                     ui.painter().circle_filled(r.center(), 3.5, dot);
                     ui.label(RichText::new(platform_glyph(c.platform)).color(platform_color(c.platform)));
-                    ui.label(RichText::new(&c.name).color(TITLE)).on_hover_text(&text);
+                    ui.label(RichText::new(&c.name).color(TITLE())).on_hover_text(&text);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if icon_button(ui, icon::TRASH, ICON, "Ne plus suivre").clicked() {
+                        if icon_button(ui, icon::TRASH, ICON(), "Ne plus suivre").clicked() {
                             remove = Some(c.clone());
                         }
                         ui.label(RichText::new(short_status(self.status.get(c))).small().color(dot))
@@ -516,7 +516,7 @@ impl Chat {
     }
 
     fn add_form(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Suivre une chaîne").small().color(ICON));
+        ui.label(RichText::new("Suivre une chaîne").small().color(ICON()));
         ui.horizontal(|ui| {
             for p in Platform::ALL {
                 let ok = available(p);
@@ -537,7 +537,7 @@ impl Chat {
             }
         });
         ui.add_space(4.0);
-        ui.label(RichText::new("Chaîne (nom ou adresse)").small().color(ICON));
+        ui.label(RichText::new("Chaîne (nom ou adresse)").small().color(ICON()));
         let te = ui.add(egui::TextEdit::singleline(&mut self.add_name).hint_text("zerator").desired_width(250.0));
         let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let b = ui.add_enabled(!self.add_name.trim().is_empty(), egui::Button::new("Suivre cette chaîne"));
@@ -545,7 +545,7 @@ impl Chat {
             self.add_channel();
         }
         if let Some(e) = &self.add_error {
-            ui.label(RichText::new(e).small().color(WARNING));
+            ui.label(RichText::new(e).small().color(WARNING()));
         }
         ui.add_space(4.0);
         ui.label(
@@ -554,7 +554,7 @@ impl Chat {
                  Les follows demandent la connexion d'un compte Twitch (pas encore).",
             )
             .small()
-            .color(ICON),
+            .color(ICON()),
         );
     }
 
@@ -629,10 +629,10 @@ impl Chat {
         } else {
             format!("{shown} sur {total} événements")
         };
-        bar.label(RichText::new(count).small().color(ICON));
+        bar.label(RichText::new(count).small().color(ICON()));
         let mut clear = false;
         bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let r = ui.add_enabled_ui(total > 0, |ui| icon_button(ui, icon::TRASH, ICON, "Effacer l'historique"));
+            let r = ui.add_enabled_ui(total > 0, |ui| icon_button(ui, icon::TRASH, ICON(), "Effacer l'historique"));
             clear = r.inner.clicked();
             let hidden_n = self.settings.hidden.len();
             let label = if hidden_n == 0 {
@@ -655,7 +655,7 @@ impl Chat {
 
     fn events_filters(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(240.0);
-        ui.label(RichText::new("Afficher").small().color(ICON));
+        ui.label(RichText::new("Afficher").small().color(ICON()));
         for f in EventFamily::ALL {
             let n = self.events.iter().filter(|e| e.kind.family() == f).count();
             let mut on = !self.settings.hidden.contains(&f);
@@ -668,7 +668,7 @@ impl Chat {
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(n.to_string()).small().color(ICON));
+                    ui.label(RichText::new(n.to_string()).small().color(ICON()));
                 });
             });
         }
@@ -686,10 +686,10 @@ fn split_toolbar(ui: &mut egui::Ui, id: &str) -> (egui::Ui, egui::Ui, egui::Rect
     let full = ui.available_rect_before_wrap();
     let body_rect = egui::Rect::from_min_max(full.min, egui::pos2(full.right(), full.bottom() - bar_h));
     // Fond noir du chat de Twitch : le texte et les emotes ressortent mieux.
-    ui.painter().rect_filled(body_rect, 0.0, CHAT_BG);
+    ui.painter().rect_filled(body_rect, 0.0, CHAT_BG());
     let body = ui.new_child(egui::UiBuilder::new().id_salt((id, "corps")).max_rect(body_rect.shrink(6.0)));
     let bar_rect = egui::Rect::from_min_max(egui::pos2(full.left(), body_rect.bottom()), full.max);
-    ui.painter().line_segment([bar_rect.left_top(), bar_rect.right_top()], Stroke::new(1.0, BORDER));
+    ui.painter().line_segment([bar_rect.left_top(), bar_rect.right_top()], Stroke::new(1.0, BORDER()));
     let bar = ui.new_child(
         egui::UiBuilder::new()
             .id_salt((id, "outils"))
@@ -712,11 +712,11 @@ impl Drop for Chat {
 fn empty(ui: &mut egui::Ui, glyph: &str, title: &str, text: &str) {
     ui.vertical_centered(|ui| {
         ui.add_space(24.0);
-        ui.label(RichText::new(glyph).font(FontId::proportional(32.0)).color(ICON));
+        ui.label(RichText::new(glyph).font(FontId::proportional(32.0)).color(ICON()));
         ui.add_space(6.0);
-        ui.label(RichText::new(title).font(medium(14.0)).color(TITLE));
+        ui.label(RichText::new(title).font(medium(14.0)).color(TITLE()));
         ui.add_space(2.0);
-        ui.label(RichText::new(text).small().color(ICON));
+        ui.label(RichText::new(text).small().color(ICON()));
     });
 }
 
@@ -736,10 +736,10 @@ fn platform_color(p: Platform) -> Color32 {
 
 fn status_text(s: Option<&Status>) -> (Color32, String) {
     match s {
-        None | Some(Status::Connecting) => (INFO, "connexion…".into()),
-        Some(Status::Connected) => (METER_GREEN, "connecté, chat lu en direct".into()),
-        Some(Status::Retrying(e)) => (WARNING, format!("coupé ({e}), nouvelle tentative bientôt")),
-        Some(Status::Stopped) => (ICON, "arrêté".into()),
+        None | Some(Status::Connecting) => (INFO(), "connexion…".into()),
+        Some(Status::Connected) => (METER_GREEN(), "connecté, chat lu en direct".into()),
+        Some(Status::Retrying(e)) => (WARNING(), format!("coupé ({e}), nouvelle tentative bientôt")),
+        Some(Status::Stopped) => (ICON(), "arrêté".into()),
     }
 }
 
@@ -822,14 +822,16 @@ fn message_row(ui: &mut egui::Ui, l: &Line, s: &ChatSettings, emotes: &mut Emote
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
         if s.show_time {
             ui.label(
-                RichText::new(local(m.time).format("%H:%M").to_string()).font(chat_font(size - 1.0)).color(CHAT_MUTED),
+                RichText::new(local(m.time).format("%H:%M").to_string())
+                    .font(chat_font(size - 1.0))
+                    .color(CHAT_MUTED()),
             );
         }
         if s.show_platform {
             let r = ui.label(RichText::new(platform_glyph(m.platform)).size(size).color(platform_color(m.platform)));
             r.on_hover_text(format!("{} · {}", m.platform.label(), m.channel));
             if many {
-                ui.label(RichText::new(&m.channel).font(chat_font(size - 1.0)).color(CHAT_MUTED));
+                ui.label(RichText::new(&m.channel).font(chat_font(size - 1.0)).color(CHAT_MUTED()));
             }
         }
         if s.show_badges {
@@ -842,7 +844,7 @@ fn message_row(ui: &mut egui::Ui, l: &Line, s: &ChatSettings, emotes: &mut Emote
         let [r, g, b] = readable(m.color.unwrap_or_else(|| default_color(&m.user)));
         ui.label(RichText::new(format!("{}:", m.user)).font(chat_bold(size)).color(Color32::from_rgb(r, g, b)));
         if l.deleted {
-            ui.label(RichText::new("<message supprimé>").font(chat_font(size)).color(CHAT_MUTED));
+            ui.label(RichText::new("<message supprimé>").font(chat_font(size)).color(CHAT_MUTED()));
             return;
         }
         if m.bits > 0 {
@@ -877,7 +879,7 @@ fn message_row(ui: &mut egui::Ui, l: &Line, s: &ChatSettings, emotes: &mut Emote
                     match tex {
                         Some(t) => emote_image(ui, t, code, size),
                         None => {
-                            ui.label(RichText::new(code).font(chat_font(size)).color(CHAT_TEXT));
+                            ui.label(RichText::new(code).font(chat_font(size)).color(CHAT_TEXT()));
                         }
                     }
                 }
@@ -889,7 +891,7 @@ fn message_row(ui: &mut egui::Ui, l: &Line, s: &ChatSettings, emotes: &mut Emote
 
 fn text_run(ui: &mut egui::Ui, run: &mut String, size: f32) {
     if !run.is_empty() {
-        ui.label(RichText::new(std::mem::take(run)).font(chat_font(size)).color(CHAT_TEXT));
+        ui.label(RichText::new(std::mem::take(run)).font(chat_font(size)).color(CHAT_TEXT()));
     }
 }
 
@@ -915,9 +917,9 @@ fn family_color(f: EventFamily) -> Color32 {
     match f {
         EventFamily::Subs => Color32::from_rgb(0xa9, 0x70, 0xff),
         EventFamily::Gifts => Color32::from_rgb(0xff, 0x69, 0xb4),
-        EventFamily::Raids => INFO,
+        EventFamily::Raids => INFO(),
         EventFamily::Bits => BITS,
-        EventFamily::Announcements => ACCENT_LIGHT,
+        EventFamily::Announcements => ACCENT_LIGHT(),
     }
 }
 
@@ -976,12 +978,12 @@ fn event_row(ui: &mut egui::Ui, e: &Event, age: Option<f32>) {
         ui.vertical(|ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(RichText::new(&e.user).font(chat_bold(13.0)).color(CHAT_TEXT));
-                ui.label(RichText::new(describe(&e.kind)).font(chat_font(13.0)).color(CHAT_TEXT));
+                ui.label(RichText::new(&e.user).font(chat_bold(13.0)).color(CHAT_TEXT()));
+                ui.label(RichText::new(describe(&e.kind)).font(chat_font(13.0)).color(CHAT_TEXT()));
             });
             if !e.message.is_empty() {
                 ui.add(
-                    egui::Label::new(RichText::new(&e.message).font(chat_font(13.0)).italics().color(CHAT_MUTED))
+                    egui::Label::new(RichText::new(&e.message).font(chat_font(13.0)).italics().color(CHAT_MUTED()))
                         .wrap(),
                 );
             }
@@ -991,7 +993,7 @@ fn event_row(ui: &mut egui::Ui, e: &Event, age: Option<f32>) {
                 let today = t.date_naive() == chrono::Local::now().date_naive();
                 let when = if today { t.format("%H:%M").to_string() } else { t.format("%d/%m %H:%M").to_string() };
                 ui.label(RichText::new(platform_glyph(e.platform)).small().color(platform_color(e.platform)));
-                ui.label(RichText::new(format!("{} · {when}", e.channel)).font(chat_font(11.0)).color(CHAT_MUTED));
+                ui.label(RichText::new(format!("{} · {when}", e.channel)).font(chat_font(11.0)).color(CHAT_MUTED()));
             });
         });
     });
@@ -1014,7 +1016,7 @@ fn event_row(ui: &mut egui::Ui, e: &Event, age: Option<f32>) {
         );
         ui.ctx().request_repaint();
     }
-    ui.painter().line_segment([egui::pos2(x.min, y), egui::pos2(x.max, y)], Stroke::new(1.0, CHAT_LINE));
+    ui.painter().line_segment([egui::pos2(x.min, y), egui::pos2(x.max, y)], Stroke::new(1.0, CHAT_LINE()));
     ui.add_space(1.0);
 }
 

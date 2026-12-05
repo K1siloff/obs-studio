@@ -327,42 +327,42 @@ pub fn dock_style(ui: &egui::Ui) -> Style {
     s.main_surface_border_stroke = Stroke::NONE;
     s.main_surface_border_rounding = CornerRadius::ZERO;
     s.separator.width = 4.0;
-    s.separator.color_idle = BACKGROUND;
-    s.separator.color_hovered = PARAGRAPH;
-    s.separator.color_dragged = ACCENT;
-    s.tab_bar.bg_fill = TITLE_BAR;
+    s.separator.color_idle = BACKGROUND();
+    s.separator.color_hovered = PARAGRAPH();
+    s.separator.color_dragged = ACCENT();
+    s.tab_bar.bg_fill = TITLE_BAR();
     s.tab_bar.height = 26.0;
-    s.tab_bar.hline_color = BORDER;
+    s.tab_bar.hline_color = BORDER();
     s.tab_bar.corner_radius = top;
     s.tab_bar.fill_tab_bar = false;
-    s.tab.tab_body.bg_fill = SECTION;
-    s.tab.tab_body.stroke = Stroke::new(1.0, BORDER);
+    s.tab.tab_body.bg_fill = SECTION();
+    s.tab.tab_body.stroke = Stroke::new(1.0, BORDER());
     s.tab.tab_body.corner_radius = bottom;
     s.tab.tab_body.inner_margin = Margin::ZERO;
     s.tab.hline_below_active_tab_name = false;
     for (st, text) in [
-        (&mut s.tab.active, TITLE),
-        (&mut s.tab.focused, TITLE),
-        (&mut s.tab.inactive, ICON),
-        (&mut s.tab.hovered, TITLE),
+        (&mut s.tab.active, TITLE()),
+        (&mut s.tab.focused, TITLE()),
+        (&mut s.tab.inactive, ICON()),
+        (&mut s.tab.hovered, TITLE()),
     ] {
-        st.bg_fill = TITLE_BAR;
+        st.bg_fill = TITLE_BAR();
         st.text_color = text;
         st.outline_color = Color32::TRANSPARENT;
         st.corner_radius = top;
     }
-    s.tab.hovered.bg_fill = BUTTON;
-    s.overlay.selection_color = ACCENT.linear_multiply(0.35);
-    s.overlay.button_color = ACCENT;
-    s.overlay.button_border_stroke = Stroke::new(1.0, ACCENT_LIGHT);
-    s.buttons.close_tab_color = ICON;
-    s.buttons.close_tab_active_color = TITLE;
-    s.buttons.close_tab_bg_fill = BUTTON;
-    s.buttons.close_all_tabs_color = PARAGRAPH;
-    s.buttons.close_all_tabs_active_color = TITLE;
-    s.buttons.close_all_tabs_bg_fill = BUTTON;
+    s.tab.hovered.bg_fill = BUTTON();
+    s.overlay.selection_color = ACCENT().linear_multiply(0.35);
+    s.overlay.button_color = ACCENT();
+    s.overlay.button_border_stroke = Stroke::new(1.0, ACCENT_LIGHT());
+    s.buttons.close_tab_color = ICON();
+    s.buttons.close_tab_active_color = TITLE();
+    s.buttons.close_tab_bg_fill = BUTTON();
+    s.buttons.close_all_tabs_color = PARAGRAPH();
+    s.buttons.close_all_tabs_active_color = TITLE();
+    s.buttons.close_all_tabs_bg_fill = BUTTON();
     s.buttons.close_all_tabs_border_color = Color32::TRANSPARENT;
-    s.buttons.close_all_tabs_disabled_color = ICON;
+    s.buttons.close_all_tabs_disabled_color = ICON();
     s
 }
 
@@ -464,7 +464,7 @@ impl App {
     /// Le contenu d'un bloc, docké ou détaché.
     pub(crate) fn dock_ui(&mut self, ui: &mut egui::Ui, dock: Dock) {
         let margin = if dock == Dock::Preview { Margin::ZERO } else { Margin::same(4) };
-        egui::Frame::new().fill(SECTION).inner_margin(margin).show(ui, |ui| {
+        egui::Frame::new().fill(SECTION()).inner_margin(margin).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             match dock {
                 Dock::Preview => self.editor(ui),
@@ -546,7 +546,7 @@ impl App {
             let dock = d.dock;
             let closed = ctx.show_viewport_immediate(id, b, |ui, _| {
                 crate::motion::viewport_fade(ui);
-                egui::CentralPanel::default().frame(egui::Frame::new().fill(BACKGROUND)).show(ui, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(BACKGROUND())).show(ui, |ui| {
                     self.dock_ui(ui, dock);
                 });
                 ui.input(|i| {
@@ -580,7 +580,7 @@ impl App {
     /// verrou.
     pub(crate) fn layout_menu(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(300.0);
-        ui.label(egui::RichText::new("Dispositions").small().color(ICON));
+        ui.label(egui::RichText::new("Dispositions").small().color(ICON()));
         for p in Preset::ALL {
             if ui.add(egui::Button::new(p.label()).frame(false)).clicked() {
                 self.layout.apply(p);
@@ -591,7 +591,7 @@ impl App {
             }
         }
         ui.separator();
-        ui.label(egui::RichText::new("Blocs").small().color(ICON));
+        ui.label(egui::RichText::new("Blocs").small().color(ICON()));
         for d in Dock::ALL {
             ui.horizontal(|ui| {
                 let mut on = self.layout.is_shown(d);
@@ -621,7 +621,7 @@ impl App {
                  sa propre fenêtre. Fermer cette fenêtre le remet en place.",
             )
             .small()
-            .color(ICON),
+            .color(ICON()),
         );
     }
 }

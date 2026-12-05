@@ -96,7 +96,7 @@ impl App {
     /// Barre d'outils Sources, dans `rect` (sous l'aperçu).
     pub(crate) fn context_bar(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let r = rect.shrink2(Vec2::new(12.0, 4.0));
-        ui.painter().rect_filled(r, 4.0, SECTION);
+        ui.painter().rect_filled(r, 4.0, SECTION());
         let size = match rect.width() {
             w if w >= 740.0 => Size::Normal,
             w if w >= 600.0 => Size::Reduced,
@@ -130,7 +130,7 @@ impl App {
         let ui = &mut child;
         let Some(src) = src else {
             ui.add_space(22.0);
-            ui.label(RichText::new("Aucune source sélectionnée").color(ICON));
+            ui.label(RichText::new("Aucune source sélectionnée").color(ICON()));
             ui.add_space(12.0);
             ui.add_enabled(false, egui::Button::new(button_text(icon::GEAR_SIX, "Propriétés", size)));
             ui.add_enabled(false, egui::Button::new(button_text(icon::FUNNEL, "Filtres", size)));
@@ -138,9 +138,9 @@ impl App {
         };
         let configurable = self.ctx_cache.as_ref().is_some_and(|c| c.props.is_some());
         let glyph = crate::docks::source_icon(&src.id);
-        ui.label(RichText::new(glyph).size(16.0).color(ACCENT));
+        ui.label(RichText::new(glyph).size(16.0).color(ACCENT()));
         // `contextSourceLabel` : 160 px.
-        ui.add_sized([160.0, 20.0], egui::Label::new(RichText::new(&src.name).color(TITLE)).truncate())
+        ui.add_sized([160.0, 20.0], egui::Label::new(RichText::new(&src.name).color(TITLE())).truncate())
             .on_hover_text(&src.name);
         let mut open_props = false;
         let mut open_filters = false;
@@ -161,7 +161,7 @@ impl App {
             self.ctx_cache = cache;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if crate::widgets::icon_button(ui, icon::SLIDERS_HORIZONTAL, ICON, "Éditer la transformation (Ctrl+E)")
+            if crate::widgets::icon_button(ui, icon::SLIDERS_HORIZONTAL, ICON(), "Éditer la transformation (Ctrl+E)")
                 .clicked()
             {
                 self.transform_open = true;
@@ -340,12 +340,12 @@ impl App {
                 let mut edit = None;
                 egui::Modal::new(egui::Id::unique("barre-sources-police")).show(ctx, |ui| {
                     ui.set_width(420.0);
-                    ui.label(RichText::new("Choisir une police").font(medium(15.0)).color(TITLE));
+                    ui.label(RichText::new("Choisir une police").font(medium(15.0)).color(TITLE()));
                     ui.add_space(8.0);
                     edit = props::font_chooser(ui, "font", &eff, filter);
                     ui.add_space(8.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(egui::Button::new(RichText::new("OK").color(TITLE)).fill(PRIMARY)).clicked() {
+                        if ui.add(egui::Button::new(RichText::new("OK").color(TITLE())).fill(PRIMARY())).clicked() {
                             close = true;
                         }
                     });
@@ -375,7 +375,7 @@ fn swatch(ui: &mut egui::Ui, c: [u8; 4]) {
     let (r, _) = ui.allocate_exact_size(egui::vec2(86.0, 22.0), egui::Sense::hover());
     let fill = egui::Color32::from_rgb(c[0], c[1], c[2]);
     ui.painter().rect_filled(r, 2.0, fill);
-    ui.painter().rect_stroke(r, 2.0, egui::Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+    ui.painter().rect_stroke(r, 2.0, egui::Stroke::new(1.0, BORDER()), egui::StrokeKind::Inside);
     let lum = 0.299 * f32::from(c[0]) + 0.587 * f32::from(c[1]) + 0.114 * f32::from(c[2]);
     let text = if lum > 128.0 { egui::Color32::BLACK } else { egui::Color32::WHITE };
     let hex = format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);

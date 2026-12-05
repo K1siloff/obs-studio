@@ -367,6 +367,7 @@ fn default_output(cx: u32, cy: u32) -> (u32, u32) {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Tab {
     General,
+    Appearance,
     Video,
     Audio,
     Hotkeys,
@@ -382,6 +383,7 @@ pub(crate) struct SettingsState {
     pub hotkeys: HotkeysForm,
     pub general: crate::settings_general::GeneralForm,
     pub a11y: crate::a11y::A11yForm,
+    pub appearance: crate::settings_appearance::AppearanceForm,
     /// `basic.ini` du profil.
     pub path: PathBuf,
     /// `user.ini` (réglages de l'application).
@@ -415,6 +417,10 @@ impl SettingsState {
             hotkeys,
             general: crate::settings_general::GeneralForm::load(&u),
             a11y: crate::a11y::A11yForm::load(&u, interface),
+            appearance: crate::settings_appearance::AppearanceForm::load(
+                crate::themes::find(user_ini.parent().map(|d| d.join("themes")).as_deref()),
+                &u,
+            ),
             path: profile_ini.to_owned(),
             user_path: user_ini.to_owned(),
             error: None,
@@ -422,7 +428,12 @@ impl SettingsState {
     }
 
     fn dirty(&self) -> bool {
-        self.video.changed.any() || self.audio.any() || self.hotkeys.any() || self.general.any() || self.a11y.any()
+        self.video.changed.any()
+            || self.audio.any()
+            || self.hotkeys.any()
+            || self.general.any()
+            || self.a11y.any()
+            || self.appearance.any()
     }
 }
 
@@ -464,7 +475,7 @@ fn pick(ui: &mut egui::Ui, id: &str, items: &[&str], current: usize, width: f32)
 
 /// Libellé de formulaire aligné à droite (`QFormLayout` d'OBS).
 fn form_label(ui: &mut egui::Ui, text: &str) {
-    form_label_colored(ui, text, PARAGRAPH);
+    form_label_colored(ui, text, PARAGRAPH());
 }
 
 fn form_label_colored(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
@@ -477,14 +488,14 @@ fn form_label_colored(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
 /// Bloc de la page (`QGroupBox`).
 pub(crate) fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
-        .fill(SECTION)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(SECTION())
+        .stroke(Stroke::new(1.0, BORDER()))
         .corner_radius(4.0)
         .inner_margin(Margin::same(16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             if !title.is_empty() {
-                ui.label(RichText::new(title).font(medium(15.0)).color(TITLE));
+                ui.label(RichText::new(title).font(medium(15.0)).color(TITLE()));
                 ui.add_space(8.0);
             }
             add(ui);
@@ -501,7 +512,7 @@ fn video_page(ui: &mut egui::Ui, v: &mut VideoForm) {
                 if edit_combo(ui, "base-res", &mut v.base_text, &list) {
                     v.base_edited();
                 }
-                ui.label(RichText::new(&v.base_aspect).color(ICON));
+                ui.label(RichText::new(&v.base_aspect).color(ICON()));
             });
             ui.end_row();
             form_label(ui, "Résolution de Sortie (mise à l'échelle)");
@@ -510,7 +521,7 @@ fn video_page(ui: &mut egui::Ui, v: &mut VideoForm) {
                 if edit_combo(ui, "out-res", &mut v.output_text, &list) {
                     v.output_edited();
                 }
-                ui.label(RichText::new(&v.scaled_aspect).color(ICON));
+                ui.label(RichText::new(&v.scaled_aspect).color(ICON()));
             });
             ui.end_row();
             form_label(ui, "Filtrage de la mise à l'échelle");
@@ -555,11 +566,11 @@ fn video_page(ui: &mut egui::Ui, v: &mut VideoForm) {
                     }
                 }
                 _ => {
-                    ui.label(RichText::new("Numérateur").color(ICON));
+                    ui.label(RichText::new("Numérateur").color(ICON()));
                     if ui.add(egui::DragValue::new(&mut v.fps_num).range(1..=1_000_000)).changed() {
                         v.changed.fps_num = true;
                     }
-                    ui.label(RichText::new("Dénominateur").color(ICON));
+                    ui.label(RichText::new("Dénominateur").color(ICON()));
                     if ui.add(egui::DragValue::new(&mut v.fps_den).range(1..=1_000_000)).changed() {
                         v.changed.fps_den = true;
                     }
@@ -569,7 +580,7 @@ fn video_page(ui: &mut egui::Ui, v: &mut VideoForm) {
         });
         if !v.msg.is_empty() {
             ui.add_space(8.0);
-            ui.label(RichText::new(&v.msg).color(WARNING));
+            ui.label(RichText::new(&v.msg).color(WARNING()));
         }
     });
 }
@@ -600,12 +611,12 @@ fn audio_page(ui: &mut egui::Ui, a: &mut AudioForm) {
         });
         if a.restart_needed() {
             ui.add_space(8.0);
-            ui.label(RichText::new(RESTART).color(WARNING));
+            ui.label(RichText::new(RESTART).color(WARNING()));
         }
         let w = a.warnings();
         if !w.is_empty() {
             ui.add_space(8.0);
-            ui.add(egui::Label::new(RichText::new(w).color(WARNING)).wrap());
+            ui.add(egui::Label::new(RichText::new(w).color(WARNING())).wrap());
         }
     });
     group(ui, "VU-mètre", |ui| {
@@ -629,7 +640,7 @@ fn audio_page(ui: &mut egui::Ui, a: &mut AudioForm) {
         egui::Grid::new("audio-devices").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
             for (i, (key, _, label, _)) in GLOBALS.iter().enumerate() {
                 let d = &mut a.devices[i];
-                form_label_colored(ui, label, if d.missing { WARNING } else { PARAGRAPH });
+                form_label_colored(ui, label, if d.missing { WARNING() } else { PARAGRAPH() });
                 let shown = d.items.iter().find(|(_, v)| *v == d.current).map_or("", |(n, _)| n.as_str()).to_owned();
                 egui::ComboBox::from_id_salt(("global", *key)).selected_text(shown).width(420.0).show_ui(ui, |ui| {
                     for (n, v) in &d.items {
@@ -654,14 +665,14 @@ fn audio_page(ui: &mut egui::Ui, a: &mut AudioForm) {
                     let mut c = false;
                     c |= ui.checkbox(&mut p.ptm, "Activer \"Appuyer-pour-désactiver\" (Push-to-mute)").changed();
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Délai du \"Appuyer-pour-désactiver\" (Push-to-mute)").color(ICON));
+                        ui.label(RichText::new("Délai du \"Appuyer-pour-désactiver\" (Push-to-mute)").color(ICON()));
                         c |= ui
                             .add(egui::DragValue::new(&mut p.ptm_delay).range(0..=i32::MAX).suffix("\u{a0}ms"))
                             .changed();
                     });
                     c |= ui.checkbox(&mut p.ptt, "Activer le \"Appuyer-pour-parler\" (Push-to-talk)").changed();
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Délai du \"Appuyer-pour-parler\" (Push-to-talk)").color(ICON));
+                        ui.label(RichText::new("Délai du \"Appuyer-pour-parler\" (Push-to-talk)").color(ICON()));
                         c |= ui
                             .add(egui::DragValue::new(&mut p.ptt_delay).range(0..=i32::MAX).suffix("\u{a0}ms"))
                             .changed();
@@ -694,15 +705,15 @@ fn audio_modal(ctx: &egui::Context, a: &mut AudioForm) {
     let mut answer = None;
     egui::Modal::new(egui::Id::unique("audio-ask")).show(ctx, |ui| {
         ui.set_max_width(520.0);
-        ui.label(RichText::new(title).font(medium(16.0)).color(TITLE));
+        ui.label(RichText::new(title).font(medium(16.0)).color(TITLE()));
         ui.add_space(8.0);
-        ui.add(egui::Label::new(RichText::new(text).color(PARAGRAPH)).wrap());
+        ui.add(egui::Label::new(RichText::new(text).color(PARAGRAPH())).wrap());
         ui.add_space(12.0);
         ui.horizontal(|ui| {
-            if ui.add(egui::Button::new(RichText::new("Oui").color(TITLE)).fill(ACCENT)).clicked() {
+            if ui.add(egui::Button::new(RichText::new("Oui").color(TITLE())).fill(ACCENT())).clicked() {
                 answer = Some(true);
             }
-            if ui.add(egui::Button::new(RichText::new("Non").color(TITLE)).fill(BORDER)).clicked() {
+            if ui.add(egui::Button::new(RichText::new("Non").color(TITLE())).fill(BORDER())).clicked() {
                 answer = Some(false);
             }
         });
@@ -823,6 +834,18 @@ impl App {
             self.general = s.general.now;
             self.snapping = crate::xform::snapping(self.dir.as_deref());
         }
+        // Apparence : [Appearance] de user.ini (`SaveAppearanceSettings`),
+        // puis le thème, la taille de police et la densité s'appliquent.
+        if s.appearance.any() {
+            if let Err(e) = write(&s.user_path, &mut |u| s.appearance.save(u)) {
+                s.error = Some(format!("user.ini non écrit : {e}"));
+                return;
+            }
+            let mut a = s.appearance.now.clone();
+            a.density = s.appearance.checked_density();
+            crate::themes::activate(&self.egui_ctx, &s.appearance.themes, &a);
+            self.appearance = a;
+        }
         // Accessibilité : [Accessibility] de user.ini (`SaveA11ySettings`),
         // puis l'aperçu et les vumètres changent de couleurs aussitôt.
         if s.a11y.colors_changed() {
@@ -900,12 +923,13 @@ impl App {
         let ctx = ui.ctx().clone();
         let hk = self.hotkeys.clone();
         let Some(s) = self.settings_state() else {
-            ui.label(RichText::new("Aucun profil d'OBS trouvé.").color(ICON));
+            ui.label(RichText::new("Aucun profil d'OBS trouvé.").color(ICON()));
             return;
         };
         ui.horizontal(|ui| {
             for (t, name) in [
                 (Tab::General, "Général"),
+                (Tab::Appearance, "Apparence"),
                 (Tab::Audio, "Audio"),
                 (Tab::Video, "Vidéo"),
                 (Tab::Hotkeys, "Raccourcis clavier"),
@@ -913,9 +937,9 @@ impl App {
                 (Tab::Summary, "Résumé du profil"),
             ] {
                 let on = s.tab == t;
-                let b = egui::Button::new(RichText::new(name).color(if on { TITLE } else { ICON }))
-                    .fill(if on { BORDER } else { SECTION })
-                    .stroke(Stroke::new(1.0, if on { ACCENT } else { BORDER }));
+                let b = egui::Button::new(RichText::new(name).color(if on { TITLE() } else { ICON() }))
+                    .fill(if on { BORDER() } else { SECTION() })
+                    .stroke(Stroke::new(1.0, if on { ACCENT() } else { BORDER() }));
                 if ui.add(b).clicked() {
                     s.tab = t;
                 }
@@ -925,6 +949,18 @@ impl App {
         match s.tab {
             Tab::Summary => return,
             Tab::General => crate::settings_general::general_page(ui, &mut s.general),
+            Tab::Appearance => {
+                crate::settings_appearance::appearance_page(ui, &mut s.appearance);
+                // Thème choisi : l'interface le prend aussitôt, avec la
+                // taille et la densité enregistrées (`SetTheme`).
+                if std::mem::take(&mut s.appearance.preview) {
+                    let a = crate::themes::Appearance {
+                        theme: s.appearance.now.theme.clone(),
+                        ..s.appearance.original.clone()
+                    };
+                    crate::themes::activate(&ctx, &s.appearance.themes, &a);
+                }
+            }
             Tab::Video => video_page(ui, &mut s.video),
             Tab::Audio => {
                 audio_page(ui, &mut s.audio);
@@ -935,27 +971,35 @@ impl App {
         }
         let dirty = s.dirty();
         if let Some(e) = &s.error {
-            ui.label(RichText::new(e).color(WARNING));
+            ui.label(RichText::new(e).color(WARNING()));
         }
         let mut apply = false;
         let mut cancel = false;
         ui.horizontal(|ui| {
             let ok = dirty && can_write && s.video.msg.is_empty();
-            if ui.add_enabled(ok, egui::Button::new(RichText::new("Appliquer").color(TITLE)).fill(ACCENT)).clicked() {
+            if ui.add_enabled(ok, egui::Button::new(RichText::new("Appliquer").color(TITLE())).fill(ACCENT())).clicked()
+            {
                 apply = true;
             }
-            if ui.add_enabled(dirty, egui::Button::new(RichText::new("Annuler").color(TITLE)).fill(BORDER)).clicked() {
+            if ui
+                .add_enabled(dirty, egui::Button::new(RichText::new("Annuler").color(TITLE())).fill(BORDER()))
+                .clicked()
+            {
                 cancel = true;
             }
             if dirty && obs_open {
                 ui.label(
                     RichText::new("OBS est ouvert : il réécrirait le profil en se fermant. Fermez-le pour appliquer.")
-                        .color(WARNING),
+                        .color(WARNING()),
                 );
             }
         });
         if cancel {
             let tab = s.tab;
+            // Thème en aperçu : retour à celui enregistré (`savedTheme`).
+            if s.appearance.now.theme != s.appearance.original.theme {
+                crate::themes::activate(&ctx, &s.appearance.themes, &s.appearance.original);
+            }
             self.settings = self.load_settings(tab).ok();
         }
         if apply {

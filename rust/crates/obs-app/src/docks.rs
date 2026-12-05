@@ -66,13 +66,13 @@ impl App {
             let title = current.clone().unwrap_or_else(|| "Scènes".into());
             let resp = ui.add(
                 egui::Button::new(
-                    RichText::new(format!("{title}  {}", icon::CARET_DOWN)).font(medium(16.0)).color(TITLE),
+                    RichText::new(format!("{title}  {}", icon::CARET_DOWN)).font(medium(16.0)).color(TITLE()),
                 )
                 .frame(false),
             );
             egui::Popup::menu(&resp).show(|ui| {
                 ui.set_min_width(220.0);
-                ui.label(RichText::new("Collections de scènes").small().color(ICON));
+                ui.label(RichText::new("Collections de scènes").small().color(ICON()));
                 for (name, path) in &self.collections {
                     let sel = current.as_deref() == Some(name.as_str());
                     let label = if sel { format!("{}  {name}", icon::CHECK) } else { format!("      {name}") };
@@ -83,7 +83,7 @@ impl App {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Ok(l) = &self.loaded {
-                    ui.label(RichText::new(plural(l.order.len(), "scène", "scènes")).small().color(ICON));
+                    ui.label(RichText::new(plural(l.order.len(), "scène", "scènes")).small().color(ICON()));
                 }
             });
         });
@@ -152,7 +152,7 @@ impl App {
                             tile(ui, tile_size, sel, name, live, held)
                         } else {
                             let right: Vec<(&str, Color32, &str)> =
-                                if live { vec![(icon::BROADCAST, WARNING, "Scène au programme")] } else { vec![] };
+                                if live { vec![(icon::BROADCAST, WARNING(), "Scène au programme")] } else { vec![] };
                             match motion.as_mut() {
                                 Some(m) => {
                                     m.row(ui, name, sel, |ui| row(ui, sel, 0.0, icon::FILM_SLATE, name, &right, held))
@@ -248,7 +248,7 @@ impl App {
         let Ok(l) = &self.loaded else { return };
         let items = l.scene(&self.scene).map(|(_, s)| s.items.clone()).unwrap_or_default();
         header(ui, "", |ui| {
-            ui.label(RichText::new(plural(items.len(), "élément", "éléments")).small().color(ICON));
+            ui.label(RichText::new(plural(items.len(), "élément", "éléments")).small().color(ICON()));
         });
         let auto = self.shot.as_ref().and_then(|s| s.select);
         let selected = self.selected.clone();
@@ -275,7 +275,7 @@ impl App {
                 } else {
                     "   Cette scène est vide."
                 };
-                ui.label(RichText::new(hint).color(ICON));
+                ui.label(RichText::new(hint).color(ICON()));
             }
             let mut index = 0;
             let mut motion = crate::list_motion::ListMotion::begin(ui, "sources");
@@ -354,7 +354,7 @@ impl App {
         section_box(&mut b, "mixeur", vertical, |ui| {
             if strips.is_empty() {
                 ui.add_space(8.0);
-                ui.label(RichText::new("   Aucune source audio dans cette scène.").color(ICON));
+                ui.label(RichText::new("   Aucune source audio dans cette scène.").color(ICON()));
                 return;
             }
             if vertical {
@@ -365,7 +365,7 @@ impl App {
                         let fade = fading.contains(&strip.uuid);
                         vertical_strip(ui, strip, h, fade, &program, &mut action);
                         let (r, _) = ui.allocate_exact_size(egui::vec2(1.0, h), Sense::hover());
-                        ui.painter().rect_filled(r, 0.0, BORDER);
+                        ui.painter().rect_filled(r, 0.0, BORDER());
                     }
                 });
             } else {
@@ -374,7 +374,7 @@ impl App {
                     horizontal_strip(ui, strip, fade, &program, &mut action);
                     let y = ui.cursor().top();
                     let x = ui.max_rect().x_range();
-                    ui.painter().line_segment([Pos2::new(x.min, y), Pos2::new(x.max, y)], Stroke::new(1.0, BORDER));
+                    ui.painter().line_segment([Pos2::new(x.min, y), Pos2::new(x.max, y)], Stroke::new(1.0, BORDER()));
                     ui.add_space(1.0);
                 }
             }
@@ -384,7 +384,7 @@ impl App {
         // sources mesurées, bascule verticale / horizontale, menu Options.
         let bar = Rect::from_min_max(Pos2::new(full.left(), body.bottom()), full.max);
         if toolbar {
-            ui.painter().line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0, BORDER));
+            ui.painter().line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0, BORDER()));
         }
         let mut builder = egui::UiBuilder::new()
             .id_salt("mixeur-outils")
@@ -395,7 +395,7 @@ impl App {
         }
         let mut t = ui.new_child(builder);
         let live = self.strips.iter().filter(|s| s.is_live()).count();
-        t.label(RichText::new(format!("{live} mesurée{}", if live > 1 { "s" } else { "" })).small().color(ICON));
+        t.label(RichText::new(format!("{live} mesurée{}", if live > 1 { "s" } else { "" })).small().color(ICON()));
         let mut vertical = self.mixer_vertical;
         t.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let resp = ui.add(egui::Button::new(RichText::new(format!("Options  {}", icon::CARET_DOWN)).small()));
@@ -409,7 +409,7 @@ impl App {
                 }
                 // Mixeur lié à la scène : durée du fondu de la scène au programme.
                 ui.separator();
-                ui.label(RichText::new(format!("Fondu du mixeur de « {program} »")).small().color(ICON));
+                ui.label(RichText::new(format!("Fondu du mixeur de « {program} »")).small().color(ICON()));
                 let mut follow = mix.fade_ms.is_none();
                 if ui.checkbox(&mut follow, "Durée de la transition").changed() {
                     action = Some(StripAction::Fade(if follow { None } else { Some(transition_ms) }));
@@ -432,7 +432,7 @@ impl App {
             } else {
                 (icon::COLUMNS, "Passer à la disposition verticale")
             };
-            if icon_button(ui, g, ICON, tip).clicked() {
+            if icon_button(ui, g, ICON(), tip).clicked() {
                 vertical = !vertical;
             }
         });
@@ -487,19 +487,19 @@ fn source_row(
     }
     let mut right: Vec<(&str, Color32, &str)> = Vec::new();
     if src.is_some_and(|s| !s.filters.is_empty()) {
-        right.push((icon::FUNNEL, ICON, "A des filtres"));
+        right.push((icon::FUNNEL, ICON(), "A des filtres"));
     }
     let lock_at = right.len();
     right.push(if item.locked {
-        (icon::LOCK_SIMPLE, ICON, "Verrouillé (cliquer pour déverrouiller)")
+        (icon::LOCK_SIMPLE, ICON(), "Verrouillé (cliquer pour déverrouiller)")
     } else {
-        (icon::LOCK_SIMPLE_OPEN, BUTTON, "Verrouiller")
+        (icon::LOCK_SIMPLE_OPEN, BUTTON(), "Verrouiller")
     });
     let eye_at = right.len();
     right.push(if item.visible {
-        (icon::EYE, ICON, "Visible (cliquer pour masquer)")
+        (icon::EYE, ICON(), "Visible (cliquer pour masquer)")
     } else {
-        (icon::EYE_SLASH, ICON, "Masqué (cliquer pour afficher)")
+        (icon::EYE_SLASH, ICON(), "Masqué (cliquer pour afficher)")
     });
     let key = (item.source_uuid.clone(), item.id);
     let open = item.is_group.then(|| group_open(item, c.toggled.contains(&key)));
@@ -584,7 +584,7 @@ fn source_row(
     if sel && let Some(s) = src {
         for f in &s.filters {
             let right: Vec<(&str, Color32, &str)> =
-                if f.enabled { vec![] } else { vec![(icon::PROHIBIT, ICON, "Désactivé")] };
+                if f.enabled { vec![] } else { vec![(icon::PROHIBIT, ICON(), "Désactivé")] };
             c.motion
                 .row(ui, &format!("filtre/{}/{}", s.uuid, f.name), false, |ui| {
                     row(ui, false, indent + 22.0, icon::SLIDERS_HORIZONTAL, &f.name, &right, !f.enabled)
@@ -604,7 +604,7 @@ fn split_list(ui: &mut egui::Ui, id: &str, toolbar: bool) -> (egui::Ui, egui::Ui
     let b = ui.new_child(egui::UiBuilder::new().id_salt((id, "corps")).max_rect(body));
     let bar = Rect::from_min_max(Pos2::new(full.left(), body.bottom()), full.max);
     if toolbar {
-        ui.painter().line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0, BORDER));
+        ui.painter().line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0, BORDER()));
     }
     let mut builder = egui::UiBuilder::new()
         .id_salt((id, "outils"))
@@ -642,9 +642,9 @@ fn status(strip: &Strip) -> (String, Color32) {
         text.push_str(&format!("\nFiltres ignorés : {}", skipped.join(", ")));
     }
     let dot = match strip.capture {
-        Capture::Live { .. } => METER_GREEN,
-        Capture::NotPorted(_) => BUTTON,
-        Capture::Failed(_) => INFO,
+        Capture::Live { .. } => METER_GREEN(),
+        Capture::NotPorted(_) => BUTTON(),
+        Capture::Failed(_) => INFO(),
     };
     (text, dot)
 }
@@ -659,13 +659,13 @@ fn link_button(ui: &mut egui::Ui, strip: &Strip, fading: bool, program: &str, ac
     let (g, c, tip) = if strip.linked {
         (
             icon::LINK_SIMPLE,
-            if fading { ACCENT_LIGHT } else { ACCENT },
+            if fading { ACCENT_LIGHT() } else { ACCENT() },
             format!("Lié au mixeur de « {program} » : son volume y est retenu (cliquer pour délier)"),
         )
     } else {
         (
             icon::LINK_SIMPLE_BREAK,
-            ICON,
+            ICON(),
             format!("Lier au mixeur de « {program} » : la scène retiendra ce volume et y reviendra en fondu"),
         )
     };
@@ -680,9 +680,9 @@ fn link_button(ui: &mut egui::Ui, strip: &Strip, fading: bool, program: &str, ac
 
 fn mute_button(ui: &mut egui::Ui, strip: &mut Strip) {
     let (g, c, tip) = if strip.muted {
-        (icon::SPEAKER_SIMPLE_SLASH, WARNING, "Rétablir le son")
+        (icon::SPEAKER_SIMPLE_SLASH, WARNING(), "Rétablir le son")
     } else {
-        (icon::SPEAKER_SIMPLE_HIGH, ICON, "Couper le son")
+        (icon::SPEAKER_SIMPLE_HIGH, ICON(), "Couper le son")
     };
     if icon_button(ui, g, c, tip).clicked() {
         let m = !strip.muted;
@@ -693,7 +693,7 @@ fn mute_button(ui: &mut egui::Ui, strip: &mut Strip) {
 /// Étiquette de catégorie d'OBS 32 au-dessus de la tranche : « Global »
 /// pour un périphérique global, « Actif » pour une source de la scène.
 fn category(p: &egui::Painter, rect: Rect, strip: &Strip) {
-    let (text, bg, fg) = if strip.global { ("Global", BLUE5, TITLE) } else { ("Actif", BLUE6, ACCENT_LIGHT) };
+    let (text, bg, fg) = if strip.global { ("Global", BLUE5(), TITLE()) } else { ("Actif", BLUE6(), ACCENT_LIGHT()) };
     p.rect_filled(rect, 2.0, bg);
     p.text(rect.center(), Align2::CENTER_CENTER, text, medium(10.0), fg);
 }
@@ -704,13 +704,13 @@ fn name_button(ui: &mut egui::Ui, rect: Rect, strip: &Strip, action: &mut Option
     let resp = ui.interact(rect, ui.scope_id().with(("nom", &strip.uuid)), Sense::click());
     let p = ui.painter();
     if resp.hovered() {
-        p.rect(rect, 2.0, BUTTON, Stroke::new(1.0, INPUT_BORDER), egui::StrokeKind::Inside);
+        p.rect(rect, 2.0, BUTTON(), Stroke::new(1.0, INPUT_BORDER()), egui::StrokeKind::Inside);
     }
-    let color = if strip.muted || !strip.is_live() { ICON } else { TITLE };
+    let color = if strip.muted || !strip.is_live() { ICON() } else { TITLE() };
     let caret = Rect::from_min_max(Pos2::new(rect.right() - 14.0, rect.top()), rect.right_bottom());
-    p.text(caret.center(), Align2::CENTER_CENTER, icon::CARET_DOWN, FontId::proportional(10.0), PARAGRAPH);
+    p.text(caret.center(), Align2::CENTER_CENTER, icon::CARET_DOWN, FontId::proportional(10.0), PARAGRAPH());
     let clip = Rect::from_min_max(rect.min + egui::vec2(4.0, 0.0), Pos2::new(caret.left(), rect.bottom()));
-    let g = p.layout_no_wrap(strip.name.clone(), FontId::proportional(11.0), color);
+    let g = p.layout_no_wrap(strip.name.clone(), text_font(11.0), color);
     p.with_clip_rect(clip).galley(Pos2::new(clip.left(), rect.center().y - g.size().y / 2.0), g, color);
     let resp = resp.on_hover_text(format!("{}\n{tip}", strip.name)).on_hover_cursor(egui::CursorIcon::PointingHand);
     crate::filters_ui::strip_menu(&resp, &strip.uuid, action);
@@ -735,8 +735,8 @@ fn horizontal_strip(
             Pos2::new(row.right(), row.center().y),
             Align2::RIGHT_CENTER,
             db_text(strip.fader.db()),
-            FontId::proportional(11.0),
-            ICON,
+            text_font(11.0),
+            ICON(),
         );
         ui.add_space(2.0);
         let n = strip.channels.max(1);
@@ -770,7 +770,7 @@ fn vertical_strip(
     let p = ui.painter().clone();
     if !strip.is_live() {
         // Tranche sans moteur : fond « inactif » d'OBS (grey7).
-        p.rect_filled(rect, 0.0, BACKGROUND);
+        p.rect_filled(rect, 0.0, BACKGROUND());
     }
     category(&p, Rect::from_min_size(rect.min + egui::vec2(2.0, 2.0), egui::vec2(width - 4.0, 15.0)), strip);
     name_button(
@@ -783,8 +783,8 @@ fn vertical_strip(
         Pos2::new(rect.left() + 8.0, rect.top() + 47.0),
         Align2::LEFT_CENTER,
         db_text(strip.fader.db()),
-        FontId::proportional(11.0),
-        ICON,
+        text_font(11.0),
+        ICON(),
     );
 
     // Curseur à gauche, vumètre gradué à droite, comme dans OBS.
@@ -840,7 +840,7 @@ impl App {
                 combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Transition"));
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Durée").color(PARAGRAPH));
+                    ui.label(RichText::new("Durée").color(PARAGRAPH()));
                     let cut = name == "Coupure";
                     ui.add_enabled(!cut, egui::DragValue::new(&mut ms).range(50..=20000).speed(10.0).suffix(" ms"))
                         .on_hover_text("Durée de la transition, comme dans OBS (50 ms à 20 s)");
@@ -848,7 +848,9 @@ impl App {
             });
             ui.add_space(4.0);
             ui.label(
-                RichText::new("Le choix est enregistré ; l'animation arrive avec le moteur vidéo.").small().color(ICON),
+                RichText::new("Le choix est enregistré ; l'animation arrive avec le moteur vidéo.")
+                    .small()
+                    .color(ICON()),
             );
             ui.add_space(8.0);
             if self.studio {
@@ -883,8 +885,8 @@ impl App {
                 }
                 // Bouton coché en bleu, comme `QPushButton:checked` d'OBS.
                 let studio = egui::Button::new("Mode studio")
-                    .fill(if self.studio { PRIMARY } else { BORDER })
-                    .stroke(Stroke::new(1.0, if self.studio { ACCENT } else { BORDER }));
+                    .fill(if self.studio { PRIMARY() } else { BORDER() })
+                    .stroke(Stroke::new(1.0, if self.studio { ACCENT() } else { BORDER() }));
                 if ui.add_sized(size, studio).clicked() {
                     let on = !self.studio;
                     self.set_studio(on);

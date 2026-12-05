@@ -52,8 +52,8 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Barre d'état : enregistrement, diffusion, images perdues, débit, processeur | Partiel | processeur, mémoire, passes, format ; pas de sorties |
 | Icône dans la zone de notification | Absent | |
 | Traductions (choix de la langue) | Absent | interface en français seulement |
-| Thèmes (Yami, Classique, Acri, Rachni, Grey, Light, Dark) | Partiel | Yami seulement |
-| Accessibilité : couleurs, densité, taille de police | Partiel | couleurs faites (voir Paramètres > Accessibilité) ; densité et taille de police relèvent de la page Apparence, absente |
+| Thèmes (Yami, Classique, Acri, Rachni, Grey, Light, Dark) | Fait | fichiers .obt/.ovt d'OBS lus (`ParseThemeMeta`, `ParseThemeVariables`, alias résolus, dépendances `FindThemes`), thèmes de l'utilisateur (`obs-studio/themes`), ancienne clé `CurrentTheme3` migrée ; Yami et ses six styles (Default, Acri, Classic, Grey, Light, Rachni) donnent la palette et le rayon des coins de l'interface ; System caché comme dans OBS ; les règles QSS propres à Qt ne s'appliquent pas à egui |
+| Accessibilité : couleurs, densité, taille de police | Fait | couleurs (Paramètres > Accessibilité) ; densité (`getPaddingForDensityId` : marges, espacements, hauteur des contrôles) et taille de police (textes de l'interface) dans Paramètres > Apparence |
 
 ## 2. Bloc Scènes
 
@@ -169,7 +169,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Page | Statut | Remarque |
 |---|---|---|
 | Général (confirmations, projecteurs, magnétisme, zone de notification, multivue…) | Partiel | page Général dans user.ini, seulement ce qui change (`SaveGeneralSettings`) : masquer les fenêtres aux captures d'écran (`SetWindowDisplayAffinity`, fenêtres détachées comprises), alignement magnétique (activer, sensibilité, bords, autres sources, centre ; l'aperçu suit aussitôt), aperçu (débordement ×3, zones sûres, guides d'alignement des pixels), mode studio (transition au double-clic, disposition verticale, étiquettes « Aperçu : … » / « Programme : … ») ; les réglages de diffusion, d'enregistrement, de projecteurs, de multivue et de zone de notification attendent ces fonctions |
-| Apparence (thème, densité, police) | Absent | |
+| Apparence (thème, densité, police) | Fait | page d'OBS : thème, style (« Aucun style disponible »), taille de la police 8 à 12, densité Classique / Compacte / Normale / Confortable, avertissement si le style ne s'en sert pas ; le thème s'applique dès qu'il est choisi et « Annuler » rend l'ancien ; `[Appearance]` de user.ini écrit comme `SaveAppearanceSettings` (Theme seulement s'il change) |
 | Diffusion (service, serveur, clé, connexion du compte) | Absent | la clé n'est jamais lue, volontairement |
 | Sortie (simple / avancé, encodeurs, enregistrement, relecture) | Partiel | quelques valeurs lues |
 | Audio (fréquence, canaux, périphériques globaux, vumètres) | Fait | page portée d'OBS : fréquence et canaux (message de redémarrage, confirmation du multicanal), tampon faible latence (user.ini), vumètres appliqués aux tranches ouvertes, six périphériques globaux (`ResetAudioDevice` : création « Mic/Aux (2) », changement, retrait), appuyer-pour-couper/parler et délais par source |
@@ -309,23 +309,23 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 
 | Domaine | Fait | Partiel | Absent | Total |
 |---|---|---|---|---|
-| 1. Fenêtre principale et menus | 18 | 5 | 8 | 31 |
+| 1. Fenêtre principale et menus | 20 | 3 | 8 | 31 |
 | 2. Bloc Scènes | 10 | 0 | 0 | 10 |
 | 3. Bloc Sources | 14 | 1 | 2 | 17 |
 | 4. Aperçu et éditeur | 11 | 1 | 4 | 16 |
 | 5. Audio | 9 | 0 | 8 | 17 |
 | 6. Transitions | 1 | 0 | 4 | 5 |
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
-| 8. Paramètres | 4 | 3 | 3 | 10 |
+| 8. Paramètres | 5 | 3 | 2 | 10 |
 | 9. Fenêtres et dialogues d'OBS | 6 | 3 | 8 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 1 | 13 | 2 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 15 | 1 | 2 | 18 |
-| **Ensemble** | **96** | **30** | **79** | **205** |
+| **Ensemble** | **99** | **28** | **78** | **205** |
 
-Sur 205 fonctions : 96 faites (47 %), 30 partielles (15 %), 79 absentes (39 %).
+Sur 205 fonctions : 99 faites (48 %), 28 partielles (14 %), 78 absentes (38 %).
 
 ## Ordre de travail
 

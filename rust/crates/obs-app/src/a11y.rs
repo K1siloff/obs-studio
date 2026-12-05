@@ -131,11 +131,11 @@ impl Colors {
     /// bleu atténué, vumètres de Yami.
     pub fn theme() -> Colors {
         Colors {
-            selection: ACCENT,
+            selection: ACCENT(),
             crop: Color32::from_rgb(0, 255, 0),
-            hover: ACCENT.linear_multiply(0.6),
-            meter_bg: METER_BG,
-            meter_fg: [METER_GREEN, METER_YELLOW, METER_RED],
+            hover: ACCENT().linear_multiply(0.6),
+            meter_bg: METER_BG(),
+            meter_fg: [METER_GREEN(), METER_YELLOW(), METER_RED()],
         }
     }
 }
@@ -226,12 +226,12 @@ const PRESETS: [(i64, &str); 3] =
 pub(crate) fn a11y_page(ui: &mut egui::Ui, f: &mut A11yForm) {
     let o = f.original;
     group(ui, "", |ui| {
-        let color = if f.now.override_colors != o.override_colors { WARNING } else { PARAGRAPH };
+        let color = if f.now.override_colors != o.override_colors { WARNING() } else { PARAGRAPH() };
         ui.checkbox(&mut f.now.override_colors, RichText::new("Utiliser des couleurs différentes").color(color));
         ui.add_space(6.0);
         ui.add_enabled_ui(f.now.override_colors, |ui| {
             egui::Grid::new("couleurs-accessibilite").num_columns(3).spacing([14.0, 8.0]).show(ui, |ui| {
-                let color = if f.now.preset != o.preset { WARNING } else { PARAGRAPH };
+                let color = if f.now.preset != o.preset { WARNING() } else { PARAGRAPH() };
                 ui.label(RichText::new("Préréglage des couleurs").color(color));
                 let shown = PRESETS.iter().find(|(p, _)| *p == f.now.preset).map_or("Par défaut", |(_, n)| n);
                 let mut pick = None;
@@ -258,7 +258,7 @@ pub(crate) fn a11y_page(ui: &mut egui::Ui, f: &mut A11yForm) {
                 ui.end_row();
                 for (i, label) in LABELS.iter().enumerate() {
                     let changed = f.now.colors[i] != o.colors[i];
-                    ui.label(RichText::new(*label).color(if changed { WARNING } else { PARAGRAPH }));
+                    ui.label(RichText::new(*label).color(if changed { WARNING() } else { PARAGRAPH() }));
                     // `SetStyle` : le code de la couleur sur la couleur.
                     let c = rgb(f.now.colors[i]);
                     let text = format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
@@ -282,7 +282,7 @@ pub(crate) fn a11y_page(ui: &mut egui::Ui, f: &mut A11yForm) {
         });
     });
     group(ui, "Animations", |ui| {
-        let color = if f.ui.reduce_motion != f.ui_original.reduce_motion { WARNING } else { PARAGRAPH };
+        let color = if f.ui.reduce_motion != f.ui_original.reduce_motion { WARNING() } else { PARAGRAPH() };
         ui.checkbox(&mut f.ui.reduce_motion, RichText::new("Réduire les animations").color(color));
         ui.label(
             RichText::new(
@@ -290,7 +290,7 @@ pub(crate) fn a11y_page(ui: &mut egui::Ui, f: &mut A11yForm) {
                  OBS ne l'a pas.",
             )
             .small()
-            .color(ICON),
+            .color(ICON()),
         );
     });
     // La boîte de choix (`QColorDialog`) : OK passe en « Personnalisé ».

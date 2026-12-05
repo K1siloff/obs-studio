@@ -340,7 +340,7 @@ impl App {
                         textures,
                         screen: obs_scene::Affine2::IDENTITY,
                         selected: None,
-                        accent: ACCENT,
+                        accent: ACCENT(),
                         crop_color: crate::a11y::colors().crop,
                         labels: Vec::new(),
                         hits: Vec::new(),
@@ -355,11 +355,7 @@ impl App {
                     } else {
                         "Aperçu disponible avec le moteur vidéo"
                     };
-                    let g = painter.layout_no_wrap(
-                        format!("{}  {note}", icon::INFO),
-                        FontId::proportional(11.5),
-                        PARAGRAPH,
-                    );
+                    let g = painter.layout_no_wrap(format!("{}  {note}", icon::INFO), text_font(11.5), PARAGRAPH());
                     let at = if drawn {
                         Pos2::new(pr.left() + 8.0, pr.bottom() - 8.0 - g.size().y)
                     } else {
@@ -367,7 +363,7 @@ impl App {
                     };
                     let bg = Rect::from_min_size(at, g.size()).expand2(egui::vec2(6.0, 3.0));
                     painter.rect_filled(bg, 4.0, Color32::from_black_alpha(170));
-                    painter.galley(at, g, PARAGRAPH);
+                    painter.galley(at, g, PARAGRAPH());
                     props_top = pr.bottom() + 12.0;
                 }
                 let prect = Rect::from_min_max(Pos2::new(right.left(), props_top), right.max);
@@ -395,7 +391,7 @@ impl App {
                         }
                     },
                     |ui| {
-                        if ui.add(egui::Button::new(RichText::new("Fermer").color(TITLE)).fill(PRIMARY)).clicked() {
+                        if ui.add(egui::Button::new(RichText::new("Fermer").color(TITLE())).fill(PRIMARY())).clicked() {
                             acts.push(Act::Close);
                         }
                     },
@@ -418,13 +414,13 @@ impl App {
         let i = src.filters.iter().filter(|x| crate::audio::is_audio_filter(&x.id)).position(|x| x.uuid == f.uuid)?;
         let c = strip.chain.lock().unwrap_or_else(|e| e.into_inner());
         Some(if !f.enabled {
-            ("Désactivé : le son passe sans ce filtre".to_owned(), ICON)
+            ("Désactivé : le son passe sans ce filtre".to_owned(), ICON())
         } else if let Some(p) = c.problem(i) {
-            (format!("Ignoré : {p}"), WARNING)
+            (format!("Ignoré : {p}"), WARNING())
         } else if c.info().is_none() {
-            ("Enregistré ; appliqué dès que le périphérique est mesuré".to_owned(), INFO)
+            ("Enregistré ; appliqué dès que le périphérique est mesuré".to_owned(), INFO())
         } else {
-            ("Appliqué avant le vumètre, au bit près comme OBS".to_owned(), METER_GREEN)
+            ("Appliqué avant le vumètre, au bit près comme OBS".to_owned(), METER_GREEN())
         })
     }
 }
@@ -442,12 +438,12 @@ fn filter_list(
     can_paste: bool,
     acts: &mut Vec<Act>,
 ) {
-    ui.label(RichText::new(title).font(medium(14.0)).color(TITLE));
+    ui.label(RichText::new(title).font(medium(14.0)).color(TITLE()));
     ui.add_space(4.0);
     let bar_h = 30.0;
     let max = ui.max_rect();
     let list = Rect::from_min_max(ui.cursor().min, Pos2::new(max.right(), max.bottom() - bar_h - 4.0));
-    ui.painter().rect(list, 4.0, WRAPPER, Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+    ui.painter().rect(list, 4.0, WRAPPER(), Stroke::new(1.0, BORDER()), egui::StrokeKind::Inside);
     let mut lu = ui.new_child(egui::UiBuilder::new().id_salt("lignes").max_rect(list.shrink(3.0)));
     let bg = lu.interact(list, lu.scope_id().with("fond"), Sense::click());
     egui::ScrollArea::vertical().id_salt("defilement").auto_shrink(false).show(&mut lu, |ui| {
@@ -480,22 +476,22 @@ fn filter_list(
         egui::UiBuilder::new().id_salt("barre").max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     b.spacing_mut().item_spacing.x = 2.0;
-    let add = icon_button(&mut b, icon::PLUS, ICON, "Ajouter");
+    let add = icon_button(&mut b, icon::PLUS, ICON(), "Ajouter");
     egui::Popup::menu(&add).show(|ui| add_menu(ui, d, src, flags, is_async));
     let i = sel_here.as_ref().and_then(|u| items.iter().position(|f| &f.uuid == u));
-    if b.add_enabled_ui(i.is_some(), |ui| icon_button(ui, icon::MINUS, ICON, "Supprimer")).inner.clicked()
+    if b.add_enabled_ui(i.is_some(), |ui| icon_button(ui, icon::MINUS, ICON(), "Supprimer")).inner.clicked()
         && let Some(i) = i
     {
         d.ask = Some(Ask::Remove { filter: items[i].uuid.clone(), name: items[i].name.clone() });
     }
     let up = i.is_some_and(|i| i > 0);
     let down = i.is_some_and(|i| i + 1 < items.len());
-    if b.add_enabled_ui(up, |ui| icon_button(ui, icon::CARET_UP, ICON, "Déplacer vers le haut")).inner.clicked()
+    if b.add_enabled_ui(up, |ui| icon_button(ui, icon::CARET_UP, ICON(), "Déplacer vers le haut")).inner.clicked()
         && let Some(i) = i
     {
         acts.push(Act::Move(items[i].uuid.clone(), true));
     }
-    if b.add_enabled_ui(down, |ui| icon_button(ui, icon::CARET_DOWN, ICON, "Déplacer vers le bas")).inner.clicked()
+    if b.add_enabled_ui(down, |ui| icon_button(ui, icon::CARET_DOWN, ICON(), "Déplacer vers le bas")).inner.clicked()
         && let Some(i) = i
     {
         acts.push(Act::Move(items[i].uuid.clone(), false));
@@ -518,23 +514,23 @@ fn row(
     let sel = d.sel.as_deref() == Some(f.uuid.as_str());
     let p = ui.painter();
     if sel {
-        p.rect(rect, 3.0, PRIMARY, Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
+        p.rect(rect, 3.0, PRIMARY(), Stroke::new(1.0, ACCENT()), egui::StrokeKind::Inside);
     } else if resp.hovered() {
-        p.rect(rect, 3.0, HOVER, Stroke::NONE, egui::StrokeKind::Inside);
+        p.rect(rect, 3.0, HOVER(), Stroke::NONE, egui::StrokeKind::Inside);
     }
     let eye = Rect::from_center_size(Pos2::new(rect.left() + 16.0, rect.center().y), egui::vec2(24.0, 24.0));
     let er = ui.interact(eye, ui.scope_id().with(("œil", &f.uuid)), Sense::click());
     let glyph = if f.enabled { icon::EYE } else { icon::EYE_SLASH };
     let tip = if f.enabled { "Masquer" } else { "Afficher" };
     if er.hovered() {
-        ui.painter().rect_filled(eye, 4.0, BACKGROUND);
+        ui.painter().rect_filled(eye, 4.0, BACKGROUND());
     }
     ui.painter().text(
         eye.center(),
         Align2::CENTER_CENTER,
         glyph,
         FontId::proportional(15.0),
-        if er.hovered() || sel { TITLE } else { ICON },
+        if er.hovered() || sel { TITLE() } else { ICON() },
     );
     let er = er.on_hover_text(tip);
     er.widget_info(|| {
@@ -580,13 +576,13 @@ fn row(
         }
     } else {
         let color = if !f.enabled {
-            ICON
+            ICON()
         } else if sel {
-            TITLE
+            TITLE()
         } else {
-            PARAGRAPH
+            PARAGRAPH()
         };
-        let g = ui.painter().layout_no_wrap(f.name.clone(), FontId::proportional(14.0), color);
+        let g = ui.painter().layout_no_wrap(f.name.clone(), text_font(14.0), color);
         ui.painter().with_clip_rect(text_rect).galley(
             Pos2::new(text_rect.left(), rect.center().y - g.size().y / 2.0),
             g,
@@ -609,7 +605,7 @@ fn add_menu(ui: &mut egui::Ui, d: &mut Dialog, src: &Source, flags: u32, is_asyn
     ui.set_min_width(260.0);
     let types = pf::addable(is_async, flags);
     if types.is_empty() {
-        ui.label(RichText::new("Aucun filtre pour cette source").color(ICON));
+        ui.label(RichText::new("Aucun filtre pour cette source").color(ICON()));
     }
     for t in types {
         if ui.button(t.name).clicked() {
@@ -673,7 +669,7 @@ fn properties_panel(
     acts: &mut Vec<Act>,
 ) {
     let r = ui.max_rect();
-    ui.painter().rect(r, 4.0, SECTION, Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+    ui.painter().rect(r, 4.0, SECTION(), Stroke::new(1.0, BORDER()), egui::StrokeKind::Inside);
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(14.0)));
     let ui = &mut inner;
     let Some(f) = selected else {
@@ -682,24 +678,24 @@ fn properties_panel(
         } else {
             "Choisissez un filtre pour voir ses propriétés."
         };
-        ui.label(RichText::new(t).color(ICON));
+        ui.label(RichText::new(t).color(ICON()));
         return;
     };
     let kind = crate::doc::filter_type(f);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(&f.name).font(medium(16.0)).color(TITLE));
+        ui.label(RichText::new(&f.name).font(medium(16.0)).color(TITLE()));
         let type_name = pf::display_name(kind);
         if type_name != f.name {
-            ui.label(RichText::new(type_name).color(ICON));
+            ui.label(RichText::new(type_name).color(ICON()));
         }
     });
     let (state, col) = audio_state.unwrap_or_else(|| {
         if !f.enabled {
-            ("Masqué : la source s'affiche sans ce filtre".to_owned(), ICON)
+            ("Masqué : la source s'affiche sans ce filtre".to_owned(), ICON())
         } else if pf::info(kind).is_some_and(|t| t.flags & pf::VIDEO != 0) {
-            ("Enregistré dans la collection ; l'image passera par ce filtre avec le moteur de rendu".to_owned(), INFO)
+            ("Enregistré dans la collection ; l'image passera par ce filtre avec le moteur de rendu".to_owned(), INFO())
         } else {
-            ("Enregistré dans la collection".to_owned(), ICON)
+            ("Enregistré dans la collection".to_owned(), ICON())
         }
     });
     ui.horizontal(|ui| {
@@ -713,7 +709,7 @@ fn properties_panel(
         ui,
         |ui| match built {
             Some((props, eff)) if props.is_empty() => {
-                ui.label(RichText::new("Ce filtre n'a pas de propriété.").color(ICON));
+                ui.label(RichText::new("Ce filtre n'a pas de propriété.").color(ICON()));
                 let _ = eff;
             }
             Some((props, eff)) => view(ui, props, eff, &mut d.view, &mut edits),
@@ -724,7 +720,7 @@ fn properties_panel(
                      sont gardés tels quels.",
                         icon::HOURGLASS_MEDIUM
                     ))
-                    .color(ICON),
+                    .color(ICON()),
                 );
             }
         },
@@ -742,7 +738,7 @@ fn ask_modals(ctx: &egui::Context, d: &mut Dialog, src: &Source, acts: &mut Vec<
         Ask::Name { add, dup, text, warn, focus } => {
             egui::Modal::new(egui::Id::unique(("filtre-nom", &d.uuid))).show(ctx, |ui| {
                 ui.set_width(380.0);
-                ui.label(RichText::new("Nom du filtre").font(medium(16.0)).color(TITLE));
+                ui.label(RichText::new("Nom du filtre").font(medium(16.0)).color(TITLE()));
                 ui.add_space(6.0);
                 ui.label("Veuillez préciser le nom du filtre");
                 let r = ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
@@ -760,7 +756,7 @@ fn ask_modals(ctx: &egui::Context, d: &mut Dialog, src: &Source, acts: &mut Vec<
                 if let Some(w) = warn {
                     let (t, x) = w.texts();
                     ui.add_space(4.0);
-                    ui.label(RichText::new(format!("{}  {t} : {x}", icon::WARNING)).color(WARNING));
+                    ui.label(RichText::new(format!("{}  {t} : {x}", icon::WARNING)).color(WARNING()));
                 }
                 ui.add_space(8.0);
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -772,7 +768,7 @@ fn ask_modals(ctx: &egui::Context, d: &mut Dialog, src: &Source, acts: &mut Vec<
                         if ui.button("Annuler").clicked() {
                             done = true;
                         }
-                        if ui.add(egui::Button::new(RichText::new("OK").color(TITLE)).fill(PRIMARY)).clicked() {
+                        if ui.add(egui::Button::new(RichText::new("OK").color(TITLE())).fill(PRIMARY())).clicked() {
                             ok = true;
                         }
                     },
@@ -802,7 +798,7 @@ fn ask_modals(ctx: &egui::Context, d: &mut Dialog, src: &Source, acts: &mut Vec<
         Ask::Remove { filter, name } => {
             egui::Modal::new(egui::Id::unique(("filtre-supprimer", &d.uuid))).show(ctx, |ui| {
                 ui.set_width(360.0);
-                ui.label(RichText::new("Confirmer la suppression").font(medium(16.0)).color(TITLE));
+                ui.label(RichText::new("Confirmer la suppression").font(medium(16.0)).color(TITLE()));
                 ui.add_space(6.0);
                 ui.label(format!("Êtes-vous sûr de vouloir supprimer « {name} » ?"));
                 ui.add_space(10.0);
@@ -813,7 +809,7 @@ fn ask_modals(ctx: &egui::Context, d: &mut Dialog, src: &Source, acts: &mut Vec<
                         if ui.button("Non").clicked() {
                             done = true;
                         }
-                        if ui.add(egui::Button::new(RichText::new("Oui").color(TITLE)).fill(PRIMARY)).clicked() {
+                        if ui.add(egui::Button::new(RichText::new("Oui").color(TITLE())).fill(PRIMARY())).clicked() {
                             acts.push(Act::Remove(filter.clone()));
                             done = true;
                         }
@@ -824,7 +820,7 @@ fn ask_modals(ctx: &egui::Context, d: &mut Dialog, src: &Source, acts: &mut Vec<
         Ask::Reset { filter } => {
             egui::Modal::new(egui::Id::unique(("filtre-defaut", &d.uuid))).show(ctx, |ui| {
                 ui.set_width(380.0);
-                ui.label(RichText::new("Réinitialiser les propriétés").font(medium(16.0)).color(TITLE));
+                ui.label(RichText::new("Réinitialiser les propriétés").font(medium(16.0)).color(TITLE()));
                 ui.add_space(6.0);
                 ui.label(
                     "Êtes-vous sûr de vouloir réinitialiser les propriétés actuelles à leurs valeurs par défaut ?",
@@ -837,7 +833,7 @@ fn ask_modals(ctx: &egui::Context, d: &mut Dialog, src: &Source, acts: &mut Vec<
                         if ui.button("Non").clicked() {
                             done = true;
                         }
-                        if ui.add(egui::Button::new(RichText::new("Oui").color(TITLE)).fill(PRIMARY)).clicked() {
+                        if ui.add(egui::Button::new(RichText::new("Oui").color(TITLE())).fill(PRIMARY())).clicked() {
                             acts.push(Act::Reset(filter.clone()));
                             done = true;
                         }
@@ -849,7 +845,7 @@ fn ask_modals(ctx: &egui::Context, d: &mut Dialog, src: &Source, acts: &mut Vec<
             let (t, x) = w.texts();
             egui::Modal::new(egui::Id::unique(("filtre-info", &d.uuid))).show(ctx, |ui| {
                 ui.set_width(340.0);
-                ui.label(RichText::new(t).font(medium(16.0)).color(TITLE));
+                ui.label(RichText::new(t).font(medium(16.0)).color(TITLE()));
                 ui.add_space(6.0);
                 ui.label(x);
                 ui.add_space(10.0);
@@ -857,7 +853,7 @@ fn ask_modals(ctx: &egui::Context, d: &mut Dialog, src: &Source, acts: &mut Vec<
                     ui,
                     |_| {},
                     |ui| {
-                        if ui.add(egui::Button::new(RichText::new("OK").color(TITLE)).fill(PRIMARY)).clicked() {
+                        if ui.add(egui::Button::new(RichText::new("OK").color(TITLE())).fill(PRIMARY())).clicked() {
                             done = true;
                         }
                     },

@@ -30,7 +30,7 @@ pub(crate) fn strip_menu(resp: &egui::Response, uuid: &str, action: &mut Option<
     egui::Popup::menu(resp).show(|ui| {
         ui.set_min_width(230.0);
         let item = |ui: &mut egui::Ui, g: &str, t: &str| {
-            ui.add(egui::Button::new(RichText::new(format!("{g}  {t}")).color(PARAGRAPH)).frame(false)).clicked()
+            ui.add(egui::Button::new(RichText::new(format!("{g}  {t}")).color(PARAGRAPH())).frame(false)).clicked()
         };
         if item(ui, icon::FUNNEL, "Filtres") {
             *action = Some(StripAction::Filters(uuid.to_owned()));
@@ -75,7 +75,7 @@ impl App {
         let close = ctx.show_viewport_immediate(advanced_viewport(), b, |ui, _| {
             crate::motion::viewport_fade(ui);
             egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(Margin::same(16)))
+                .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::same(16)))
                 .show(ui, |ui| self.advanced_panel(ui));
             ui.input(|i| i.viewport().close_requested())
         });
@@ -85,7 +85,7 @@ impl App {
     }
 
     fn advanced_panel(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Propriétés audio avancées").font(medium(18.0)).color(TITLE));
+        ui.label(RichText::new("Propriétés audio avancées").font(medium(18.0)).color(TITLE()));
         ui.add_space(4.0);
         ui.label(
             RichText::new(
@@ -93,28 +93,28 @@ impl App {
                  s'appliquent au son capté ; décalage, écoute et pistes attendent les sorties du moteur.",
             )
             .small()
-            .color(ICON),
+            .color(ICON()),
         );
         ui.add_space(10.0);
         section_box(ui, "avancées", false, |ui| {
             egui::Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
                 if self.strips.is_empty() {
-                    ui.label(RichText::new("Aucune source audio dans cette scène.").color(ICON));
+                    ui.label(RichText::new("Aucune source audio dans cette scène.").color(ICON()));
                     return;
                 }
                 let output_channels = self.output_channels;
                 let mut edits: Vec<(String, String, AudioProps)> = Vec::new();
                 egui::Grid::new("avancées-grille").num_columns(8).spacing([18.0, 10.0]).striped(false).show(ui, |ui| {
                     for h in ["Nom", "État", "Volume", "Mono", "Balance", "Décalage", "Écoute", "Pistes"] {
-                        ui.label(RichText::new(h).small().color(ICON));
+                        ui.label(RichText::new(h).small().color(ICON()));
                     }
                     ui.end_row();
                     for s in &mut self.strips {
-                        ui.label(RichText::new(&s.name).color(TITLE));
+                        ui.label(RichText::new(&s.name).color(TITLE()));
                         let (state, c) = match &s.capture {
-                            Capture::Live { .. } => ("Mesurée", METER_GREEN),
-                            Capture::NotPorted(_) => ("Sans moteur", ICON),
-                            Capture::Failed(_) => ("Erreur", INFO),
+                            Capture::Live { .. } => ("Mesurée", METER_GREEN()),
+                            Capture::NotPorted(_) => ("Sans moteur", ICON()),
+                            Capture::Failed(_) => ("Erreur", INFO()),
                         };
                         ui.label(RichText::new(state).color(c));
                         // Volume en dB, de -100 à 26 dB comme dans OBS.
@@ -155,12 +155,12 @@ impl App {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 ui.spacing_mut().slider_width = 110.0;
-                                ui.label(RichText::new("L").small().color(ICON));
+                                ui.label(RichText::new("L").small().color(ICON()));
                                 let mut v = (p.balance * 100.0).round() as i32;
                                 let r = ui
                                     .add(egui::Slider::new(&mut v, 0..=100).show_value(false))
                                     .on_hover_text(balance_text(p.balance));
-                                ui.label(RichText::new("R").small().color(ICON));
+                                ui.label(RichText::new("R").small().color(ICON()));
                                 if r.changed() {
                                     // Aimantation au centre à moins de 10.
                                     if (50 - v).abs() < 10 {
@@ -189,12 +189,12 @@ impl App {
                                 ui.painter().rect_filled(
                                     r,
                                     3.0,
-                                    if on { ACCENT.linear_multiply(0.3) } else { SECTION },
+                                    if on { ACCENT().linear_multiply(0.3) } else { SECTION() },
                                 );
                                 ui.painter().rect_stroke(
                                     r,
                                     3.0,
-                                    Stroke::new(1.0, if on || hover { ACCENT } else { BORDER }),
+                                    Stroke::new(1.0, if on || hover { ACCENT() } else { BORDER() }),
                                     egui::StrokeKind::Inside,
                                 );
                                 ui.painter().text(
@@ -202,7 +202,7 @@ impl App {
                                     Align2::CENTER_CENTER,
                                     (t + 1).to_string(),
                                     FontId::proportional(11.0),
-                                    if on { TITLE } else { ICON },
+                                    if on { TITLE() } else { ICON() },
                                 );
                                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                                 if resp.clicked() {

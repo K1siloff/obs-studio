@@ -136,14 +136,14 @@ impl App {
 
     pub(crate) fn editor(&mut self, ui: &mut egui::Ui) {
         let avail = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(avail, 0.0, WRAPPER);
+        ui.painter().rect_filled(avail, 0.0, WRAPPER());
         if self.loaded.is_err() {
             let msg = match (&self.dir, &self.loaded) {
                 (None, _) => "Dossier de configuration d'OBS introuvable (%APPDATA%\\obs-studio).".to_owned(),
                 (_, Err(e)) => format!("Collection illisible : {e}"),
                 _ => String::new(),
             };
-            ui.painter().text(avail.center(), Align2::CENTER_CENTER, msg, FontId::proportional(15.0), ICON);
+            ui.painter().text(avail.center(), Align2::CENTER_CENTER, msg, FontId::proportional(15.0), ICON());
             return;
         }
         // Barre d'outils Sources, même sans source choisie (comme OBS).
@@ -185,15 +185,15 @@ impl App {
                     let y = r.top() + 16.0;
                     let mut x = r.left() + 12.0;
                     if live {
-                        p.circle_filled(Pos2::new(x + 4.0, y), 4.0, WARNING);
+                        p.circle_filled(Pos2::new(x + 4.0, y), 4.0, WARNING());
                         x += 14.0;
                     }
                     let g = p.layout_no_wrap(
                         format!("{title} : {name}"),
                         medium(13.0),
-                        if live { TITLE } else { PARAGRAPH },
+                        if live { TITLE() } else { PARAGRAPH() },
                     );
-                    p.galley(Pos2::new(x, y - g.size().y / 2.0), g, TITLE);
+                    p.galley(Pos2::new(x, y - g.size().y / 2.0), g, TITLE());
                 }
             }
             let top = if opts.labels { 32.0 } else { 8.0 };
@@ -212,14 +212,14 @@ impl App {
             let resp = ui.interact(br, ui.scope_id().with("transition"), Sense::click());
             let same = scene == program;
             let fill = if same {
-                BORDER
+                BORDER()
             } else if resp.hovered() {
-                ACCENT
+                ACCENT()
             } else {
-                ACCENT.linear_multiply(0.85)
+                ACCENT().linear_multiply(0.85)
             };
             p.rect_filled(br, 4.0, fill);
-            let ink = if same { ICON } else { SECTION };
+            let ink = if same { ICON() } else { SECTION() };
             p.text(br.center() - Vec2::new(0.0, 10.0), Align2::CENTER_CENTER, arrow, FontId::proportional(22.0), ink);
             p.text(br.center() + Vec2::new(0.0, 18.0), Align2::CENTER_CENTER, "Transition", medium(11.0), ink);
             let (tname, tms) = match &self.loaded {
@@ -243,13 +243,16 @@ impl App {
         // Indication discrète : le rendu vidéo n'est pas encore porté.
         let painter = ui.painter();
         let text = format!("{}  Aperçu sans rendu vidéo (phase 4)", icon::INFO);
-        let g = painter.layout_no_wrap(text, FontId::proportional(12.0), PARAGRAPH);
+        // Pastille sombre posée sur l'aperçu : texte clair quel que soit le
+        // thème.
+        let ink = Color32::from_rgb(0xe1, 0xe1, 0xe1);
+        let g = painter.layout_no_wrap(text, text_font(12.0), ink);
         let r = Rect::from_min_size(
             Pos2::new(avail.right() - g.size().x - 34.0, avail.top() + (if self.studio { 4.0 } else { 22.0 })),
             g.size() + egui::vec2(14.0, 8.0),
         );
         painter.rect_filled(r, 4.0, Color32::from_rgba_unmultiplied(9, 22, 29, 210));
-        painter.galley(r.min + egui::vec2(7.0, 4.0), g, PARAGRAPH);
+        painter.galley(r.min + egui::vec2(7.0, 4.0), g, ink);
         ui.interact(r, ui.scope_id().with("info-apercu"), Sense::hover()).on_hover_text(
             "Les images, les couleurs, les scènes imbriquées et les groupes sont placés par le moteur Rust avec le \
              calcul de transformation d'OBS. Les captures (jeu, fenêtre, caméra, navigateur) montrent leur cadre ou \
@@ -343,14 +346,14 @@ impl App {
             Align2::CENTER_CENTER,
             icon::EYE_SLASH,
             FontId::proportional(34.0),
-            ICON,
+            ICON(),
         );
         p.text(
             area.center() + Vec2::new(0.0, 20.0),
             Align2::CENTER_CENTER,
             "L'aperçu est actuellement désactivé",
             medium(14.0),
-            PARAGRAPH,
+            PARAGRAPH(),
         );
         let resp = ui.interact(area, ui.scope_id().with("apercu-desactive"), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "L'aperçu est actuellement désactivé"));

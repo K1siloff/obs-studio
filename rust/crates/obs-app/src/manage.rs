@@ -435,7 +435,7 @@ fn auto_search_question(ctx: &egui::Context) -> Option<bool> {
     let mut answer = None;
     egui::Modal::new(egui::Id::unique("import-recherche-auto")).show(ctx, |ui| {
         ui.set_width(460.0);
-        ui.label(RichText::new("Recherche automatique de collections de scènes").font(medium(15.0)).color(TITLE));
+        ui.label(RichText::new("Recherche automatique de collections de scènes").font(medium(15.0)).color(TITLE()));
         ui.add_space(8.0);
         ui.label(
             "OBS peut automatiquement trouver des collections de scènes importables à partir de programmes \
@@ -448,7 +448,7 @@ fn auto_search_question(ctx: &egui::Context) -> Option<bool> {
             if ui.button("Non").clicked() {
                 answer = Some(false);
             }
-            if ui.add(egui::Button::new(RichText::new("Oui").color(TITLE)).fill(PRIMARY)).clicked() {
+            if ui.add(egui::Button::new(RichText::new("Oui").color(TITLE())).fill(PRIMARY())).clicked() {
                 answer = Some(true);
             }
         });
@@ -909,7 +909,7 @@ impl App {
                         Kind::Collection => "Veuillez entrer le nom de la collection de scènes",
                         Kind::Profile => "Veuillez entrer le nom du profil",
                     };
-                    ui.label(RichText::new(title).font(medium(15.0)).color(TITLE));
+                    ui.label(RichText::new(title).font(medium(15.0)).color(TITLE()));
                     ui.add_space(8.0);
                     ui.label(prompt);
                     let r = ui.add(egui::TextEdit::singleline(text).char_limit(MAX_NAME).desired_width(f32::INFINITY));
@@ -919,12 +919,12 @@ impl App {
                     }
                     if let Some((title, body)) = error {
                         ui.add_space(4.0);
-                        ui.label(RichText::new(format!("{}  {title}", icon::WARNING)).color(WARNING));
-                        ui.label(RichText::new(*body).small().color(PARAGRAPH));
+                        ui.label(RichText::new(format!("{}  {title}", icon::WARNING)).color(WARNING()));
+                        ui.label(RichText::new(*body).small().color(PARAGRAPH()));
                     }
                     ui.add_space(12.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let ok = egui::Button::new(RichText::new("OK").color(TITLE)).fill(PRIMARY);
+                        let ok = egui::Button::new(RichText::new("OK").color(TITLE())).fill(PRIMARY());
                         if ui.add(ok).clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
                             // `CleanWhitespace` : espaces et tabulations aux bouts.
                             let name = text.trim_matches([' ', '\t']).to_owned();
@@ -936,7 +936,7 @@ impl App {
                     });
                 }
                 Dialog::Remove { kind, name } => {
-                    ui.label(RichText::new("Confirmer la suppression").font(medium(15.0)).color(TITLE));
+                    ui.label(RichText::new("Confirmer la suppression").font(medium(15.0)).color(TITLE()));
                     ui.add_space(8.0);
                     ui.label(format!("Êtes-vous sûr de vouloir supprimer '{name}' ?"));
                     ui.add_space(12.0);
@@ -944,7 +944,7 @@ impl App {
                         if ui.button("Non").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                             done = true;
                         }
-                        let yes = egui::Button::new(RichText::new("Oui").color(TITLE)).fill(PRIMARY);
+                        let yes = egui::Button::new(RichText::new("Oui").color(TITLE())).fill(PRIMARY());
                         if ui.add(yes).clicked() {
                             remove = Some((*kind, name.clone()));
                         }
@@ -952,7 +952,7 @@ impl App {
                 }
                 Dialog::Import { rows, ask } => {
                     ui.set_width(760.0);
-                    ui.label(RichText::new("Importateur de Collections de Scènes").font(medium(15.0)).color(TITLE));
+                    ui.label(RichText::new("Importateur de Collections de Scènes").font(medium(15.0)).color(TITLE()));
                     ui.add_space(4.0);
                     ui.label(
                         "Ajoutez des fichiers à cette fenêtre pour importer des collections de scènes provenant \
@@ -975,7 +975,7 @@ impl App {
                             rows.push(ImportRow::new(p, false));
                         }
                     }
-                    egui::Frame::new().fill(WRAPPER).corner_radius(4).inner_margin(6).show(ui, |ui| {
+                    egui::Frame::new().fill(WRAPPER()).corner_radius(4).inner_margin(6).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.set_min_height(120.0);
                         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
@@ -984,7 +984,7 @@ impl App {
                                 |ui| {
                                     ui.label("");
                                     for h in ["Chemin de la collection", "Application détectée", "Nom", ""] {
-                                        ui.label(RichText::new(h).color(ICON).font(medium(12.5)));
+                                        ui.label(RichText::new(h).color(ICON()).font(medium(12.5)));
                                     }
                                     ui.end_row();
                                     let mut drop_row = None;
@@ -1011,7 +1011,7 @@ impl App {
                                         ui.label(file).on_hover_text(&path);
                                         match r.prog {
                                             Some(p) => ui.label(p.label()),
-                                            None => ui.label(RichText::new("Non reconnu").color(WARNING)),
+                                            None => ui.label(RichText::new("Non reconnu").color(WARNING())),
                                         };
                                         ui.add_enabled_ui(r.prog.is_some(), |ui| {
                                             ui.add_sized(
@@ -1051,7 +1051,7 @@ impl App {
                                 done = true;
                             }
                             let any = rows.iter().any(|r| r.selected && r.prog.is_some());
-                            let go = egui::Button::new(RichText::new("Importer").color(TITLE)).fill(PRIMARY);
+                            let go = egui::Button::new(RichText::new("Importer").color(TITLE())).fill(PRIMARY());
                             if ui.add_enabled(any, go).clicked() {
                                 import = Some(
                                     rows.iter()

@@ -499,13 +499,13 @@ impl App {
             ui.multiply_opacity(t);
             ui.set_width(360.0);
             ui.add_space(6.0 * (1.0 - t));
-            ui.label(RichText::new(title).font(medium(15.0)).color(TITLE));
+            ui.label(RichText::new(title).font(medium(15.0)).color(TITLE()));
             ui.add_space(8.0);
             ui.label(text);
-            ui.label(RichText::new("Ctrl+Z annule la suppression.").small().color(ICON));
+            ui.label(RichText::new("Ctrl+Z annule la suppression.").small().color(ICON()));
             ui.add_space(12.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let yes = egui::Button::new(RichText::new("Supprimer").color(TITLE)).fill(PRIMARY);
+                let yes = egui::Button::new(RichText::new("Supprimer").color(TITLE())).fill(PRIMARY());
                 if ui.add(yes).clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
                     answer = Some(true);
                 }
@@ -853,19 +853,19 @@ impl App {
         if let Some((t, at)) = &self.notice
             && at.elapsed() < Duration::from_secs(5)
         {
-            return Some((INFO, t.clone(), String::new()));
+            return Some((INFO(), t.clone(), String::new()));
         }
         let doc = self.doc.as_ref()?;
         if let Some(e) = &doc.error {
             return Some((
-                WARNING,
+                WARNING(),
                 format!("{} {e}", icon::WARNING),
                 "Le fichier de la collection n'a pas pu être écrit".into(),
             ));
         }
         if self.obs_open && (doc.is_dirty() || doc.saved_at.is_some()) {
             return Some((
-                WARNING,
+                WARNING(),
                 format!("{}  OBS est ouvert", icon::WARNING),
                 "OBS réécrit la collection en se fermant : il effacerait les changements faits ici. \
                  Fermez OBS avant de modifier."
@@ -876,11 +876,11 @@ impl App {
             return None;
         }
         if doc.is_dirty() {
-            return Some((ICON, "Enregistrement…".into(), String::new()));
+            return Some((ICON(), "Enregistrement…".into(), String::new()));
         }
         doc.saved_at.map(|_| {
             (
-                ICON,
+                ICON(),
                 format!("{}  Enregistrée", icon::CHECK),
                 "Collection enregistrée au format d'OBS (copie de l'ancienne version en .bak, et une sauvegarde \
                  de l'original dans %APPDATA%\\obs-rs-studio\\sauvegardes)"
@@ -1120,19 +1120,19 @@ pub fn list_toolbar(ui: &mut egui::Ui, has_selection: bool, what: &str) -> (egui
     let add = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            let add = icon_button(ui, icon::PLUS, ICON, &format!("Ajouter une {what}"));
+            let add = icon_button(ui, icon::PLUS, ICON(), &format!("Ajouter une {what}"));
             ui.add_enabled_ui(has_selection, |ui| {
-                if icon_button(ui, icon::MINUS, ICON, &format!("Supprimer la {what}")).clicked() {
+                if icon_button(ui, icon::MINUS, ICON(), &format!("Supprimer la {what}")).clicked() {
                     tool = Some(Tool::Remove);
                 }
                 // Roue des propriétés, comme dans la barre des sources d'OBS.
-                if what == "source" && icon_button(ui, icon::GEAR_SIX, ICON, "Propriétés de la source").clicked() {
+                if what == "source" && icon_button(ui, icon::GEAR_SIX, ICON(), "Propriétés de la source").clicked() {
                     tool = Some(Tool::Properties);
                 }
-                if icon_button(ui, icon::CARET_UP, ICON, &format!("Monter la {what}")).clicked() {
+                if icon_button(ui, icon::CARET_UP, ICON(), &format!("Monter la {what}")).clicked() {
                     tool = Some(Tool::Up);
                 }
-                if icon_button(ui, icon::CARET_DOWN, ICON, &format!("Descendre la {what}")).clicked() {
+                if icon_button(ui, icon::CARET_DOWN, ICON(), &format!("Descendre la {what}")).clicked() {
                     tool = Some(Tool::Down);
                 }
             });
@@ -1210,8 +1210,8 @@ pub fn paint_drag_grid(ui: &egui::Ui, drag: &Drag, (x, top, bottom): (f32, f32, 
     let y = ctx.animate_value_with_time(egui::Id::unique(("barre-insertion-y", drag.list)), top, motion_time(0.09));
     let h = bottom - top;
     let p = ui.painter();
-    p.line_segment([egui::pos2(x, y + 2.0), egui::pos2(x, y + h - 2.0)], egui::Stroke::new(2.0, ACCENT));
-    p.circle_filled(egui::pos2(x, y + 2.0), 3.5, ACCENT);
+    p.line_segment([egui::pos2(x, y + 2.0), egui::pos2(x, y + h - 2.0)], egui::Stroke::new(2.0, ACCENT()));
+    p.circle_filled(egui::pos2(x, y + 2.0), 3.5, ACCENT());
     paint_ghost(ui, drag);
 }
 
@@ -1221,8 +1221,8 @@ pub fn paint_drag(ui: &egui::Ui, drag: &Drag, bar_y: f32, x: egui::Rangef) {
     let ctx = ui.ctx();
     let y = ctx.animate_value_with_time(egui::Id::unique(("barre-insertion", drag.list)), bar_y, motion_time(0.09));
     let p = ui.painter();
-    p.line_segment([egui::pos2(x.min + 4.0, y), egui::pos2(x.max - 4.0, y)], egui::Stroke::new(2.0, ACCENT));
-    p.circle_filled(egui::pos2(x.min + 4.0, y), 3.5, ACCENT);
+    p.line_segment([egui::pos2(x.min + 4.0, y), egui::pos2(x.max - 4.0, y)], egui::Stroke::new(2.0, ACCENT()));
+    p.circle_filled(egui::pos2(x.min + 4.0, y), 3.5, ACCENT());
     paint_ghost(ui, drag);
 }
 
@@ -1237,20 +1237,20 @@ fn paint_ghost(ui: &egui::Ui, drag: &Drag) {
     let t = appear(drag.since.elapsed().as_secs_f32());
     let rect = rect.translate(egui::vec2(0.0, -3.0 * t));
     fp.rect_filled(rect.translate(egui::vec2(0.0, 4.0)), 4.0, egui::Color32::from_black_alpha((70.0 * t) as u8));
-    fp.rect(rect, 3.0, PRIMARY.gamma_multiply(0.92 * t), egui::Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
+    fp.rect(rect, 3.0, PRIMARY().gamma_multiply(0.92 * t), egui::Stroke::new(1.0, ACCENT()), egui::StrokeKind::Inside);
     fp.text(
         egui::pos2(rect.left() + 12.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         drag.glyph,
         egui::FontId::proportional(15.0),
-        TITLE.gamma_multiply(t),
+        TITLE().gamma_multiply(t),
     );
     fp.text(
         egui::pos2(rect.left() + 36.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         &drag.label,
         egui::FontId::proportional(13.0),
-        TITLE.gamma_multiply(t),
+        TITLE().gamma_multiply(t),
     );
 }
 

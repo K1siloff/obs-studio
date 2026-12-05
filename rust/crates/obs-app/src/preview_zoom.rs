@@ -241,7 +241,7 @@ impl App {
         let z = self.zoom;
         let out = ui
             .add_enabled_ui(!(z.fixed && z.level <= -MAX_LEVEL), |ui| {
-                crate::widgets::icon_button(ui, icon::MINUS, ICON, "Réduire")
+                crate::widgets::icon_button(ui, icon::MINUS, ICON(), "Réduire")
             })
             .inner;
         if out.clicked() {
@@ -249,11 +249,11 @@ impl App {
         }
         ui.add_sized(
             Vec2::new(46.0, 20.0),
-            egui::Label::new(egui::RichText::new(self.zoom.percent()).size(12.0).color(PARAGRAPH)),
+            egui::Label::new(egui::RichText::new(self.zoom.percent()).size(12.0).color(PARAGRAPH())),
         );
         let inn = ui
             .add_enabled_ui(!(z.fixed && z.level >= MAX_LEVEL), |ui| {
-                crate::widgets::icon_button(ui, icon::PLUS, ICON, "Agrandir")
+                crate::widgets::icon_button(ui, icon::PLUS, ICON(), "Agrandir")
             })
             .inner;
         if inn.clicked() {
@@ -366,7 +366,7 @@ fn scrollbar(
     horizontal: bool,
 ) -> Option<f32> {
     let p = ui.painter();
-    p.rect_filled(track, 4.0, BORDER.linear_multiply(0.6));
+    p.rect_filled(track, 4.0, BORDER().linear_multiply(0.6));
     if !enabled || range <= 0.0 {
         return None;
     }
@@ -382,7 +382,7 @@ fn scrollbar(
         Rect::from_min_size(Pos2::new(track.left(), track.top() + at), Vec2::new(track.width(), thumb))
     };
     let resp = ui.interact(r, ui.scope_id().with(id), Sense::drag());
-    let fill = if resp.hovered() || resp.dragged() { ICON } else { PARAGRAPH.linear_multiply(0.6) };
+    let fill = if resp.hovered() || resp.dragged() { ICON() } else { PARAGRAPH().linear_multiply(0.6) };
     ui.painter().rect_filled(r, 4.0, fill);
     if resp.dragged() && free > 0.0 {
         let d = if horizontal { resp.drag_delta().x } else { resp.drag_delta().y };

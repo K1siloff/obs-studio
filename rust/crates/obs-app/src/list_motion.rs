@@ -165,8 +165,8 @@ impl ListMotion {
             let shape = egui::epaint::RectShape::new(
                 rect,
                 2.0,
-                PRIMARY.gamma_multiply(a),
-                Stroke::new(1.0, ACCENT.gamma_multiply(a)),
+                PRIMARY().gamma_multiply(a),
+                Stroke::new(1.0, ACCENT().gamma_multiply(a)),
                 egui::StrokeKind::Inside,
             );
             ui.painter().set(self.slot, Shape::Rect(shape));

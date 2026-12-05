@@ -191,7 +191,7 @@ const HIDE_MSG: &str = "L'activation de ce paramètre option permet de masquer t
 
 /// Case cochée, en orange quand elle diffère de ce qui est enregistré.
 fn check(ui: &mut egui::Ui, v: &mut bool, original: bool, text: &str) -> egui::Response {
-    let color = if *v != original { WARNING } else { PARAGRAPH };
+    let color = if *v != original { WARNING() } else { PARAGRAPH() };
     ui.checkbox(v, RichText::new(text).color(color))
 }
 
@@ -202,14 +202,14 @@ pub(crate) fn general_page(ui: &mut egui::Ui, f: &mut GeneralForm) {
         check(ui, &mut n.hide_capture, o.hide_capture, "Masquer les fenêtre d'OBS sur la capture d'écran")
             .on_hover_text(HIDE_TIP);
         if n.hide_capture && !o.hide_capture {
-            ui.label(RichText::new(HIDE_MSG).small().color(ICON));
+            ui.label(RichText::new(HIDE_MSG).small().color(ICON()));
         }
     });
     group(ui, "Déclenchement d'alignement des sources", |ui| {
         check(ui, &mut n.snapping, o.snapping, "Activer");
         ui.add_enabled_ui(n.snapping, |ui| {
             ui.horizontal(|ui| {
-                let color = if n.distance != o.distance { WARNING } else { PARAGRAPH };
+                let color = if n.distance != o.distance { WARNING() } else { PARAGRAPH() };
                 ui.label(RichText::new("Sensibilité du déclenchement").color(color));
                 let r = ui.add(
                     egui::DragValue::new(&mut n.distance)

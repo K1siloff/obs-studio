@@ -827,6 +827,83 @@ fn mixeur_lie_a_la_scene() {
 /// disposition verticale, écrits dans user.ini (seulement ce qui change) ;
 /// le logiciel suit aussitôt.
 #[test]
+fn parametres_apparence_appliques() {
+    use crate::theme;
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(
+        prof.join("basic.ini"),
+        "[General]
+Name=Essai
+",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[General]
+CurrentTheme3=Dark
+[Basic]
+SceneCollection=Essai
+SceneCollectionFile=Essai
+Profile=Essai
+ProfileDir=Essai
+",
+    )
+    .unwrap();
+    let mut h = harness_dt(&dir, 0.05);
+    h.set_size(egui::vec2(1500.0, 1000.0));
+    // L'ancien thème « Dark » devient Yami Classic au démarrage.
+    assert_eq!(h.state().appearance.theme, "com.obsproject.Yami.Classic");
+    assert_eq!(theme::BACKGROUND(), egui::Color32::from_rgb(58, 57, 58));
+    h.state_mut().page = crate::Page::Settings;
+    h.run_steps(4);
+    h.get_by_label("Apparence").click();
+    h.run_steps(3);
+    let combo = |h: &Harness<'static, App>, name: &str| {
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, name).click();
+    };
+    // Style Grey : l'interface le prend aussitôt ; « Annuler » rend Classic.
+    combo(&h, "Style");
+    h.run_steps(3);
+    h.get_by_label("Grey").click();
+    h.run_steps(3);
+    assert_eq!(theme::BACKGROUND(), egui::Color32::from_rgb(33, 33, 33));
+    h.get_by_label("Annuler").click();
+    h.run_steps(3);
+    assert_eq!(theme::BACKGROUND(), egui::Color32::from_rgb(58, 57, 58));
+    // Style Light, densité compacte, police 11, puis « Appliquer ».
+    combo(&h, "Style");
+    h.run_steps(3);
+    h.get_by_label("Light").click();
+    h.run_steps(3);
+    assert!(!theme::is_dark());
+    h.get_by_label("Compacte").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Slider, "Taille de la police").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(3);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Appliquer").click();
+    h.run_steps(3);
+    let u = obs_config::Config::open(dir.join("user.ini"), obs_config::OpenType::Existing).unwrap();
+    assert_eq!(u.get_string("Appearance", "Theme"), Some("com.obsproject.Yami.Light"));
+    assert_eq!(u.get_int("Appearance", "FontScale"), 11);
+    assert_eq!(u.get_int("Appearance", "Density"), -3);
+    assert_eq!(h.state().appearance.density, -3);
+    assert!((theme::font_factor() - 1.1).abs() < 1e-6);
+    assert_eq!(theme::TITLE(), egui::Color32::from_rgb(0x0a, 0x0a, 0x0a));
+    h.run_steps(3);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT2") {
+        h.state_mut().page = crate::Page::Editor;
+        h.run_steps(6);
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+}
+
+#[test]
 fn parametres_general_appliques() {
     let dir = fixture();
     let prof = dir.join("basic/profiles/Essai");

@@ -52,10 +52,12 @@ mod scene_hotkeys;
 mod scene_mix;
 mod scene_transition;
 mod settings;
+mod settings_appearance;
 mod settings_audio;
 mod settings_general;
 mod settings_hotkeys;
 mod theme;
+mod themes;
 #[cfg(test)]
 mod ui_tests;
 mod view;
@@ -298,6 +300,8 @@ struct App {
     snapping: obs_scene::ops::Snapping,
     /// Page Général (user.ini) : mode studio, fenêtres masquées aux captures.
     general: settings_general::General,
+    /// Apparence appliquée (`[Appearance]` de user.ini).
+    appearance: themes::Appearance,
     /// Menu « Afficher » (user.ini).
     view: view::ViewOptions,
     egui_ctx: egui::Context,
@@ -358,7 +362,13 @@ impl App {
     /// dans `%APPDATA%\obs-rs-studio` (disposition, chat, sauvegardes).
     fn build(egui_ctx: &egui::Context, dir: Option<PathBuf>, test: bool) -> Self {
         setup_fonts(egui_ctx);
-        setup_style(egui_ctx);
+        // Thème, taille de police et densité enregistrés (`InitTheme`).
+        let found = themes::find(dir.as_ref().map(|d| d.join("themes")).as_deref());
+        let appearance =
+            dir.as_ref().map(|d| themes::Appearance::read(&found, &d.join("user.ini"))).unwrap_or_default();
+        if themes::activate(egui_ctx, &found, &appearance).is_none() {
+            setup_style(egui_ctx);
+        }
         let (collections, current, profile) = match &dir {
             Some(d) => {
                 let cur = model::current(d);
@@ -487,6 +497,7 @@ impl App {
             sizes: std::collections::HashMap::new(),
             snapping: obs_scene::ops::Snapping::default(),
             general: settings_general::General::default(),
+            appearance,
             view: view::ViewOptions::default(),
             egui_ctx: egui_ctx.clone(),
             capture_hidden: None,
@@ -827,7 +838,7 @@ impl App {
             ui.painter().rect_filled(
                 Rect::from_center_size(r.center(), egui::vec2(r.width() - 20.0, 2.0)),
                 1.0,
-                BORDER,
+                BORDER(),
             );
         });
     }
@@ -843,7 +854,7 @@ impl App {
             ui.add_space(6.0);
             if let Ok(l) = &self.loaded {
                 let ms = format!("{:.1}", self.load_time.as_secs_f64() * 1000.0).replace('.', ",");
-                ui.label(RichText::new(format!("« {} » lue en {ms} ms", l.name)).small().color(ICON))
+                ui.label(RichText::new(format!("« {} » lue en {ms} ms", l.name)).small().color(ICON()))
                     .on_hover_text("Collection lue par le moteur Rust");
             }
             // L'état d'enregistrement (ou une notification) change en
@@ -865,8 +876,8 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(8.0);
                 let metric = |ui: &mut egui::Ui, glyph: &str, text: String, tip: &str| {
-                    ui.label(RichText::new(text).small().color(PARAGRAPH)).on_hover_text(tip);
-                    ui.label(RichText::new(glyph).font(FontId::proportional(13.0)).color(ICON)).on_hover_text(tip);
+                    ui.label(RichText::new(text).small().color(PARAGRAPH())).on_hover_text(tip);
+                    ui.label(RichText::new(glyph).font(FontId::proportional(13.0)).color(ICON())).on_hover_text(tip);
                     ui.add_space(14.0);
                 };
                 if let Some(p) = &self.profile {
@@ -944,7 +955,7 @@ impl eframe::App for App {
             .exact_size(26.0)
             .resizable(false)
             .show_separator_line(false)
-            .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(Margin::symmetric(6, 0)))
+            .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::symmetric(6, 0)))
             .show(ui, |ui| self.menu_bar(ui));
         // Barre latérale repliable (50 px fermée, 200 px ouverte), avec son
         // bouton de bascule sur toute la hauteur.
@@ -953,21 +964,21 @@ impl eframe::App for App {
             .exact_size(50.0 + 150.0 * open)
             .resizable(false)
             .show_separator_line(false)
-            .frame(egui::Frame::new().fill(SECTION))
+            .frame(egui::Frame::new().fill(SECTION()))
             .show(ui, |ui| self.nav(ui, open));
         egui::Panel::left("bascule")
             .exact_size(12.0)
             .resizable(false)
             .show_separator_line(false)
-            .frame(egui::Frame::new().fill(SECTION))
+            .frame(egui::Frame::new().fill(SECTION()))
             .show(ui, |ui| {
                 let rect = ui.max_rect();
                 let resp = ui.interact(rect, ui.scope_id().with("bascule"), Sense::click());
                 let p = ui.painter();
-                p.line_segment([rect.left_top(), rect.left_bottom()], Stroke::new(1.0, BORDER));
-                p.line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(1.0, BORDER));
+                p.line_segment([rect.left_top(), rect.left_bottom()], Stroke::new(1.0, BORDER()));
+                p.line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(1.0, BORDER()));
                 let g = if self.nav_open { icon::CARET_LEFT } else { icon::CARET_RIGHT };
-                let c = if resp.hovered() { TITLE } else { ICON };
+                let c = if resp.hovered() { TITLE() } else { ICON() };
                 p.text(rect.center(), Align2::CENTER_CENTER, g, FontId::proportional(12.0), c);
                 let tip = if self.nav_open { "Replier le menu" } else { "Déplier le menu" };
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
@@ -978,7 +989,7 @@ impl eframe::App for App {
             egui::Panel::bottom("pied")
                 .exact_size(26.0)
                 .resizable(false)
-                .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(Margin::symmetric(4, 0)))
+                .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::symmetric(4, 0)))
                 .show(ui, |ui| self.footer(ui));
         }
 
@@ -992,17 +1003,17 @@ impl eframe::App for App {
         match self.page {
             Page::Editor => {
                 egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(BACKGROUND))
+                    .frame(egui::Frame::new().fill(BACKGROUND()))
                     .show(ui, |ui| self.dock_area(ui));
             }
             Page::Stats => {
                 egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(Margin::same(24)))
+                    .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::same(24)))
                     .show(ui, |ui| self.stats_page(ui));
             }
             Page::Settings => {
                 egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(Margin::same(24)))
+                    .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::same(24)))
                     .show(ui, |ui| self.settings_page(ui));
             }
         }

@@ -1116,7 +1116,7 @@ pub(crate) fn view(
     edits: &mut Vec<(String, Edit)>,
 ) {
     if props.is_empty() {
-        ui.label(RichText::new("Aucune propriété disponible").color(ICON));
+        ui.label(RichText::new("Aucune propriété disponible").color(ICON()));
         return;
     }
     egui::Grid::new(ui.next_auto_id()).num_columns(2).spacing([16.0, 9.0]).min_col_width(150.0).show(ui, |ui| {
@@ -1125,7 +1125,7 @@ pub(crate) fn view(
 }
 
 fn label_cell(ui: &mut egui::Ui, p: &obs_properties::Property, with_text: bool) {
-    label_cell_colored(ui, p, with_text, PARAGRAPH);
+    label_cell_colored(ui, p, with_text, PARAGRAPH());
 }
 
 /// `errorLabel` d'OBS : libellé en rouge quand l'élément choisi est grisé.
@@ -1135,7 +1135,7 @@ fn label_cell_colored(ui: &mut egui::Ui, p: &obs_properties::Property, with_text
             ui.label(RichText::new(p.description().unwrap_or(p.name())).color(color));
         }
         if let Some(tip) = p.long_description() {
-            ui.label(RichText::new(icon::INFO).color(ICON)).on_hover_text(tip);
+            ui.label(RichText::new(icon::INFO).color(ICON())).on_hover_text(tip);
         }
     });
 }
@@ -1209,11 +1209,11 @@ fn rows(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edi
                     // n'a pas de libellé (`AddText`, `OBS_TEXT_INFO`).
                     let bare = s.get_string(&key).is_empty() && p.long_description().is_none();
                     let desc = p.description().unwrap_or("");
-                    ui.label(RichText::new(if bare { "" } else { desc }).color(PARAGRAPH));
+                    ui.label(RichText::new(if bare { "" } else { desc }).color(PARAGRAPH()));
                     let (glyph, c) = match d.info_type {
-                        TextInfoType::Warning => (icon::WARNING, INFO),
-                        TextInfoType::Error => (icon::WARNING_OCTAGON, WARNING),
-                        TextInfoType::Normal => (icon::INFO, PARAGRAPH),
+                        TextInfoType::Warning => (icon::WARNING, INFO()),
+                        TextInfoType::Error => (icon::WARNING_OCTAGON, WARNING()),
+                        TextInfoType::Normal => (icon::INFO, PARAGRAPH()),
                     };
                     let text = if bare {
                         desc.to_owned()
@@ -1300,7 +1300,7 @@ fn rows(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edi
             PropertyKind::List(d) => {
                 let warning = d.combo_type != ComboType::Editable
                     && d.items.iter().any(|it| it.disabled && list_value_eq(&it.value, s, &key));
-                label_cell_colored(ui, p, true, if warning { WARNING } else { PARAGRAPH });
+                label_cell_colored(ui, p, true, if warning { WARNING() } else { PARAGRAPH() });
                 edit = list_combo(ui, p.enabled(), &key, d, s);
             }
             PropertyKind::Color | PropertyKind::ColorAlpha => {
@@ -1324,7 +1324,7 @@ fn rows(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edi
                         } else {
                             format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
                         };
-                        ui.label(RichText::new(hex).monospace().color(PARAGRAPH));
+                        ui.label(RichText::new(hex).monospace().color(PARAGRAPH()));
                         if changed {
                             edit = Some(Edit::Int(obs_int(c)));
                         }
@@ -1351,7 +1351,7 @@ fn rows(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edi
                     }
                     ui.add_enabled_ui(on && p.enabled(), |ui| {
                         egui::Frame::new()
-                            .stroke(egui::Stroke::new(1.0, BORDER))
+                            .stroke(egui::Stroke::new(1.0, BORDER()))
                             .corner_radius(4)
                             .inner_margin(10)
                             .show(ui, |ui| {
@@ -1504,7 +1504,7 @@ fn font_cell(ui: &mut egui::Ui, enabled: bool, key: &str, s: &Data, st: &mut Vie
                 } else {
                     format!("{face} {style} {size}")
                 };
-                ui.label(RichText::new(shown).color(TITLE).strong());
+                ui.label(RichText::new(shown).color(TITLE()).strong());
                 let open = st.font_open.as_deref() == Some(key);
                 if ui.add(egui::Button::new("Sélectionner la police").selected(open)).clicked() {
                     st.font_open = if open { None } else { Some(key.to_owned()) };
@@ -1513,9 +1513,9 @@ fn font_cell(ui: &mut egui::Ui, enabled: bool, key: &str, s: &Data, st: &mut Vie
             if st.font_open.as_deref() != Some(key) {
                 return;
             }
-            egui::Frame::new().fill(WRAPPER).corner_radius(4).inner_margin(10).show(ui, |ui| {
+            egui::Frame::new().fill(WRAPPER()).corner_radius(4).inner_margin(10).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(icon::MAGNIFYING_GLASS).color(ICON));
+                    ui.label(RichText::new(icon::MAGNIFYING_GLASS).color(ICON()));
                     ui.add(
                         egui::TextEdit::singleline(&mut st.font_filter)
                             .hint_text("Chercher une police")
@@ -1576,8 +1576,8 @@ fn editable_list(
     ui.add_enabled_ui(enabled, |ui| {
         ui.vertical(|ui| {
             egui::Frame::new()
-                .fill(WRAPPER)
-                .stroke(egui::Stroke::new(1.0, BORDER))
+                .fill(WRAPPER())
+                .stroke(egui::Stroke::new(1.0, BORDER()))
                 .corner_radius(4)
                 .inner_margin(4)
                 .show(ui, |ui| {
@@ -1676,7 +1676,7 @@ fn editable_list(
                     Some(_) => format!("Éditer l'entrée de « {desc} »"),
                     None => format!("Ajouter une entrée à « {desc} »"),
                 };
-                ui.label(RichText::new(title).color(ICON));
+                ui.label(RichText::new(title).color(ICON()));
                 let mut done = None;
                 ui.horizontal(|ui| {
                     let r = ui.add(egui::TextEdit::singleline(text).desired_width(280.0));
@@ -1881,7 +1881,7 @@ impl App {
                     textures,
                     screen: obs_scene::Affine2::IDENTITY,
                     selected: None,
-                    accent: ACCENT,
+                    accent: ACCENT(),
                     crop_color: crate::a11y::colors().crop,
                     labels: Vec::new(),
                     hits: Vec::new(),
@@ -1895,8 +1895,8 @@ impl App {
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
                         format!("{}  Aperçu disponible avec le moteur vidéo", icon::MONITOR),
-                        egui::FontId::proportional(13.0),
-                        ICON,
+                        text_font(13.0),
+                        ICON(),
                     );
                 }
                 ui.add_space(10.0);
@@ -1913,14 +1913,14 @@ impl App {
                                     "{}  Les propriétés de ce type de source arrivent avec son portage.",
                                     icon::HOURGLASS_MEDIUM
                                 ))
-                                .color(ICON),
+                                .color(ICON()),
                             );
                         }
                     });
                 ui.add_space(8.0);
                 ui.separator();
                 if w.confirm_close {
-                    ui.label(RichText::new("Paramètres modifiés").color(TITLE).strong());
+                    ui.label(RichText::new("Paramètres modifiés").color(TITLE()).strong());
                     ui.label("Des modifications n'ont pas été enregistrées. Voulez-vous les conserver ?");
                     ui.horizontal(|ui| {
                         if ui.button("Oui").clicked() {
@@ -1946,7 +1946,7 @@ impl App {
                         if ui.button("Annuler").clicked() {
                             close = Some(Close::Revert);
                         }
-                        if ui.add(egui::Button::new(RichText::new("OK").color(TITLE)).fill(PRIMARY)).clicked() {
+                        if ui.add(egui::Button::new(RichText::new("OK").color(TITLE())).fill(PRIMARY())).clicked() {
                             close = Some(Close::Keep);
                         }
                     },

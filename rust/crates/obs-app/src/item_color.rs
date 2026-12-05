@@ -104,12 +104,12 @@ fn swatch(ui: &mut egui::Ui, i: u8, chosen: bool) -> egui::Response {
     let name = PRESETS[usize::from(i) - 1].1;
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, chosen, name));
     let p = ui.painter();
-    p.rect_filled(rect, 3.0, BACKGROUND);
+    p.rect_filled(rect, 3.0, BACKGROUND());
     if let Some(c) = preset_color(i) {
         p.rect_filled(rect, 3.0, c);
     }
     let h = fade(ui.ctx(), resp.id.with("survol"), resp.hovered(), HOVER_TIME);
-    let stroke = if chosen { Stroke::new(2.0, TITLE) } else { Stroke::new(1.0, mix(BORDER, BUTTON, h)) };
+    let stroke = if chosen { Stroke::new(2.0, TITLE()) } else { Stroke::new(1.0, mix(BORDER(), BUTTON(), h)) };
     p.rect_stroke(rect, 3.0, stroke, egui::StrokeKind::Inside);
     resp.on_hover_text(name)
 }
@@ -181,7 +181,7 @@ impl Pick {
             ui.multiply_opacity(t);
             ui.set_width(260.0);
             ui.add_space(6.0 * (1.0 - t));
-            ui.label(RichText::new(&self.title).font(medium(15.0)).color(TITLE));
+            ui.label(RichText::new(&self.title).font(medium(15.0)).color(TITLE()));
             ui.add_space(8.0);
             if picker(ui, &mut self.hsva, self.alpha) {
                 self.rgba = self.hsva.to_srgba_unmultiplied();
@@ -197,7 +197,7 @@ impl Pick {
                 checkers(ui.painter(), r);
                 let [cr, cg, cb, ca] = self.rgba;
                 ui.painter().rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(cr, cg, cb, ca));
-                ui.painter().rect_stroke(r, 2.0, Stroke::new(1.0, BORDER), egui::StrokeKind::Outside);
+                ui.painter().rect_stroke(r, 2.0, Stroke::new(1.0, BORDER()), egui::StrokeKind::Outside);
                 ui.add_space(8.0);
                 ui.label("HTML");
                 let r = ui.add(
@@ -216,7 +216,7 @@ impl Pick {
             });
             ui.add_space(12.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let ok = egui::Button::new(RichText::new("OK").color(TITLE)).fill(PRIMARY);
+                let ok = egui::Button::new(RichText::new("OK").color(TITLE())).fill(PRIMARY());
                 if ui.add(ok).clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
                     answer = Some(true);
                 }
@@ -299,7 +299,7 @@ fn sv_square(ui: &mut egui::Ui, hsva: &mut Hsva) -> bool {
     }
     let h = hsva.h;
     gradient(ui.painter(), rect, 16, 16, |x, y| opaque(h, x, 1.0 - y));
-    ui.painter().rect_stroke(rect, 2.0, Stroke::new(1.0, BORDER), egui::StrokeKind::Outside);
+    ui.painter().rect_stroke(rect, 2.0, Stroke::new(1.0, BORDER()), egui::StrokeKind::Outside);
     let mark = Pos2::new(rect.left() + hsva.s * rect.width(), rect.top() + (1.0 - hsva.v) * rect.height());
     ui.painter().circle_stroke(mark, 5.0, Stroke::new(2.0, Color32::WHITE));
     ui.painter().circle_stroke(mark, 6.5, Stroke::new(1.0, Color32::BLACK));
@@ -321,7 +321,7 @@ fn bar(ui: &mut egui::Ui, name: &str, value: &mut f32, alpha: bool, at: impl Fn(
         checkers(p, rect);
     }
     gradient(p, rect, 48, 1, |x, _| at(x));
-    p.rect_stroke(rect, 2.0, Stroke::new(1.0, BORDER), egui::StrokeKind::Outside);
+    p.rect_stroke(rect, 2.0, Stroke::new(1.0, BORDER()), egui::StrokeKind::Outside);
     let x = rect.left() + *value * rect.width();
     let knob = Rect::from_center_size(Pos2::new(x, rect.center().y), egui::vec2(6.0, rect.height() + 6.0));
     p.rect(knob, 2.0, Color32::WHITE, Stroke::new(1.0, Color32::BLACK), egui::StrokeKind::Outside);

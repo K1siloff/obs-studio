@@ -305,13 +305,19 @@ fn key_field(ui: &mut egui::Ui, hk: &Hotkeys, combo: KeyCombination, listening: 
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(260.0, 24.0), egui::Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::Text);
     let p = ui.painter();
-    p.rect(rect, 3.0, BACKGROUND, Stroke::new(1.0, if listening { ACCENT } else { BORDER }), egui::StrokeKind::Inside);
+    p.rect(
+        rect,
+        3.0,
+        BACKGROUND(),
+        Stroke::new(1.0, if listening { ACCENT() } else { BORDER() }),
+        egui::StrokeKind::Inside,
+    );
     p.text(
         rect.left_center() + egui::vec2(8.0, 0.0),
         egui::Align2::LEFT_CENTER,
         shown,
-        egui::FontId::proportional(13.0),
-        if text.is_empty() { ICON } else { TITLE },
+        text_font(13.0),
+        if text.is_empty() { ICON() } else { TITLE() },
     );
     resp.widget_info(|| {
         let mut info = egui::WidgetInfo::labeled(egui::Role::TextInput, true, name);
@@ -326,16 +332,16 @@ pub(crate) fn hotkeys_page(ui: &mut egui::Ui, f: &mut HotkeysForm, hk: &Hotkeys)
     // Filtres (`hotkeyFilterSearch`, `hotkeyFilterInput`).
     let filter_rect = ui
         .horizontal(|ui| {
-            ui.label(RichText::new("Filtre").color(PARAGRAPH));
+            ui.label(RichText::new("Filtre").color(PARAGRAPH()));
             ui.add(egui::TextEdit::singleline(&mut f.search).desired_width(220.0));
             ui.add_space(16.0);
-            ui.label(RichText::new("Filtrer par Raccourci Clavier").color(PARAGRAPH));
+            ui.label(RichText::new("Filtrer par Raccourci Clavier").color(PARAGRAPH()));
             let listening = f.listening == Some(Listen::Filter);
             let r = key_field(ui, hk, f.filter_key, listening, "Filtrer par Raccourci Clavier");
             if r.clicked() {
                 f.listening = Some(Listen::Filter);
             }
-            if ui.add(egui::Button::new(icon::X).fill(SECTION)).on_hover_text("Effacer").clicked() {
+            if ui.add(egui::Button::new(icon::X).fill(SECTION())).on_hover_text("Effacer").clicked() {
                 f.filter_key = KeyCombination::default();
             }
             listening.then_some(r.rect)
@@ -362,7 +368,7 @@ pub(crate) fn hotkeys_page(ui: &mut egui::Ui, f: &mut HotkeysForm, hk: &Hotkeys)
                     egui::Layout::left_to_right(egui::Align::BOTTOM),
                     |ui| {
                         ui.set_min_height(34.0);
-                        ui.label(RichText::new(name).font(medium(14.0)).color(TITLE));
+                        ui.label(RichText::new(name).font(medium(14.0)).color(TITLE()));
                     },
                 );
                 ui.end_row();
@@ -372,7 +378,7 @@ pub(crate) fn hotkeys_page(ui: &mut egui::Ui, f: &mut HotkeysForm, hk: &Hotkeys)
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
                     ui.set_min_size(egui::vec2(340.0, 24.0));
-                    let l = ui.label(RichText::new(&r.label).color(if r.changed() { WARNING } else { PARAGRAPH }));
+                    let l = ui.label(RichText::new(&r.label).color(if r.changed() { WARNING() } else { PARAGRAPH() }));
                     if let Some(t) = &r.tip {
                         l.on_hover_text(t);
                     }
@@ -399,9 +405,9 @@ pub(crate) fn hotkeys_page(ui: &mut egui::Ui, f: &mut HotkeysForm, hk: &Hotkeys)
                             listen_rect = Some(resp.rect);
                         }
                         if dupes[i][e] {
-                            ui.label(RichText::new(icon::WARNING).color(WARNING)).on_hover_text(DUPLICATE);
+                            ui.label(RichText::new(icon::WARNING).color(WARNING())).on_hover_text(DUPLICATE);
                         }
-                        let b = |g: &str| egui::Button::new(RichText::new(g).color(TITLE)).fill(SECTION);
+                        let b = |g: &str| egui::Button::new(RichText::new(g).color(TITLE())).fill(SECTION());
                         if ui.add(b(icon::X)).on_hover_text("Effacer").clicked() {
                             action = Some((i, e, 0));
                         }

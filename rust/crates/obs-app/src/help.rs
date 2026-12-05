@@ -89,14 +89,14 @@ fn text_rows(ui: &mut egui::Ui, id: &str, lines: &[&str], bottom: bool) {
         lines.len(),
         |ui, range| {
             for l in &lines[range] {
-                ui.add(egui::Label::new(RichText::new(*l).font(font.clone()).color(PARAGRAPH)).extend());
+                ui.add(egui::Label::new(RichText::new(*l).font(font.clone()).color(PARAGRAPH())).extend());
             }
         },
     );
 }
 
 fn link(ui: &mut egui::Ui, glyph: &str, label: &str, url: &str) {
-    let r = ui.add(egui::Button::new(RichText::new(format!("{glyph}  {label}")).color(ACCENT_LIGHT)).frame(false));
+    let r = ui.add(egui::Button::new(RichText::new(format!("{glyph}  {label}")).color(ACCENT_LIGHT())).frame(false));
     if r.on_hover_text(url).clicked() {
         ui.ctx().open_url(egui::OpenUrl::new_tab(url));
     }
@@ -158,9 +158,9 @@ impl App {
                 .default_pos(ctx.content_rect().center())
                 .pivot(egui::Align2::CENTER_CENTER)
                 .show(ctx, |ui| {
-                    ui.label(RichText::new("OBS Studio").font(medium(22.0)).color(TITLE));
+                    ui.label(RichText::new("OBS Studio").font(medium(22.0)).color(TITLE()));
                     ui.label(
-                        RichText::new(format!("Réécriture en Rust {} (64 bit)", env!("CARGO_PKG_VERSION"))).color(ICON),
+                        RichText::new(format!("Réécriture en Rust {} (64 bit)", env!("CARGO_PKG_VERSION"))).color(ICON()),
                     );
                     ui.add_space(6.0);
                     ui.label(
@@ -168,7 +168,7 @@ impl App {
                     );
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Soutenir le projet OBS").color(TITLE));
+                        ui.label(RichText::new("Soutenir le projet OBS").color(TITLE()));
                         link(ui, icon::HEART, "Faire un don", DONATE);
                         link(ui, icon::HANDSHAKE, "Contribuer", GET_INVOLVED);
                     });
@@ -205,9 +205,9 @@ impl App {
                 .default_pos(ctx.content_rect().center())
                 .pivot(egui::Align2::CENTER_CENTER)
                 .show(ctx, |ui| {
-                    ui.label(RichText::new(format!("{}  {name}", icon::FILE_TEXT)).color(ICON));
+                    ui.label(RichText::new(format!("{}  {name}", icon::FILE_TEXT)).color(ICON()));
                     let lines: Vec<&str> = v.lines.iter().map(String::as_str).collect();
-                    egui::Frame::new().fill(WRAPPER).inner_margin(6).show(ui, |ui| {
+                    egui::Frame::new().fill(WRAPPER()).inner_margin(6).show(ui, |ui| {
                         ui.set_max_height(ui.available_height() - 40.0);
                         text_rows(ui, "journal", &lines, true);
                     });

@@ -240,7 +240,7 @@ impl App {
                         if ui.button("Annuler").clicked() {
                             close = Some(true);
                         }
-                        if ui.add(egui::Button::new(RichText::new("OK").color(TITLE)).fill(PRIMARY)).clicked() {
+                        if ui.add(egui::Button::new(RichText::new("OK").color(TITLE())).fill(PRIMARY())).clicked() {
                             close = Some(false);
                         }
                     },

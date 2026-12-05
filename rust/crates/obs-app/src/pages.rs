@@ -10,23 +10,23 @@ use eframe::egui::{self, Align2, FontId, Margin, RichText, Sense, Stroke, Vec2};
 use egui_phosphor::regular as icon;
 
 fn page_title(ui: &mut egui::Ui, title: &str, subtitle: &str) {
-    ui.label(RichText::new(title).font(medium(22.0)).color(TITLE));
-    ui.label(RichText::new(subtitle).color(ICON));
+    ui.label(RichText::new(title).font(medium(22.0)).color(TITLE()));
+    ui.label(RichText::new(subtitle).color(ICON()));
     ui.add_space(16.0);
 }
 
 /// Carte : fond de bloc, liseré, titre avec icône.
 fn card<R>(ui: &mut egui::Ui, glyph: &str, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
-        .fill(SECTION)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(SECTION())
+        .stroke(Stroke::new(1.0, BORDER()))
         .corner_radius(4.0)
         .inner_margin(Margin::same(16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new(glyph).font(FontId::proportional(16.0)).color(ACCENT));
-                ui.label(RichText::new(title).font(medium(15.0)).color(TITLE));
+                ui.label(RichText::new(glyph).font(FontId::proportional(16.0)).color(ACCENT()));
+                ui.label(RichText::new(title).font(medium(15.0)).color(TITLE()));
             });
             ui.add_space(8.0);
             add(ui)
@@ -38,16 +38,16 @@ fn card<R>(ui: &mut egui::Ui, glyph: &str, title: &str, add: impl FnOnce(&mut eg
 fn tile(ui: &mut egui::Ui, width: f32, glyph: &str, value: &str, label: &str, tip: &str) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 86.0), Sense::hover());
     let p = ui.painter();
-    p.rect(rect, 4.0, SECTION, Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
-    p.text(rect.left_top() + Vec2::new(16.0, 16.0), Align2::LEFT_TOP, glyph, FontId::proportional(18.0), ACCENT);
-    p.text(rect.left_top() + Vec2::new(16.0, 40.0), Align2::LEFT_TOP, value, medium(22.0), TITLE);
-    p.text(rect.right_top() + Vec2::new(-16.0, 18.0), Align2::RIGHT_TOP, label, FontId::proportional(12.0), ICON);
+    p.rect(rect, 4.0, SECTION(), Stroke::new(1.0, BORDER()), egui::StrokeKind::Inside);
+    p.text(rect.left_top() + Vec2::new(16.0, 16.0), Align2::LEFT_TOP, glyph, FontId::proportional(18.0), ACCENT());
+    p.text(rect.left_top() + Vec2::new(16.0, 40.0), Align2::LEFT_TOP, value, medium(22.0), TITLE());
+    p.text(rect.right_top() + Vec2::new(-16.0, 18.0), Align2::RIGHT_TOP, label, text_font(12.0), ICON());
     resp.on_hover_text(tip);
 }
 
 fn kv(ui: &mut egui::Ui, k: &str, v: impl Into<String>) {
-    ui.label(RichText::new(k).color(ICON));
-    ui.label(RichText::new(v.into()).color(PARAGRAPH));
+    ui.label(RichText::new(k).color(ICON()));
+    ui.label(RichText::new(v.into()).color(PARAGRAPH()));
     ui.end_row();
 }
 
@@ -116,8 +116,8 @@ impl App {
                         ui.add_space(8.0);
                         let used = 1.0 - d.free as f32 / d.total as f32;
                         let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), Sense::hover());
-                        ui.painter().rect_filled(r, 3.0, BORDER);
-                        let c = if used > 0.9 { WARNING } else { ACCENT };
+                        ui.painter().rect_filled(r, 3.0, BORDER());
+                        let c = if used > 0.9 { WARNING() } else { ACCENT() };
                         ui.painter().rect_filled(
                             egui::Rect::from_min_size(r.min, Vec2::new(r.width() * used, r.height())),
                             3.0,
@@ -150,20 +150,20 @@ impl App {
 
             card(ui, icon::WAVEFORM, "Audio", |ui| {
                 if self.strips.is_empty() {
-                    ui.label(RichText::new("Aucune source audio dans la scène affichée.").color(ICON));
+                    ui.label(RichText::new("Aucune source audio dans la scène affichée.").color(ICON()));
                     return;
                 }
                 egui::Grid::new("audio").num_columns(6).spacing([28.0, 8.0]).striped(false).show(ui, |ui| {
                     for h in ["Source", "État", "Format", "Crête d'entrée", "Volume", "Filtres"] {
-                        ui.label(RichText::new(h).small().color(ICON));
+                        ui.label(RichText::new(h).small().color(ICON()));
                     }
                     ui.end_row();
                     for s in &self.strips {
-                        ui.label(RichText::new(&s.name).color(TITLE));
+                        ui.label(RichText::new(&s.name).color(TITLE()));
                         let (state, c) = match &s.capture {
-                            Capture::Live { .. } => ("Mesuré en direct".to_owned(), METER_GREEN),
-                            Capture::NotPorted(w) => (format!("Pas encore de moteur ({w})"), ICON),
-                            Capture::Failed(e) => (e.clone(), INFO),
+                            Capture::Live { .. } => ("Mesuré en direct".to_owned(), METER_GREEN()),
+                            Capture::NotPorted(w) => (format!("Pas encore de moteur ({w})"), ICON()),
+                            Capture::Failed(e) => (e.clone(), INFO()),
                         };
                         ui.label(RichText::new(state).color(c));
                         let fmt = match &s.capture {
@@ -176,22 +176,22 @@ impl App {
                             }
                             _ => "—".into(),
                         };
-                        ui.label(RichText::new(fmt).color(PARAGRAPH));
+                        ui.label(RichText::new(fmt).color(PARAGRAPH()));
                         let peak = if s.is_live() { db_text(s.loudest_input()) } else { "—".into() };
-                        ui.label(RichText::new(peak).color(PARAGRAPH));
+                        ui.label(RichText::new(peak).color(PARAGRAPH()));
                         let vol = if s.muted { "coupé".to_owned() } else { db_text(s.fader.db()) };
-                        ui.label(RichText::new(vol).color(if s.muted { WARNING } else { PARAGRAPH }));
+                        ui.label(RichText::new(vol).color(if s.muted { WARNING() } else { PARAGRAPH() }));
                         let (applied, skipped) = s.filter_lists();
                         ui.vertical(|ui| {
                             if applied.is_empty() && skipped.is_empty() {
-                                ui.label(RichText::new("—").color(PARAGRAPH));
+                                ui.label(RichText::new("—").color(PARAGRAPH()));
                             }
                             if !applied.is_empty() {
-                                ui.label(RichText::new(applied.join(", ")).color(PARAGRAPH))
+                                ui.label(RichText::new(applied.join(", ")).color(PARAGRAPH()))
                                     .on_hover_text("Appliqués avant le vumètre, au bit près comme OBS");
                             }
                             if !skipped.is_empty() {
-                                ui.label(RichText::new(format!("Ignorés : {}", skipped.join(", "))).color(WARNING))
+                                ui.label(RichText::new(format!("Ignorés : {}", skipped.join(", "))).color(WARNING()))
                                     .on_hover_text("Pas encore portés, ou pas avec ces réglages");
                             }
                         });
@@ -230,8 +230,8 @@ impl App {
                     card(col, glyph, group, |ui| {
                         egui::Grid::new(group).num_columns(2).spacing([20.0, 8.0]).show(ui, |ui| {
                             for (_, k, v) in p.rows.iter().filter(|(g, _, _)| *g == group) {
-                                ui.label(RichText::new(*k).color(ICON));
-                                ui.add(egui::Label::new(RichText::new(v).color(PARAGRAPH)).wrap());
+                                ui.label(RichText::new(*k).color(ICON()));
+                                ui.add(egui::Label::new(RichText::new(v).color(PARAGRAPH())).wrap());
                                 ui.end_row();
                             }
                         });
@@ -254,9 +254,9 @@ impl App {
                 ui.add_space(10.0);
                 if let (Some(d), Some(pd)) = (self.dir.clone(), self.profile_dir.clone()) {
                     let b = egui::Button::new(
-                        RichText::new(format!("{}  Ouvrir le dossier du profil", icon::FOLDER_OPEN)).color(TITLE),
+                        RichText::new(format!("{}  Ouvrir le dossier du profil", icon::FOLDER_OPEN)).color(TITLE()),
                     )
-                    .fill(BORDER);
+                    .fill(BORDER());
                     if ui.add(b).clicked() {
                         let _ = std::process::Command::new("explorer").arg(d.join("basic/profiles").join(pd)).spawn();
                     }

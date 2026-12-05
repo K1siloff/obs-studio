@@ -305,7 +305,7 @@ impl App {
                 egui::vec2(r.sin(), -r.cos())
             };
             let knob = top + dir * 22.0;
-            painter.line_segment([top, knob], Stroke::new(1.5, ACCENT));
+            painter.line_segment([top, knob], Stroke::new(1.5, ACCENT()));
             handles.push((knob, None));
         }
         let near = |p: Pos2| {
@@ -324,15 +324,15 @@ impl App {
             let t = fade(&ctx, resp.id.with(("poignee", i)), hovered_handle == Some(i), HOVER_TIME);
             if flags.is_some() {
                 let s = 7.0 + 4.0 * t;
-                painter.rect_filled(egui::Rect::from_center_size(*p, egui::vec2(s, s)), 1.0, ACCENT);
+                painter.rect_filled(egui::Rect::from_center_size(*p, egui::vec2(s, s)), 1.0, ACCENT());
                 painter.rect_stroke(
                     egui::Rect::from_center_size(*p, egui::vec2(s, s)),
                     1.0,
-                    Stroke::new(1.0, mix(ACCENT, Color32::WHITE, t)),
+                    Stroke::new(1.0, mix(ACCENT(), Color32::WHITE, t)),
                     egui::StrokeKind::Outside,
                 );
             } else {
-                painter.circle_filled(*p, 5.0 + 2.0 * t, mix(ACCENT, ACCENT_LIGHT, t));
+                painter.circle_filled(*p, 5.0 + 2.0 * t, mix(ACCENT(), ACCENT_LIGHT(), t));
             }
         }
 
@@ -505,7 +505,7 @@ impl App {
         // Guides de magnétisme, en pointillés.
         for (a, b) in &self.guides {
             let (pa, pb) = (to_screen(&Affine2::IDENTITY, a.x, a.y), to_screen(&Affine2::IDENTITY, b.x, b.y));
-            painter.extend(Shape::dashed_line(&[pa, pb], Stroke::new(1.0, WARNING), 6.0, 4.0));
+            painter.extend(Shape::dashed_line(&[pa, pb], Stroke::new(1.0, WARNING()), 6.0, 4.0));
         }
     }
 
@@ -540,12 +540,12 @@ impl App {
             .pivot(egui::Align2::CENTER_CENTER)
             .show(ctx, |ui| {
                 let Some((_, _, uuid, item, canvas)) = &data else {
-                    ui.label(RichText::new("Aucune source sélectionnée").color(ICON));
+                    ui.label(RichText::new("Aucune source sélectionnée").color(ICON()));
                     return;
                 };
                 let locked = item.locked || self.doc.is_none();
                 if item.locked {
-                    ui.label(RichText::new(format!("{}  Élément verrouillé", icon::LOCK_SIMPLE)).color(INFO));
+                    ui.label(RichText::new(format!("{}  Élément verrouillé", icon::LOCK_SIMPLE)).color(INFO()));
                 }
                 let size = self.sizes.get(uuid).copied().filter(|(w, h)| *w > 0 && *h > 0);
                 let mut it = item.clone();
@@ -574,7 +574,7 @@ impl App {
                                 }
                             }
                             None => {
-                                ui.label(RichText::new("inconnue sans moteur vidéo").color(ICON));
+                                ui.label(RichText::new("inconnue sans moteur vidéo").color(ICON()));
                             }
                         });
                         ui.end_row();

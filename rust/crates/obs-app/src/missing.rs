@@ -71,9 +71,9 @@ impl State {
 
     fn color(self) -> egui::Color32 {
         match self {
-            State::Missing => WARNING,
-            State::Replaced | State::Found => METER_GREEN,
-            State::Cleared => ICON,
+            State::Missing => WARNING(),
+            State::Replaced | State::Found => METER_GREEN(),
+            State::Cleared => ICON(),
         }
     }
 }
@@ -360,12 +360,12 @@ impl App {
             let mut close = false;
             egui::Modal::new(egui::Id::unique("aucun-fichier-manquant")).show(ctx, |ui| {
                 ui.set_width(380.0);
-                ui.label(RichText::new("Vérification des fichiers manquants").font(medium(15.0)).color(TITLE));
+                ui.label(RichText::new("Vérification des fichiers manquants").font(medium(15.0)).color(TITLE()));
                 ui.add_space(8.0);
                 ui.label("Aucun fichier ne semble manquer.");
                 ui.add_space(10.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(egui::Button::new(RichText::new("OK").color(TITLE)).fill(PRIMARY)).clicked() {
+                    if ui.add(egui::Button::new(RichText::new("OK").color(TITLE())).fill(PRIMARY())).clicked() {
                         close = true;
                     }
                 });
@@ -383,14 +383,14 @@ impl App {
         egui::Modal::new(egui::Id::unique("fichiers-manquants")).show(ctx, |ui| {
             ui.set_width(ctx.content_rect().width().min(980.0) - 80.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(icon::WARNING).size(30.0).color(INFO));
+                ui.label(RichText::new(icon::WARNING).size(30.0).color(INFO()));
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Fichiers manquants").font(medium(16.0)).color(TITLE));
+                    ui.label(RichText::new("Fichiers manquants").font(medium(16.0)).color(TITLE()));
                     ui.label("Certains fichiers sont manquants depuis votre dernière utilisation d'OBS.");
                 });
             });
             ui.add_space(8.0);
-            egui::Frame::new().fill(WRAPPER).corner_radius(4).inner_margin(6).show(ui, |ui| {
+            egui::Frame::new().fill(WRAPPER()).corner_radius(4).inner_margin(6).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 // Colonne « Nouveau fichier » étirée, comme dans OBS.
                 let field_w = (ui.available_width() - 345.0).max(220.0);
@@ -399,7 +399,7 @@ impl App {
                         ui,
                         |ui| {
                             for h in ["Source", "Fichier manquant", "Nouveau fichier", "État"] {
-                                ui.label(RichText::new(h).color(ICON).font(medium(12.5)));
+                                ui.label(RichText::new(h).color(ICON()).font(medium(12.5)));
                             }
                             ui.end_row();
                             for (i, r) in d.rows.iter_mut().enumerate() {
@@ -448,7 +448,7 @@ impl App {
                     if ui.button("Annuler").clicked() {
                         done = Some(false);
                     }
-                    if ui.add(egui::Button::new(RichText::new("Appliquer").color(TITLE)).fill(PRIMARY)).clicked() {
+                    if ui.add(egui::Button::new(RichText::new("Appliquer").color(TITLE())).fill(PRIMARY())).clicked() {
                         done = Some(true);
                     }
                     if ui.button(format!("{}  Rechercher dans le dossier...", icon::MAGNIFYING_GLASS)).clicked() {
@@ -464,7 +464,7 @@ impl App {
                 ui.label(
                     RichText::new("Des correspondances de fichier supplémentaires ont été trouvées")
                         .font(medium(15.0))
-                        .color(TITLE),
+                        .color(TITLE()),
                 );
                 ui.add_space(6.0);
                 ui.label(
@@ -476,7 +476,7 @@ impl App {
                     if ui.button("Non").clicked() {
                         answer = Some(false);
                     }
-                    if ui.add(egui::Button::new(RichText::new("Oui").color(TITLE)).fill(PRIMARY)).clicked() {
+                    if ui.add(egui::Button::new(RichText::new("Oui").color(TITLE())).fill(PRIMARY())).clicked() {
                         answer = Some(true);
                     }
                 });
