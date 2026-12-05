@@ -39,4 +39,4 @@ winreg = "0.55"
 workspace = true
 
 [dev-dependencies]
-egui_kittest = { version = "0.38", features = ["eframe"] }
+egui_kittest = { version = "0.38", features = ["eframe", "wgpu"] }

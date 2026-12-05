@@ -1274,10 +1274,14 @@ checksum = "e17972e71994772bd2be825ab57b6578b3d8d133878d703034fb0e7fc3b4f354"
 dependencies = [
  "eframe",
  "egui",
+ "egui-wgpu",
+ "image",
  "kittest",
  "log",
+ "pollster 1.0.3",
  "serde",
  "toml",
+ "wgpu",
 ]
 
 [[package]]

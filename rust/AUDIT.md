@@ -125,7 +125,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Suppression du bruit Speex, NVIDIA Broadcast | Absent | |
 | VST 2 / VST 3 | Absent | |
 | Rééchantillonnage (hors 48 kHz) | Absent | |
-| Propriétés audio avancées | Partiel | volume modifiable ; balance, mono, décalage, écoute, pistes en lecture seule |
+| Propriétés audio avancées | Fait | tout modifiable et enregistré avec les libellés d'annulation d'OBS ; balance (loi du sinus) et mono forcé appliqués au son capté comme libobs ; décalage, écoute et pistes agiront avec les sorties (lignes dédiées) |
 | Écoute (monitoring) vers un casque | Absent | |
 | Appuyer pour parler / pour couper | Partiel | moteur porté, pas branché à l'interface |
 | Pistes 1 à 6 vers les sorties | Absent | pas de sortie |
@@ -185,7 +185,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Transformer | Fait | voir Aperçu et éditeur |
 | Interagir | Absent | |
 | Ajouter une source | Absent | |
-| Propriétés audio avancées | Partiel | voir Audio |
+| Propriétés audio avancées | Fait | voir Audio |
 | Statistiques | Partiel | interface et disque ; pas de sorties |
 | Journal (voir, envoyer) | Absent | |
 | Remux | Absent | |
@@ -310,19 +310,19 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 2. Bloc Scènes | 5 | 0 | 5 | 10 |
 | 3. Bloc Sources | 9 | 1 | 7 | 17 |
 | 4. Aperçu et éditeur | 6 | 1 | 6 | 13 |
-| 5. Audio | 6 | 2 | 9 | 17 |
+| 5. Audio | 7 | 1 | 9 | 17 |
 | 6. Transitions | 1 | 0 | 4 | 5 |
 | 7. Commandes et sorties | 0 | 0 | 10 | 10 |
 | 8. Paramètres | 0 | 3 | 7 | 10 |
-| 9. Fenêtres et dialogues d'OBS | 2 | 3 | 12 | 17 |
+| 9. Fenêtres et dialogues d'OBS | 3 | 2 | 12 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 1 | 12 | 3 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 2 | 0 | 11 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 3 | 1 | 6 | 10 |
 | 14. Motion design | 6 | 3 | 9 | 18 |
-| **Ensemble** | **53** | **32** | **117** | **202** |
+| **Ensemble** | **55** | **30** | **117** | **202** |
 
-Sur 202 fonctions : 53 faites (26 %), 32 partielles (16 %), 117 absentes (58 %).
+Sur 202 fonctions : 55 faites (27 %), 30 partielles (15 %), 117 absentes (58 %).
 
 ## Ordre de travail
 

@@ -35,6 +35,48 @@ pub struct Meter {
     /// Sourdine : le vumètre reçoit le son comme « coupé » (crête et
     /// moyenne à -∞ dB, crête d'entrée toujours mesurée), comme dans OBS.
     pub muted: bool,
+    /// Balance (0 gauche, 1 droite) et mono forcé, lus par la capture.
+    pub balance: f32,
+    pub mono: bool,
+}
+
+/// Balance (loi du sinus) puis mono forcé, appliqués au son de la source
+/// avant ses filtres, comme `process_audio` de libobs. `stereo` : la
+/// source est en stéréo ; `output_channels` : canaux de la sortie audio.
+pub fn balance_and_mono(planes: &mut [Vec<f32>], frames: usize, balance: f32, mono: bool, stereo: bool, output_channels: usize) {
+    let mono_output = output_channels == 1;
+    if !mono_output && stereo && planes.len() >= 2 && (balance > 0.51 || balance < 0.49) {
+        // En C, `M_PI / 2.0f` est un double : le produit se fait en double
+        // et `sinf` reçoit le résultat arrondi en float.
+        let left = (((1.0f32 - balance) as f64 * (std::f64::consts::PI / 2.0)) as f32).sin();
+        let right = ((balance as f64 * (std::f64::consts::PI / 2.0)) as f32).sin();
+        let (l, r) = planes.split_at_mut(1);
+        for (x, y) in l[0][..frames].iter_mut().zip(&mut r[0][..frames]) {
+            *x *= left;
+            *y *= right;
+        }
+    }
+    if !mono_output && mono {
+        // `downmix_to_mono_planar` : la moyenne porte sur les canaux de la
+        // sortie (ici bornés à ceux que la source fournit).
+        let channels = output_channels.min(planes.len());
+        if channels < 2 {
+            return;
+        }
+        let channels_i = 1.0f32 / output_channels as f32;
+        let (first, rest) = planes.split_at_mut(1);
+        for ch in rest.iter().take(channels - 1) {
+            for (x, y) in first[0][..frames].iter_mut().zip(&ch[..frames]) {
+                *x += y;
+            }
+        }
+        for x in &mut first[0][..frames] {
+            *x *= channels_i;
+        }
+        for ch in rest.iter_mut().take(channels - 1) {
+            ch[..frames].copy_from_slice(&first[0][..frames]);
+        }
+    }
 }
 
 pub const MINIMUM_LEVEL: f32 = -60.0;
@@ -326,7 +368,7 @@ impl Chain {
 }
 
 /// Propriétés audio avancées enregistrées par OBS pour la source.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AudioProps {
     pub balance: f32,
     /// `OBS_SOURCE_FLAG_FORCE_MONO`.
@@ -336,6 +378,18 @@ pub struct AudioProps {
     pub monitoring: bool,
     /// Pistes 1 à 6 (bits 0 à 5).
     pub mixers: u32,
+}
+
+impl AudioProps {
+    pub fn of(source: &Source) -> Self {
+        Self {
+            balance: source.balance,
+            mono: source.flags & (1 << 1) != 0,
+            sync: source.sync,
+            monitoring: source.monitoring_enabled,
+            mixers: source.mixers,
+        }
+    }
 }
 
 /// Une tranche du mixeur.
@@ -370,7 +424,14 @@ impl Strip {
         let mut volmeter = Volmeter::new(FaderType::Log);
         volmeter.set_volume(source.volume);
         volmeter.set_peak_meter_type(if true_peak { PeakMeterType::True } else { PeakMeterType::Sample });
-        let meter = Arc::new(Mutex::new(Meter { volmeter, pending: None, last_update: None, muted: source.muted }));
+        let meter = Arc::new(Mutex::new(Meter {
+            volmeter,
+            pending: None,
+            last_update: None,
+            muted: source.muted,
+            balance: source.balance,
+            mono: source.flags & (1 << 1) != 0,
+        }));
 
         let chain = Arc::new(Mutex::new(Chain::from_source(source)));
         let (stream, capture, channels) = match source.id.as_str() {
@@ -392,13 +453,7 @@ impl Strip {
             channels,
             capture,
             chain,
-            props: AudioProps {
-                balance: source.balance,
-                mono: source.flags & (1 << 1) != 0,
-                sync: source.sync,
-                monitoring: source.monitoring_enabled,
-                mixers: source.mixers,
-            },
+            props: AudioProps::of(source),
             saved: (source.volume, source.muted),
             device: source.settings.get_string("device_id").to_owned(),
             _stream: stream,
@@ -435,6 +490,15 @@ impl Strip {
         self.meter.lock().unwrap_or_else(|e| e.into_inner()).volmeter.set_volume(volume);
         self.set_muted(muted);
         self.saved = (volume, muted);
+    }
+
+    /// Reprend les propriétés avancées (fenêtre, ou « Annuler ») : la
+    /// capture applique aussitôt balance et mono.
+    pub fn apply_props(&mut self, p: AudioProps) {
+        self.props = p;
+        let mut m = self.meter.lock().unwrap_or_else(|e| e.into_inner());
+        m.balance = p.balance;
+        m.mono = p.mono;
     }
 
     /// Règle le volume depuis le curseur (déflexion de 0 à 1).
@@ -548,6 +612,11 @@ fn open(
                 plane.clear();
                 plane.extend(data.chunks_exact(channels as usize).map(|f| f[ch]));
             }
+            let (balance, mono) = {
+                let m = meter.lock().unwrap_or_else(|e| e.into_inner());
+                (m.balance, m.mono)
+            };
+            balance_and_mono(&mut planes, frames, balance, mono, channels == 2, output_channels);
             let mut packet = AudioPacket { planes: std::mem::take(&mut planes), frames, timestamp };
             timestamp += frames as u64 * 1_000_000_000 / rate.max(1) as u64;
             // Un filtre qui retient l'audio (comme le C qui renvoie NULL) :
@@ -582,6 +651,29 @@ fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Balance et mono comparés aux formules de `process_audio` (libobs).
+    #[test]
+    fn balance_et_mono_comme_libobs() {
+        let mut p = vec![vec![1.0f32, -0.5], vec![0.25, 0.75]];
+        balance_and_mono(&mut p, 2, 0.25, false, true, 2);
+        let l = ((0.75f64 * (std::f64::consts::PI / 2.0)) as f32).sin();
+        let r = ((0.25f64 * (std::f64::consts::PI / 2.0)) as f32).sin();
+        assert_eq!(p[0], vec![1.0 * l, -0.5 * l]);
+        assert_eq!(p[1], vec![0.25 * r, 0.75 * r]);
+        // Près du centre (0,49 à 0,51) rien ne bouge ; sortie mono non plus.
+        let mut q = vec![vec![1.0f32], vec![0.5]];
+        balance_and_mono(&mut q, 1, 0.505, false, true, 2);
+        balance_and_mono(&mut q, 1, 0.0, true, true, 1);
+        assert_eq!(q, vec![vec![1.0], vec![0.5]]);
+        // Mono forcé : moyenne recopiée sur tous les canaux.
+        balance_and_mono(&mut q, 1, 0.5, true, true, 2);
+        assert_eq!(q, vec![vec![(1.0f32 + 0.5) * 0.5], vec![0.75]]);
+        // Source mono : pas de balance.
+        let mut m = vec![vec![1.0f32]];
+        balance_and_mono(&mut m, 1, 0.0, false, false, 2);
+        assert_eq!(m, vec![vec![1.0]]);
+    }
 
     fn levels(peak: f32, input: f32) -> Levels {
         Levels { magnitude: [peak - 3.0; 8], peak: [peak; 8], input_peak: [input; 8] }

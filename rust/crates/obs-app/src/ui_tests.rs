@@ -410,3 +410,47 @@ fn collections_et_profils_par_les_menus() {
     let ini = std::fs::read_to_string(dir.join("user.ini")).unwrap();
     assert!(ini.contains("Profile=Local") && ini.contains("ProfileDir=Local"), "{ini}");
 }
+
+/// Propriétés audio avancées : mono, pistes et écoute partent dans la
+/// collection avec les libellés d'OBS, et « Annuler » revient en arrière
+/// jusque dans la tranche du mixeur.
+#[test]
+fn proprietes_audio_avancees() {
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let json = std::fs::read_to_string(&path).unwrap().replace(
+        r#"{"name": "Titre", "source_uuid": "00000000-0000-4000-8000-0000000000c2", "id": 2, "visible": true, "locked": false}]}},"#,
+        r#"{"name": "Titre", "source_uuid": "00000000-0000-4000-8000-0000000000c2", "id": 2, "visible": true, "locked": false},
+            {"name": "Musique", "source_uuid": "00000000-0000-4000-8000-0000000000c3", "id": 3, "visible": true, "locked": false}]}},
+        {"name": "Musique", "uuid": "00000000-0000-4000-8000-0000000000c3", "id": "ffmpeg_source", "versioned_id": "ffmpeg_source",
+         "settings": {}, "mixers": 1, "balance": 0.5, "flags": 0},"#,
+    );
+    std::fs::write(&path, json).unwrap();
+    let mut h = harness(&dir);
+    h.state_mut().advanced_open = true;
+    h.run_steps(4);
+    h.get_by_label("Mono Musique").click();
+    h.run_steps(2);
+    h.get_by_label("Piste 3").click();
+    h.run_steps(2);
+    // Capture de contrôle à la demande (rendu wgpu de kittest).
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    let c = saved(&mut h, &dir);
+    let src = c.sources().into_iter().find(|s| s.name == "Musique").unwrap();
+    assert_eq!(src.flags & (1 << 1), 1 << 1);
+    assert_eq!(src.mixers, 0b101);
+    let doc = h.state_mut().doc.as_ref().unwrap();
+    assert_eq!(doc.undo_label(), Some("Modifier les mélangeurs audio sur 'Musique'"));
+    {
+        let app = h.state_mut();
+        app.doc.as_mut().unwrap().undo();
+        app.refresh();
+    }
+    let s = h.state().strips.iter().find(|s| s.name == "Musique").unwrap();
+    assert_eq!(s.props.mixers, 1);
+    assert!(s.props.mono);
+    assert!(s.meter.lock().unwrap().mono);
+    assert_eq!(h.state().doc.as_ref().unwrap().undo_label(), Some("Activer le son mono forcé sur 'Musique'"));
+}

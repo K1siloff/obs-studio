@@ -474,6 +474,10 @@ impl App {
             let src = l.source(&s.uuid).or_else(|| l.globals.iter().map(|(_, g)| g).find(|g| g.uuid == s.uuid));
             if let Some(src) = src {
                 s.apply_saved(src.volume, src.muted);
+                let props = audio::AudioProps::of(src);
+                if props != s.props {
+                    s.apply_props(props);
+                }
                 s.follow_device(src, self.output_channels);
             }
         }

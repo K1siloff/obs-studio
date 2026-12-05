@@ -8,7 +8,7 @@
 //! sont pas encore écrits dans la collection d'OBS.
 
 use crate::App;
-use crate::audio::{ADDABLE_FILTERS, Capture, Chain};
+use crate::audio::{ADDABLE_FILTERS, AudioProps, Capture, Chain};
 use crate::docks::filter_label;
 use crate::theme::*;
 use crate::widgets::{icon_button, section_box};
@@ -136,8 +136,8 @@ impl App {
         ui.add_space(4.0);
         ui.label(
             RichText::new(
-                "Le volume se règle ici comme dans le mixeur. Les autres colonnes montrent ce que la collection \
-                 d'OBS a enregistré : le moteur ne mixe pas encore vers les pistes, elles sont en lecture seule.",
+                "Chaque réglage est enregistré dans la collection et s'annule avec Ctrl+Z. Balance et mono \
+                 s'appliquent au son capté ; décalage, écoute et pistes attendent les sorties du moteur.",
             )
             .small()
             .color(ICON),
@@ -149,6 +149,8 @@ impl App {
                     ui.label(RichText::new("Aucune source audio dans cette scène.").color(ICON));
                     return;
                 }
+                let output_channels = self.output_channels;
+                let mut edits: Vec<(String, String, AudioProps)> = Vec::new();
                 egui::Grid::new("avancées-grille").num_columns(8).spacing([18.0, 10.0]).striped(false).show(ui, |ui| {
                     for h in ["Nom", "État", "Volume", "Mono", "Balance", "Décalage", "Écoute", "Pistes"] {
                         ui.label(RichText::new(h).small().color(ICON));
@@ -176,16 +178,60 @@ impl App {
                         if r.changed() {
                             s.set_db(db);
                         }
-                        let p = s.props;
-                        ui.label(RichText::new(if p.mono { "Oui" } else { "Non" }).color(PARAGRAPH));
-                        ui.label(RichText::new(balance_text(p.balance)).color(PARAGRAPH));
-                        ui.label(RichText::new(format!("{} ms", p.sync / 1_000_000)).color(PARAGRAPH));
-                        ui.label(RichText::new(if p.monitoring { "Activée" } else { "Désactivée" }).color(PARAGRAPH));
+                        let mut p = s.props;
+                        let mut label = None;
+                        let name = s.name.clone();
+                        let r = ui.checkbox(&mut p.mono, "");
+                        r.widget_info(|| {
+                            egui::WidgetInfo::selected(egui::Role::CheckBox, true, p.mono, format!("Mono {name}"))
+                        });
+                        if r.changed() {
+                            label = Some(if p.mono {
+                                format!("Activer le son mono forcé sur '{name}'")
+                            } else {
+                                format!("Désactiver le son mono forcé sur '{name}'")
+                            });
+                        }
+                        // Balance de 0 à 100 : grisée pour une source qui
+                        // n'est pas en stéréo ou une sortie mono, comme OBS.
+                        let stereo = match s.capture {
+                            Capture::Live { channels, .. } => channels == 2,
+                            _ => output_channels == 2,
+                        };
+                        ui.add_enabled_ui(stereo && output_channels != 1, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.spacing_mut().slider_width = 110.0;
+                                ui.label(RichText::new("L").small().color(ICON));
+                                let mut v = (p.balance * 100.0).round() as i32;
+                                let r = ui.add(egui::Slider::new(&mut v, 0..=100).show_value(false))
+                                    .on_hover_text(balance_text(p.balance));
+                                ui.label(RichText::new("R").small().color(ICON));
+                                if r.changed() {
+                                    // Aimantation au centre à moins de 10.
+                                    if (50 - v).abs() < 10 {
+                                        v = 50;
+                                    }
+                                    p.balance = v as f32 / 100.0;
+                                    label = Some(format!("Changer la balance audio sur '{name}'"));
+                                }
+                            });
+                        });
+                        let mut ms = p.sync / 1_000_000;
+                        let r = ui.add(egui::DragValue::new(&mut ms).range(-950..=20000).speed(1.0).suffix(" ms"));
+                        if r.changed() {
+                            p.sync = ms * 1_000_000;
+                            label = Some(format!("Modifier le décalage de la synchronisation audio sur '{name}'"));
+                        }
+                        if ui.checkbox(&mut p.monitoring, "Activer").changed() {
+                            label = Some(format!("Modifier le Monitoring audio sur \"{name}\""));
+                        }
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             for t in 0..6 {
                                 let on = p.mixers & (1 << t) != 0;
-                                let (r, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::hover());
+                                let (r, resp) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::click());
+                                let hover = resp.hovered();
                                 ui.painter().rect_filled(
                                     r,
                                     3.0,
@@ -194,7 +240,7 @@ impl App {
                                 ui.painter().rect_stroke(
                                     r,
                                     3.0,
-                                    Stroke::new(1.0, if on { ACCENT } else { BORDER }),
+                                    Stroke::new(1.0, if on || hover { ACCENT } else { BORDER }),
                                     egui::StrokeKind::Inside,
                                 );
                                 ui.painter().text(
@@ -204,13 +250,36 @@ impl App {
                                     FontId::proportional(11.0),
                                     if on { TITLE } else { ICON },
                                 );
+                                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if resp.clicked() {
+                                    p.mixers ^= 1 << t;
+                                    label = Some(format!("Modifier les mélangeurs audio sur '{name}'"));
+                                }
+                                resp.widget_info(|| {
+                                    egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, format!("Piste {}", t + 1))
+                                });
                             }
                         })
                         .response
                         .on_hover_text("Pistes audio où OBS envoie la source");
+                        if let Some(l) = label {
+                            s.apply_props(p);
+                            edits.push((l, s.uuid.clone(), p));
+                        }
                         ui.end_row();
                     }
                 });
+                if let Some(doc) = self.doc.as_mut() {
+                    for (label, uuid, p) in edits {
+                        doc.edit_source(&label, &uuid, |src| {
+                            src.flags = (src.flags & !(1 << 1)) | if p.mono { 1 << 1 } else { 0 };
+                            src.balance = p.balance;
+                            src.sync = p.sync;
+                            src.monitoring_enabled = p.monitoring;
+                            src.mixers = p.mixers;
+                        });
+                    }
+                }
             });
         });
     }
