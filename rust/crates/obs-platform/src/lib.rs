@@ -10,6 +10,7 @@ pub mod dshow;
 pub mod ffmpeg;
 pub mod remux;
 pub mod system;
+pub mod text;
 
 use obs_hotkey::{Hotkeys, Key, KeyCombination, modifiers};
 

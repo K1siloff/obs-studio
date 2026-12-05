@@ -3365,3 +3365,61 @@ fn reglages_du_serveur_websocket() {
     assert_eq!(cfg["auth_required"], true);
     assert_eq!(cfg["server_port"], 4455);
 }
+
+/// Moteur vidéo branché sur l'aperçu : la source couleur de la scène A
+/// (gris D1 par défaut de `color_source_v3`) est rendue sur le GPU ; une
+/// fois rognée de moitié à droite, la moitié droite du canevas est vide.
+#[test]
+fn rendu_des_scenes_par_le_moteur_video() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    let (w, hh, img) = h.state().video.as_ref().unwrap().read("A").unwrap();
+    let px = |x: u32, y: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        [img[i], img[i + 1], img[i + 2], img[i + 3]]
+    };
+    assert_eq!((w, hh), (1920, 1080));
+    assert_eq!(px(960, 540), [0xD1, 0xD1, 0xD1, 255]);
+    // Rognage de 960 pixels à droite : texture intermédiaire de 960 × 1080.
+    let fond = h.state().loaded.as_ref().unwrap().scene("A").unwrap().1.items[0].id;
+    h.state_mut().doc.as_mut().unwrap().edit_scene_quiet("A", |sc| {
+        sc.items.iter_mut().find(|i| i.id == fond).unwrap().crop.right = 960;
+    });
+    h.state_mut().refresh();
+    h.run_steps(2);
+    let (_, _, img) = h.state().video.as_ref().unwrap().read("A").unwrap();
+    let px = |x: u32, y: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        [img[i], img[i + 1], img[i + 2], img[i + 3]]
+    };
+    assert_eq!(px(100, 540), [0xD1, 0xD1, 0xD1, 255]);
+    assert_eq!(px(1500, 540), [0, 0, 0, 0]);
+
+    // Texte GDI+ (blanc, Arial 256 par défaut) au-dessus, en haut à gauche
+    // de la moitié vide : des pixels blancs opaques apparaissent.
+    h.state_mut().doc.as_mut().unwrap().edit_source_quiet("00000000-0000-4000-8000-0000000000c2", |src| {
+        src.settings.set_string("text", "OBS");
+    });
+    h.state_mut().doc.as_mut().unwrap().edit_scene_quiet("A", |sc| {
+        let t = sc.items.iter_mut().find(|i| i.name == "Titre").unwrap();
+        let c = obs_scene::Canvas { width: 1920, height: 1080 };
+        t.pos = obs_scene::item::pos_from_absolute(obs_data::Vec2::new(1000.0, 0.0), c);
+    });
+    h.state_mut().refresh();
+    h.run_steps(2);
+    let (_, _, img) = h.state().video.as_ref().unwrap().read("A").unwrap();
+    let white = (0..300)
+        .flat_map(|y| (1000..1600).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let i = ((y * w + x) * 4) as usize;
+            img[i..i + 4] == [255, 255, 255, 255]
+        })
+        .count();
+    assert!(white > 1000, "{white}");
+}

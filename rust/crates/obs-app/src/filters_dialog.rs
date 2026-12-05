@@ -348,6 +348,7 @@ impl App {
                         selected_parent: None,
                         sizes: Vec::new(),
                         boxes: Vec::new(),
+                        content: true,
                     };
                     let drawn = p.source_fit(src, pr.shrink(6.0));
                     let note = if drawn {

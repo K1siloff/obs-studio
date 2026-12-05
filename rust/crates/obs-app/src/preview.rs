@@ -85,6 +85,9 @@ pub struct Painter<'a> {
     /// Cadres englobants des éléments du premier niveau, dans le canevas
     /// (magnétisme entre sources) : source, haut gauche, bas droit.
     pub boxes: Vec<(String, obs_data::Vec2, obs_data::Vec2)>,
+    /// Images et couleurs dessinées ici ; faux quand le moteur vidéo a
+    /// déjà rendu la scène (il ne reste que cadres, étiquettes et sélection).
+    pub content: bool,
 }
 
 /// Le point est-il dans le quadrilatère convexe (sens quelconque) ?
@@ -236,6 +239,7 @@ impl Painter<'_> {
                 let (cw, ch) = (t.size.0 as f32, t.size.1 as f32);
                 let quad = [(0.0, 0.0), (cw, 0.0), (cw, ch), (0.0, ch)].map(|(x, y)| self.to_screen(&draw, x, y));
                 match look {
+                    Look::Image(_) | Look::Color(_) if !self.content => {}
                     Look::Image(tex) => {
                         let (u0, v0) = (t.crop.left as f32 / w as f32, t.crop.top as f32 / h as f32);
                         let (u1, v1) =

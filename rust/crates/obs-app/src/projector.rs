@@ -526,6 +526,10 @@ impl App {
                 let Ok(l) = &self.loaded else { return };
                 let Some(src) = l.source(uuid).cloned() else { return };
                 let painter = ui.painter_at(area);
+                if let Some((tex, size)) = self.video.as_mut().and_then(|v| v.source(ui.ctx(), l, &src)) {
+                    crate::video::paint_fit(&painter, tex, size, area);
+                    return;
+                }
                 let mut p = crate::preview::Painter {
                     ctx: ui.ctx(),
                     painter: &painter,
@@ -541,6 +545,7 @@ impl App {
                     selected_parent: None,
                     sizes: Vec::new(),
                     boxes: Vec::new(),
+                    content: true,
                 };
                 if !p.source_fit(&src, area) {
                     painter.text(

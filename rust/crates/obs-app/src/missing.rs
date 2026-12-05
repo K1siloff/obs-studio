@@ -350,6 +350,9 @@ impl App {
         });
         if changed {
             self.textures.clear();
+            if let Some(v) = self.video.as_mut() {
+                v.forget_images();
+            }
             self.refresh();
         }
     }

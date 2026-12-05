@@ -76,6 +76,7 @@ mod tray;
 #[cfg(test)]
 mod ui_tests;
 mod updates;
+mod video;
 mod view;
 mod widgets;
 mod ws_dialog;
@@ -356,6 +357,8 @@ struct App {
     /// UUID de Fondu et Coupure pour cette session.
     ws_builtin_uuids: Option<[String; 2]>,
     ws_dialog: Option<ws_dialog::Dialog>,
+    /// Moteur vidéo (rendu des scènes sur le GPU).
+    video: Option<video::Video>,
     /// Réglages de la vue multiple.
     mv_cfg: multiview::MvCfg,
     obs_check: Option<Instant>,
@@ -471,6 +474,10 @@ impl App {
                 app.main_hwnd = w.hwnd.get();
                 app.tray = tray::Tray::create(&cc.egui_ctx, w.hwnd.get());
             }
+        }
+        app.video = video::Video::new(cc.wgpu_render_state.clone());
+        if app.video.is_none() {
+            log::warn!("Video engine unavailable: no GPU device");
         }
         // obs-websocket : réglages partagés avec OBS, serveur s'il est activé.
         if app.shot.is_none() {
@@ -610,6 +617,7 @@ impl App {
             ws_meter_at: None,
             ws_builtin_uuids: None,
             ws_dialog: None,
+            video: None,
             closing_obs: None,
             obs_launch: None,
             browser_docks: Vec::new(),
@@ -773,6 +781,10 @@ impl App {
         self.confirm = None;
         self.collection = Some(path);
         self.textures.clear();
+        if let Some(v) = self.video.as_mut() {
+            v.forget_images();
+            v.retain_scenes(|_| false);
+        }
         self.sizes.clear();
         self.pdrag = None;
         self.props_win = None;

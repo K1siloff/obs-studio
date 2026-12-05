@@ -1,0 +1,16 @@
+[package]
+name = "obs-video"
+description = "Moteur vidéo : composition des scènes sur le GPU, avec les shaders et les modes de mélange de libobs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+obs-scene.workspace = true
+wgpu = "30"
+log.workspace = true
+pollster = "0.4"
+
+[lints]
+workspace = true

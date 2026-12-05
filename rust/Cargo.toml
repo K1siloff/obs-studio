@@ -22,6 +22,7 @@ obs-platform = { path = "crates/obs-platform" }
 obs-module = { path = "crates/obs-module" }
 obs-audio = { path = "crates/obs-audio" }
 obs-chat = { path = "crates/obs-chat" }
+obs-video = { path = "crates/obs-video" }
 indexmap = "2"
 foldhash = "0.2"
 hashbrown = { version = "0.17", default-features = false }

@@ -1859,6 +1859,7 @@ impl App {
         let mut open = true;
         let title = format!("Propriétés pour « {} »", src.name);
         let textures = &mut self.textures;
+        let video = &mut self.video;
         let w = self.props_win.as_mut().expect("fenêtre ouverte");
         egui::Window::new(title)
             .id(egui::Id::unique("fenetre-proprietes"))
@@ -1884,6 +1885,10 @@ impl App {
                     ui.painter().rect_filled(rect, 4.0, Color32::BLACK);
                 }
                 let painter = ui.painter().with_clip_rect(rect);
+                let rendered = if audio_only { None } else { video.as_mut().and_then(|v| v.source(ui.ctx(), l, &src)) };
+                if let Some((tex, size)) = rendered {
+                    crate::video::paint_fit(&painter, tex, size, rect.shrink(6.0));
+                }
                 let mut p = crate::preview::Painter {
                     ctx: ui.ctx(),
                     painter: &painter,
@@ -1899,8 +1904,9 @@ impl App {
                     selected_parent: None,
                     sizes: Vec::new(),
                     boxes: Vec::new(),
+                    content: true,
                 };
-                if !audio_only && !p.source_fit(&src, rect.shrink(6.0)) {
+                if !audio_only && rendered.is_none() && !p.source_fit(&src, rect.shrink(6.0)) {
                     painter.text(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,

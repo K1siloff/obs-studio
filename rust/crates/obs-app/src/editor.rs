@@ -43,6 +43,16 @@ impl App {
         // Le débordement passe sous le canevas (`DrawOverflow` avant le rendu).
         let overflow_slot = painter.add(Shape::Noop);
         painter.rect_filled(canvas, 0.0, Color32::BLACK);
+        // Rendu du moteur vidéo, si le GPU est là.
+        let rendered = self.video.as_mut().and_then(|v| v.scene(ui.ctx(), l, scene_name));
+        if let Some(tex) = rendered {
+            painter.with_clip_rect(canvas).image(
+                tex,
+                canvas,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
         let screen = Affine2 {
             a: canvas.width() / base.width as f32,
             b: 0.0,
@@ -69,6 +79,7 @@ impl App {
             selected_parent: None,
             sizes: Vec::new(),
             boxes: Vec::new(),
+            content: rendered.is_none(),
         };
         p.scene(&scene, scene.canvas(base), Affine2::IDENTITY, 0, true);
         let (hits, frame, parent, sizes, boxes) = (p.hits, p.selected_frame, p.selected_parent, p.sizes, p.boxes);
