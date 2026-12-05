@@ -36,6 +36,7 @@ pub(crate) fn advanced_viewport() -> egui::ViewportId {
 pub(crate) enum StripAction {
     Filters(String),
     Advanced,
+    Properties(String),
 }
 
 /// Le menu d'une tranche (nom à flèche, comme `VolumeName` d'OBS).
@@ -51,6 +52,9 @@ pub(crate) fn strip_menu(resp: &egui::Response, uuid: &str, action: &mut Option<
         if item(ui, icon::SLIDERS_HORIZONTAL, "Propriétés audio avancées…") {
             *action = Some(StripAction::Advanced);
         }
+        if item(ui, icon::GEAR_SIX, "Propriétés") {
+            *action = Some(StripAction::Properties(uuid.to_owned()));
+        }
     });
 }
 
@@ -65,6 +69,7 @@ impl App {
                     self.focus_request = Some(filters_viewport(&uuid));
                 }
             }
+            StripAction::Properties(uuid) => self.open_properties(&uuid),
             StripAction::Advanced => {
                 if self.advanced_open {
                     self.focus_request = Some(advanced_viewport());

@@ -772,7 +772,14 @@ pub fn paste_kinds(doc: &Doc, clip: &[Copied]) -> (bool, bool) {
 
 impl Doc {
     pub(crate) fn source_by_uuid(&self, uuid: &str) -> Option<Source> {
-        self.coll.sources().into_iter().chain(self.coll.groups()).find(|s| s.uuid == uuid)
+        self.coll.sources().into_iter().chain(self.coll.groups()).find(|s| s.uuid == uuid).or_else(|| {
+            // Périphériques audio globaux (Audio du bureau, Micro/Aux).
+            crate::model::GLOBAL_AUDIO
+                .iter()
+                .filter_map(|k| self.coll.data.get_obj(k))
+                .find(|d| d.get_string("uuid") == uuid)
+                .map(Source::from_data)
+        })
     }
 
     /// `obs_source_duplicate` pour une source ordinaire : réglages, volume,

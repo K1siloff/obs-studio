@@ -79,11 +79,11 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Sélection, synchronisée avec l'aperçu | Fait | |
 | Afficher / masquer un élément (œil) | Fait | enregistré dans la collection |
 | Verrouiller un élément | Fait | |
-| Ajouter une source (menu des types, existante ou nouvelle) | Partiel | 13 types d'OBS et sources existantes ; la fenêtre Propriétés s'ouvre ensuite (6 types) ; captures sans propriétés pour l'instant |
+| Ajouter une source (menu des types, existante ou nouvelle) | Partiel | 13 types d'OBS et sources existantes ; la fenêtre Propriétés s'ouvre ensuite (8 types) ; captures vidéo et audio d'application sans propriétés pour l'instant |
 | Supprimer, renommer, dupliquer | Fait | dupliquer = Copier puis Coller (Dupliquer), comme OBS |
 | Réordonner (glisser, flèches) | Fait | glisser-déposer animé (dans la scène ou le groupe), flèches, menu |
 | Grouper, dégrouper | Absent | |
-| Propriétés d'une source | Partiel | fenêtre d'OBS (aperçu, Valeurs par défaut, OK, Annuler, une étape d'annulation) ; couleur, image, diaporama, texte GDI+, média, navigateur avec les listes d'OBS ; captures (écran, fenêtre, jeu, webcam, audio) à faire |
+| Propriétés d'une source | Partiel | fenêtre d'OBS (aperçu, Valeurs par défaut, OK, Annuler, une étape d'annulation) ; couleur, image, diaporama, texte GDI+, média, navigateur, capture audio d'entrée et de sortie (périphérique rouvert aussitôt) avec les listes d'OBS ; captures d'écran, de fenêtre, de jeu, webcam et audio d'application à faire |
 | Filtres d'une source | Partiel | filtres audio seulement (fenêtre Filtres audio) |
 | Interagir (navigateur, fenêtre) | Absent | |
 | Transition d'affichage / de masquage | Absent | |
@@ -180,7 +180,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 
 | Fenêtre | Statut | Remarque |
 |---|---|---|
-| Propriétés d'une source | Partiel | 6 types sur 13 ; double-clic, clic droit, roue de la barre, double-clic dans l'aperçu |
+| Propriétés d'une source | Partiel | 8 types sur 13 ; double-clic, clic droit, roue de la barre, double-clic dans l'aperçu, menu d'une tranche du mixeur |
 | Filtres (audio et vidéo) | Partiel | audio seulement |
 | Transformer | Fait | voir Aperçu et éditeur |
 | Interagir | Absent | |
@@ -206,7 +206,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Capture de fenêtre | Absent | |
 | Capture de jeu | Absent | |
 | Périphérique de capture vidéo (webcam, carte) | Absent | |
-| Capture audio d'entrée / de sortie | Fait | mesure et filtres ; pas de mixage vers une sortie |
+| Capture audio d'entrée / de sortie | Fait | mesure, filtres, propriétés (choix du périphérique) ; pas de mixage vers une sortie |
 | Capture audio d'une application | Absent | |
 | Image | Partiel | affichée dans l'aperçu, propriétés modifiables ; pas de moteur |
 | Diaporama | Partiel | propriétés d'OBS modifiables (fichiers, transitions, durées) ; pas de rendu |

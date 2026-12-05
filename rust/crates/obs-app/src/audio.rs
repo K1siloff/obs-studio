@@ -355,6 +355,8 @@ pub struct Strip {
     /// Volume (multiplicateur) et sourdine tels qu'enregistrés dans la
     /// collection : un écart part dans le fichier.
     pub saved: (f32, bool),
+    /// Périphérique ouvert (`device_id`) : s'il change, la capture rouvre.
+    pub device: String,
     _stream: Option<cpal::Stream>,
 }
 
@@ -398,8 +400,30 @@ impl Strip {
                 mixers: source.mixers,
             },
             saved: (source.volume, source.muted),
+            device: source.settings.get_string("device_id").to_owned(),
             _stream: stream,
         }
+    }
+
+    /// Rouvre la capture si le périphérique choisi a changé (fenêtre
+    /// Propriétés) ; volume, sourdine et filtres restent.
+    pub fn follow_device(&mut self, source: &Source, output_channels: usize) {
+        let wanted = source.settings.get_string("device_id");
+        if wanted == self.device {
+            return;
+        }
+        let loopback = match source.id.as_str() {
+            "wasapi_input_capture" => false,
+            "wasapi_output_capture" => true,
+            _ => return,
+        };
+        // L'ancien flux se ferme avant d'ouvrir le nouveau.
+        self._stream = None;
+        let (stream, capture, channels) = open(source, loopback, &self.meter, &self.chain, output_channels);
+        self._stream = stream;
+        self.capture = capture;
+        self.channels = channels;
+        self.device = wanted.to_owned();
     }
 
     /// Reprend le volume et la sourdine de la collection (après « Annuler »).

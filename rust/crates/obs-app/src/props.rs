@@ -123,6 +123,10 @@ pub fn defaults(versioned_id: &str, base: (u32, u32), s: &mut Data) {
             s.set_default_int("speed_percent", 100);
             s.set_default_bool("log_changes", true);
         }
+        "wasapi_input_capture" | "wasapi_output_capture" => {
+            s.set_default_string("device_id", "default");
+            s.set_default_bool("use_device_timing", versioned_id == "wasapi_output_capture");
+        }
         "browser_source" => {
             s.set_default_string("url", "https://obsproject.com/browser-source");
             s.set_default_int("width", 800);
@@ -392,9 +396,46 @@ rtsp_transport=tcp rtsp_flags=prefer_tcp",
             // « Rafraîchir le cache de cette page » viendra avec le moteur
             // du navigateur : sans lui, le bouton n'aurait rien à faire.
         }
+        "wasapi_input_capture" | "wasapi_output_capture" => {
+            let devices = audio_devices(versioned_id == "wasapi_input_capture");
+            if let Some(l) = p.add_list("device_id", "Périphérique", ComboType::List, ComboFormat::String) {
+                if !devices.is_empty() {
+                    l.list_add_string("Par défaut", "default");
+                }
+                for (name, id) in &devices {
+                    l.list_add_string(name, id);
+                }
+            }
+            p.add_bool("use_device_timing", "Utiliser l'horodatage du périphérique");
+        }
         _ => return None,
     }
     Some(p)
+}
+
+/// Périphériques audio actifs (`GetWASAPIAudioDevices`) : nom et
+/// identifiant WASAPI, relus au plus toutes les trois secondes.
+fn audio_devices(input: bool) -> Vec<(String, String)> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    type List = Vec<(String, String)>;
+    static CACHE: Mutex<Option<(Instant, List, List)>> = Mutex::new(None);
+    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if c.as_ref().is_none_or(|(t, _, _)| t.elapsed() > Duration::from_secs(3)) {
+        let host = cpal::default_host();
+        let read = |it: Option<Box<dyn Iterator<Item = cpal::Device>>>| -> List {
+            it.into_iter()
+                .flatten()
+                .filter_map(|d| Some((d.description().ok()?.name().to_owned(), d.id().ok()?.id().to_string())))
+                .collect()
+        };
+        let inputs = read(host.input_devices().ok().map(|i| Box::new(i) as Box<dyn Iterator<Item = cpal::Device>>));
+        let outputs = read(host.output_devices().ok().map(|i| Box::new(i) as Box<dyn Iterator<Item = cpal::Device>>));
+        *c = Some((Instant::now(), inputs, outputs));
+    }
+    let (_, inputs, outputs) = c.as_ref().expect("rempli juste avant");
+    if input { inputs.clone() } else { outputs.clone() }
 }
 
 /// Réglages effectifs : ceux de la source, valeurs par défaut du type en
@@ -1169,7 +1210,8 @@ impl App {
         let uuid = w.uuid.clone();
         let Ok(l) = self.loaded.as_ref() else { return };
         // La source a disparu (supprimée, autre collection) : la fenêtre se ferme.
-        let Some(src) = l.source(&uuid).cloned() else {
+        let global = l.globals.iter().map(|(_, g)| g).find(|g| g.uuid == uuid);
+        let Some(src) = l.source(&uuid).or(global).cloned() else {
             self.props_win = None;
             if let Some(d) = self.doc.as_mut() {
                 d.stick(None);
@@ -1195,9 +1237,19 @@ impl App {
             .default_pos(ctx.content_rect().center())
             .pivot(egui::Align2::CENTER_CENTER)
             .show(ctx, |ui| {
-                // Aperçu de la source, comme en haut de la fenêtre d'OBS.
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 200.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, 4.0, Color32::BLACK);
+                // Aperçu de la source, comme en haut de la fenêtre d'OBS
+                // (absent pour une source sans image).
+                let audio_only = matches!(
+                    src.id.as_str(),
+                    "wasapi_input_capture" | "wasapi_output_capture" | "wasapi_process_output_capture"
+                );
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), if audio_only { 0.0 } else { 200.0 }),
+                    egui::Sense::hover(),
+                );
+                if !audio_only {
+                    ui.painter().rect_filled(rect, 4.0, Color32::BLACK);
+                }
                 let painter = ui.painter().with_clip_rect(rect);
                 let mut p = crate::preview::Painter {
                     ctx: ui.ctx(),
@@ -1214,7 +1266,7 @@ impl App {
                     sizes: Vec::new(),
                     boxes: Vec::new(),
                 };
-                if !p.source_fit(&src, rect.shrink(6.0)) {
+                if !audio_only && !p.source_fit(&src, rect.shrink(6.0)) {
                     painter.text(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
@@ -1354,6 +1406,10 @@ mod tests {
         assert_eq!(eff.get_string("playback_mode"), "loop");
         assert_eq!(effective("browser_source", &s, (1, 1)).get_int("webpage_control_level"), 1);
         assert!(properties("window_capture", &s, (1, 1)).is_none());
+        // `GetWASAPIDefaultsInput` / `GetWASAPIDefaultsDeviceOutput`.
+        assert!(!effective("wasapi_input_capture", &s, (1, 1)).get_bool("use_device_timing"));
+        assert!(effective("wasapi_output_capture", &s, (1, 1)).get_bool("use_device_timing"));
+        assert_eq!(effective("wasapi_input_capture", &s, (1, 1)).get_string("device_id"), "default");
     }
 
     struct ObsList(Vec<String>);
