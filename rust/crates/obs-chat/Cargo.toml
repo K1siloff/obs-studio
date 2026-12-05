@@ -1,0 +1,19 @@
+[package]
+name = "obs-chat"
+description = "Multi-chat : lecture des chats et des événements des plateformes de diffusion"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+# Fournisseur cryptographique de rustls (ring : pas d'outil externe à la compilation).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+ureq = "3"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true

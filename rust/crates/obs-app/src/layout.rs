@@ -26,11 +26,22 @@ pub enum Dock {
     Transitions,
     Controls,
     Stats,
+    Chat,
+    Events,
 }
 
 impl Dock {
-    pub const ALL: [Dock; 7] =
-        [Dock::Preview, Dock::Scenes, Dock::Sources, Dock::Mixer, Dock::Transitions, Dock::Controls, Dock::Stats];
+    pub const ALL: [Dock; 9] = [
+        Dock::Preview,
+        Dock::Scenes,
+        Dock::Sources,
+        Dock::Mixer,
+        Dock::Transitions,
+        Dock::Controls,
+        Dock::Stats,
+        Dock::Chat,
+        Dock::Events,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -41,6 +52,8 @@ impl Dock {
             Dock::Transitions => "Transitions de scène",
             Dock::Controls => "Commandes",
             Dock::Stats => "Statistiques",
+            Dock::Chat => "Chat",
+            Dock::Events => "Activité",
         }
     }
 
@@ -53,6 +66,8 @@ impl Dock {
             Dock::Transitions => icon::SHUFFLE,
             Dock::Controls => icon::TOGGLE_RIGHT,
             Dock::Stats => icon::CHART_LINE,
+            Dock::Chat => icon::CHATS_CIRCLE,
+            Dock::Events => icon::BELL_RINGING,
         }
     }
 
@@ -62,6 +77,7 @@ impl Dock {
             Dock::Preview => Vec2::new(960.0, 600.0),
             Dock::Stats => Vec2::new(900.0, 640.0),
             Dock::Mixer => Vec2::new(460.0, 520.0),
+            Dock::Chat | Dock::Events => Vec2::new(400.0, 640.0),
             _ => Vec2::new(380.0, 460.0),
         }
     }
@@ -84,8 +100,8 @@ impl Preset {
 
     pub fn label(self) -> &'static str {
         match self {
-            Preset::Streamlabs => "Streamlabs : aperçu, puis trois blocs",
-            Preset::Classic => "OBS classique : cinq docks sous l'aperçu",
+            Preset::Streamlabs => "Streamlabs : aperçu, trois blocs, chat à droite",
+            Preset::Classic => "OBS classique : cinq docks sous l'aperçu, chat à droite",
             Preset::BigMixer => "Grand mixeur à droite",
         }
     }
@@ -95,12 +111,16 @@ impl Preset {
         let t = s.main_surface_mut();
         match self {
             Preset::Streamlabs => {
-                let [_, bottom] = t.split_below(NodeIndex::root(), 0.64, vec![Dock::Scenes]);
+                let [main, chat] = t.split_right(NodeIndex::root(), 0.78, vec![Dock::Chat]);
+                t.split_below(chat, 0.62, vec![Dock::Events]);
+                let [_, bottom] = t.split_below(main, 0.64, vec![Dock::Scenes]);
                 let [_, rest] = t.split_right(bottom, 1.0 / 3.0, vec![Dock::Sources]);
                 t.split_right(rest, 0.5, vec![Dock::Mixer]);
             }
             Preset::Classic => {
-                let [_, bottom] = t.split_below(NodeIndex::root(), 0.66, vec![Dock::Scenes]);
+                let [main, chat] = t.split_right(NodeIndex::root(), 0.8, vec![Dock::Chat]);
+                t.split_below(chat, 0.62, vec![Dock::Events]);
+                let [_, bottom] = t.split_below(main, 0.66, vec![Dock::Scenes]);
                 let [_, b] = t.split_right(bottom, 0.16, vec![Dock::Sources]);
                 let [_, c] = t.split_right(b, 0.22, vec![Dock::Mixer]);
                 let [_, d] = t.split_right(c, 0.48, vec![Dock::Transitions]);
@@ -454,6 +474,8 @@ impl App {
                 Dock::Transitions => self.transitions_dock(ui),
                 Dock::Controls => self.controls_dock(ui),
                 Dock::Stats => self.stats_page(ui),
+                Dock::Chat => self.chat.chat_ui(ui),
+                Dock::Events => self.chat.events_ui(ui),
             }
         });
     }

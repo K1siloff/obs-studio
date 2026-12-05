@@ -19,6 +19,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod chat;
 mod docks;
 mod editor;
 mod filters_ui;
@@ -56,6 +57,8 @@ struct Shot {
     path: PathBuf,
     select: Option<usize>,
     requested: bool,
+    /// Attente avant la capture (`OBS_RS_SHOT_DELAY`, en ms ; 4500 par défaut).
+    delay: Duration,
     /// Captures encore attendues (fenêtre principale et blocs détachés).
     pending: Arc<AtomicUsize>,
 }
@@ -199,6 +202,8 @@ struct App {
     focus_request: Option<egui::ViewportId>,
     /// Fenêtre Filtres à ouvrir dès que la tranche existe (`OBS_RS_FILTERS`).
     open_filters_for: Option<String>,
+    /// Multi-chat et activité.
+    chat: chat::Chat,
 }
 
 fn channels_of(setup: &str) -> usize {
@@ -238,6 +243,7 @@ impl App {
             path: PathBuf::from(p),
             select: env("OBS_RS_SELECT").and_then(|v| v.parse().ok()),
             requested: false,
+            delay: Duration::from_millis(env("OBS_RS_SHOT_DELAY").and_then(|v| v.parse().ok()).unwrap_or(4500)),
             pending: Arc::new(AtomicUsize::new(0)),
         });
         let page = match env("OBS_RS_PAGE").as_deref() {
@@ -295,6 +301,7 @@ impl App {
             advanced_open: env("OBS_RS_ADVANCED").is_some(),
             focus_request: None,
             open_filters_for: env("OBS_RS_FILTERS"),
+            chat: chat::Chat::new(ephemeral, env("OBS_RS_CHAT")),
         };
         if let Some(p) = collection {
             app.open(p);
@@ -568,6 +575,7 @@ impl eframe::App for App {
             }
         }
 
+        self.chat.poll(&ctx);
         // Blocs détachés : chacun dans sa fenêtre, quelle que soit la page.
         self.detached_windows(&ctx);
         // Fenêtres des sources audio (roue du mixeur).
@@ -585,7 +593,7 @@ impl eframe::App for App {
         if let Some(shot) = &mut self.shot {
             if shot.requested && shot.pending.load(Ordering::Acquire) == 0 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            } else if !shot.requested && self.started.elapsed() > Duration::from_millis(4500) {
+            } else if !shot.requested && self.started.elapsed() > shot.delay {
                 shot.requested = true;
                 // La fenêtre principale, puis chaque bloc détaché dans un
                 // fichier à part (« capture_Mixeur audio.png »).

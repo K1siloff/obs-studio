@@ -36,6 +36,7 @@ données. Détails, conditions et méthode : [BENCHMARKS.md](BENCHMARKS.md).
 | `obs-audio::filters` | `plugins/obs-filters` (gain, inversion de polarité, noise gate, compresseur, limiteur, expandeur, égaliseur trois bandes, suppression du bruit) | filtres audio, réglages et valeurs par défaut compris ; les filtres qui retiennent l'audio (suppression du bruit, par tranches de 10 ms) passent par des paquets horodatés comme dans le C ; la chaîne latérale du compresseur reste à brancher |
 | `obs-audio::rnnoise` | `plugins/obs-filters/rnnoise` (RNNoise de Xiph, version de 2020 compilée par OBS) | débruitage par réseau de neurones : FFT, détection de hauteur, couches denses et GRU, filtre en peigne, synthèse ; le modèle d'origine est généré depuis `rnn_data.c` |
 | `obs-scene::transform` | `update_item_transform`, `calculate_bounds_data` | placement d'un élément dans le canevas : rognage, échelle, cadre (ajusté, couvrant, étiré…), rognage au cadre, alignement, rotation, cadre de sélection |
+| `obs-chat` | — (docks de chat et d'activité de StreamElements) | multi-chat : chat Twitch lu sans compte (WebSocket IRC officiel) avec badges, couleurs, emotes, bits, abonnements, réabonnements, abonnements offerts, raids, annonces, suppressions de modération ; emotes 7TV, BetterTTV et FrankerFaceZ (globales et de la chaîne) ; lecteur Kick écrit, connexion à refaire |
 | `obs-app` | interface | fenêtre `obs-rs-studio` (ci-dessous) |
 | `obs-cli` | — | outil `obs-rs` (ci-dessous) |
 | `obs-bench` | — | bancs d'essai et tests de parité contre le C d'OBS |
@@ -231,13 +232,42 @@ latérale repliable vient de Streamlabs Desktop.
 - Les commandes d'enregistrement et de diffusion sont visibles mais
   désactivées jusqu'aux sorties (phase 5).
 
+### Chat et activité
+
+Deux blocs de plus, détachables comme les autres, à droite dans les
+dispositions OBS classique et Streamlabs :
+
+- **Chat** : les chats de plusieurs chaînes dans un seul fil, avec l'heure,
+  la plateforme et la chaîne, les badges (streamer, modérateur, VIP,
+  abonné…), la couleur de chaque pseudo (éclaircie si elle est illisible
+  sur le fond), les emotes en images (Twitch, 7TV, BetterTTV, FrankerFaceZ),
+  les bits, et les messages effacés par la modération marqués « message
+  supprimé ». Recherche par pseudo ou par texte. Barre du bas : état des
+  connexions, menu **Chaînes** (suivre ou retirer une chaîne, état de
+  chacune), menu **Options** (heure, plateforme, badges, emotes, taille
+  du texte, vider le chat).
+- **Activité** : abonnements, réabonnements, abonnements offerts, raids,
+  bits et annonces, les plus récents en haut, avec le message joint.
+  Recherche, menu **Filtres** par famille (avec le nombre de chacune),
+  effacement. Les 500 derniers événements restent d'un lancement à l'autre.
+
+Tout est lu sans compte et rien n'est envoyé aux plateformes. Ce qui manque,
+dit tel quel : les follows Twitch demandent la connexion d'un compte
+(EventSub) ; Kick a remplacé l'accès temps réel public que le lecteur
+utilisait, donc Kick n'est pas proposé tant que la connexion n'est pas
+refaite ; YouTube, TikTok, Instagram et X ne sont pas encore là. Les
+chaînes et les réglages sont gardés dans `%APPDATA%\obs-rs-studio\chat.json`,
+l'historique dans `activite.json`.
+
 Captures de vérification : `OBS_RS_SCREENSHOT=capture.png` enregistre la
 fenêtre au bout de 4,5 s puis ferme, avec chaque bloc détaché dans
 `capture_<bloc>.png`. Les variables suivantes servent pendant ces captures :
 
 | Variable | Rôle |
 |---|---|
-| `OBS_RS_LAYOUT` | `classique`, `mixeur`, ou `enregistree` pour reprendre la disposition gardée sans la modifier. |
+| `OBS_RS_LAYOUT` | `streamlabs`, `mixeur`, ou `enregistree` pour reprendre la disposition gardée sans la modifier (OBS classique sinon). |
+| `OBS_RS_CHAT` | Chaînes à suivre pendant la capture, par exemple `twitch:chaine1,twitch:chaine2`. |
+| `OBS_RS_SHOT_DELAY` | Attente avant la capture, en millisecondes (4500 par défaut). |
 | `OBS_RS_DETACH` | Nom du bloc à détacher, par exemple `Mixeur audio`. |
 | `OBS_RS_PAGE` | `stats` ou `reglages`. |
 

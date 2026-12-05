@@ -1,0 +1,1043 @@
+//! Multi-chat et activité : les blocs « Chat » et « Activité ».
+//!
+//! Les connexions viennent d'`obs-chat`. Les chaînes suivies et les
+//! réglages sont gardés dans `%APPDATA%\obs-rs-studio\chat.json`, les 500
+//! derniers événements dans `activite.json` (jamais dans les fichiers
+//! d'OBS). Rien n'est envoyé aux plateformes : le chat est lu sans compte.
+
+use crate::theme::*;
+use crate::widgets::icon_button;
+use eframe::egui::{
+    self, Align, Align2, Color32, ColorImage, FontId, Layout, RichText, Sense, Stroke, TextureHandle, TextureOptions,
+    Vec2,
+};
+use egui_phosphor::regular as icon;
+use obs_chat::{Channel, Event, EventFamily, EventKind, Hub, Item, Message, Part, Platform, Status};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+const MAX_MESSAGES: usize = 500;
+const MAX_EVENTS: usize = 500;
+
+const TWITCH: Color32 = Color32::from_rgb(0x91, 0x46, 0xff);
+const KICK: Color32 = Color32::from_rgb(0x53, 0xfc, 0x18);
+
+/// Plateformes dont la connexion marche vraiment (voir `obs-chat`).
+fn available(p: Platform) -> Result<(), &'static str> {
+    match p {
+        Platform::Twitch => Ok(()),
+        Platform::Kick => Err("Kick a remplacé son ancien accès temps réel : la connexion est à refaire, \
+                               elle n'est pas proposée tant qu'elle ne marche pas"),
+    }
+}
+
+/// Ce qui est gardé entre deux lancements.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatSettings {
+    pub channels: Vec<Channel>,
+    pub show_time: bool,
+    pub show_badges: bool,
+    pub show_platform: bool,
+    pub show_emotes: bool,
+    pub text_size: f32,
+    /// Familles d'événements masquées dans « Activité ».
+    pub hidden: Vec<EventFamily>,
+}
+
+impl Default for ChatSettings {
+    fn default() -> Self {
+        Self {
+            channels: Vec::new(),
+            show_time: true,
+            show_badges: true,
+            show_platform: true,
+            show_emotes: true,
+            text_size: 13.0,
+            hidden: Vec::new(),
+        }
+    }
+}
+
+fn file(name: &str) -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("obs-rs-studio").join(name))
+}
+
+fn load_json<T: DeserializeOwned>(name: &str) -> Option<T> {
+    serde_json::from_str(&std::fs::read_to_string(file(name)?).ok()?).ok()
+}
+
+fn save_json<T: Serialize + ?Sized>(name: &str, value: &T) {
+    let Some(path) = file(name) else { return };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(value) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+/// `twitch:zerator,twitch:xqc` (variable `OBS_RS_CHAT`, pour les captures).
+fn parse_channels(list: &str) -> Vec<Channel> {
+    list.split(',')
+        .filter_map(|c| {
+            let (p, name) = c.trim().split_once(':')?;
+            let platform = Platform::ALL.into_iter().find(|x| x.label().eq_ignore_ascii_case(p))?;
+            Some(Channel { platform, name: normalize(name).ok()? })
+        })
+        .collect()
+}
+
+/// Nom de chaîne tel que la plateforme l'attend, depuis un nom, `#nom` ou
+/// une adresse de chaîne.
+fn normalize(input: &str) -> Result<String, &'static str> {
+    let mut s = input.trim().trim_end_matches('/');
+    if let Some(i) = s.rfind('/') {
+        s = &s[i + 1..];
+    }
+    let s = s.trim_start_matches(['#', '@']).to_ascii_lowercase();
+    if s.is_empty() {
+        return Err("nom vide");
+    }
+    if s.len() > 25 || !s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err("un nom de chaîne n'a que des lettres, des chiffres et _ (25 au plus)");
+    }
+    Ok(s)
+}
+
+struct Line {
+    msg: Message,
+    deleted: bool,
+}
+
+/// Images des emotes, téléchargées une fois par session.
+struct Emotes {
+    tex: HashMap<String, Option<TextureHandle>>,
+    jobs: Option<Sender<String>>,
+    done_tx: Sender<(String, Option<ColorImage>)>,
+    done_rx: Receiver<(String, Option<ColorImage>)>,
+}
+
+impl Default for Emotes {
+    fn default() -> Self {
+        let (done_tx, done_rx) = channel();
+        Self { tex: HashMap::new(), jobs: None, done_tx, done_rx }
+    }
+}
+
+fn fetch_image(url: &str) -> Option<ColorImage> {
+    let mut resp = ureq::get(url).header("User-Agent", "obs-rs-studio").call().ok()?;
+    let bytes = resp.body_mut().with_config().limit(4 << 20).read_to_vec().ok()?;
+    let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    Some(ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()))
+}
+
+impl Emotes {
+    fn get(&mut self, ctx: &egui::Context, url: String) -> Option<&TextureHandle> {
+        if !self.tex.contains_key(&url) {
+            let jobs = self.jobs.get_or_insert_with(|| {
+                // Trois fils de téléchargement : une rafale d'emotes ne bloque
+                // jamais l'interface.
+                let (tx, rx) = channel::<String>();
+                let rx = Arc::new(Mutex::new(rx));
+                for _ in 0..3 {
+                    let (rx, done, ctx) = (rx.clone(), self.done_tx.clone(), ctx.clone());
+                    std::thread::spawn(move || {
+                        loop {
+                            let next = rx.lock().map(|r| r.recv());
+                            let Ok(Ok(url)) = next else { break };
+                            let img = fetch_image(&url);
+                            if done.send((url, img)).is_err() {
+                                break;
+                            }
+                            ctx.request_repaint();
+                        }
+                    });
+                }
+                tx
+            });
+            let _ = jobs.send(url.clone());
+            self.tex.insert(url.clone(), None);
+        }
+        self.tex.get(&url).and_then(|t| t.as_ref())
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        for (url, img) in self.done_rx.try_iter() {
+            if let Some(img) = img {
+                let t = ctx.load_texture(&url, img, TextureOptions::LINEAR);
+                self.tex.insert(url, Some(t));
+            }
+        }
+    }
+}
+
+/// Le multi-chat : connexions, messages, événements.
+pub struct Chat {
+    pub settings: ChatSettings,
+    saved: ChatSettings,
+    hub: Hub,
+    lines: VecDeque<Line>,
+    events: VecDeque<Event>,
+    events_dirty: bool,
+    last_save: Instant,
+    status: HashMap<Channel, Status>,
+    emotes: Emotes,
+    ephemeral: bool,
+    add_platform: Platform,
+    add_name: String,
+    add_error: Option<String>,
+    search: String,
+    event_search: String,
+    /// Emotes tierces (7TV, BTTV, FFZ) : globales, puis par chaîne.
+    third_global: HashMap<String, String>,
+    third_rooms: HashMap<String, HashMap<String, String>>,
+    /// Numéro Twitch déjà demandé pour chaque chaîne.
+    rooms_asked: HashMap<String, String>,
+    third_tx: Sender<(Option<String>, obs_chat::extra::EmoteSet)>,
+    third_rx: Receiver<(Option<String>, obs_chat::extra::EmoteSet)>,
+}
+
+/// Emotes tierces connues pour un message.
+struct Extra<'a> {
+    room: Option<&'a HashMap<String, String>>,
+    global: &'a HashMap<String, String>,
+}
+
+impl Extra<'_> {
+    fn url(&self, word: &str) -> Option<&String> {
+        self.room.and_then(|r| r.get(word)).or_else(|| self.global.get(word))
+    }
+}
+
+impl Chat {
+    /// `ephemeral` : rien n'est lu ni écrit sur le disque (captures).
+    /// `env` : chaînes imposées (`OBS_RS_CHAT`).
+    pub fn new(ephemeral: bool, env: Option<String>) -> Self {
+        let mut settings: ChatSettings =
+            if ephemeral { ChatSettings::default() } else { load_json("chat.json").unwrap_or_default() };
+        if let Some(list) = env {
+            settings.channels = parse_channels(&list);
+        }
+        let events: VecDeque<Event> = if ephemeral {
+            VecDeque::new()
+        } else {
+            load_json::<Vec<Event>>("activite.json").unwrap_or_default().into()
+        };
+        let (third_tx, third_rx) = channel();
+        let mut chat = Self {
+            third_global: HashMap::new(),
+            third_rooms: HashMap::new(),
+            rooms_asked: HashMap::new(),
+            third_tx,
+            third_rx,
+            saved: settings.clone(),
+            settings,
+            hub: Hub::default(),
+            lines: VecDeque::new(),
+            events,
+            events_dirty: false,
+            last_save: Instant::now(),
+            status: HashMap::new(),
+            emotes: Emotes::default(),
+            ephemeral,
+            add_platform: Platform::Twitch,
+            add_name: String::new(),
+            add_error: None,
+            search: String::new(),
+            event_search: String::new(),
+        };
+        if !chat.settings.channels.is_empty() {
+            chat.fetch_third(None);
+        }
+        chat.connect();
+        chat
+    }
+
+    /// Télécharge les emotes tierces globales (`None`) ou d'une chaîne.
+    fn fetch_third(&mut self, room: Option<(String, String)>) {
+        let tx = self.third_tx.clone();
+        std::thread::spawn(move || {
+            let (key, set) = match room {
+                None => (None, obs_chat::extra::global()),
+                Some((channel, id)) => (Some(channel), obs_chat::extra::twitch_channel(&id)),
+            };
+            let _ = tx.send((key, set));
+        });
+    }
+
+    fn connect(&mut self) {
+        let wanted: Vec<Channel> =
+            self.settings.channels.iter().filter(|c| available(c.platform).is_ok()).cloned().collect();
+        self.status.retain(|c, _| wanted.contains(c));
+        self.hub.set_channels(&wanted);
+    }
+
+    /// À chaque image : ce qui est arrivé, puis l'enregistrement.
+    pub fn poll(&mut self, ctx: &egui::Context) {
+        for item in self.hub.drain() {
+            self.apply(item);
+        }
+        self.emotes.poll(ctx);
+        for (key, set) in self.third_rx.try_iter() {
+            let map = match key {
+                None => &mut self.third_global,
+                Some(c) => self.third_rooms.entry(c).or_default(),
+            };
+            map.extend(set);
+        }
+        if self.ephemeral {
+            return;
+        }
+        if self.settings != self.saved {
+            save_json("chat.json", &self.settings);
+            self.saved = self.settings.clone();
+        }
+        if self.events_dirty && self.last_save.elapsed() > Duration::from_secs(2) {
+            self.save_events();
+        }
+    }
+
+    fn save_events(&mut self) {
+        let list: Vec<&Event> = self.events.iter().collect();
+        save_json("activite.json", &list);
+        self.events_dirty = false;
+        self.last_save = Instant::now();
+    }
+
+    fn apply(&mut self, item: Item) {
+        match item {
+            Item::Message(msg) => {
+                self.lines.push_back(Line { msg, deleted: false });
+                while self.lines.len() > MAX_MESSAGES {
+                    self.lines.pop_front();
+                }
+            }
+            Item::Event(e) => {
+                self.events.push_back(e);
+                while self.events.len() > MAX_EVENTS {
+                    self.events.pop_front();
+                }
+                self.events_dirty = true;
+            }
+            Item::Deleted { platform, channel, user_id, message_id } => {
+                for l in &mut self.lines {
+                    let m = &l.msg;
+                    if m.platform == platform
+                        && m.channel == channel
+                        && (user_id.as_deref() == Some(m.user_id.as_str())
+                            || message_id.as_deref() == Some(m.id.as_str()))
+                    {
+                        l.deleted = true;
+                    }
+                }
+            }
+            Item::Cleared { platform, channel } => {
+                for l in &mut self.lines {
+                    if l.msg.platform == platform && l.msg.channel == channel {
+                        l.deleted = true;
+                    }
+                }
+            }
+            Item::Status { platform, channel, status } => {
+                self.status.insert(Channel { platform, name: channel }, status);
+            }
+            Item::Room { platform: Platform::Twitch, channel, id } => {
+                if self.rooms_asked.get(&channel) != Some(&id) {
+                    self.rooms_asked.insert(channel.clone(), id.clone());
+                    self.fetch_third(Some((channel, id)));
+                }
+            }
+            Item::Room { .. } => {}
+        }
+    }
+
+    fn add_channel(&mut self) {
+        let name = match normalize(&self.add_name) {
+            Ok(n) => n,
+            Err(e) => {
+                self.add_error = Some(e.to_owned());
+                return;
+            }
+        };
+        let c = Channel { platform: self.add_platform, name };
+        if self.settings.channels.contains(&c) {
+            self.add_error = Some("cette chaîne est déjà suivie".into());
+            return;
+        }
+        if self.settings.channels.is_empty() {
+            self.fetch_third(None);
+        }
+        self.settings.channels.push(c);
+        self.add_name.clear();
+        self.add_error = None;
+        self.connect();
+    }
+
+    fn remove_channel(&mut self, c: &Channel) {
+        self.settings.channels.retain(|x| x != c);
+        self.connect();
+    }
+
+    // ---------------------------------------------------------------- Chat
+
+    pub fn chat_ui(&mut self, ui: &mut egui::Ui) {
+        let (mut body, mut bar, full) = split_toolbar(ui, "chat");
+        if self.settings.channels.is_empty() {
+            empty(
+                &mut body,
+                icon::CHATS_CIRCLE,
+                "Aucune chaîne suivie",
+                "Le menu « Chaînes », en bas, ajoute une chaîne Twitch : son chat s'affiche ici en direct, sans compte.",
+            );
+        } else {
+            body.add(
+                egui::TextEdit::singleline(&mut self.search)
+                    .hint_text(format!("{}  Rechercher un pseudo ou un message", icon::MAGNIFYING_GLASS))
+                    .desired_width(f32::INFINITY),
+            );
+            body.add_space(4.0);
+            let Chat { lines, settings, emotes, search, third_global, third_rooms, .. } = self;
+            let needle = search.trim().to_lowercase();
+            let many = settings.channels.len() > 1;
+            let mut shown = 0;
+            egui::ScrollArea::vertical().id_salt("chat").stick_to_bottom(true).auto_shrink(false).show(
+                &mut body,
+                |ui| {
+                    for l in lines.iter().filter(|l| {
+                        needle.is_empty()
+                            || l.msg.user.to_lowercase().contains(&needle)
+                            || l.msg.text().to_lowercase().contains(&needle)
+                    }) {
+                        let extra = Extra { room: third_rooms.get(&l.msg.channel), global: third_global };
+                        message_row(ui, l, settings, emotes, &extra, many);
+                        shown += 1;
+                    }
+                    if shown == 0 {
+                        let text = if needle.is_empty() {
+                            "En attente de messages…"
+                        } else {
+                            "Aucun message ne correspond."
+                        };
+                        ui.label(RichText::new(text).color(ICON));
+                    }
+                },
+            );
+        }
+
+        // Barre d'outils du bas, comme celle du mixeur : état des connexions,
+        // menus Chaînes et Options.
+        let total = self.settings.channels.len();
+        let live = self.status.values().filter(|s| **s == Status::Connected).count();
+        let broken = self.status.values().any(|s| matches!(s, Status::Retrying(_)));
+        let (dot, text) = match total {
+            0 => (ICON, "aucune chaîne".to_owned()),
+            n => (
+                if broken {
+                    WARNING
+                } else if live == n {
+                    METER_GREEN
+                } else {
+                    INFO
+                },
+                format!(
+                    "{n} chaîne{} · {live} connectée{}",
+                    if n > 1 { "s" } else { "" },
+                    if live > 1 { "s" } else { "" }
+                ),
+            ),
+        };
+        let (r, _) = bar.allocate_exact_size(Vec2::new(8.0, 8.0), Sense::hover());
+        bar.painter().circle_filled(r.center(), 3.5, dot);
+        bar.label(RichText::new(text).small().color(ICON));
+        bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let opts = ui.add(egui::Button::new(RichText::new(format!("Options  {}", icon::CARET_DOWN)).small()));
+            egui::Popup::menu(&opts)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| self.chat_options(ui));
+            let chans = ui.add(egui::Button::new(RichText::new(format!("Chaînes  {}", icon::CARET_DOWN)).small()));
+            egui::Popup::menu(&chans)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| self.channels_menu(ui));
+        });
+        ui.allocate_rect(full, Sense::hover());
+    }
+
+    /// Les chaînes suivies, avec leur état, puis l'ajout d'une chaîne.
+    fn channels_menu(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(300.0);
+        let mut remove = None;
+        if !self.settings.channels.is_empty() {
+            ui.label(RichText::new("Chaînes suivies").small().color(ICON));
+            for c in &self.settings.channels {
+                let (dot, text) = status_text(self.status.get(c));
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(10.0, 18.0), Sense::hover());
+                    ui.painter().circle_filled(r.center(), 3.5, dot);
+                    ui.label(RichText::new(platform_glyph(c.platform)).color(platform_color(c.platform)));
+                    ui.label(RichText::new(&c.name).color(TITLE)).on_hover_text(&text);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icon_button(ui, icon::TRASH, ICON, "Ne plus suivre").clicked() {
+                            remove = Some(c.clone());
+                        }
+                        ui.label(RichText::new(short_status(self.status.get(c))).small().color(dot))
+                            .on_hover_text(&text);
+                    });
+                });
+            }
+            ui.separator();
+        }
+        if let Some(c) = remove {
+            self.remove_channel(&c);
+        }
+        self.add_form(ui);
+    }
+
+    fn add_form(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Suivre une chaîne").small().color(ICON));
+        ui.horizontal(|ui| {
+            for p in Platform::ALL {
+                let ok = available(p);
+                let r = ui.add_enabled(
+                    ok.is_ok(),
+                    egui::Button::selectable(self.add_platform == p, format!("{}  {}", platform_glyph(p), p.label())),
+                );
+                match ok {
+                    Err(why) => {
+                        r.on_disabled_hover_text(why);
+                    }
+                    Ok(()) => {
+                        if r.clicked() {
+                            self.add_platform = p;
+                        }
+                    }
+                }
+            }
+        });
+        ui.add_space(4.0);
+        ui.label(RichText::new("Chaîne (nom ou adresse)").small().color(ICON));
+        let te = ui.add(egui::TextEdit::singleline(&mut self.add_name).hint_text("zerator").desired_width(250.0));
+        let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let b = ui.add_enabled(!self.add_name.trim().is_empty(), egui::Button::new("Suivre cette chaîne"));
+        if b.clicked() || enter {
+            self.add_channel();
+        }
+        if let Some(e) = &self.add_error {
+            ui.label(RichText::new(e).small().color(WARNING));
+        }
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(
+                "Lecture sans compte : messages, abonnements, abonnements offerts, raids, bits et annonces. \
+                 Les follows demandent la connexion d'un compte Twitch (pas encore).",
+            )
+            .small()
+            .color(ICON),
+        );
+    }
+
+    fn chat_options(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(230.0);
+        let s = &mut self.settings;
+        ui.checkbox(&mut s.show_time, "Heure des messages");
+        ui.checkbox(&mut s.show_platform, "Plateforme et chaîne");
+        ui.checkbox(&mut s.show_badges, "Badges");
+        ui.checkbox(&mut s.show_emotes, "Emotes en images");
+        ui.horizontal(|ui| {
+            ui.label("Taille du texte");
+            ui.add(egui::Slider::new(&mut s.text_size, 11.0..=20.0).step_by(1.0).suffix(" px"));
+        });
+        ui.separator();
+        if ui.add(egui::Button::new(format!("{}  Vider le chat", icon::TRASH)).frame(false)).clicked() {
+            self.lines.clear();
+            ui.close();
+        }
+    }
+
+    // ------------------------------------------------------------ Activité
+
+    pub fn events_ui(&mut self, ui: &mut egui::Ui) {
+        let (mut body, mut bar, full) = split_toolbar(ui, "activite");
+        body.add(
+            egui::TextEdit::singleline(&mut self.event_search)
+                .hint_text(format!("{}  Rechercher un pseudo ou un message", icon::MAGNIFYING_GLASS))
+                .desired_width(f32::INFINITY),
+        );
+        body.add_space(4.0);
+        let needle = self.event_search.trim().to_lowercase();
+        let hidden = &self.settings.hidden;
+        let list: Vec<&Event> = self
+            .events
+            .iter()
+            .rev()
+            .filter(|e| !hidden.contains(&e.kind.family()))
+            .filter(|e| {
+                needle.is_empty()
+                    || e.user.to_lowercase().contains(&needle)
+                    || e.message.to_lowercase().contains(&needle)
+                    || describe(&e.kind).to_lowercase().contains(&needle)
+            })
+            .collect();
+        let shown = list.len();
+        if list.is_empty() {
+            let (title, text) = if self.events.is_empty() {
+                (
+                    "Aucun événement pour l'instant",
+                    "Les abonnements, abonnements offerts, raids, bits et annonces des chaînes suivies \
+                     arrivent ici en direct et restent d'une session à l'autre.",
+                )
+            } else {
+                ("Aucun événement ne correspond", "Les filtres ou la recherche masquent tout.")
+            };
+            empty(&mut body, icon::BELL_RINGING, title, text);
+        } else {
+            egui::ScrollArea::vertical().id_salt("activite").auto_shrink(false).show(&mut body, |ui| {
+                for e in list {
+                    event_row(ui, e);
+                }
+            });
+        }
+
+        // Barre d'outils du bas : compte, menu Filtres, corbeille.
+        let total = self.events.len();
+        let count = if shown == total {
+            format!("{total} événement{}", if total > 1 { "s" } else { "" })
+        } else {
+            format!("{shown} sur {total} événements")
+        };
+        bar.label(RichText::new(count).small().color(ICON));
+        let mut clear = false;
+        bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let r = ui.add_enabled_ui(total > 0, |ui| icon_button(ui, icon::TRASH, ICON, "Effacer l'historique"));
+            clear = r.inner.clicked();
+            let hidden_n = self.settings.hidden.len();
+            let label = if hidden_n == 0 {
+                format!("Filtres  {}", icon::CARET_DOWN)
+            } else {
+                format!("Filtres ({})  {}", EventFamily::ALL.len() - hidden_n, icon::CARET_DOWN)
+            };
+            let f = ui.add(egui::Button::new(RichText::new(label).small()));
+            egui::Popup::menu(&f)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| self.events_filters(ui));
+        });
+        if clear {
+            self.events.clear();
+            self.events_dirty = true;
+        }
+        ui.allocate_rect(full, Sense::hover());
+    }
+
+    fn events_filters(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(240.0);
+        ui.label(RichText::new("Afficher").small().color(ICON));
+        for f in EventFamily::ALL {
+            let n = self.events.iter().filter(|e| e.kind.family() == f).count();
+            let mut on = !self.settings.hidden.contains(&f);
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut on, format!("{}  {}", family_glyph(f), f.label())).changed() {
+                    if on {
+                        self.settings.hidden.retain(|x| *x != f);
+                    } else {
+                        self.settings.hidden.push(f);
+                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(n.to_string()).small().color(ICON));
+                });
+            });
+        }
+        ui.separator();
+        if ui.add_enabled(!self.settings.hidden.is_empty(), egui::Button::new("Tout afficher").frame(false)).clicked() {
+            self.settings.hidden.clear();
+        }
+    }
+}
+
+/// Corps du bloc et barre d'outils du bas (30 px, liseré au-dessus), comme
+/// le mixeur d'OBS.
+fn split_toolbar(ui: &mut egui::Ui, id: &str) -> (egui::Ui, egui::Ui, egui::Rect) {
+    let bar_h = 30.0;
+    let full = ui.available_rect_before_wrap();
+    let body_rect = egui::Rect::from_min_max(full.min, egui::pos2(full.right(), full.bottom() - bar_h));
+    let body = ui.new_child(egui::UiBuilder::new().id_salt((id, "corps")).max_rect(body_rect.shrink(4.0)));
+    let bar_rect = egui::Rect::from_min_max(egui::pos2(full.left(), body_rect.bottom()), full.max);
+    ui.painter().line_segment([bar_rect.left_top(), bar_rect.right_top()], Stroke::new(1.0, BORDER));
+    let bar = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt((id, "outils"))
+            .max_rect(bar_rect.shrink2(Vec2::new(6.0, 2.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    (body, bar, full)
+}
+
+impl Drop for Chat {
+    fn drop(&mut self) {
+        if self.events_dirty && !self.ephemeral {
+            self.save_events();
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Rendu
+
+fn empty(ui: &mut egui::Ui, glyph: &str, title: &str, text: &str) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(24.0);
+        ui.label(RichText::new(glyph).font(FontId::proportional(32.0)).color(ICON));
+        ui.add_space(6.0);
+        ui.label(RichText::new(title).font(medium(14.0)).color(TITLE));
+        ui.add_space(2.0);
+        ui.label(RichText::new(text).small().color(ICON));
+    });
+}
+
+fn platform_glyph(p: Platform) -> &'static str {
+    match p {
+        Platform::Twitch => icon::TWITCH_LOGO,
+        Platform::Kick => "K",
+    }
+}
+
+fn platform_color(p: Platform) -> Color32 {
+    match p {
+        Platform::Twitch => TWITCH,
+        Platform::Kick => KICK,
+    }
+}
+
+fn status_text(s: Option<&Status>) -> (Color32, String) {
+    match s {
+        None | Some(Status::Connecting) => (INFO, "connexion…".into()),
+        Some(Status::Connected) => (METER_GREEN, "connecté, chat lu en direct".into()),
+        Some(Status::Retrying(e)) => (WARNING, format!("coupé ({e}), nouvelle tentative bientôt")),
+        Some(Status::Stopped) => (ICON, "arrêté".into()),
+    }
+}
+
+fn short_status(s: Option<&Status>) -> &'static str {
+    match s {
+        None | Some(Status::Connecting) => "connexion…",
+        Some(Status::Connected) => "connectée",
+        Some(Status::Retrying(_)) => "coupée",
+        Some(Status::Stopped) => "arrêtée",
+    }
+}
+
+/// Couleurs par défaut de Twitch pour les pseudos sans couleur choisie.
+const DEFAULT_COLORS: [[u8; 3]; 15] = [
+    [0xff, 0x00, 0x00],
+    [0x00, 0x00, 0xff],
+    [0x00, 0x80, 0x00],
+    [0xb2, 0x22, 0x22],
+    [0xff, 0x7f, 0x50],
+    [0x9a, 0xcd, 0x32],
+    [0xff, 0x45, 0x00],
+    [0x2e, 0x8b, 0x57],
+    [0xda, 0xa5, 0x20],
+    [0xd2, 0x69, 0x1e],
+    [0x5f, 0x9e, 0xa0],
+    [0x1e, 0x90, 0xff],
+    [0xff, 0x69, 0xb4],
+    [0x8a, 0x2b, 0xe2],
+    [0x00, 0xff, 0x7f],
+];
+
+fn default_color(name: &str) -> [u8; 3] {
+    let h = name.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
+    DEFAULT_COLORS[h as usize % DEFAULT_COLORS.len()]
+}
+
+fn luminance([r, g, b]: [u8; 3]) -> f32 {
+    let f = |c: u8| {
+        let c = f32::from(c) / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+}
+
+/// Éclaircit une couleur de pseudo trop sombre pour le fond du chat.
+fn readable(mut c: [u8; 3]) -> [u8; 3] {
+    for _ in 0..10 {
+        if luminance(c) >= 0.18 {
+            break;
+        }
+        c = c.map(|v| v + ((255 - v) as f32 * 0.25) as u8);
+    }
+    c
+}
+
+fn badge(name: &str) -> Option<(&'static str, Color32, &'static str)> {
+    Some(match name {
+        "broadcaster" => (icon::VIDEO_CAMERA, Color32::from_rgb(0xe9, 0x19, 0x16), "Streamer"),
+        "moderator" => (icon::SWORD, Color32::from_rgb(0x00, 0xc8, 0x05), "Modérateur"),
+        "vip" => (icon::DIAMOND, Color32::from_rgb(0xe0, 0x05, 0xb9), "VIP"),
+        "subscriber" => (icon::STAR, Color32::from_rgb(0xa9, 0x70, 0xff), "Abonné"),
+        "founder" => (icon::STAR, Color32::from_rgb(0xff, 0xb3, 0x1a), "Fondateur"),
+        "partner" | "verified" => (icon::SEAL_CHECK, TWITCH, "Partenaire"),
+        "staff" | "admin" | "global_mod" => {
+            (icon::CROWN, Color32::from_rgb(0xff, 0xb3, 0x1a), "Équipe de la plateforme")
+        }
+        "og" => (icon::CROWN, KICK, "OG"),
+        _ => return None,
+    })
+}
+
+fn local(t: SystemTime) -> chrono::DateTime<chrono::Local> {
+    chrono::DateTime::<chrono::Local>::from(t)
+}
+
+fn message_row(ui: &mut egui::Ui, l: &Line, s: &ChatSettings, emotes: &mut Emotes, extra: &Extra<'_>, many: bool) {
+    let m = &l.msg;
+    let size = s.text_size;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+        if s.show_time {
+            ui.label(RichText::new(local(m.time).format("%H:%M").to_string()).size(size - 2.0).color(ICON));
+        }
+        if s.show_platform {
+            let r = ui.label(RichText::new(platform_glyph(m.platform)).size(size).color(platform_color(m.platform)));
+            r.on_hover_text(format!("{} · {}", m.platform.label(), m.channel));
+            if many {
+                ui.label(RichText::new(&m.channel).size(size - 2.0).color(ICON));
+            }
+        }
+        if s.show_badges {
+            for b in &m.badges {
+                if let Some((g, c, tip)) = badge(b) {
+                    ui.label(RichText::new(g).size(size).color(c)).on_hover_text(tip);
+                }
+            }
+        }
+        let [r, g, b] = readable(m.color.unwrap_or_else(|| default_color(&m.user)));
+        ui.label(RichText::new(format!("{} :", m.user)).font(medium(size)).color(Color32::from_rgb(r, g, b)));
+        if l.deleted {
+            ui.label(RichText::new("message supprimé").italics().size(size).color(ICON));
+            return;
+        }
+        if m.bits > 0 {
+            ui.label(RichText::new(format!("{} {}", icon::DIAMOND, m.bits)).font(medium(size)).color(BITS));
+        }
+        for part in &m.parts {
+            match part {
+                Part::Text(t) => {
+                    // Les mots qui sont des emotes 7TV, BTTV ou FFZ deviennent
+                    // des images ; le reste est groupé en un seul texte.
+                    let mut run = String::new();
+                    for word in t.split_whitespace() {
+                        let url = if s.show_emotes { extra.url(word) } else { None };
+                        let tex = url.and_then(|u| emotes.get(ui.ctx(), u.clone()));
+                        match tex {
+                            Some(t) => {
+                                text_run(ui, &mut run, size);
+                                emote_image(ui, t, word, size);
+                            }
+                            None => {
+                                if !run.is_empty() {
+                                    run.push(' ');
+                                }
+                                run.push_str(word);
+                            }
+                        }
+                    }
+                    text_run(ui, &mut run, size);
+                }
+                Part::Emote { id, code } => {
+                    let tex = if s.show_emotes { emotes.get(ui.ctx(), m.platform.emote_url(id)) } else { None };
+                    match tex {
+                        Some(t) => emote_image(ui, t, code, size),
+                        None => {
+                            ui.label(RichText::new(code).size(size).color(PARAGRAPH));
+                        }
+                    }
+                }
+            }
+        }
+    });
+    ui.add_space(2.0);
+}
+
+fn text_run(ui: &mut egui::Ui, run: &mut String, size: f32) {
+    if !run.is_empty() {
+        ui.label(RichText::new(std::mem::take(run)).size(size).color(PARAGRAPH));
+    }
+}
+
+fn emote_image(ui: &mut egui::Ui, t: &TextureHandle, code: &str, size: f32) {
+    let h = (size * 2.0).round();
+    let w = h * t.aspect_ratio();
+    ui.add(egui::Image::new((t.id(), Vec2::new(w, h)))).on_hover_text(code);
+}
+
+const BITS: Color32 = Color32::from_rgb(0x3f, 0xd3, 0xe8);
+
+fn family_glyph(f: EventFamily) -> &'static str {
+    match f {
+        EventFamily::Subs => icon::STAR,
+        EventFamily::Gifts => icon::GIFT,
+        EventFamily::Raids => icon::USERS_THREE,
+        EventFamily::Bits => icon::DIAMOND,
+        EventFamily::Announcements => icon::MEGAPHONE,
+    }
+}
+
+fn family_color(f: EventFamily) -> Color32 {
+    match f {
+        EventFamily::Subs => Color32::from_rgb(0xa9, 0x70, 0xff),
+        EventFamily::Gifts => Color32::from_rgb(0xff, 0x69, 0xb4),
+        EventFamily::Raids => INFO,
+        EventFamily::Bits => BITS,
+        EventFamily::Announcements => ACCENT_LIGHT,
+    }
+}
+
+fn tier_text(tier: u8) -> String {
+    match tier {
+        0 => " avec Prime".into(),
+        t => format!(" (niveau {t})"),
+    }
+}
+
+fn plural(n: u32, one: &str, many: &str) -> String {
+    format!("{n} {}", if n > 1 { many } else { one })
+}
+
+/// Ce que l'événement dit, après le pseudo.
+fn describe(k: &EventKind) -> String {
+    match k {
+        EventKind::Sub { tier } => format!("s'abonne{}", tier_text(*tier)),
+        EventKind::Resub { tier, months } => format!("se réabonne{} : {months} mois", tier_text(*tier)),
+        EventKind::GiftBomb { tier, count } => {
+            format!("offre {} à la communauté{}", plural(*count, "abonnement", "abonnements"), tier_text(*tier))
+        }
+        EventKind::Gift { tier, recipient } => format!("offre un abonnement à {recipient}{}", tier_text(*tier)),
+        EventKind::Raid { viewers } => format!("lance un raid avec {}", plural(*viewers, "spectateur", "spectateurs")),
+        EventKind::Bits { amount } => format!("envoie {}", plural(*amount, "bit", "bits")),
+        EventKind::Announcement => "fait une annonce".into(),
+    }
+}
+
+/// Une ligne de l'activité, séparée de la suivante par un liseré, comme
+/// les listes d'OBS.
+fn event_row(ui: &mut egui::Ui, e: &Event) {
+    let f = e.kind.family();
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.add_space(2.0);
+        let (r, _) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::hover());
+        ui.painter().text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            family_glyph(f),
+            FontId::proportional(17.0),
+            family_color(f),
+        );
+        ui.vertical(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(RichText::new(&e.user).font(medium(13.0)).color(TITLE));
+                ui.label(RichText::new(describe(&e.kind)).color(PARAGRAPH));
+            });
+            if !e.message.is_empty() {
+                ui.add(egui::Label::new(RichText::new(&e.message).italics().color(PARAGRAPH)).wrap());
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let t = local(e.time);
+                let today = t.date_naive() == chrono::Local::now().date_naive();
+                let when = if today { t.format("%H:%M").to_string() } else { t.format("%d/%m %H:%M").to_string() };
+                ui.label(RichText::new(platform_glyph(e.platform)).small().color(platform_color(e.platform)));
+                ui.label(RichText::new(format!("{} · {when}", e.channel)).small().color(ICON));
+            });
+        });
+    });
+    ui.add_space(6.0);
+    let y = ui.cursor().top();
+    let x = ui.max_rect().x_range();
+    ui.painter().line_segment([egui::pos2(x.min, y), egui::pos2(x.max, y)], Stroke::new(1.0, BORDER));
+    ui.add_space(1.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn msg(id: &str, user_id: &str) -> Item {
+        Item::Message(Message {
+            platform: Platform::Twitch,
+            channel: "chaine".into(),
+            id: id.into(),
+            user_id: user_id.into(),
+            user: "Pseudo".into(),
+            color: None,
+            badges: Vec::new(),
+            parts: vec![Part::Text("salut".into())],
+            bits: 0,
+            time: SystemTime::now(),
+        })
+    }
+
+    #[test]
+    fn noms_de_chaine() {
+        assert_eq!(normalize(" #ZeRaTor "), Ok("zerator".into()));
+        assert_eq!(normalize("https://www.twitch.tv/zerator/"), Ok("zerator".into()));
+        assert!(normalize("deux mots").is_err());
+        assert!(normalize("").is_err());
+        let c = parse_channels("twitch:xqc, kick:absi,inconnu:x");
+        assert_eq!(c.len(), 2);
+        assert_eq!(c[1], Channel { platform: Platform::Kick, name: "absi".into() });
+    }
+
+    #[test]
+    fn suppressions_et_limite() {
+        let mut chat = Chat::new(true, None);
+        chat.apply(msg("a", "1"));
+        chat.apply(msg("b", "2"));
+        chat.apply(msg("c", "1"));
+        chat.apply(Item::Deleted {
+            platform: Platform::Twitch,
+            channel: "chaine".into(),
+            user_id: None,
+            message_id: Some("b".into()),
+        });
+        assert!(!chat.lines[0].deleted && chat.lines[1].deleted);
+        chat.apply(Item::Deleted {
+            platform: Platform::Twitch,
+            channel: "chaine".into(),
+            user_id: Some("1".into()),
+            message_id: None,
+        });
+        assert!(chat.lines.iter().all(|l| l.deleted));
+        for i in 0..MAX_MESSAGES + 20 {
+            chat.apply(msg(&i.to_string(), "3"));
+        }
+        assert_eq!(chat.lines.len(), MAX_MESSAGES);
+        chat.apply(Item::Cleared { platform: Platform::Twitch, channel: "chaine".into() });
+        assert!(chat.lines.iter().all(|l| l.deleted));
+    }
+
+    #[test]
+    fn pseudos_lisibles() {
+        // Bleu pur : trop sombre sur le fond, il est éclairci.
+        assert!(luminance(readable([0, 0, 255])) >= 0.18);
+        // Une couleur déjà claire ne bouge pas.
+        assert_eq!(readable([0xff, 0x69, 0xb4]), [0xff, 0x69, 0xb4]);
+    }
+
+    #[test]
+    fn evenements_decrits() {
+        assert_eq!(describe(&EventKind::Resub { tier: 1, months: 14 }), "se réabonne (niveau 1) : 14 mois");
+        assert_eq!(describe(&EventKind::Sub { tier: 0 }), "s'abonne avec Prime");
+        assert_eq!(
+            describe(&EventKind::GiftBomb { tier: 1, count: 5 }),
+            "offre 5 abonnements à la communauté (niveau 1)"
+        );
+        assert_eq!(describe(&EventKind::Raid { viewers: 1 }), "lance un raid avec 1 spectateur");
+    }
+}

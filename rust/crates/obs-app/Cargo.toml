@@ -16,6 +16,9 @@ obs-data.workspace = true
 obs-config.workspace = true
 obs-scene.workspace = true
 obs-audio.workspace = true
+obs-chat.workspace = true
+ureq = "3"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 eframe = "0.38"
 egui-phosphor = "0.15"
 cpal = "0.18"
