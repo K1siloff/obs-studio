@@ -12,9 +12,25 @@ use obs_scene::Source;
 /// Transitions proposées : les deux qu'OBS crée toujours, puis celles de
 /// la collection.
 pub fn names(l: &Loaded) -> Vec<String> {
-    let mut names = vec!["Fondu".to_owned(), "Coupure".to_owned()];
+    // `InitDefaultTransitions` : Coupure puis Fondu (ordre d'enregistrement
+    // d'obs-transitions), puis celles de la collection.
+    let mut names = vec!["Coupure".to_owned(), "Fondu".to_owned()];
     names.extend(l.transitions.iter().filter(|n| !names.contains(n)).cloned().collect::<Vec<_>>());
     names
+}
+
+/// Type et réglages de la transition `name` : Fondu et Coupure, toujours
+/// là, puis celles de la collection (`LoadTransitions` : `name`, `id`,
+/// `settings`).
+pub fn definition(l: &Loaded, name: &str) -> Option<(String, obs_data::Data)> {
+    if let Some(d) = l.transition_defs.iter().find(|(n, _, _)| n == name) {
+        return Some((d.1.clone(), d.2.clone()));
+    }
+    match name {
+        "Fondu" => Some(("fade_transition".into(), obs_data::Data::new())),
+        "Coupure" => Some(("cut_transition".into(), obs_data::Data::new())),
+        _ => None,
+    }
 }
 
 /// Ce que le menu montre d'une scène.

@@ -510,17 +510,19 @@ impl App {
     fn projector_content_ui(&mut self, ui: &mut egui::Ui, area: Rect, kind: &ProjKind, id: u64) {
         let key = format!("projecteur-{id}");
         match kind {
+            // Hors mode studio, l'aperçu est la sortie.
             ProjKind::Preview => {
                 let s = self.scene.clone();
-                self.canvas(ui, area, &s, false, &key);
+                let output = !self.studio;
+                self.canvas(ui, area, &s, false, &key, output);
             }
             ProjKind::Program => {
                 let s = self.program.clone();
-                self.canvas(ui, area, &s, false, &key);
+                self.canvas(ui, area, &s, false, &key, true);
             }
             ProjKind::Scene(s) => {
                 let s = s.clone();
-                self.canvas(ui, area, &s, false, &key);
+                self.canvas(ui, area, &s, false, &key, false);
             }
             ProjKind::Source(uuid) => {
                 let Ok(l) = &self.loaded else { return };

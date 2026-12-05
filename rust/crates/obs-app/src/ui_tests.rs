@@ -3379,7 +3379,9 @@ fn rendu_des_scenes_par_le_moteur_video() {
     };
     h.state_mut().video = Some(v);
     h.run_steps(2);
-    let (w, hh, img) = h.state().video.as_ref().unwrap().read("A").unwrap();
+    // Hors mode studio, l'aperçu montre la sortie du programme (scène A).
+    let out = crate::video::Video::OUTPUT;
+    let (w, hh, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
     let px = |x: u32, y: u32| {
         let i = ((y * w + x) * 4) as usize;
         [img[i], img[i + 1], img[i + 2], img[i + 3]]
@@ -3393,7 +3395,7 @@ fn rendu_des_scenes_par_le_moteur_video() {
     });
     h.state_mut().refresh();
     h.run_steps(2);
-    let (_, _, img) = h.state().video.as_ref().unwrap().read("A").unwrap();
+    let (_, _, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
     let px = |x: u32, y: u32| {
         let i = ((y * w + x) * 4) as usize;
         [img[i], img[i + 1], img[i + 2], img[i + 3]]
@@ -3413,7 +3415,7 @@ fn rendu_des_scenes_par_le_moteur_video() {
     });
     h.state_mut().refresh();
     h.run_steps(2);
-    let (_, _, img) = h.state().video.as_ref().unwrap().read("A").unwrap();
+    let (_, _, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
     let white = (0..300)
         .flat_map(|y| (1000..1600).map(move |x| (x, y)))
         .filter(|&(x, y)| {
@@ -3422,4 +3424,260 @@ fn rendu_des_scenes_par_le_moteur_video() {
         })
         .count();
     assert!(white > 1000, "{white}");
+}
+
+/// Transition de scène (Fondu) et transition d'affichage d'un élément,
+/// rendues par le moteur vidéo et relues à mi-course.
+#[test]
+fn transitions_rendues_par_le_moteur_video() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    let out = crate::video::Video::OUTPUT;
+    let read = |h: &Harness<'static, App>, x: u32, y: u32| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
+        let i = ((y * w + x) * 4) as usize;
+        [img[i], img[i + 1], img[i + 2], img[i + 3]]
+    };
+    let near = |p: [u8; 4], q: [u8; 4]| p.iter().zip(q).all(|(a, b)| a.abs_diff(b) <= 2);
+    assert_eq!(read(&h, 960, 540), [0xD1, 0xD1, 0xD1, 255]);
+
+    // Transition d'affichage (Fondu, 10 s) du fond : masqué puis réaffiché.
+    let fond = h.state().loaded.as_ref().unwrap().scene("A").unwrap().1.items[0].id;
+    let set_visible = |h: &mut Harness<'static, App>, visible: bool| {
+        h.state_mut().doc.as_mut().unwrap().edit_scene_quiet("A", |sc| {
+            let it = sc.items.iter_mut().find(|i| i.id == fond).unwrap();
+            it.visible = visible;
+            it.show_transition = obs_scene::ItemTransition {
+                transition: Some(obs_scene::TransitionRef {
+                    id: "fade_transition".into(),
+                    versioned_id: "fade_transition".into(),
+                    name: "Fondu".into(),
+                    settings: obs_data::Data::new(),
+                }),
+                duration: 10_000,
+            };
+        });
+        h.state_mut().refresh();
+        h.run_steps(1);
+    };
+    set_visible(&mut h, false);
+    assert_eq!(read(&h, 960, 540), [0, 0, 0, 0]);
+    set_visible(&mut h, true);
+    h.state_mut().video.as_mut().unwrap().rewind(std::time::Duration::from_secs(5));
+    h.run_steps(1);
+    // FadeSingle à 0,5 : D1 linéarisé × 0,5, prémultiplié.
+    assert!(near(read(&h, 960, 540), [153, 153, 153, 128]), "{:?}", read(&h, 960, 540));
+    h.state_mut().video.as_mut().unwrap().rewind(std::time::Duration::from_secs(6));
+    h.run_steps(1);
+    assert_eq!(read(&h, 960, 540), [0xD1, 0xD1, 0xD1, 255]);
+
+    // Fondu de A vers B (vide), 10 s : à mi-course, mélange des valeurs
+    // sRGB (non linéaire) avec le transparent.
+    h.state_mut().doc.as_mut().unwrap().set_transition("Fondu", 10_000);
+    h.state_mut().refresh();
+    h.state_mut().pick_scene("B".into());
+    h.run_steps(1);
+    h.state_mut().video.as_mut().unwrap().rewind(std::time::Duration::from_secs(5));
+    h.run_steps(1);
+    // (Quelques dizaines de millisecondes réelles s'écoulent entre les pas.)
+    let mid = read(&h, 960, 540);
+    assert!(mid.iter().zip([105u8, 105, 105, 128]).all(|(a, b)| a.abs_diff(b) <= 6), "{mid:?}");
+    // Finie : B seule.
+    h.state_mut().video.as_mut().unwrap().rewind(std::time::Duration::from_secs(6));
+    h.run_steps(1);
+    assert_eq!(read(&h, 960, 540), [0, 0, 0, 0]);
+
+    // Coupure : bascule immédiate vers A.
+    h.state_mut().doc.as_mut().unwrap().set_transition("Coupure", 10_000);
+    h.state_mut().refresh();
+    h.state_mut().pick_scene("A".into());
+    h.run_steps(2);
+    assert_eq!(read(&h, 960, 540), [0xD1, 0xD1, 0xD1, 255]);
+}
+
+/// Dock des transitions : ajouter un glissement (nom proposé, fenêtre de
+/// propriétés avec l'aperçu A/B), le prévisualiser, le renommer, le
+/// supprimer.
+#[test]
+fn dock_des_transitions_ajouter_renommer_supprimer() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let gpu = crate::video::Video::new(None);
+    let has_gpu = gpu.is_some();
+    h.state_mut().video = gpu;
+    h.get_by_label("Ajouter une transition").click();
+    h.run_steps(2);
+    h.get_by_label("Glissement").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Veuillez entrer le nom de la transition").is_some());
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let c = saved(&mut h, &dir);
+    assert_eq!(c.current_transition(), "Glissement");
+    let tr: Vec<(String, String)> = c
+        .data
+        .get_array("transitions")
+        .into_iter()
+        .flatten()
+        .map(|d| (d.get_string("name").to_owned(), d.get_string("id").to_owned()))
+        .collect();
+    assert_eq!(tr, vec![("Glissement".to_owned(), "slide_transition".to_owned())]);
+    // La fenêtre de propriétés s'ouvre, avec l'aperçu et sa direction.
+    assert!(h.query_by_label_contains("Propriétés pour « Glissement »").is_some());
+    assert!(h.query_all_by_label("Direction").next().is_some());
+    if has_gpu {
+        let corner = |h: &Harness<'static, App>| {
+            let (w, _, img) = h.state().video.as_ref().unwrap().read("\u{0}apercu-transition").unwrap();
+            let i = ((10 * w + 10) * 4) as usize;
+            [img[i], img[i + 1], img[i + 2], img[i + 3]]
+        };
+        // Scène A : 0xFFB26F52 (ABGR).
+        assert_eq!(corner(&h), [0x52, 0x6F, 0xB2, 255]);
+        h.get_by_label_contains("Prévisualiser la transition").click();
+        h.run_steps(2);
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        h.run_steps(2);
+        // Arrivée sur B : 0xFF6FB252.
+        assert_eq!(corner(&h), [0x52, 0xB2, 0x6F, 255]);
+    }
+    h.get_by_label("OK").click();
+    h.run_steps(2);
+
+    // Renommer (bouton Propriétés du dock).
+    h.get_by_label("Propriétés de la transition").click();
+    h.run_steps(2);
+    h.get_by_label("Renommer").click();
+    h.run_steps(2);
+    // Nom pris : refusé, la fenêtre reste ouverte.
+    if let Some(crate::transitions_dock::TrAsk::Name { text, .. }) = h.state_mut().tr_ask.as_mut() {
+        *text = "Fondu".into();
+    }
+    h.run_steps(1);
+    h.get_by_label("OK").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Ce nom existe déjà").is_some());
+    if let Some(crate::transitions_dock::TrAsk::Name { text, .. }) = h.state_mut().tr_ask.as_mut() {
+        *text = "Mon glissement".into();
+    }
+    h.run_steps(1);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let c = saved(&mut h, &dir);
+    assert_eq!(c.current_transition(), "Mon glissement");
+
+    // Supprimer : confirmation, puis la dernière de la liste (Fondu).
+    h.get_by_label("Supprimer la transition").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Êtes-vous sûr de vouloir supprimer 'Mon glissement' ?").is_some());
+    h.get_by_label("Oui").click();
+    h.run_steps(3);
+    let c = saved(&mut h, &dir);
+    assert_eq!(c.current_transition(), "Fondu");
+    assert_eq!(c.data.get_array("transitions").map_or(0, |a| a.len()), 0);
+}
+
+/// Mode studio : barre en T (transition manuelle annulée puis finie,
+/// échange des scènes), transition rapide « Fondu au noir » aller-retour,
+/// copie privée de la scène au programme.
+#[test]
+fn mode_studio_barre_en_t_et_fondu_au_noir() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.state_mut().set_studio(true);
+    h.run_steps(2);
+    let out = crate::video::Video::OUTPUT;
+    let center = |h: &Harness<'static, App>| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
+        let i = ((540 * w + 960) * 4) as usize;
+        [img[i], img[i + 1], img[i + 2], img[i + 3]]
+    };
+    let rewind = |h: &mut Harness<'static, App>, ms: u64| {
+        h.state_mut().video.as_mut().unwrap().rewind(std::time::Duration::from_millis(ms));
+        h.run_steps(1);
+    };
+    assert_eq!(center(&h), [0xD1, 0xD1, 0xD1, 255]);
+    // Panneau du mode studio : transitions rapides par défaut.
+    assert!(h.query_by_label("Coupure").is_some());
+    assert!(h.query_by_label("Fondu (300ms)").is_some());
+    assert!(h.query_by_label("Fondu au noir (300ms)").is_some());
+    assert!(h.query_by_label("Barre en T").is_some());
+
+    // B à l'aperçu, barre en T à mi-course puis relâchée près du début :
+    // annulée, A reste.
+    h.state_mut().pick_scene("B".into());
+    h.run_steps(1);
+    h.state_mut().tbar_changed(600);
+    rewind(&mut h, 2000);
+    let mid = center(&h);
+    assert!(mid[3] > 60 && mid[3] < 200, "{mid:?}");
+    assert_eq!(h.state().program, "B");
+    h.state_mut().tbar = 50;
+    h.state_mut().tbar_changed(50);
+    h.state_mut().tbar_released();
+    h.run_steps(2);
+    assert_eq!(h.state().program, "A");
+    assert_eq!(center(&h), [0xD1, 0xD1, 0xD1, 255]);
+
+    // Jusqu'au bout : B au programme, puis A revient à l'aperçu (échange).
+    h.state_mut().pick_scene("B".into());
+    h.run_steps(1);
+    h.state_mut().tbar_changed(1000);
+    h.state_mut().tbar = 1023;
+    h.state_mut().tbar_released();
+    rewind(&mut h, 2000);
+    h.run_steps(2);
+    assert_eq!(h.state().program, "B");
+    assert_eq!(center(&h), [0, 0, 0, 0]);
+    assert_eq!(h.state().scene, "A");
+
+    // Transition (bouton) : A au programme, avec sa copie privée : masquer
+    // le fond dans l'aperçu ne change pas le programme.
+    h.state_mut().transition();
+    h.run_steps(1);
+    rewind(&mut h, 2000);
+    h.run_steps(1);
+    assert_eq!(h.state().program, "A");
+    assert_eq!(center(&h), [0xD1, 0xD1, 0xD1, 255]);
+    let fond = h.state().loaded.as_ref().unwrap().scene("A").unwrap().1.items[0].id;
+    h.state_mut().doc.as_mut().unwrap().edit_scene_quiet("A", |sc| {
+        sc.items.iter_mut().find(|i| i.id == fond).unwrap().visible = false;
+    });
+    h.state_mut().refresh();
+    h.run_steps(2);
+    assert_eq!(center(&h), [0xD1, 0xD1, 0xD1, 255]);
+    h.state_mut().doc.as_mut().unwrap().edit_scene_quiet("A", |sc| {
+        sc.items.iter_mut().find(|i| i.id == fond).unwrap().visible = true;
+    });
+    h.state_mut().refresh();
+    h.run_steps(1);
+
+    // Fondu au noir, puis retour vers la scène qui était à l'aperçu au
+    // moment du fondu (`prevFTBSource` d'OBS) : A, remise à l'aperçu.
+    assert_eq!(h.state().scene, "B");
+    h.state_mut().pick_scene("A".into());
+    h.run_steps(1);
+    h.state_mut().trigger_quick(3);
+    h.run_steps(1);
+    rewind(&mut h, 1000);
+    h.run_steps(1);
+    assert_eq!(center(&h), [0, 0, 0, 0]);
+    assert!(h.state().ftb.is_some());
+    h.state_mut().trigger_quick(3);
+    h.run_steps(1);
+    rewind(&mut h, 1000);
+    h.run_steps(1);
+    assert!(h.state().ftb.is_none());
+    assert_eq!(h.state().program, "A");
+    assert_eq!(center(&h), [0xD1, 0xD1, 0xD1, 255]);
 }

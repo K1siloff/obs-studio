@@ -307,7 +307,7 @@ impl App {
             };
             painter.rect_filled(rect(o, g.scene), 0.0, color);
             painter.rect_filled(rect(o + t, g.si()), 0.0, BACKGROUND);
-            self.canvas(ui, rect(o + t, g.si()), name, false, &format!("{key}-scene-{i}"));
+            self.canvas(ui, rect(o + t, g.si()), name, false, &format!("{key}-scene-{i}"), false);
             if cfg.names {
                 labels.push((o.x, g.scene.x, o.y + g.scene.y, name.clone(), g.label_font(false)));
             }
@@ -318,12 +318,12 @@ impl App {
             // Hors mode studio, l'aperçu montre la sortie, comme le programme.
             let shown = if studio { preview.clone() } else { program.clone() };
             painter.rect_filled(rect(pvw, g.ppi()), 0.0, BACKGROUND);
-            self.canvas(ui, rect(pvw, g.ppi()), &shown, false, &format!("{key}-apercu"));
+            self.canvas(ui, rect(pvw, g.ppi()), &shown, false, &format!("{key}-apercu"), !studio);
             if cfg.areas {
                 crate::preview_guides::safe_areas(&painter, rect(pvw, g.ppi()), ui.ctx().pixels_per_point());
             }
             painter.rect_filled(rect(prg, g.ppi()), 0.0, BACKGROUND);
-            self.canvas(ui, rect(prg, g.ppi()), &program, false, &format!("{key}-programme"));
+            self.canvas(ui, rect(prg, g.ppi()), &program, false, &format!("{key}-programme"), true);
             if cfg.names {
                 let big = g.label_font(true);
                 labels.push((pvw.x - THICKNESS, g.pvwprg.x, pvw_bottom, "Aperçu".into(), big));

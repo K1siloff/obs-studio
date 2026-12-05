@@ -540,6 +540,108 @@ impl Doc {
         self.coll.data.set_int("transition_duration", ms);
     }
 
+    // ------------------------------------------------------- transitions
+
+    /// `AddTransition` : la transition rejoint `transitions` (nom, type,
+    /// réglages) et devient la transition en cours. OBS n'en fait pas une
+    /// étape d'annulation.
+    pub fn add_transition(&mut self, name: &str, id: &str) {
+        let mut d = Data::new();
+        d.set_string("name", name);
+        d.set_string("id", id);
+        d.set_obj("settings", Data::new());
+        if self.coll.data.get_array_mut("transitions").is_none() {
+            self.coll.data.set_array("transitions", obs_data::DataArray::new());
+        }
+        if let Some(a) = self.coll.data.get_array_mut("transitions") {
+            a.push(d);
+        }
+        self.set_top("current_transition", name);
+        self.touch();
+    }
+
+    /// `RenameTransition` : seule la transition change de nom (les scènes
+    /// qui la forcent la désignent encore par l'ancien, comme dans OBS).
+    pub fn rename_transition(&mut self, old: &str, new: &str) {
+        if let Some(a) = self.coll.data.get_array_mut("transitions") {
+            for d in a.iter_mut() {
+                if d.get_string("name") == old {
+                    d.set_string("name", new);
+                }
+            }
+        }
+        if self.coll.current_transition() == old {
+            self.set_top("current_transition", new);
+        }
+        // Les transitions rapides suivent la transition renommée.
+        if let Some(a) = self.coll.data.get_array_mut("quick_transitions") {
+            for d in a.iter_mut() {
+                if d.get_string("name") == old {
+                    d.set_string("name", new);
+                }
+            }
+        }
+        self.touch();
+    }
+
+    /// `on_transitionRemove_clicked` : retirée, la dernière de la liste
+    /// (Coupure, Fondu, puis celles de la collection) devient la transition
+    /// en cours.
+    pub fn remove_transition(&mut self, name: &str) {
+        let mut last = "Fondu".to_owned();
+        // Ses transitions rapides disparaissent avec elle.
+        if let Some(a) = self.coll.data.get_array_mut("quick_transitions") {
+            a.retain(|d| d.get_string("name") != name);
+        }
+        if let Some(a) = self.coll.data.get_array_mut("transitions") {
+            a.retain(|d| d.get_string("name") != name);
+            if let Some(d) = a.iter().rfind(|d| !d.get_string("name").is_empty()) {
+                last = d.get_string("name").to_owned();
+            }
+        }
+        self.set_top("current_transition", &last);
+        self.touch();
+    }
+
+    /// `SaveQuickTransitions` : nom de la transition, durée, identifiant,
+    /// fondu au noir ; les touches déjà rangées pour cet identifiant sont
+    /// gardées.
+    pub fn set_quick_transitions(&mut self, list: &[crate::studio_options::QuickDef]) {
+        let old: Vec<Data> = self.coll.data.get_array("quick_transitions").into_iter().flatten().cloned().collect();
+        let mut a = obs_data::DataArray::new();
+        for q in list {
+            let mut d = Data::new();
+            d.set_string("name", &q.name);
+            d.set_int("duration", q.duration);
+            let hotkeys = old
+                .iter()
+                .find(|o| o.get_int("id") == q.id)
+                .and_then(|o| o.get_array("hotkeys").cloned())
+                .unwrap_or_default();
+            d.set_array("hotkeys", hotkeys);
+            d.set_int("id", q.id);
+            d.set_bool("fade_to_black", q.ftb);
+            a.push(d);
+        }
+        self.coll.data.set_array("quick_transitions", a);
+        self.touch();
+    }
+
+    /// Réglages d'une transition de la collection (fenêtre Propriétés).
+    pub fn edit_transition_settings(&mut self, name: &str, f: impl FnOnce(&mut Data)) -> bool {
+        let Some(a) = self.coll.data.get_array_mut("transitions") else { return false };
+        let Some(d) = a.iter_mut().find(|d| d.get_string("name") == name) else { return false };
+        let mut settings = d.get_obj("settings").cloned().unwrap_or_default();
+        let before = settings.clone();
+        f(&mut settings);
+        if settings == before {
+            return false;
+        }
+        d.set_obj("settings", settings);
+        self.touch();
+        true
+    }
+
     // ------------------------------------------------------------ scènes
 
     fn new_source_data(&self, name: &str, id: &str, versioned: &str) -> Data {

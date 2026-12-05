@@ -19,6 +19,7 @@ impl App {
         scene_name: &str,
         interactive: bool,
         id: &str,
+        output: bool,
     ) -> Option<Affine2> {
         let Ok(l) = &self.loaded else { return None };
         let base = l.base;
@@ -44,7 +45,11 @@ impl App {
         let overflow_slot = painter.add(Shape::Noop);
         painter.rect_filled(canvas, 0.0, Color32::BLACK);
         // Rendu du moteur vidéo, si le GPU est là.
-        let rendered = self.video.as_mut().and_then(|v| v.scene(ui.ctx(), l, scene_name));
+        // `output` : la sortie du programme, avec la transition en cours.
+        let rendered = self
+            .video
+            .as_mut()
+            .and_then(|v| if output { v.output(ui.ctx(), l) } else { v.scene(ui.ctx(), l, scene_name) });
         if let Some(tex) = rendered {
             painter.with_clip_rect(canvas).image(
                 tex,
@@ -174,7 +179,7 @@ impl App {
             None
         } else if self.studio {
             // Côte à côte, ou l'un au-dessus de l'autre (`StudioPortraitLayout`).
-            let mid = 76.0;
+            let mid = if self.general.studio.portrait { 190.0 } else { 170.0 };
             let opts = self.general.studio;
             let (left, right) = if opts.portrait {
                 let half = (area.height() - mid) / 2.0;
@@ -209,8 +214,8 @@ impl App {
             }
             let top = if opts.labels { 32.0 } else { 8.0 };
             let inner = |r: Rect| Rect::from_min_max(r.min + Vec2::new(8.0, top), r.max - Vec2::new(8.0, 8.0));
-            let f = self.canvas(ui, inner(left), &scene, true, "apercu");
-            self.canvas(ui, inner(right), &program, false, "programme");
+            let f = self.canvas(ui, inner(left), &scene, true, "apercu", false);
+            self.canvas(ui, inner(right), &program, false, "programme", true);
             // Clic droit sur le programme (`ProgramViewContextMenuRequested`).
             let mut pcmd = None;
             ui.interact(inner(right), ui.scope_id().with("programme-menu"), Sense::click()).context_menu(|ui| {
@@ -226,63 +231,40 @@ impl App {
                 self.run(c);
             }
 
-            // Bouton de transition entre les deux (flèche vers le bas en
-            // disposition verticale).
-            let (bsize, arrow) = if opts.portrait {
-                (Vec2::new(120.0, 56.0), icon::ARROW_FAT_DOWN)
+            // Entre les deux : bouton Transition, options, transitions
+            // rapides et barre en T (`CreateProgramOptions`).
+            let mid_rect = if opts.portrait {
+                Rect::from_center_size(area.center(), Vec2::new(area.width().min(320.0), mid))
             } else {
-                (Vec2::new(60.0, 74.0), icon::ARROW_FAT_RIGHT)
+                Rect::from_center_size(area.center(), Vec2::new(mid, area.height().min(420.0)))
             };
-            let br = Rect::from_center_size(area.center(), bsize);
-            let resp = ui.interact(br, ui.scope_id().with("transition"), Sense::click());
-            let same = scene == program;
-            let fill = if same {
-                BORDER()
-            } else if resp.hovered() {
-                ACCENT()
-            } else {
-                ACCENT().linear_multiply(0.85)
-            };
-            p.rect_filled(br, 4.0, fill);
-            let ink = if same { ICON() } else { SECTION() };
-            p.text(br.center() - Vec2::new(0.0, 10.0), Align2::CENTER_CENTER, arrow, FontId::proportional(22.0), ink);
-            p.text(br.center() + Vec2::new(0.0, 18.0), Align2::CENTER_CENTER, "Transition", medium(11.0), ink);
-            let (tname, tms) = match &self.loaded {
-                Ok(l) => (l.transition.clone(), l.transition_ms),
-                Err(_) => (String::new(), 0),
-            };
-            let tip = format!(
-                "Passe « {scene} » au programme.\nTransition enregistrée : « {tname} », {tms} ms. Le changement est \
-                 immédiat tant que le moteur vidéo (phase 4) ne dessine pas les transitions."
-            );
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() && !same {
-                self.transition();
-            }
+            self.program_options(ui, mid_rect);
             f
         } else {
             // Marge haute : place pour la poignée de rotation au-dessus du cadre.
             let inner = Rect::from_min_max(area.min + Vec2::new(12.0, 30.0), area.max - Vec2::new(12.0, 12.0));
-            self.canvas(ui, inner, &scene, true, "apercu")
+            self.canvas(ui, inner, &scene, true, "apercu", true)
         };
 
-        // Indication discrète : le rendu vidéo n'est pas encore porté.
-        let painter = ui.painter();
-        let text = format!("{}  Aperçu sans rendu vidéo (phase 4)", icon::INFO);
-        // Pastille sombre posée sur l'aperçu : texte clair quel que soit le
-        // thème.
-        let ink = Color32::from_rgb(0xe1, 0xe1, 0xe1);
-        let g = painter.layout_no_wrap(text, text_font(12.0), ink);
-        let r = Rect::from_min_size(
-            Pos2::new(avail.right() - g.size().x - 34.0, avail.top() + (if self.studio { 4.0 } else { 22.0 })),
-            g.size() + egui::vec2(14.0, 8.0),
-        );
-        painter.rect_filled(r, 4.0, Color32::from_rgba_unmultiplied(9, 22, 29, 210));
-        painter.galley(r.min + egui::vec2(7.0, 4.0), g, ink);
-        ui.interact(r, ui.scope_id().with("info-apercu"), Sense::hover()).on_hover_text(
-            "Les images, les couleurs, les scènes imbriquées et les groupes sont placés par le moteur Rust avec le \
-             calcul de transformation d'OBS. Les captures (jeu, fenêtre, caméra, navigateur) montrent leur cadre ou \
-             leur point d'ancrage en attendant le moteur vidéo. Clique sur un élément pour le choisir.",
-        );
+        // Indication discrète : une source de la scène n'a pas encore
+        // d'image (captures, média, navigateur…).
+        if let Some(missing) = self.unrendered_sources(&scene) {
+            let painter = ui.painter();
+            let text = format!("{}  Sans image pour l'instant : {missing}", icon::INFO);
+            // Pastille sombre posée sur l'aperçu : texte clair quel que soit
+            // le thème.
+            let ink = Color32::from_rgb(0xe1, 0xe1, 0xe1);
+            let g = painter.layout_no_wrap(text, text_font(12.0), ink);
+            let r = Rect::from_min_size(
+                Pos2::new(avail.right() - g.size().x - 34.0, avail.top() + (if self.studio { 4.0 } else { 22.0 })),
+                g.size() + egui::vec2(14.0, 8.0),
+            );
+            painter.rect_filled(r, 4.0, Color32::from_rgba_unmultiplied(9, 22, 29, 210));
+            painter.galley(r.min + egui::vec2(7.0, 4.0), g, ink);
+            ui.interact(r, ui.scope_id().with("info-apercu"), Sense::hover()).on_hover_text(
+                "Images, couleurs, textes, scènes imbriquées et groupes sont rendus par le moteur vidéo ; ces                  sources-là montrent leur cadre en attendant leur capture ou leur lecture.",
+            );
+        }
 
         if self.studio || self.view.preview {
             self.zoom_bar(ui, zoom_rect, side);
@@ -459,5 +441,35 @@ impl App {
         if let Some(c) = cmd {
             self.run(c);
         }
+    }
+}
+
+/// Types que le moteur vidéo rend.
+const RENDERED: [&str; 5] = ["color_source", "image_source", "text_gdiplus", "scene", "group"];
+/// Sources sans image.
+const AUDIO_ONLY: [&str; 3] = ["wasapi_input_capture", "wasapi_output_capture", "wasapi_process_output_capture"];
+
+impl App {
+    /// Noms des types de sources visibles de la scène (et de ses scènes
+    /// imbriquées) qui n'ont pas encore d'image.
+    fn unrendered_sources(&self, scene: &str) -> Option<String> {
+        let l = self.loaded.as_ref().ok()?;
+        let mut kinds: Vec<String> = Vec::new();
+        let mut stack = vec![(scene.to_owned(), 0)];
+        while let Some((name, depth)) = stack.pop() {
+            let Some((_, sc)) = l.scene_or_group(&name) else { continue };
+            for item in sc.items.iter().filter(|i| i.visible) {
+                let Some(src) = l.source(&item.source_uuid) else { continue };
+                if matches!(src.id.as_str(), "scene" | "group") && depth < 16 {
+                    stack.push((src.name.clone(), depth + 1));
+                } else if !RENDERED.contains(&src.id.as_str()) && !AUDIO_ONLY.contains(&src.id.as_str()) {
+                    let k = crate::model::type_label(&src.id).to_owned();
+                    if !kinds.contains(&k) {
+                        kinds.push(k);
+                    }
+                }
+            }
+        }
+        (!kinds.is_empty()).then(|| kinds.join(", "))
     }
 }

@@ -69,9 +69,11 @@ mod settings_hotkeys;
 mod settings_output;
 mod settings_stream;
 mod stream_checks;
+mod studio_options;
 mod switch;
 mod theme;
 mod themes;
+mod transitions_dock;
 mod tray;
 #[cfg(test)]
 mod ui_tests;
@@ -316,6 +318,20 @@ struct App {
     /// ouverture demandée (scène, élément, affichage).
     trans_props: Option<item_transition::TransProps>,
     open_trans_props: Option<(String, i64, bool)>,
+    /// Dock des transitions : question en cours et fenêtre Propriétés.
+    tr_ask: Option<transitions_dock::TrAsk>,
+    /// Mode studio (`OBSBasic` : `prevFTBSource`, `lastProgramScene`,
+    /// `swapScene`, barre en T, options, transitions rapides).
+    ftb: Option<String>,
+    last_program: String,
+    swap_scene: Option<String>,
+    tbar: i32,
+    tbar_active: bool,
+    dup_mode: bool,
+    swap_mode: bool,
+    edit_props_mode: bool,
+    quick: Vec<studio_options::QuickDef>,
+    tr_props: Option<transitions_dock::SceneTransProps>,
     /// Ouverture de la confirmation, pour son fondu.
     confirm_at: Instant,
     /// Page affichée à l'image précédente, et moment du changement (fondu).
@@ -605,6 +621,17 @@ impl App {
             copied_transition: None,
             trans_props: None,
             open_trans_props: None,
+            tr_ask: None,
+            ftb: None,
+            last_program: String::new(),
+            swap_scene: None,
+            tbar: 0,
+            tbar_active: false,
+            dup_mode: true,
+            swap_mode: true,
+            edit_props_mode: false,
+            quick: Vec::new(),
+            tr_props: None,
             confirm_at: Instant::now(),
             shown_page: page,
             page_at: Instant::now(),
@@ -686,6 +713,7 @@ impl App {
         app.general = settings_general::General::read(app.dir.as_deref());
         app.tray_cfg = tray::TrayCfg::read(app.dir.as_deref());
         app.mv_cfg = multiview::MvCfg::read(app.dir.as_deref());
+        app.read_studio_modes();
         app.browser_docks = browser_docks::read(app.dir.as_deref());
         app.sync_browser_layout();
         app.interface = a11y::startup(egui_ctx, app.dir.as_deref(), app.layout.ephemeral);
@@ -767,6 +795,7 @@ impl App {
                 for line in l.log_scenes() {
                     log::info!("{line}");
                 }
+                self.quick = studio_options::load_quick(&d.coll.data, &scene_transition::names(&l));
                 self.loaded = Ok(l);
                 self.doc = Some(d);
             }
@@ -784,7 +813,12 @@ impl App {
         if let Some(v) = self.video.as_mut() {
             v.forget_images();
             v.retain_scenes(|_| false);
+            v.reset_program();
         }
+        self.ftb = None;
+        self.swap_scene = None;
+        self.tbar = 0;
+        self.tbar_active = false;
         self.sizes.clear();
         self.pdrag = None;
         self.props_win = None;
@@ -851,6 +885,9 @@ impl App {
                 s.follow_device(src, self.output_channels);
                 s.chain.lock().unwrap_or_else(|e| e.into_inner()).sync(src);
             }
+        }
+        if let Some(d) = &self.doc {
+            self.quick = studio_options::load_quick(&d.coll.data, &scene_transition::names(&l));
         }
         self.loaded = Ok(l);
         if let Some(d) = self.doc.as_mut() {
@@ -945,14 +982,43 @@ impl App {
         self.rebuild_strips();
     }
 
-    /// Transition du mode studio : l'aperçu passe au programme.
+    /// Transition du mode studio : l'aperçu passe au programme. Pendant
+    /// une transition, une autre ne peut pas commencer
+    /// (`TransitionToScene` : « block new transitions from starting »).
     fn transition(&mut self) {
-        self.program = self.scene.clone();
-        log::info!("User switched Program to scene '{}'", self.program);
-        if let Some(d) = self.doc.as_mut() {
-            d.set_current(&self.scene, &self.program);
+        let scene = self.scene.clone();
+        self.studio_transition_to(scene, None, false);
+    }
+
+    /// Chaque image : les transitions avancent (une transition finie
+    /// échange les scènes en mode studio, `TransitionStopped`), les
+    /// visibilités des éléments sont suivies, et une scène au programme
+    /// changée ailleurs (clic hors mode studio, WebSocket, raccourci,
+    /// commutateur…) y passe avec la transition choisie (`TransitionToScene`).
+    fn follow_program_video(&mut self) {
+        let Some(v) = self.video.as_mut() else { return };
+        if v.tick_program() {
+            self.transition_stopped();
         }
-        self.rebuild_strips();
+        let (Ok(l), Some(v)) = (&self.loaded, self.video.as_mut()) else { return };
+        v.watch_items(l);
+        // Fondu vers le noir : le programme reste noir.
+        if self.ftb.is_some() {
+            return;
+        }
+        let Some((src, _)) = l.scene(&self.program) else { return };
+        if v.program_target() == Some(Some(src.uuid.as_str())) {
+            return;
+        }
+        let first = v.program_target().is_none();
+        let name = src.name.clone();
+        if first {
+            if let Some(v) = self.video.as_mut() {
+                v.set_program(Some(crate::video::ProgSrc::live(&src.uuid)), None);
+            }
+            return;
+        }
+        self.start_program_transition(Some(name), None);
     }
 
     /// `HideOBSWindowsFromCapture` : chaque seconde, les fenêtres du
@@ -1145,6 +1211,10 @@ impl eframe::App for App {
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.25);
         self.last_frame = now;
+        if let Some(v) = self.video.as_mut() {
+            v.begin_frame();
+        }
+        self.follow_program_video();
         let decay = self.profile.as_ref().map_or(DECAY_FAST, |p| p.meter_decay);
         self.follow_program_mix();
         self.run_fades(now);
@@ -1283,6 +1353,7 @@ impl eframe::App for App {
         self.filter_dialogs(&ctx);
         self.props_window(&ctx);
         self.transition_props_window(&ctx);
+        self.transitions_windows(&ctx);
         self.help_windows(&ctx);
         if let Some(r) = self.remux.as_mut()
             && !r.show(&ctx)

@@ -81,6 +81,17 @@ enum Shader {
     Area,
     AreaUpscale,
     Lowres,
+    /// `fade_transition.effect` : Fade (sRGB non linéaire) et FadeSingle.
+    Fade,
+    FadeSingle,
+    /// `slide_transition.effect`
+    Slide,
+    /// `swipe_transition.effect`
+    Swipe,
+    /// `fade_to_color_transition.effect`
+    FadeToColor,
+    /// `luma_wipe_transition.effect`
+    LumaWipe,
 }
 
 impl Shader {
@@ -93,6 +104,12 @@ impl Shader {
             Shader::Area => "fs_area",
             Shader::AreaUpscale => "fs_area_upscale",
             Shader::Lowres => "fs_lowres",
+            Shader::Fade => "fs_fade",
+            Shader::FadeSingle => "fs_fade_single",
+            Shader::Slide => "fs_slide",
+            Shader::Swipe => "fs_swipe",
+            Shader::FadeToColor => "fs_fade_to_color",
+            Shader::LumaWipe => "fs_luma_wipe",
         }
     }
 }
@@ -106,6 +123,57 @@ pub enum Node {
     Texture { xf: Affine2, width: f32, height: f32, tex: TexId, blend: Blend, srgb: bool, point: bool },
     /// `gs_texrender` d'un élément.
     Layer(Box<Layer>),
+    /// Transition en cours (`obs_transition_video_render2`).
+    Transition(Box<Transition>),
+}
+
+/// Effet d'une transition d'obs-transitions, avec son temps `t` (0 à 1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TransitionFx {
+    /// `fade_callback`
+    Fade { t: f32 },
+    /// `slide_callback` : `dir` de `slide_update`.
+    Slide { dir: (f32, f32), t: f32 },
+    /// `swipe_callback`
+    Swipe { dir: (f32, f32), swipe_in: bool, t: f32 },
+    /// `fade_to_color_callback` : couleur `0xAABBGGRR`, point de bascule
+    /// entre 0 et 1.
+    FadeToColor { color: u32, switch_point: f32, t: f32 },
+    /// `luma_wipe_callback` : image de balayage (niveaux de gris).
+    LumaWipe { image: TexId, invert: bool, softness: f32, t: f32 },
+}
+
+/// `cubic_ease_in_out` (easings.h)
+pub fn cubic_ease_in_out(t: f32) -> f32 {
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        let temp = 2.0 * t - 2.0;
+        (t - 1.0) * temp * temp + 1.0
+    }
+}
+
+/// `smoothstep` de transition-fade-to-color.c
+pub fn smoothstep(min: f32, max: f32, x: f32) -> f32 {
+    let x = ((x - min) / (max - min)).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// Une transition entre deux sources : chacune est rendue dans une
+/// texture `width × height` vidée (`render_child`), puis l'effet les
+/// combine en ONE, INVSRCALPHA.
+#[derive(Clone, Debug)]
+pub struct Transition {
+    /// Pixels de la transition → cible.
+    pub xf: Affine2,
+    /// `get_cx`, `get_cy`
+    pub width: u32,
+    pub height: u32,
+    /// Contenu de A et de B (matrice de la transition comprise) ; `None`
+    /// quand la source manque.
+    pub a: Option<Vec<Node>>,
+    pub b: Option<Vec<Node>>,
+    pub fx: TransitionFx,
 }
 
 /// Texture intermédiaire d'un élément, puis son dessin
@@ -188,11 +256,13 @@ struct Uniforms {
     color: [f32; 4],
     inv: [f32; 4],
     uv: [f32; 4],
+    /// Paramètres des transitions.
+    p: [f32; 4],
 }
 
 impl Uniforms {
     fn bytes(&self) -> Vec<u8> {
-        [self.m, self.t, self.size, self.color, self.inv, self.uv]
+        [self.m, self.t, self.size, self.color, self.inv, self.uv, self.p]
             .iter()
             .flatten()
             .flat_map(|f| f.to_le_bytes())
@@ -217,6 +287,12 @@ struct DrawCmd {
     point: bool,
     src: Src,
     uniform: usize,
+    /// Textures lues en sRGB (`gs_effect_set_texture_srgb`) ; sinon
+    /// brutes. Par défaut, comme la cible.
+    tex_srgb: bool,
+    /// Deuxième texture (B d'une transition) et image de luma.
+    src_b: Src,
+    src_l: Src,
 }
 
 /// Une passe : une cible, ses dessins dans l'ordre.
@@ -252,6 +328,16 @@ impl Engine {
             label: Some("obs-video"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders.wgsl").into()),
         });
+        let tex_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("obs-video"),
             entries: &[
@@ -281,6 +367,8 @@ impl Engine {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                tex_entry(3),
+                tex_entry(4),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -461,11 +549,12 @@ impl Engine {
                 .draws
                 .iter()
                 .map(|d| {
-                    let tex = match d.src {
+                    let of = |s: Src| match s {
                         Src::None => &self.blank,
                         Src::Tex(id) => self.textures.get(&id).unwrap_or(&self.blank),
                         Src::Layer(i) => &self.pool[i],
                     };
+                    let tex = of(d.src);
                     self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: None,
                         layout: &self.layout,
@@ -480,7 +569,15 @@ impl Engine {
                             },
                             wgpu::BindGroupEntry {
                                 binding: 1,
-                                resource: wgpu::BindingResource::TextureView(tex.view(d.srgb)),
+                                resource: wgpu::BindingResource::TextureView(tex.view(d.tex_srgb)),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: wgpu::BindingResource::TextureView(of(d.src_b).view(d.tex_srgb)),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 4,
+                                resource: wgpu::BindingResource::TextureView(of(d.src_l).view(false)),
                             },
                             wgpu::BindGroupEntry {
                                 binding: 2,
@@ -569,14 +666,32 @@ fn record(
 ) {
     // Calques d'abord.
     let mut layer_index: Vec<Option<usize>> = Vec::with_capacity(nodes.len());
+    // Transitions : textures de A et de B.
+    let mut trans_index: Vec<(Src, Src)> = Vec::with_capacity(nodes.len());
     for n in nodes {
         if let Node::Layer(l) = n {
             let i = layers.len();
             layers.push((l.width, l.height));
             record(&l.children, Some(i), (l.width.max(1), l.height.max(1)), passes, uniforms, layers);
             layer_index.push(Some(i));
+            trans_index.push((Src::None, Src::None));
+        } else if let Node::Transition(tr) = n {
+            let mut child = |c: &Option<Vec<Node>>| match c {
+                Some(children) => {
+                    let i = layers.len();
+                    layers.push((tr.width, tr.height));
+                    record(children, Some(i), (tr.width.max(1), tr.height.max(1)), passes, uniforms, layers);
+                    Src::Layer(i)
+                }
+                None => Src::None,
+            };
+            let a = child(&tr.a);
+            let b = child(&tr.b);
+            layer_index.push(None);
+            trans_index.push((a, b));
         } else {
             layer_index.push(None);
+            trans_index.push((Src::None, Src::None));
         }
     }
     let first = passes.len();
@@ -594,7 +709,7 @@ fn record(
         uv: [0.0, 0.0, 1.0, 1.0],
         ..Default::default()
     };
-    for (n, li) in nodes.iter().zip(layer_index) {
+    for ((n, li), (ta, tb)) in nodes.iter().zip(layer_index).zip(trans_index) {
         match n {
             Node::Solid { xf, width, height, color, blend, srgb } => {
                 let mut u = base(xf, *width, *height);
@@ -607,6 +722,9 @@ fn record(
                     point: false,
                     src: Src::None,
                     uniform: uniforms.len() - 1,
+                    tex_srgb: *srgb,
+                    src_b: Src::None,
+                    src_l: Src::None,
                 };
                 push(passes, *srgb, d);
             }
@@ -619,6 +737,9 @@ fn record(
                     point: *point,
                     src: Src::Tex(*tex),
                     uniform: uniforms.len() - 1,
+                    tex_srgb: *srgb,
+                    src_b: Src::None,
+                    src_l: Src::None,
                 };
                 push(passes, *srgb, d);
             }
@@ -638,8 +759,76 @@ fn record(
                     point,
                     src: Src::Layer(i),
                     uniform: uniforms.len() - 1,
+                    tex_srgb: l.srgb,
+                    src_b: Src::None,
+                    src_l: Src::None,
                 };
                 push(passes, l.srgb, d);
+            }
+            Node::Transition(tr) => {
+                if tr.width == 0 || tr.height == 0 {
+                    continue;
+                }
+                let mut u = base(&tr.xf, tr.width as f32, tr.height as f32);
+                // (effet, textures en sRGB, cible en sRGB, A, B, luma)
+                let (shader, tex_srgb, srgb, a, b, l) = match tr.fx {
+                    TransitionFx::Fade { t } => match (tr.a.is_some(), tr.b.is_some()) {
+                        (true, true) => {
+                            u.p[0] = t;
+                            (Shader::Fade, false, true, ta, tb, Src::None)
+                        }
+                        (true, false) => {
+                            u.p[0] = 1.0 - t;
+                            (Shader::FadeSingle, true, true, ta, Src::None, Src::None)
+                        }
+                        (false, true) => {
+                            u.p[0] = t;
+                            (Shader::FadeSingle, true, true, tb, Src::None, Src::None)
+                        }
+                        (false, false) => continue,
+                    },
+                    TransitionFx::Slide { dir, t } => {
+                        let t = cubic_ease_in_out(t);
+                        u.p = [dir.0 * t, dir.1 * t, dir.0 * (1.0 - t), dir.1 * (1.0 - t)];
+                        (Shader::Slide, true, true, ta, tb, Src::None)
+                    }
+                    TransitionFx::Swipe { dir, swipe_in, t } => {
+                        let d = if swipe_in { (-dir.0, -dir.1) } else { dir };
+                        let t = cubic_ease_in_out(t);
+                        let k = if swipe_in { 1.0 - t } else { t };
+                        u.p = [d.0 * k, d.1 * k, 0.0, 0.0];
+                        let (a, b) = if swipe_in { (tb, ta) } else { (ta, tb) };
+                        (Shader::Swipe, true, true, a, b, Src::None)
+                    }
+                    TransitionFx::FadeToColor { color, switch_point, t } => {
+                        let sa = smoothstep(0.0, switch_point, t);
+                        let sb = smoothstep(switch_point, 1.0, t);
+                        u.p[0] = if t < switch_point { sa } else { 1.0 - sb };
+                        // `vec4_from_rgba` : valeurs sRGB telles quelles, cible
+                        // brute (fondu non linéaire de l'espace sRGB).
+                        let c = color | 0xFF00_0000;
+                        u.color = [0, 8, 16, 24].map(|s| ((c >> s) & 0xFF) as f32 / 255.0);
+                        let tex = if t < switch_point { ta } else { tb };
+                        (Shader::FadeToColor, false, false, tex, Src::None, Src::None)
+                    }
+                    TransitionFx::LumaWipe { image, invert, softness, t } => {
+                        u.p = [t, if invert { 1.0 } else { 0.0 }, softness, 0.0];
+                        (Shader::LumaWipe, true, true, ta, tb, Src::Tex(image))
+                    }
+                };
+                uniforms.push(u);
+                let d = DrawCmd {
+                    shader,
+                    blend: Blend::Premultiplied,
+                    srgb,
+                    point: false,
+                    src: a,
+                    uniform: uniforms.len() - 1,
+                    tex_srgb,
+                    src_b: b,
+                    src_l: l,
+                };
+                push(passes, srgb, d);
             }
         }
     }
@@ -666,6 +855,17 @@ pub fn premultiply_srgb(rgba: &mut [u8]) {
         let af = px[3] as f32 / 255.0;
         for c in &mut px[..3] {
             *c = to_srgb(to_linear[*c as usize] * af);
+        }
+    }
+}
+
+/// `gs_premultiply_xyza_loop` : alpha appliqué aux valeurs sRGB telles
+/// quelles.
+pub fn premultiply(rgba: &mut [u8]) {
+    for px in rgba.as_chunks_mut::<4>().0.iter_mut() {
+        let af = px[3] as f32 / 255.0;
+        for c in &mut px[..3] {
+            *c = (*c as f32 / 255.0 * af * 255.0 + 0.5) as u8;
         }
     }
 }

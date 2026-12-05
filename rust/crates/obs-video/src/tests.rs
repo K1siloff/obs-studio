@@ -226,3 +226,94 @@ fn premultiplication_srgb_de_libobs() {
     let expect = ((lin.powf(1.0 / 2.4) * 1.055 - 0.055) * 255.0 + 0.5) as u8;
     assert_eq!(p[0], expect);
 }
+
+/// Transition 8×4 entre A rouge et B bleu.
+fn transition(e: &mut Engine, fx: TransitionFx, a: bool, b: bool) -> Vec<u8> {
+    let t = e.create_target(8, 4);
+    let solid = |c: u32| {
+        vec![Node::Solid {
+            xf: Affine2::IDENTITY,
+            width: 8.0,
+            height: 4.0,
+            color: color_srgb(c),
+            blend: Blend::Straight,
+            srgb: true,
+        }]
+    };
+    let tr = Transition {
+        xf: Affine2::IDENTITY,
+        width: 8,
+        height: 4,
+        a: a.then(|| solid(0xFF0000FF)),
+        b: b.then(|| solid(0xFFFF0000)),
+        fx,
+    };
+    e.render(&t, &[Node::Transition(Box::new(tr))]);
+    e.read(&t)
+}
+
+fn near(p: [u8; 4], q: [u8; 4]) -> bool {
+    p.iter().zip(q).all(|(a, b)| a.abs_diff(b) <= 1)
+}
+
+#[test]
+fn transitions_d_obs() {
+    let Some(mut e) = engine() else { return };
+    // Fondu : mélange des valeurs sRGB (non linéaire), 128 à mi-course.
+    let img = transition(&mut e, TransitionFx::Fade { t: 0.5 }, true, true);
+    assert!(near(px(&img, 8, 3, 2), [128, 0, 128, 255]), "{:?}", px(&img, 8, 3, 2));
+    // Fondu sans B (FadeSingle) : A × 0,75, prémultiplié.
+    let img = transition(&mut e, TransitionFx::Fade { t: 0.25 }, true, false);
+    assert!(near(px(&img, 8, 3, 2), [225, 0, 0, 191]), "{:?}", px(&img, 8, 3, 2));
+    // Glissement vers la gauche à mi-course : A à gauche, B à droite.
+    let img = transition(&mut e, TransitionFx::Slide { dir: (1.0, 0.0), t: 0.5 }, true, true);
+    assert_eq!(px(&img, 8, 1, 1), [255, 0, 0, 255]);
+    assert_eq!(px(&img, 8, 6, 1), [0, 0, 255, 255]);
+    // Glissement vers la droite : B arrive par la gauche.
+    let img = transition(&mut e, TransitionFx::Slide { dir: (-1.0, 0.0), t: 0.5 }, true, true);
+    assert_eq!(px(&img, 8, 1, 1), [0, 0, 255, 255]);
+    assert_eq!(px(&img, 8, 6, 1), [255, 0, 0, 255]);
+    // Balayage : A part à gauche ; balayage entrant : B arrive par la droite.
+    for swipe_in in [false, true] {
+        let img = transition(&mut e, TransitionFx::Swipe { dir: (1.0, 0.0), swipe_in, t: 0.5 }, true, true);
+        assert_eq!(px(&img, 8, 1, 1), [255, 0, 0, 255], "{swipe_in}");
+        assert_eq!(px(&img, 8, 6, 1), [0, 0, 255, 255], "{swipe_in}");
+    }
+    // Au début du balayage entrant, tout est encore A.
+    let img = transition(&mut e, TransitionFx::Swipe { dir: (1.0, 0.0), swipe_in: true, t: 0.0 }, true, true);
+    assert_eq!(px(&img, 8, 6, 1), [255, 0, 0, 255]);
+    // Fondu vers le vert : à t = 0,25 (point de bascule 0,5), moitié A,
+    // moitié vert, en valeurs sRGB.
+    let fx = TransitionFx::FadeToColor { color: 0xFF00FF00, switch_point: 0.5, t: 0.25 };
+    let img = transition(&mut e, fx, true, true);
+    assert!(near(px(&img, 8, 3, 2), [128, 128, 0, 255]), "{:?}", px(&img, 8, 3, 2));
+    // Après la bascule : B.
+    let fx = TransitionFx::FadeToColor { color: 0xFF00FF00, switch_point: 0.5, t: 1.0 };
+    assert_eq!(px(&transition(&mut e, fx, true, true), 8, 3, 2), [0, 0, 255, 255]);
+    // Luma : gauche noire (passe à B), droite blanche (reste A).
+    let mut luma = Vec::new();
+    for _ in 0..4 {
+        for x in 0..8 {
+            let v = if x < 4 { 0 } else { 255 };
+            luma.extend_from_slice(&[v, v, v, 255]);
+        }
+    }
+    e.upload(99, 8, 4, &luma);
+    let fx = TransitionFx::LumaWipe { image: 99, invert: false, softness: 0.0, t: 0.5 };
+    let img = transition(&mut e, fx, true, true);
+    assert_eq!(px(&img, 8, 1, 1), [0, 0, 255, 255]);
+    assert_eq!(px(&img, 8, 6, 1), [255, 0, 0, 255]);
+    let fx = TransitionFx::LumaWipe { image: 99, invert: true, softness: 0.0, t: 0.5 };
+    let img = transition(&mut e, fx, true, true);
+    assert_eq!(px(&img, 8, 1, 1), [255, 0, 0, 255]);
+    assert_eq!(px(&img, 8, 6, 1), [0, 0, 255, 255]);
+}
+
+#[test]
+fn courbes_des_transitions() {
+    assert_eq!(cubic_ease_in_out(0.0), 0.0);
+    assert_eq!(cubic_ease_in_out(0.5), 0.5);
+    assert_eq!(cubic_ease_in_out(1.0), 1.0);
+    assert!((cubic_ease_in_out(0.25) - 0.0625).abs() < 1e-6);
+    assert_eq!(smoothstep(0.0, 0.5, 0.25), 0.5);
+}

@@ -813,62 +813,6 @@ fn vertical_strip(
 }
 
 impl App {
-    /// Dock « Transitions de scène » : la transition et la durée
-    /// enregistrées dans la collection, présentées comme dans OBS.
-    pub(crate) fn transitions_dock(&mut self, ui: &mut egui::Ui) {
-        let Ok(l) = &self.loaded else { return };
-        // Les deux transitions toujours là dans OBS, puis celles de la collection.
-        let mut names = crate::scene_transition::names(l);
-        let mut name = if l.transition.is_empty() { "Fondu".to_owned() } else { l.transition.clone() };
-        if !names.contains(&name) {
-            names.push(name.clone());
-        }
-        let mut ms = if l.transition_ms > 0 { l.transition_ms } else { 300 };
-        let (old_name, old_ms) = (name.clone(), ms);
-        let editable = self.can_edit();
-        egui::Frame::new().inner_margin(Margin::same(6)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.add_enabled_ui(editable, |ui| {
-                let combo = egui::ComboBox::from_id_salt("transition")
-                    .width(ui.available_width())
-                    .selected_text(&name)
-                    .show_ui(ui, |ui| {
-                        for n in &names {
-                            ui.selectable_value(&mut name, n.clone(), n);
-                        }
-                    });
-                combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Transition"));
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Durée").color(PARAGRAPH()));
-                    let cut = name == "Coupure";
-                    ui.add_enabled(!cut, egui::DragValue::new(&mut ms).range(50..=20000).speed(10.0).suffix(" ms"))
-                        .on_hover_text("Durée de la transition, comme dans OBS (50 ms à 20 s)");
-                });
-            });
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new("Le choix est enregistré ; l'animation arrive avec le moteur vidéo.")
-                    .small()
-                    .color(ICON()),
-            );
-            ui.add_space(8.0);
-            if self.studio {
-                let b = egui::Button::new("Transition");
-                if ui
-                    .add_sized(egui::vec2(ui.available_width(), 28.0), b)
-                    .on_hover_text("L'aperçu passe au programme")
-                    .clicked()
-                {
-                    self.transition();
-                }
-            }
-        });
-        if name != old_name || ms != old_ms {
-            self.run(Cmd::Transition { name, ms });
-        }
-    }
-
     /// Dock « Commandes », comme celui d'OBS.
     pub(crate) fn controls_dock(&mut self, ui: &mut egui::Ui) {
         egui::Frame::new().inner_margin(Margin::same(6)).show(ui, |ui| {

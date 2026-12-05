@@ -160,6 +160,7 @@ pub(crate) struct TransProps {
     title: String,
     changed: bool,
     view: ViewState,
+    preview: crate::transitions_dock::TransPreview,
 }
 
 impl App {
@@ -174,8 +175,16 @@ impl App {
             doc.stick(Some(&label));
         }
         let title = format!("Propriétés pour « {} »", r.name);
-        self.trans_props =
-            Some(TransProps { scene, id, show, label, title, changed: false, view: ViewState::default() });
+        self.trans_props = Some(TransProps {
+            scene,
+            id,
+            show,
+            label,
+            title,
+            changed: false,
+            view: ViewState::default(),
+            preview: Default::default(),
+        });
     }
 
     /// Ferme la fenêtre ; `revert` : Annuler, les changements sont repris.
@@ -208,6 +217,10 @@ impl App {
         };
         let base = self.loaded.as_ref().map_or((1920, 1080), |l| (l.base.width, l.base.height));
         let built = build(&r.versioned_id, &r.settings, base);
+        let canvas = obs_scene::Canvas::new(base.0, base.1);
+        // `GetTransitionDuration` : la durée du dock.
+        let ms = self.loaded.as_ref().map_or(300, |l| if l.transition_ms > 0 { l.transition_ms as u32 } else { 300 });
+        let video = &mut self.video;
         let mut edits: Vec<(String, Edit)> = Vec::new();
         let mut defaults = false;
         let mut close = None;
@@ -218,11 +231,22 @@ impl App {
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_size([560.0, 420.0])
+            .default_size([560.0, 560.0])
             .default_pos(ctx.content_rect().center())
             .pivot(egui::Align2::CENTER_CENTER)
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().max_height(ui.available_height() - 48.0).show(ui, |ui| {
+                App::transition_preview_ui(
+                    ui,
+                    video,
+                    canvas,
+                    ms,
+                    &r.id,
+                    &r.settings,
+                    &mut w.preview,
+                    "\u{0}apercu-transition-element",
+                );
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical().max_height((ui.available_height() - 48.0).max(80.0)).show(ui, |ui| {
                     if let Some((props, eff)) = &built {
                         view(ui, props, eff, &mut w.view, &mut edits);
                     }

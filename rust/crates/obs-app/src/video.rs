@@ -5,8 +5,9 @@
 
 use crate::model::Loaded;
 use eframe::egui;
+use obs_data::Data;
 use obs_scene::{Affine2, BlendMethod, BlendType, Canvas, ScaleFilter, Scene, SceneItem, Source};
-use obs_video::{Blend, Engine, Layer, Node, TexId, Texture};
+use obs_video::{Blend, Engine, Layer, Node, TexId, Texture, Transition, TransitionFx};
 use std::collections::HashMap;
 
 /// Une cible : sa texture et son identifiant dans egui.
@@ -15,15 +16,214 @@ struct Target {
     egui: Option<egui::TextureId>,
     /// Rendu OpenGL de l'interface : copie relue chaque image.
     handle: Option<egui::TextureHandle>,
+    /// Image d'interface du dernier rendu : une vue montrée deux fois dans
+    /// la même image (aperçu et projecteur…) n'est rendue qu'une fois.
+    frame: u64,
 }
 
-/// Image décodée d'une source.
+/// Image décodée d'une source image (`struct image_source`).
 struct Img {
     id: TexId,
     size: (u32, u32),
+    /// Fichier et `linear_alpha` au chargement : relue s'ils changent.
+    path: String,
+    linear: bool,
+    /// `unload` : libérée quand la source n'est plus affichée.
+    unload: bool,
     /// Date du fichier, relue chaque seconde (`image_source_tick`).
     modified: Option<std::time::SystemTime>,
     checked: std::time::Instant,
+    /// Dernière image d'interface où la source était affichée.
+    seen: u64,
+    anim: Option<Anim>,
+}
+
+/// GIF animé (`gs_image_file_ex` avec `is_animated_gif`).
+struct Anim {
+    /// Images complètes, prémultipliées.
+    frames: Vec<Vec<u8>>,
+    /// `get_time` de chaque image, en nanosecondes.
+    delays: Vec<u64>,
+    /// `gif_info->loop_max` (0 : sans fin).
+    loop_max: u32,
+    cur_frame: usize,
+    cur_time: u64,
+    cur_loop: u32,
+    /// `last_time` : instant du dernier tick.
+    last: Option<std::time::Instant>,
+}
+
+impl Anim {
+    /// `calculate_new_frame`
+    fn calculate_new_frame(&mut self, elapsed: u64, loops: u32) -> usize {
+        let mut new_frame = self.cur_frame;
+        self.cur_time += elapsed;
+        loop {
+            let t = self.delays[new_frame];
+            if self.cur_time <= t {
+                break;
+            }
+            self.cur_time -= t;
+            new_frame += 1;
+            if new_frame == self.frames.len() {
+                if loops == 0 || {
+                    self.cur_loop += 1;
+                    self.cur_loop < loops
+                } {
+                    new_frame = 0;
+                } else if self.cur_loop == loops {
+                    new_frame -= 1;
+                    break;
+                }
+            }
+        }
+        new_frame
+    }
+
+    /// `gs_image_file_ex_tick` : vrai quand l'image affichée change.
+    fn tick(&mut self, elapsed: u64) -> bool {
+        let loops = if self.loop_max >= 0xFFFF { 0 } else { self.loop_max };
+        if loops == 0 || self.cur_loop < loops {
+            let new_frame = self.calculate_new_frame(elapsed, loops);
+            if new_frame != self.cur_frame {
+                self.cur_frame = new_frame;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `restart_gif`
+    fn restart(&mut self) {
+        self.cur_frame = 0;
+        self.cur_loop = 0;
+        self.cur_time = 0;
+    }
+}
+
+/// `loop_max` de libnsgif : 1 sans extension NETSCAPE2.0 / ANIMEXTS1.0,
+/// sinon la valeur lue (+1 quand elle n'est pas nulle).
+fn gif_loop_max(d: &[u8]) -> u32 {
+    let mut loop_max = 1;
+    if d.len() < 13 {
+        return loop_max;
+    }
+    let mut p = 13;
+    if d[10] & 0x80 != 0 {
+        p += 3 * (2usize << (d[10] & 7));
+    }
+    // Saute une suite de sous-blocs ; rend la position après le bloc nul.
+    let skip_sub_blocks = |mut p: usize| -> Option<usize> {
+        loop {
+            let n = *d.get(p)? as usize;
+            p += 1 + n;
+            if n == 0 {
+                return Some(p);
+            }
+        }
+    };
+    while let Some(&b) = d.get(p) {
+        match b {
+            0x21 => {
+                let data = &d[p + 1..];
+                if data.len() >= 17
+                    && data[0] == 0xFF
+                    && data[1] == 0x0B
+                    && (&data[2..13] == b"NETSCAPE2.0" || &data[2..13] == b"ANIMEXTS1.0")
+                    && data[13] == 0x03
+                    && data[14] == 0x01
+                {
+                    loop_max = u32::from(data[15]) | (u32::from(data[16]) << 8);
+                    if loop_max > 0 {
+                        loop_max += 1;
+                    }
+                }
+                match skip_sub_blocks(p + 2) {
+                    Some(n) => p = n,
+                    None => break,
+                }
+            }
+            0x2C => {
+                let Some(flags) = d.get(p + 9) else { break };
+                p += 10;
+                if flags & 0x80 != 0 {
+                    p += 3 * (2usize << (flags & 7));
+                }
+                // Taille minimale du code LZW, puis les données.
+                match skip_sub_blocks(p + 1) {
+                    Some(n) => p = n,
+                    None => break,
+                }
+            }
+            _ => break,
+        }
+    }
+    loop_max
+}
+
+/// `gs_premultiply_xyza_loop` (`linear_alpha` désactivé) ou
+/// `gs_premultiply_xyza_srgb_loop`.
+fn premultiply(rgba: &mut [u8], linear: bool) {
+    if linear {
+        obs_video::premultiply_srgb(rgba);
+    } else {
+        obs_video::premultiply(rgba);
+    }
+}
+
+/// `gs_image_file_ex_init` : image fixe ou GIF animé décodé en entier.
+/// Taille, pixels de la première image, animation.
+type Decoded = ((u32, u32), Vec<u8>, Option<Anim>);
+
+fn decode_image(path: &str, linear: bool) -> Option<Decoded> {
+    use image::AnimationDecoder;
+    let gif =
+        std::path::Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("gif"));
+    if gif {
+        let data = std::fs::read(path).ok()?;
+        let dec = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(&data)).ok()?;
+        let frames = dec.into_frames().collect_frames().ok()?;
+        if frames.len() > 1 {
+            let size = frames[0].buffer().dimensions();
+            // `Bad texture dimensions`
+            if size.0 > 4096 || size.1 > 4096 {
+                log::warn!("Bad texture dimensions ({}x{}) in '{path}'", size.0, size.1);
+                return None;
+            }
+            let delays = frames
+                .iter()
+                .map(|f| {
+                    let (n, d) = f.delay().numer_denom_ms();
+                    // Délai en centièmes de seconde, 100 ms quand il est nul.
+                    let cs = u64::from(n) / u64::from(d.max(1)) / 10;
+                    if cs == 0 { 100_000_000 } else { cs * 10_000_000 }
+                })
+                .collect();
+            let frames: Vec<Vec<u8>> = frames
+                .into_iter()
+                .map(|f| {
+                    let mut px = f.into_buffer().into_raw();
+                    premultiply(&mut px, linear);
+                    px
+                })
+                .collect();
+            let first = frames[0].clone();
+            let anim = Anim {
+                frames,
+                delays,
+                loop_max: gif_loop_max(&data),
+                cur_frame: 0,
+                cur_time: 0,
+                cur_loop: 0,
+                last: None,
+            };
+            return Some((size, first, Some(anim)));
+        }
+    }
+    let mut rgba = image::open(path).ok()?.to_rgba8();
+    let size = rgba.dimensions();
+    premultiply(&mut rgba, linear);
+    Some((size, rgba.into_raw(), None))
 }
 
 /// Texte rendu par GDI+ : réglages, image, fichier lu.
@@ -47,6 +247,217 @@ pub struct Video {
     /// Textes par source.
     texts: HashMap<String, Text>,
     next_id: TexId,
+    /// Numéro de l'image d'interface en cours (`begin_frame`).
+    frame: u64,
+    /// Images de luma chargées, par nom de fichier.
+    lumas: HashMap<String, TexId>,
+    /// Ce que montre le programme (`transition_sources[0]`) ; `None` tant
+    /// que rien n'y est passé.
+    program: Option<Option<ProgSrc>>,
+    /// Transition de scène en cours : B et la transition.
+    program_next: Option<(Option<ProgSrc>, Running)>,
+    /// Visibilité de chaque élément (uuid de la scène, id) à l'image
+    /// précédente : un changement lance sa transition.
+    item_vis: HashMap<(String, i64), bool>,
+    /// Transitions d'affichage (`true`) ou de masquage en cours.
+    item_trans: HashMap<(String, i64), (bool, Running)>,
+    /// Scènes A et B de l'aperçu des transitions, pour un canevas.
+    preview: Option<Loaded>,
+}
+
+/// Images de `luma_wipes` d'obs-transitions, embarquées.
+const LUMA_FILES: [(&str, &[u8]); 34] = [
+    (
+        "barndoor-botleft.png",
+        include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/barndoor-botleft.png"),
+    ),
+    ("barndoor-h.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/barndoor-h.png")),
+    (
+        "barndoor-topleft.png",
+        include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/barndoor-topleft.png"),
+    ),
+    ("barndoor-v.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/barndoor-v.png")),
+    ("blinds-h.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/blinds-h.png")),
+    ("box-botleft.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/box-botleft.png")),
+    ("box-botright.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/box-botright.png")),
+    ("box-topleft.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/box-topleft.png")),
+    ("box-topright.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/box-topright.png")),
+    ("burst.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/burst.png")),
+    (
+        "checkerboard-small.png",
+        include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/checkerboard-small.png"),
+    ),
+    ("circles.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/circles.png")),
+    ("clock.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/clock.png")),
+    ("cloud.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/cloud.png")),
+    ("curtain.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/curtain.png")),
+    ("fan.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/fan.png")),
+    ("fractal.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/fractal.png")),
+    ("iris.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/iris.png")),
+    ("linear-h.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/linear-h.png")),
+    ("linear-topleft.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/linear-topleft.png")),
+    ("linear-topright.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/linear-topright.png")),
+    ("linear-v.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/linear-v.png")),
+    (
+        "parallel-zigzag-h.png",
+        include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/parallel-zigzag-h.png"),
+    ),
+    (
+        "parallel-zigzag-v.png",
+        include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/parallel-zigzag-v.png"),
+    ),
+    ("sinus9.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/sinus9.png")),
+    ("spiral.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/spiral.png")),
+    ("square.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/square.png")),
+    ("squares.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/squares.png")),
+    ("stripes.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/stripes.png")),
+    ("strips-h.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/strips-h.png")),
+    ("strips-v.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/strips-v.png")),
+    ("watercolor.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/watercolor.png")),
+    ("zigzag-h.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/zigzag-h.png")),
+    ("zigzag-v.png", include_bytes!("../../../../plugins/obs-transitions/data/luma_wipes/zigzag-v.png")),
+];
+
+/// Transition lancée (`obs_transition_start`) : type, réglages, début et
+/// durée.
+struct Running {
+    id: String,
+    settings: Data,
+    start: std::time::Instant,
+    duration: std::time::Duration,
+    /// Mode manuel (barre en T) : valeur et cible (`transition_manual_val`,
+    /// `transition_manual_target`), dernier tick.
+    manual: Option<(f32, f32, std::time::Instant)>,
+}
+
+/// `calc_torquef` (math-extra.c)
+fn calc_torquef(val1: f32, val2: f32, torque: f32, min_adjust: f32, t: f32) -> f32 {
+    let mut out = val1;
+    if (val1 - val2).abs() <= 1e-4 {
+        return val2;
+    }
+    let mut dist = (val2 - val1) * torque;
+    if dist > 0.0 {
+        if dist < min_adjust {
+            dist = min_adjust;
+        }
+        out += dist * t;
+        if out > val2 {
+            out = val2;
+        }
+    } else {
+        if dist > -min_adjust {
+            dist = -min_adjust;
+        }
+        out += dist * t;
+        if out < val2 {
+            out = val2;
+        }
+    }
+    out
+}
+
+/// Ce que montre le programme : une scène, avec sa copie privée en mode
+/// studio « Dupliquer la scène » (`obs_scene_duplicate`) et, avec
+/// « Dupliquer les sources », celle de ses sources ; `None` : le noir
+/// (fondu vers le noir).
+#[derive(Clone)]
+pub struct ProgSrc {
+    pub uuid: String,
+    pub dup: Option<std::rc::Rc<Dup>>,
+}
+
+pub struct Dup {
+    pub scene: Scene,
+    pub sources: Option<HashMap<String, Source>>,
+}
+
+impl ProgSrc {
+    pub fn live(uuid: &str) -> Self {
+        Self { uuid: uuid.to_owned(), dup: None }
+    }
+
+    /// Même cible : la même scène, sans copie privée (une copie est
+    /// toujours nouvelle).
+    fn same(a: &Option<ProgSrc>, b: &Option<ProgSrc>) -> bool {
+        match (a, b) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.dup.is_none() && b.dup.is_none() && a.uuid == b.uuid,
+            _ => false,
+        }
+    }
+}
+
+impl Running {
+    fn new(id: &str, settings: &Data, ms: u32) -> Self {
+        Self {
+            id: id.to_owned(),
+            settings: settings.clone(),
+            start: std::time::Instant::now(),
+            duration: std::time::Duration::from_millis(u64::from(ms)),
+            manual: None,
+        }
+    }
+
+    /// `calc_time`
+    fn time(&self, now: std::time::Instant) -> f32 {
+        if let Some((val, _, _)) = self.manual {
+            return val;
+        }
+        if now <= self.start {
+            return 0.0;
+        }
+        let ts = now.duration_since(self.start);
+        if ts >= self.duration || self.duration.is_zero() {
+            return 1.0;
+        }
+        (ts.as_nanos() as f64 / self.duration.as_nanos() as f64) as f32
+    }
+}
+
+/// Une transition à durée fixe nulle (`cut_transition`) bascule tout de
+/// suite ; le stinger, qui demande la lecture de sa vidéo, aussi.
+fn instant(id: &str) -> bool {
+    !matches!(
+        id,
+        "fade_transition" | "slide_transition" | "swipe_transition" | "fade_to_color_transition" | "wipe_transition"
+    )
+}
+
+const PREVIEW_A: &str = "\u{0}apercu-a";
+const PREVIEW_B: &str = "\u{0}apercu-b";
+
+/// Scènes privées `sourceA` et `sourceB` de l'aperçu des transitions
+/// (`CreateTransitionScene`, `CreateLabel`) : couleurs 0xFFB26F52 et
+/// 0xFF6FB252, lettre « A » ou « B » en Arial gras de min(hauteur, 300),
+/// cadrée « à l'intérieur » de toute la scène.
+fn preview_scenes(base: Canvas) -> Loaded {
+    use serde_json::json;
+    let (w, h) = (base.width, base.height);
+    let mut sources = Vec::new();
+    for (uuid, letter, color) in [(PREVIEW_A, "A", 0xFFB2_6F52u32), (PREVIEW_B, "B", 0xFF6F_B252)] {
+        let bg = format!("{uuid}-fond");
+        let label = format!("{uuid}-lettre");
+        sources.push(json!({
+            "name": format!("source{letter}"), "uuid": uuid, "id": "scene", "versioned_id": "scene",
+            "settings": {"id_counter": 2, "custom_size": false, "items": [
+                {"name": "background", "source_uuid": bg, "id": 1, "visible": true, "locked": false},
+                {"name": "label", "source_uuid": label, "id": 2, "visible": true, "locked": false,
+                 "align": 5, "bounds_type": 2, "bounds_align": 0, "bounds": {"x": w, "y": h}}]}
+        }));
+        sources.push(json!({
+            "name": "background", "uuid": bg, "id": "color_source", "versioned_id": "color_source_v3",
+            "settings": {"width": w, "height": h, "color": color}
+        }));
+        sources.push(json!({
+            "name": "label", "uuid": label, "id": "text_gdiplus", "versioned_id": "text_gdiplus_v3",
+            "settings": {"text": format!(" {letter} "), "outline": false,
+                         "font": {"face": "Arial", "flags": 1, "size": h.min(300)}}
+        }));
+    }
+    let c = json!({"name": "apercu", "sources": sources});
+    let data = obs_data::Data::from_json(&c.to_string()).unwrap_or_default();
+    Loaded::from_collection(&obs_scene::SceneCollection::from_data(data), base)
 }
 
 /// Contenu d'une source : taille et dessins, en pixels de la source.
@@ -81,6 +492,10 @@ fn transformed(nodes: Vec<Node>, m: &Affine2) -> Vec<Node> {
                 l.xf = l.xf.then(m);
                 Node::Layer(l)
             }
+            Node::Transition(mut t) => {
+                t.xf = t.xf.then(m);
+                Node::Transition(t)
+            }
         })
         .collect()
 }
@@ -110,35 +525,98 @@ impl Video {
             images: HashMap::new(),
             texts: HashMap::new(),
             next_id: 1,
+            frame: 1,
+            lumas: HashMap::new(),
+            program: None,
+            program_next: None,
+            item_vis: HashMap::new(),
+            item_trans: HashMap::new(),
+            preview: None,
         })
     }
 
-    /// Image d'une source image, décodée et prémultipliée comme
-    /// `gs_image_file4` (`GS_IMAGE_ALPHA_PREMULTIPLY_SRGB`).
-    fn image(&mut self, path: &str) -> Option<(TexId, (u32, u32))> {
-        let modified = || std::fs::metadata(path).and_then(|m| m.modified()).ok();
-        // Fichier modifié : relu, comme OBS qui surveille sa date.
-        if let Some(Some(img)) = self.images.get_mut(path)
-            && img.checked.elapsed().as_secs_f32() >= 1.0
-        {
-            img.checked = std::time::Instant::now();
-            if modified() != img.modified {
-                self.images.remove(path);
+    /// Début d'une image d'interface : les sources image non affichées à
+    /// l'image précédente avec « Décharger l'image quand elle n'est pas
+    /// affichée » sont libérées (`image_source_hide`).
+    pub fn begin_frame(&mut self) {
+        self.frame += 1;
+        let frame = self.frame;
+        let mut freed = Vec::new();
+        self.images.retain(|_, img| match img {
+            Some(i) if i.unload && i.seen + 1 < frame => {
+                freed.push(i.id);
+                false
             }
+            _ => true,
+        });
+        if !freed.is_empty() {
+            self.engine.retain_textures(|id| !freed.contains(&id));
         }
-        if !self.images.contains_key(path) {
-            let img = image::open(path).ok().map(|i| {
-                let mut rgba = i.to_rgba8();
-                let size = rgba.dimensions();
-                obs_video::premultiply_srgb(&mut rgba);
+    }
+
+    /// Image d'une source image (`image_source_update`, `_tick`) :
+    /// décodée et prémultipliée selon `linear_alpha`, relue quand le
+    /// fichier change, GIF animé tant que la source est affichée.
+    fn image(&mut self, src: &Source) -> Option<(TexId, (u32, u32))> {
+        let st = &src.settings;
+        let path = st.get_string("file");
+        let linear = st.get_bool("linear_alpha");
+        let unload = st.get_bool("unload");
+        let modified = || std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        let now = std::time::Instant::now();
+        let mut reload = false;
+        if let Some(Some(img)) = self.images.get_mut(&src.uuid) {
+            reload = img.path != path || img.linear != linear;
+            // Fichier modifié : relu, comme OBS qui surveille sa date.
+            if img.checked.elapsed().as_secs_f32() >= 1.0 {
+                img.checked = now;
+                reload |= modified() != img.modified;
+            }
+            img.unload = unload;
+        } else if let Some(None) = self.images.get(&src.uuid) {
+            reload = true;
+        }
+        if reload && let Some(Some(old)) = self.images.remove(&src.uuid) {
+            self.engine.retain_textures(|id| id != old.id);
+        }
+        if !self.images.contains_key(&src.uuid) {
+            let img = decode_image(path, linear).map(|(size, px, anim)| {
                 let id = self.next_id;
                 self.next_id += 1;
-                self.engine.upload(id, size.0, size.1, &rgba);
-                Img { id, size, modified: modified(), checked: std::time::Instant::now() }
+                self.engine.upload(id, size.0, size.1, &px);
+                Img {
+                    id,
+                    size,
+                    path: path.to_owned(),
+                    linear,
+                    unload,
+                    modified: modified(),
+                    checked: now,
+                    seen: self.frame,
+                    anim,
+                }
             });
-            self.images.insert(path.to_owned(), img);
+            self.images.insert(src.uuid.clone(), img);
         }
-        self.images.get(path)?.as_ref().map(|i| (i.id, i.size))
+        let frame = self.frame;
+        let img = self.images.get_mut(&src.uuid)?.as_mut()?;
+        if let Some(a) = img.anim.as_mut() {
+            // Source masquée puis réaffichée : `restart_gif`, puis
+            // `last_time` repart de maintenant.
+            if img.seen + 1 < frame {
+                a.restart();
+                a.last = None;
+                self.engine.upload(img.id, img.size.0, img.size.1, &a.frames[0]);
+            }
+            if let Some(last) = a.last
+                && a.tick(now.duration_since(last).as_nanos() as u64)
+            {
+                self.engine.upload(img.id, img.size.0, img.size.1, &a.frames[a.cur_frame]);
+            }
+            a.last = Some(now);
+        }
+        img.seen = frame;
+        Some((img.id, img.size))
     }
 
     /// `TextSource::Update` puis `RenderText` quand les réglages changent.
@@ -293,7 +771,7 @@ impl Video {
                 ))
             }
             "image_source" => {
-                let (tex, size) = self.image(src.settings.get_string("file"))?;
+                let (tex, size) = self.image(src)?;
                 Some((
                     size,
                     vec![Node::Texture {
@@ -323,10 +801,10 @@ impl Video {
                 ))
             }
             "scene" | "group" if depth < 16 => {
-                let (_, scene) = l.scene_or_group(&src.name)?;
-                let scene = scene.clone();
+                let (s, scene) = l.scene_or_group(&src.name)?;
+                let (uuid, scene) = (s.uuid.clone(), scene.clone());
                 let c = scene.size(l.base);
-                let nodes = self.scene_nodes(l, &scene, scene.canvas(l.base), depth + 1);
+                let nodes = self.scene_nodes(l, &uuid, &scene, scene.canvas(l.base), depth + 1);
                 Some(((c.width, c.height), nodes))
             }
             _ => None,
@@ -334,17 +812,63 @@ impl Video {
     }
 
     /// `scene_video_render`
-    fn scene_nodes(&mut self, l: &Loaded, scene: &Scene, canvas: Canvas, depth: usize) -> Vec<Node> {
+    fn scene_nodes(&mut self, l: &Loaded, scene_uuid: &str, scene: &Scene, canvas: Canvas, depth: usize) -> Vec<Node> {
+        self.scene_nodes_with(l, scene_uuid, scene, canvas, depth, None)
+    }
+
+    /// `over` : sources dupliquées d'une copie privée de scène.
+    fn scene_nodes_with(
+        &mut self,
+        l: &Loaded,
+        scene_uuid: &str,
+        scene: &Scene,
+        canvas: Canvas,
+        depth: usize,
+        over: Option<&HashMap<String, Source>>,
+    ) -> Vec<Node> {
         let mut out = Vec::new();
+        let now = std::time::Instant::now();
         for item in &scene.items {
-            if !item.visible {
+            let key = (scene_uuid.to_owned(), item.id);
+            // Transition d'affichage ou de masquage en cours ; finie, elle
+            // s'arrête (`transitioning_video` retombe).
+            let trans = match self.item_trans.get(&key) {
+                Some((show, r)) if *show == item.visible => {
+                    let t = r.time(now);
+                    if t >= 1.0 { None } else { Some((r.id.clone(), r.settings.clone(), t)) }
+                }
+                _ => None,
+            };
+            if trans.is_none() {
+                self.item_trans.remove(&key);
+            }
+            // `user_visible || transition_active(hide_transition)`
+            if !item.visible && trans.is_none() {
                 continue;
             }
-            let Some(src) = l.source(&item.source_uuid) else { continue };
+            let Some(src) = over.and_then(|m| m.get(&item.source_uuid)).or_else(|| l.source(&item.source_uuid)) else {
+                continue;
+            };
             let src = src.clone();
-            let Some(((w, h), content)) = self.content(l, &src, depth) else { continue };
+            let Some(((w, h), mut content)) = self.content(l, &src, depth) else { continue };
             if w == 0 || h == 0 {
                 continue;
+            }
+            // La transition remplace la source, à sa taille, alignée au
+            // centre (`obs_sceneitem_do_transition`) : de rien vers la
+            // source à l'affichage, de la source vers rien au masquage.
+            if let Some((id, settings, t)) = trans
+                && let Some(fx) = self.transition_fx(&id, &settings, t)
+            {
+                let (a, b) = if item.visible { (None, Some(content)) } else { (Some(content), None) };
+                content = vec![Node::Transition(Box::new(Transition {
+                    xf: Affine2::IDENTITY,
+                    width: w,
+                    height: h,
+                    a,
+                    b,
+                    fx,
+                }))];
             }
             let t = item.transform(canvas, w, h);
             let nested = src.id == "scene";
@@ -376,11 +900,310 @@ impl Video {
     /// Rend la scène `name` dans sa cible ; rend l'identifiant de texture
     /// d'egui à afficher sur le canevas.
     pub fn scene(&mut self, ctx: &egui::Context, l: &Loaded, name: &str) -> Option<egui::TextureId> {
-        let (_, scene) = l.scene(name)?;
-        let scene = scene.clone();
+        if let Some(id) = self.fresh(name) {
+            return Some(id);
+        }
+        let (s, scene) = l.scene(name)?;
+        let (uuid, scene) = (s.uuid.clone(), scene.clone());
         let canvas = scene.canvas(l.base);
-        let nodes = self.scene_nodes(l, &scene, canvas, 0);
+        let nodes = self.scene_nodes(l, &uuid, &scene, canvas, 0);
         self.draw(ctx, name, (l.base.width, l.base.height), &nodes)
+    }
+
+    /// Dessins d'une scène par uuid, au canevas de base.
+    fn scene_by_uuid(&mut self, l: &Loaded, uuid: &str) -> Option<Vec<Node>> {
+        let (_, scene) = l.scenes.iter().find(|(s, _)| s.uuid == uuid)?;
+        let scene = scene.clone();
+        Some(self.scene_nodes(l, uuid, &scene, scene.canvas(l.base), 0))
+    }
+
+    /// Dessins de ce que montre le programme.
+    fn prog_nodes(&mut self, l: &Loaded, p: &Option<ProgSrc>) -> Option<Vec<Node>> {
+        let p = p.as_ref()?;
+        match &p.dup {
+            // Copie privée : ses éléments à elle (clé à part pour leurs
+            // transitions d'affichage).
+            Some(d) => {
+                let d = d.clone();
+                let key = format!("{}\u{0}copie", p.uuid);
+                Some(self.scene_nodes_with(l, &key, &d.scene, d.scene.canvas(l.base), 0, d.sources.as_ref()))
+            }
+            None => self.scene_by_uuid(l, &p.uuid),
+        }
+    }
+
+    /// Chaque image (`obs_transition_tick`) : la transition manuelle avance
+    /// vers sa cible avec son couple, une transition finie laisse B au
+    /// programme (`obs_transition_stop`). Vrai quand une transition vient
+    /// de finir (`transition_stop` : échange des scènes du mode studio).
+    pub fn tick_program(&mut self) -> bool {
+        let now = std::time::Instant::now();
+        if let Some((_, r)) = self.program_next.as_mut()
+            && let Some((val, target, last)) = r.manual.as_mut()
+        {
+            let dt = now.duration_since(*last).as_secs_f32();
+            *val = calc_torquef(*val, *target, 8.0, 0.05, dt);
+            *last = now;
+        }
+        if self.program_next.as_ref().is_some_and(|(_, r)| r.time(now) >= 1.0)
+            && let Some((b, _)) = self.program_next.take()
+        {
+            self.program = Some(b);
+            return true;
+        }
+        false
+    }
+
+    /// Sortie du programme (`obs_render_main_texture` : la transition du
+    /// canal 0) : ce qui est au programme, ou la transition en cours
+    /// (`obs_transition_video_render2`).
+    pub fn output(&mut self, ctx: &egui::Context, l: &Loaded) -> Option<egui::TextureId> {
+        const KEY: &str = "\u{0}programme";
+        if let Some(id) = self.fresh(KEY) {
+            return Some(id);
+        }
+        let size = (l.base.width, l.base.height);
+        let now = std::time::Instant::now();
+        let a_src = self.program.clone().flatten();
+        let a = self.prog_nodes(l, &a_src);
+        let next = self.program_next.as_ref().map(|(b, r)| (b.clone(), r.id.clone(), r.settings.clone(), r.time(now)));
+        let nodes = match next {
+            Some((b_src, id, settings, t)) => {
+                let b = self.prog_nodes(l, &b_src);
+                match self.transition_fx(&id, &settings, t.min(1.0)) {
+                    // Scènes à la taille du canevas : la matrice de la
+                    // transition est l'identité.
+                    Some(fx) => vec![Node::Transition(Box::new(Transition {
+                        xf: Affine2::IDENTITY,
+                        width: size.0,
+                        height: size.1,
+                        a,
+                        b,
+                        fx,
+                    }))],
+                    None => b.unwrap_or_default(),
+                }
+            }
+            None => a.unwrap_or_default(),
+        };
+        self.draw(ctx, KEY, size, &nodes)
+    }
+
+    /// Oublie ce qui est au programme, les transitions et les visibilités
+    /// (collection ouverte) : la prochaine scène s'affiche sans transition.
+    pub fn reset_program(&mut self) {
+        self.program = None;
+        self.program_next = None;
+        self.item_vis.clear();
+        self.item_trans.clear();
+    }
+
+    /// Ce que vise le programme : B pendant une transition, sinon A ;
+    /// `None` tant que rien n'y est passé, `Some(None)` : le noir.
+    pub fn program_target(&self) -> Option<Option<&str>> {
+        match &self.program_next {
+            Some((b, _)) => Some(b.as_ref().map(|p| p.uuid.as_str())),
+            None => self.program.as_ref().map(|a| a.as_ref().map(|p| p.uuid.as_str())),
+        }
+    }
+
+    /// Scène au programme (A), hors transition en cours.
+    pub fn program_shown(&self) -> Option<&str> {
+        self.program.as_ref()?.as_ref().map(|p| p.uuid.as_str())
+    }
+
+    /// Transition de programme en cours (`0 < t < 1`).
+    pub fn program_transitioning(&self) -> bool {
+        self.program_next.as_ref().is_some_and(|(_, r)| {
+            let t = r.time(std::time::Instant::now());
+            t > 0.0 && t < 1.0
+        })
+    }
+
+    /// `obs_transition_start` (mode automatique) vers `to` avec la
+    /// transition `how` (type, réglages, durée) ; sans `how`, avec une
+    /// coupure, ou au premier passage, `obs_transition_set`. Une transition
+    /// en cours finit d'abord sur B.
+    pub fn set_program(&mut self, to: Option<ProgSrc>, how: Option<(&str, &Data, u32)>) {
+        if let Some((b, _)) = self.program_next.take() {
+            self.program = Some(b);
+        }
+        let Some(a) = &self.program else {
+            self.program = Some(to);
+            return;
+        };
+        if ProgSrc::same(a, &to) {
+            return;
+        }
+        match how {
+            Some((id, settings, ms)) if !instant(id) => {
+                self.program_next = Some((to, Running::new(id, settings, ms)));
+            }
+            _ => self.program = Some(to),
+        }
+    }
+
+    /// `obs_transition_start` en mode manuel (barre en T) : la valeur part
+    /// de 0, la cible suit la barre.
+    pub fn start_manual(&mut self, to: Option<ProgSrc>, id: &str, settings: &Data) {
+        if let Some((b, _)) = self.program_next.take() {
+            self.program = Some(b);
+        }
+        if self.program.as_ref().is_some_and(|a| ProgSrc::same(a, &to)) {
+            return;
+        }
+        if self.program.is_none() {
+            self.program = Some(None);
+        }
+        let mut r = Running::new(id, settings, 0);
+        r.manual = Some((0.0, 0.0, std::time::Instant::now()));
+        self.program_next = Some((to, r));
+    }
+
+    /// `obs_transition_set_manual_time` : 0 annule (A reste), 1 finit.
+    pub fn set_manual_time(&mut self, t: f32) {
+        let manual = self.program_next.as_ref().is_some_and(|(_, r)| r.manual.is_some());
+        if !manual {
+            return;
+        }
+        if t == 0.0 {
+            self.program_next = None;
+            return;
+        }
+        if let Some((_, r)) = self.program_next.as_mut()
+            && let Some((_, target, _)) = r.manual.as_mut()
+        {
+            *target = t;
+        }
+    }
+
+    /// Chaque image : un élément dont la visibilité a changé lance sa
+    /// transition d'affichage ou de masquage (`obs_sceneitem_set_visible`
+    /// → `obs_sceneitem_do_transition`), et celles des éléments visibles
+    /// d'un groupe (`group_item_transition`).
+    pub fn watch_items(&mut self, l: &Loaded) {
+        let mut started: Vec<(String, i64, bool)> = Vec::new();
+        for (src, scene) in &l.scenes {
+            for item in &scene.items {
+                let key = (src.uuid.clone(), item.id);
+                let prev = self.item_vis.insert(key, item.visible);
+                if prev != Some(!item.visible) {
+                    continue;
+                }
+                started.push((src.uuid.clone(), item.id, item.visible));
+                if item.is_group
+                    && let Some(g) = l.source(&item.source_uuid)
+                    && let Some((gs, group)) = l.scene_or_group(&g.name)
+                {
+                    for child in group.items.iter().filter(|c| c.visible) {
+                        started.push((gs.uuid.clone(), child.id, item.visible));
+                    }
+                }
+            }
+        }
+        for (scene_uuid, id, visible) in started {
+            let key = (scene_uuid.clone(), id);
+            // `obs_transition_force_stop` des deux transitions.
+            self.item_trans.remove(&key);
+            let Some(item) = l
+                .scenes
+                .iter()
+                .find(|(s, _)| s.uuid == scene_uuid)
+                .and_then(|(_, sc)| sc.items.iter().find(|i| i.id == id))
+            else {
+                continue;
+            };
+            let tr = if visible { &item.show_transition } else { &item.hide_transition };
+            let Some(r) = &tr.transition else { continue };
+            if instant(&r.id) {
+                continue;
+            }
+            let ms = if tr.duration == 0 { 300 } else { tr.duration };
+            self.item_trans.insert(key, (visible, Running::new(&r.id, &r.settings, ms)));
+        }
+    }
+
+    /// Aperçu d'une transition (`OBSBasicProperties`) : scènes A et B
+    /// (`CreateTransitionScene` : fond de couleur et lettre en Arial gras),
+    /// `shown_b` la scène affichée, `t` le temps d'une transition en cours
+    /// vers l'autre.
+    #[allow(clippy::too_many_arguments)]
+    pub fn transition_preview(
+        &mut self,
+        ctx: &egui::Context,
+        key: &str,
+        base: Canvas,
+        id: &str,
+        settings: &Data,
+        shown_b: bool,
+        t: Option<f32>,
+    ) -> Option<(egui::TextureId, (u32, u32))> {
+        let pl = match self.preview.take() {
+            Some(p) if p.base == base => p,
+            _ => preview_scenes(base),
+        };
+        let a = self.scene_by_uuid(&pl, PREVIEW_A).unwrap_or_default();
+        let b = self.scene_by_uuid(&pl, PREVIEW_B).unwrap_or_default();
+        self.preview = Some(pl);
+        let (from, to) = if shown_b { (b, a) } else { (a, b) };
+        let size = (base.width, base.height);
+        let nodes = match t.and_then(|t| self.transition_fx(id, settings, t)) {
+            Some(fx) => vec![Node::Transition(Box::new(Transition {
+                xf: Affine2::IDENTITY,
+                width: size.0,
+                height: size.1,
+                a: Some(from),
+                b: Some(to),
+                fx,
+            }))],
+            None => from,
+        };
+        Some((self.draw(ctx, key, size, &nodes)?, size))
+    }
+
+    /// Image de luma `luma_wipes/<name>`, en `GS_IMAGE_ALPHA_STRAIGHT`.
+    fn luma(&mut self, name: &str) -> Option<TexId> {
+        if let Some(id) = self.lumas.get(name) {
+            return Some(*id);
+        }
+        let (_, bytes) = LUMA_FILES.iter().find(|(f, _)| *f == name)?;
+        let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+        let id = self.next_id;
+        self.next_id += 1;
+        self.engine.upload(id, img.width(), img.height(), img.as_raw());
+        self.lumas.insert(name.to_owned(), id);
+        Some(id)
+    }
+
+    /// Effet de la transition `id` au temps `t`, réglages complétés de
+    /// leurs valeurs par défaut (`*_update` d'obs-transitions).
+    fn transition_fx(&mut self, id: &str, settings: &Data, t: f32) -> Option<TransitionFx> {
+        let mut s = settings.clone();
+        crate::props_transitions::defaults(id, &mut s);
+        // `slide_update`, `swipe_update`
+        let dir = match s.get_string("direction") {
+            "right" => (-1.0, 0.0),
+            "up" => (0.0, 1.0),
+            "down" => (0.0, -1.0),
+            _ => (1.0, 0.0),
+        };
+        Some(match id {
+            "fade_transition" => TransitionFx::Fade { t },
+            "slide_transition" => TransitionFx::Slide { dir, t },
+            "swipe_transition" => TransitionFx::Swipe { dir, swipe_in: s.get_bool("swipe_in"), t },
+            "fade_to_color_transition" => TransitionFx::FadeToColor {
+                color: s.get_int("color") as u32,
+                switch_point: s.get_int("switch_point") as f32 / 100.0,
+                t,
+            },
+            "wipe_transition" => TransitionFx::LumaWipe {
+                image: self.luma(s.get_string("luma_image"))?,
+                invert: s.get_bool("luma_invert"),
+                softness: s.get_double("luma_softness") as f32,
+                t,
+            },
+            _ => return None,
+        })
     }
 
     /// Une source seule, à sa taille (projecteur de source, aperçu des
@@ -403,13 +1226,14 @@ impl Video {
             let egui = self.render_state.as_ref().map(|rs| {
                 rs.renderer.write().register_native_texture(&rs.device, &tex.view, eframe::wgpu::FilterMode::Linear)
             });
-            if let Some(old) = self.targets.insert(key.to_owned(), Target { tex, egui, handle: None })
+            if let Some(old) = self.targets.insert(key.to_owned(), Target { tex, egui, handle: None, frame: 0 })
                 && let (Some(id), Some(rs)) = (old.egui, &self.render_state)
             {
                 rs.renderer.write().free_texture(&id);
             }
         }
         let t = self.targets.get_mut(key)?;
+        t.frame = self.frame;
         self.engine.render(&t.tex, nodes);
         if let Some(id) = t.egui {
             return Some(id);
@@ -424,6 +1248,12 @@ impl Video {
         t.handle.as_ref().map(|h| h.id())
     }
 
+    /// Cible déjà rendue à cette image.
+    fn fresh(&self, key: &str) -> Option<egui::TextureId> {
+        let t = self.targets.get(key).filter(|t| t.frame == self.frame)?;
+        t.egui.or(t.handle.as_ref().map(|h| h.id()))
+    }
+
     /// Oublie les cibles des scènes qui n'existent plus.
     pub fn retain_scenes(&mut self, keep: impl Fn(&str) -> bool) {
         let gone: Vec<String> = self.targets.keys().filter(|k| !keep(k)).cloned().collect();
@@ -435,6 +1265,23 @@ impl Video {
             }
         }
     }
+
+    /// Avance les transitions en cours de `by` (tests).
+    #[cfg(test)]
+    pub fn rewind(&mut self, by: std::time::Duration) {
+        if let Some((_, r)) = self.program_next.as_mut() {
+            r.start -= by;
+            if let Some((_, _, last)) = r.manual.as_mut() {
+                *last -= by;
+            }
+        }
+        for (_, r) in self.item_trans.values_mut() {
+            r.start -= by;
+        }
+    }
+
+    #[cfg(test)]
+    pub const OUTPUT: &str = "\u{0}programme";
 
     /// Relit le rendu d'une scène (tests).
     #[cfg(test)]
@@ -449,4 +1296,82 @@ pub fn paint_fit(painter: &egui::Painter, tex: egui::TextureId, size: (u32, u32)
     let k = (rect.width() / size.0 as f32).min(rect.height() / size.1 as f32);
     let r = egui::Rect::from_center_size(rect.center(), egui::vec2(size.0 as f32 * k, size.1 as f32 * k));
     painter.image(tex, r, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::codecs::gif::{GifEncoder, Repeat};
+    use image::{Delay, Frame, RgbaImage};
+
+    /// GIF de `n` images 4×2 de couleurs différentes.
+    fn gif(n: u8, delay_ms: u32, repeat: Option<Repeat>) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut enc = GifEncoder::new(&mut out);
+            if let Some(r) = repeat {
+                enc.set_repeat(r).unwrap();
+            }
+            for i in 0..n {
+                let img = RgbaImage::from_pixel(4, 2, image::Rgba([i * 60, 255 - i * 60, 0, 255]));
+                enc.encode_frame(Frame::from_parts(img, 0, 0, Delay::from_numer_denom_ms(delay_ms, 1))).unwrap();
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn boucles_netscape() {
+        // Sans extension : une seule lecture.
+        assert_eq!(gif_loop_max(&gif(2, 50, None)), 1);
+        // Sans fin : 0.
+        assert_eq!(gif_loop_max(&gif(2, 50, Some(Repeat::Infinite))), 0);
+        // N répétitions après la première lecture : N + 1.
+        assert_eq!(gif_loop_max(&gif(2, 50, Some(Repeat::Finite(2)))), 3);
+    }
+
+    #[test]
+    fn gif_anime_decode_et_avance() {
+        let dir = std::env::temp_dir().join(format!("obs-rs-gif-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.gif");
+        std::fs::write(&path, gif(3, 50, Some(Repeat::Finite(1)))).unwrap();
+        let (size, first, anim) = decode_image(path.to_str().unwrap(), false).unwrap();
+        let mut a = anim.expect("animé");
+        assert_eq!(size, (4, 2));
+        assert_eq!(a.frames.len(), 3);
+        assert_eq!(&first[..4], &[0, 255, 0, 255]);
+        assert_eq!(a.delays, vec![50_000_000; 3]);
+        assert_eq!(a.loop_max, 2);
+        // 50 ms pile : on reste sur l'image 0 (`cur_time <= t`).
+        assert!(!a.tick(50_000_000));
+        assert!(a.tick(1));
+        assert_eq!(a.cur_frame, 1);
+        // Fin de la première lecture : retour à 0, deuxième boucle.
+        assert!(a.tick(100_000_000));
+        assert_eq!((a.cur_frame, a.cur_loop), (0, 1));
+        // Fin de la deuxième : arrêt sur la dernière image.
+        assert!(a.tick(1_000_000_000));
+        assert_eq!((a.cur_frame, a.cur_loop), (2, 2));
+        assert!(!a.tick(1_000_000_000));
+        a.restart();
+        assert_eq!((a.cur_frame, a.cur_loop, a.cur_time), (0, 0, 0));
+        // Un GIF d'une image est une image fixe.
+        std::fs::write(&path, gif(1, 50, None)).unwrap();
+        assert!(decode_image(path.to_str().unwrap(), false).unwrap().2.is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn alpha_premultiplie_comme_libobs() {
+        // `gs_premultiply_xyza` : 200 × 128/255 = 100,39 → 100.
+        let mut px = [200u8, 100, 0, 128];
+        premultiply(&mut px, false);
+        assert_eq!(px, [100, 50, 0, 128]);
+        // `gs_premultiply_xyza_srgb` : en linéaire, plus sombre.
+        let mut px = [200u8, 100, 0, 128];
+        premultiply(&mut px, true);
+        assert_eq!(px[3], 128);
+        assert!(px[0] > 100 && px[0] < 160, "{px:?}");
+    }
 }

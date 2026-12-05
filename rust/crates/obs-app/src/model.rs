@@ -259,6 +259,8 @@ pub struct Loaded {
     pub globals: Vec<(String, Source)>,
     /// Transitions de la collection (en plus de Fondu et Coupure).
     pub transitions: Vec<String>,
+    /// Transitions de la collection : nom, type, réglages.
+    pub transition_defs: Vec<(String, String, Data)>,
     /// Transition enregistrée et sa durée (ms).
     pub transition: String,
     pub transition_ms: i64,
@@ -296,6 +298,17 @@ impl Loaded {
                 .flatten()
                 .map(|d| d.get_string("name").to_owned())
                 .filter(|n| !n.is_empty())
+                .collect(),
+            transition_defs: c
+                .data
+                .get_array("transitions")
+                .into_iter()
+                .flatten()
+                .map(|d| {
+                    let settings = d.get_obj("settings").cloned().unwrap_or_else(Data::new);
+                    (d.get_string("name").to_owned(), d.get_string("id").to_owned(), settings)
+                })
+                .filter(|(n, _, _)| !n.is_empty())
                 .collect(),
             transition_ms: c.transition_duration(),
             scenes,

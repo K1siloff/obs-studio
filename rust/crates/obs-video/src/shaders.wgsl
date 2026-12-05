@@ -15,11 +15,16 @@ struct U {
     inv: vec4<f32>,
     // Coordonnées de texture : u0, v0, u1, v1.
     uv: vec4<f32>,
+    // Paramètres des transitions.
+    p: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var image: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
+// B d'une transition, image de luma.
+@group(0) @binding(3) var image_b: texture_2d<f32>;
+@group(0) @binding(4) var image_l: texture_2d<f32>;
 
 struct VertOut {
     @builtin(position) pos: vec4<f32>,
@@ -297,4 +302,81 @@ fn fs_lowres(v: VertOut) -> @location(0) vec4<f32> {
     c += textureSample(image, samp, uv + vec2<f32>(s3.x, s7.y));
     c += textureSample(image, samp, uv + vec2<f32>(s7.x, -s7.y));
     return c * 0.125;
+}
+
+// ---------------------------------------------------------------- transitions
+
+fn srgb_nonlinear_to_linear_channel(c: f32) -> f32 {
+    return select(pow((c + 0.055) / 1.055, 2.4), c / 12.92, c <= 0.04045);
+}
+
+fn srgb_nonlinear_to_linear(v: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(
+        srgb_nonlinear_to_linear_channel(v.r),
+        srgb_nonlinear_to_linear_channel(v.g),
+        srgb_nonlinear_to_linear_channel(v.b));
+}
+
+// fade_transition.effect : PSFade (textures brutes, fondu non linéaire).
+@fragment
+fn fs_fade(v: VertOut) -> @location(0) vec4<f32> {
+    let a = textureSample(image, samp, v.uv);
+    let b = textureSample(image_b, samp, v.uv);
+    var rgba = mix(a, b, u.p.x);
+    return vec4<f32>(srgb_nonlinear_to_linear(rgba.rgb), rgba.a);
+}
+
+// PSFadeSingle
+@fragment
+fn fs_fade_single(v: VertOut) -> @location(0) vec4<f32> {
+    return textureSample(image, samp, v.uv) * u.p.x;
+}
+
+fn outside(uv: vec2<f32>) -> bool {
+    return (uv.x - saturate(uv.x) != 0.0) || (uv.y - saturate(uv.y) != 0.0);
+}
+
+// slide_transition.effect : tex_a_dir = p.xy, tex_b_dir = p.zw.
+@fragment
+fn fs_slide(v: VertOut) -> @location(0) vec4<f32> {
+    let a_uv = v.uv + u.p.xy;
+    let b_uv = v.uv - u.p.zw;
+    let a = textureSample(image, samp, a_uv);
+    let b = textureSample(image_b, samp, b_uv);
+    return select(a, b, outside(a_uv));
+}
+
+// swipe_transition.effect : swipe_val = p.xy.
+@fragment
+fn fs_swipe(v: VertOut) -> @location(0) vec4<f32> {
+    let s_uv = v.uv + u.p.xy;
+    let a = textureSample(image, samp, s_uv);
+    let b = textureSample(image_b, samp, v.uv);
+    return select(a, b, outside(s_uv));
+}
+
+// fade_to_color_transition.effect : swp = p.x.
+@fragment
+fn fs_fade_to_color(v: VertOut) -> @location(0) vec4<f32> {
+    return mix(textureSample(image, samp, v.uv), u.color, u.p.x);
+}
+
+// luma_wipe_transition.effect : progress = p.x, invert = p.y, softness = p.z.
+@fragment
+fn fs_luma_wipe(v: VertOut) -> @location(0) vec4<f32> {
+    let a_color = textureSample(image, samp, v.uv);
+    let b_color = textureSample(image_b, samp, v.uv);
+    var luma = textureSample(image_l, samp, v.uv).x;
+    if u.p.y > 0.5 {
+        luma = 1.0 - luma;
+    }
+    let softness = u.p.z;
+    let time = mix(0.0, 1.0 + softness, u.p.x);
+    if luma <= time - softness {
+        return b_color;
+    } else if luma >= time {
+        return a_color;
+    }
+    let alpha = (time - luma) / softness;
+    return mix(a_color, b_color, alpha);
 }
