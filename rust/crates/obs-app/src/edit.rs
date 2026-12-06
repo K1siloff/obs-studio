@@ -875,6 +875,10 @@ impl App {
                     self.alerts_ui.open = true;
                     ui.close();
                 }
+                if ui.button("Collab Cam").clicked() {
+                    self.collab.open = true;
+                    ui.close();
+                }
                 // Pas d'outil de scripts en mode sans échec.
                 if !self.safe_mode && ui.button("Scripts").clicked() {
                     self.open_scripts();

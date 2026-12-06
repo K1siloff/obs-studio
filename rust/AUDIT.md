@@ -238,7 +238,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Thèmes / overlays prêts à l'emploi | Fait | Onglet « Thèmes » d'Alertes et widgets (`overlay_themes.rs`) : Néon (lueurs), Minuit (ciel étoilé), Braise (étincelles). Un thème ajoute quatre scènes en une seule étape d'annulation : Démarrage (titre, compte à rebours relancé quand la scène passe à l'antenne, pseudo, chat), En direct (habillage transparent : pastille « En direct », cadre de la caméra en dégradé, plaque du pseudo, alertes et objectif), Pause (et chat), Fin (générique). Pages animées servies en local, à l'échelle du canevas ; couleurs des alertes et widgets prises au thème si on le veut. Essayé avec le vrai CEF d'OBS : scènes, sources, annuler / rétablir, rendu des quatre pages vérifié |
 | Tableau de bord, mode performance | Fait | Page « Tableau de bord » de la barre latérale (`dashboard.rs`) : durée du direct et de l'enregistrement, débit envoyé, images perdues, boutons direct et enregistrement, bilan du direct (nouveaux abonnés, réabonnements, offerts, bits, raids, objectif), activité et chat. Mode performance (Afficher, ou case du tableau de bord ; `ObsRsPerformanceMode` dans user.ini) : plus aucun aperçu (éditeur, mode studio, vertical), le direct, l'enregistrement et les projecteurs continuent ; vérifié par le moteur (plus aucune cible rendue), et « Quitter le mode performance » le rallume. Les spectateurs et follows viendront avec le compte du site |
 | Moments forts (highlighter), clips | Fait | Page « Moments forts » de la barre latérale (`highlights.rs`) : chaque sauvegarde du tampon de relecture s'ajoute à la liste (et « Ajouter des clips… » pour d'autres vidéos), gardée dans `moments.json`. Chaque clip a sa vignette, sa durée, une case pour le garder, son début et sa fin, et se range plus haut ou plus bas. « Assembler la vidéo » décode les morceaux gardés et les réencode en un seul MP4 (H.264 et AAC), placés à l'image près, son rééchantillonné si besoin ; progression et arrêt. Essayé : deux clips coupés puis assemblés, vidéo relue image par image (couleurs, durée, nombre d'images, son) |
-| Collab Cam | Absent | |
+| Collab Cam | Fait | Outils > « Collab Cam » (`collab.rs`) : jusqu'à 10 invités, chacun avec son lien (identifiant et mot de passe tirés au hasard). L'invité ouvre le lien dans son navigateur, ordinateur ou téléphone, choisit sa caméra et son micro ; « Ajouter à la scène » crée sa source Navigateur (720p, son passé par le mélangeur). La vidéo va de navigateur à navigateur en WebRTC par VDO.Ninja (libre, serveur réglable pour l'héberger soi-même ; les sources suivent un changement de serveur). « Nouveau lien » coupe l'ancien et met à jour ses sources ; invités gardés dans `collab.json`. Essayé de bout en bout : Chrome sans fenêtre joue l'invité avec la fausse caméra de Chromium, et le vrai CEF d'OBS reçoit sa vidéo animée en 3 s (essai `collab_cam_reelle`, lancé à la main car il passe par Internet) |
 | Mixeur par scène (demandé) | Fait | bouton « lier » sur chaque tranche : la scène au programme retient le volume de la source (rangé dans « private_settings » de la scène, qu'OBS garde sans le lire) ; quand une autre scène passe au programme (clic, raccourci, transition du mode studio), ses sources liées glissent vers leur volume en fondu (courbe du curseur, accélère puis ralentit), sans étape d'annulation ; durée du fondu par scène dans Options du mixeur (par défaut celle de la transition) ; toucher le curseur pendant un fondu l'arrête, et une source liée garde le nouveau volume |
 
 ## 12. StreamElements (SE.Live) et multi-chat
@@ -322,13 +322,13 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 8. Paramètres | 10 | 0 | 0 | 10 |
 | 9. Fenêtres et dialogues d'OBS | 16 | 0 | 1 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 14 | 0 | 2 | 16 |
-| 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 12 | 0 | 1 | 13 |
+| 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 13 | 0 | 0 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 3 | 3 | 10 | 16 |
 | 13. Fond (fiabilité, distribution) | 8 | 0 | 3 | 11 |
 | 14. Motion design | 18 | 0 | 0 | 18 |
-| **Ensemble** | **182** | **6** | **19** | **207** |
+| **Ensemble** | **183** | **6** | **18** | **207** |
 
-Sur 207 fonctions : 182 faites (88 %), 6 partielles (3 %), 19 absentes (9 %).
+Sur 207 fonctions : 183 faites (88 %), 6 partielles (3 %), 18 absentes (9 %).
 
 ## Ordre de travail
 

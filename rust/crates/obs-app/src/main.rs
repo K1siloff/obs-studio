@@ -32,6 +32,7 @@ mod browser_source;
 mod caption_sei;
 mod captions;
 mod chat;
+mod collab;
 mod context_bar;
 mod dashboard;
 mod doc;
@@ -588,6 +589,8 @@ struct App {
     alerts_ui: alerts_ui::AlertsUi,
     /// Moments forts.
     highlights: highlights::Highlights,
+    /// Invités à distance (Collab Cam).
+    collab: collab::CollabUi,
     replay_ui: replay_ui::ReplayUi,
     vcam_ui: vcam_ui::VcamUi,
     media_ctl: media_ui::MediaCtl,
@@ -631,6 +634,7 @@ impl App {
             // Overlays (boîte d'alertes) servis en local.
             app.alerts_ui = alerts_ui::AlertsUi::new(true);
             app.highlights = highlights::Highlights::new(true);
+            app.collab = collab::CollabUi::new(true);
         }
         app
     }
@@ -877,6 +881,7 @@ impl App {
             vertical: vertical::VerticalUi::default(),
             alerts_ui: alerts_ui::AlertsUi::new(false),
             highlights: highlights::Highlights::new(false),
+            collab: collab::CollabUi::new(false),
             replay_ui: replay_ui::ReplayUi::default(),
             vcam_ui: vcam_ui::VcamUi::default(),
             media_ctl: media_ui::MediaCtl::default(),
@@ -1775,6 +1780,7 @@ impl eframe::App for App {
         self.streaming_dialogs(&ctx);
         self.golive_window(&ctx);
         self.alerts_window(&ctx);
+        self.collab_window(&ctx);
         self.replay_dialogs(&ctx);
         self.vcam_dialogs(&ctx);
         self.sync_audio();

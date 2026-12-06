@@ -8705,3 +8705,129 @@ fn moments_forts_reels() {
     }
     assert!((90_000..=100_000).contains(&samples), "{samples} échantillons");
 }
+
+/// Collab Cam réel : un invité ajouté par la fenêtre, sa source Navigateur
+/// dans la scène ; Chrome (sans fenêtre, profil à part, fausse caméra de
+/// Chromium) ouvre le lien d'invitation et envoie, et le vrai CEF d'OBS
+/// reçoit sa vidéo animée par VDO.Ninja. « Nouveau lien » change l'adresse
+/// de la source. Passe par Internet : lancé à la main (`--ignored`).
+#[test]
+#[ignore = "réseau : VDO.Ninja, et Chrome pour jouer l'invité"]
+fn collab_cam_reelle() {
+    use egui::accesskit::Role;
+    use obs_platform::screen::Pixels;
+    let _cef = CEF.lock().unwrap_or_else(|e| e.into_inner());
+    let chrome = std::path::Path::new(r"C:\Program Files\Google\Chrome\Application\chrome.exe");
+    let Some(files) = crate::video::browser_files_dir() else {
+        eprintln!("OBS absent : test sauté");
+        return;
+    };
+    if !obs_platform::cef::files_present(&files) || !chrome.exists() {
+        eprintln!("CEF d'OBS ou Chrome absent : test sauté");
+        return;
+    }
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.state_mut().collab.open = true;
+    h.run_steps(2);
+    h.state_mut().collab.new_name = "Léa".into();
+    h.run_steps(1);
+    h.get_by_label_contains("Inviter").click();
+    h.run_steps(2);
+    assert_eq!(h.state().collab.settings.guests.len(), 1);
+    assert!(h.state().collab.new_name.is_empty());
+    h.get_by_role_and_label(Role::Button, "Ajouter Léa à la scène").click();
+    h.run_steps(2);
+    let g = h.state().collab.settings.guests[0].clone();
+    let server = h.state().collab.settings.server.clone();
+    let doc = h.state().doc.as_ref().unwrap();
+    let src = doc.coll.sources().into_iter().find(|s| s.name == "Invité : Léa").expect("source de l'invité");
+    assert_eq!(src.settings.get_string("url"), g.view(&server));
+    assert!(src.settings.get_bool("reroute_audio"));
+    let uuid = src.uuid.clone();
+    assert!(h.query_by_label("Dans 1 source").is_some());
+    let profile = dir.join("chrome");
+    struct Kill(std::process::Child);
+    impl Drop for Kill {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let _guest = Kill(
+        std::process::Command::new(chrome)
+            .args([
+                "--headless=new",
+                &format!("--user-data-dir={}", profile.display()),
+                "--use-fake-device-for-media-stream",
+                "--use-fake-ui-for-media-stream",
+                "--autoplay-policy=no-user-gesture-required",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--remote-debugging-port=0",
+                &format!("{}&autostart", g.invite(&server)),
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("Chrome lancé"),
+    );
+    // Image de la source : opaque, variée (pas un aplat).
+    let frame = |h: &Harness<'static, App>| -> Option<Vec<u8>> {
+        let f = h.state().video.as_ref().unwrap().browser_frame(&uuid)?;
+        let Pixels::Rgba8(px) = &f.pixels else { return None };
+        Some(px.to_vec())
+    };
+    let live = |px: &[u8]| {
+        let p = px.as_chunks::<4>().0;
+        let opaque = p.iter().filter(|p| p[3] > 200).count();
+        let mut seen = std::collections::HashSet::new();
+        for q in p.iter().step_by(97) {
+            seen.insert((q[0] / 16, q[1] / 16, q[2] / 16));
+        }
+        opaque * 2 > p.len() && seen.len() > 6
+    };
+    let start = std::time::Instant::now();
+    let first = loop {
+        h.run_steps(1);
+        if let Some(px) = frame(&h).filter(|px| live(px)) {
+            break px;
+        }
+        assert!(start.elapsed().as_secs() < 90, "vidéo de l'invité jamais reçue");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    eprintln!("vidéo reçue en {:.1} s", start.elapsed().as_secs_f32());
+    let start = std::time::Instant::now();
+    loop {
+        h.run_steps(1);
+        if frame(&h).is_some_and(|px| live(&px) && px != first) {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 10, "vidéo figée");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT2") {
+        let f = h.state().video.as_ref().unwrap().browser_frame(&uuid).unwrap();
+        let Pixels::Rgba8(px) = &f.pixels else { panic!() };
+        image::RgbaImage::from_raw(f.width, f.height, px.to_vec()).unwrap().save(p).unwrap();
+    }
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_role_and_label(Role::Button, "Nouveau lien pour Léa").click();
+    h.run_steps(2);
+    let g2 = h.state().collab.settings.guests[0].clone();
+    assert_ne!(g2.id, g.id);
+    let doc = h.state().doc.as_ref().unwrap();
+    let src = doc.coll.sources().into_iter().find(|s| s.uuid == uuid).unwrap();
+    assert_eq!(src.settings.get_string("url"), g2.view(&server), "la source suit le nouveau lien");
+    h.get_by_role_and_label(Role::Button, "Retirer Léa").click();
+    h.run_steps(2);
+    assert!(h.state().collab.settings.guests.is_empty());
+    h.state_mut().browser_close();
+}
