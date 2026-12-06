@@ -35,6 +35,9 @@ pub(crate) enum Action {
     Quick(i64),
     /// Raccourci média d'une source (diaporama).
     Media { uuid: String, op: MediaOp },
+    /// Capture de jeu en mode raccourci : la fenêtre au premier plan à
+    /// l'appui, ou l'arrêt.
+    Game { uuid: String, start: bool, foreground: isize },
     /// `StartStreaming` / `StopStreaming`.
     Stream(bool),
     /// `ForceStopStreaming`.
@@ -165,6 +168,36 @@ impl SourceHotkeys {
                 }
             }),
         ));
+        ids.retain(|&i| i != obs_hotkey::INVALID_HOTKEY_ID);
+        Self { hotkeys: hk.clone(), ctx, uuid: src.uuid.clone(), name: src.name.clone(), ids }
+    }
+
+    /// Capture de jeu (`game_capture_create`) : la paire « Capturer la
+    /// fenêtre au premier plan » / « Arrêter la capture ».
+    pub fn game(hk: &Arc<Hotkeys>, queue: &Queue, src: &Source) -> Self {
+        let ctx = hk.create_context(src.hotkeys.clone());
+        let f = |start: bool| -> PairFn {
+            let (q, uuid) = (queue.clone(), src.uuid.clone());
+            Arc::new(move |_, _, pressed| {
+                if pressed {
+                    let foreground = if start { obs_platform::gamecap::foreground_window() } else { 0 };
+                    push(&q, Action::Game { uuid: uuid.clone(), start, foreground });
+                }
+                true
+            })
+        };
+        let pair = hk.register_pair(
+            Some(ctx),
+            RegistererType::Source,
+            None,
+            ["hotkey_start", "hotkey_stop"],
+            ["Capturer la fenêtre au premier plan", "Arrêter la capture"],
+            [f(true), f(false)],
+        );
+        let mut ids = Vec::new();
+        if let Some(p) = hk.pair(pair) {
+            ids.extend(p.id);
+        }
         ids.retain(|&i| i != obs_hotkey::INVALID_HOTKEY_ID);
         Self { hotkeys: hk.clone(), ctx, uuid: src.uuid.clone(), name: src.name.clone(), ids }
     }

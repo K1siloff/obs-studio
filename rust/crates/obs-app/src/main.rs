@@ -323,6 +323,8 @@ struct App {
     /// Génération du son actif des périphériques de capture vue par le
     /// mixeur.
     dshow_audio: u64,
+    /// `audio::game_audio_generation` vue à la dernière image.
+    game_audio: u64,
     textures: preview::Textures,
     output_channels: usize,
     last_frame: Instant,
@@ -693,6 +695,7 @@ impl App {
             mixer_vertical: env("OBS_RS_MIXER").as_deref() == Some("vertical") || saved_mixer,
             strips: Vec::new(),
             dshow_audio: 0,
+            game_audio: 0,
             textures: preview::Textures::default(),
             output_channels,
             last_frame: Instant::now(),
@@ -1055,14 +1058,20 @@ impl App {
         let Ok(l) = &self.loaded else { return };
         self.scene_hk.retain(|h| l.scenes.iter().any(|(s, _)| s.uuid == h.uuid));
         // Diaporamas et médias : leurs raccourcis vivent avec la source.
-        let shows: Vec<&obs_scene::Source> =
-            l.sources.iter().filter(|s| matches!(s.id.as_str(), "slideshow" | "ffmpeg_source")).collect();
+        let shows: Vec<&obs_scene::Source> = l
+            .sources
+            .iter()
+            .filter(|s| matches!(s.id.as_str(), "slideshow" | "ffmpeg_source" | "game_capture"))
+            .collect();
         self.source_hk.retain(|h| shows.iter().any(|s| s.uuid == h.uuid));
         for s in &shows {
             match self.source_hk.iter_mut().find(|h| h.uuid == s.uuid) {
                 Some(h) => h.name = s.name.clone(),
                 None if s.id == "slideshow" => {
                     self.source_hk.push(scene_hotkeys::SourceHotkeys::slideshow(&self.hotkeys, &self.hk_queue, s))
+                }
+                None if s.id == "game_capture" => {
+                    self.source_hk.push(scene_hotkeys::SourceHotkeys::game(&self.hotkeys, &self.hk_queue, s))
                 }
                 None => self.source_hk.push(scene_hotkeys::SourceHotkeys::media(&self.hotkeys, &self.hk_queue, s)),
             }
@@ -1086,6 +1095,18 @@ impl App {
     /// Les tranches du mixeur : périphériques globaux, puis les sources
     /// audio de la scène affichée et, en mode studio, du programme (une
     /// tranche déjà ouverte est gardée).
+    /// Le son des captures de jeu suit la fenêtre accrochée.
+    fn follow_game_audio(&mut self) {
+        let Ok(l) = &self.loaded else { return };
+        for s in &mut self.strips {
+            if s.kind == "game_capture"
+                && let Some(src) = l.source(&s.uuid)
+            {
+                s.follow_device(src, self.output_channels);
+            }
+        }
+    }
+
     fn rebuild_strips(&mut self) {
         let Ok(l) = &self.loaded else { return };
         let true_peak = self.true_peak();
@@ -1198,6 +1219,7 @@ impl App {
         v.tick_media(l);
         v.tick_screens(l);
         v.tick_windows(l);
+        v.tick_games(l);
         v.tick_dshow(l);
         v.tick_stingers(l, channels);
         // Fondu vers le noir : le programme reste noir.
@@ -1444,6 +1466,12 @@ impl eframe::App for App {
         if g != self.dshow_audio {
             self.dshow_audio = g;
             self.rebuild_strips();
+        }
+        // Capture de jeu accrochée ou décrochée : son de la fenêtre du jeu.
+        let g = audio::game_audio_generation();
+        if g != self.game_audio {
+            self.game_audio = g;
+            self.follow_game_audio();
         }
         let decay = self.profile.as_ref().map_or(DECAY_FAST, |p| p.meter_decay);
         self.follow_program_mix();

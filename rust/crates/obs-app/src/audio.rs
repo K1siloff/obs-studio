@@ -681,6 +681,14 @@ pub struct ProcessTarget {
 /// « fenêtre » pour le jeu).
 pub fn process_target(source: &Source) -> Option<ProcessTarget> {
     let s = &source.settings;
+    // Jeu accroché puis décroché : `reconfigure_audio_source`, fenêtre du
+    // jeu en priorité « classe ».
+    if source.id == "game_capture"
+        && s.get_bool("capture_audio")
+        && let Some(w) = game_audio().get(&source.uuid)
+    {
+        return Some(ProcessTarget { window: w.clone(), priority: 0 });
+    }
     let window = s.get_string("window").to_owned();
     let priority = s.get_int("priority");
     match source.id.as_str() {
@@ -693,6 +701,30 @@ pub fn process_target(source: &Source) -> Option<ProcessTarget> {
         }),
         _ => None,
     }
+}
+
+fn game_audio() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, String>> {
+    static M: std::sync::OnceLock<Mutex<std::collections::HashMap<String, String>>> = std::sync::OnceLock::new();
+    M.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+static GAME_AUDIO_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Fenêtre du son d'une capture de jeu (`None` : celle des réglages).
+pub fn game_audio_window(uuid: &str, window: Option<String>) {
+    let mut m = game_audio();
+    let changed = match window {
+        Some(w) => m.insert(uuid.to_owned(), w.clone()).as_ref() != Some(&w),
+        None => m.remove(uuid).is_some(),
+    };
+    if changed {
+        GAME_AUDIO_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// Change quand une capture de jeu accroche ou décroche une fenêtre.
+pub fn game_audio_generation() -> u64 {
+    GAME_AUDIO_GEN.load(std::sync::atomic::Ordering::Acquire)
 }
 
 /// Ouvre la capture audio d'une application vers la tranche : chaque

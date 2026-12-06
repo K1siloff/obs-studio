@@ -2172,6 +2172,26 @@ impl App {
                         }
                         true
                     }
+                    // `game_capture_get_hooked`
+                    (LProc::Source(uuid), "get_hooked") => {
+                        let is_game = self
+                            .loaded
+                            .as_ref()
+                            .ok()
+                            .and_then(|l| l.source(&uuid))
+                            .is_some_and(|s| s.id == "game_capture");
+                        if is_game {
+                            let h = self.video.as_ref().and_then(|v| v.game_hooked(&uuid));
+                            if let Some(cd) = cd {
+                                cd.set("hooked", CdVal::Bool(h.is_some()));
+                                let h = h.unwrap_or_default();
+                                cd.set("title", CdVal::Str(Some(h.title)));
+                                cd.set("class", CdVal::Str(Some(h.class)));
+                                cd.set("executable", CdVal::Str(Some(h.executable)));
+                            }
+                        }
+                        is_game
+                    }
                     (LProc::Output(LOutput::Record), "split_file") => {
                         let enabled = self.rec_ui.rec.as_ref().is_some_and(|r| r.plan.split.is_some());
                         if enabled {

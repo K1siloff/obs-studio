@@ -911,6 +911,11 @@ impl App {
                         v.media_hotkey(&uuid, op);
                     }
                 }
+                crate::scene_hotkeys::Action::Game { uuid, start, foreground } => {
+                    if let Some(v) = self.video.as_mut() {
+                        v.game_hotkey(&uuid, start, foreground);
+                    }
+                }
             }
         }
         if changed {

@@ -12,6 +12,7 @@ pub mod dshow_vendor;
 pub mod dshowcap;
 pub mod encode;
 pub mod ffmpeg;
+pub mod gamecap;
 pub mod lua;
 pub mod python;
 pub mod remux;

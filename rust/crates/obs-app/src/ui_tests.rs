@@ -6875,3 +6875,124 @@ fn mode_sans_echec() {
     assert!(!h.state().ws_dialog.as_ref().unwrap().enabled);
     assert!(h.query_by_label("Le serveur ne démarre pas automatiquement quand le Mode Sécurisé est activé.").is_some());
 }
+
+/// Processus enfant de la capture de jeu : la fenêtre D3D11 d'essai.
+#[test]
+fn jeu_d_essai_enfant() {
+    obs_platform::gamecap::test_game::run_child();
+}
+
+/// Capture de jeu pour de vrai : le crochet d'OBS injecté dans une fenêtre
+/// D3D11 d'un autre processus (mode « fenêtre »), son image au programme à
+/// 1:1, le son de la source tourné vers la fenêtre accrochée ; puis le mode
+/// raccourci : « Arrêter la capture », puis « Capturer la fenêtre au premier
+/// plan » sur la même fenêtre.
+#[test]
+fn capture_de_jeu_reelle() {
+    use obs_platform::gamecap::test_game;
+    if std::env::var(test_game::ENV).is_ok() {
+        return;
+    }
+    if !Path::new(r"C:\Program Files\obs-studio\data\obs-plugins\win-capture\graphics-hook64.dll").is_file() {
+        eprintln!("crochet d'OBS absent : test sauté");
+        return;
+    }
+    let title = format!("obs-rs essai capture de jeu {}", std::process::id());
+    let rgb: u32 = 0x2050A0;
+    let Ok(mut child) = test_game::spawn("ui_tests::jeu_d_essai_enfant", &title, rgb) else {
+        eprintln!("processus enfant impossible : test sauté");
+        return;
+    };
+    let exe = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+    let info = obs_platform::capture::WindowInfo { title: title.clone(), class: test_game::CLASS.into(), exe };
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let uuid = "00000000-0000-4000-8000-0000000000e1";
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Jeu", "uuid": uuid, "id": "game_capture", "versioned_id": "game_capture",
+        "settings": {"capture_mode": "window", "window": info.encoded(), "priority": 1, "anti_cheat_hook": false,
+                     "hook_rate": 3, "capture_cursor": false, "capture_audio": true}
+    }));
+    json["sources"][0]["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!(
+        {"name": "Jeu", "source_uuid": uuid, "id": 3, "visible": true, "locked": false}
+    ));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        let _ = child.kill();
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    let [_, r, g, b] = rgb.to_be_bytes();
+    let same = |px: &[u8], i: usize| px[i].abs_diff(r) <= 1 && px[i + 1].abs_diff(g) <= 1 && px[i + 2].abs_diff(b) <= 1;
+    let wait = |h: &mut Harness<'static, App>, child: &mut std::process::Child, what: &str| {
+        let start = std::time::Instant::now();
+        loop {
+            h.run_steps(1);
+            let ready = h.state().video.as_ref().unwrap().game_frame(uuid).is_some_and(|(f, _)| {
+                let obs_platform::screen::Pixels::Rgba8(px) = &f.pixels else { return false };
+                same(px, ((f.height / 2 * f.width + f.width / 2) * 4) as usize)
+            });
+            if ready {
+                return;
+            }
+            if start.elapsed().as_secs() >= 15 {
+                let _ = child.kill();
+                panic!("jeu d'essai jamais capturé ({what})");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+    };
+    wait(&mut h, &mut child, "mode fenêtre");
+    h.run_steps(1);
+    {
+        let v = h.state().video.as_ref().unwrap();
+        let (frame, size) = v.game_frame(uuid).unwrap();
+        assert_eq!(size, (frame.width, frame.height), "taille de l'image du jeu");
+        let obs_platform::screen::Pixels::Rgba8(px) = &frame.pixels else { panic!("image 8 bits attendue") };
+        let (w, hgt, img) = v.read(crate::video::Video::OUTPUT).unwrap();
+        let (cw, ch) = (w.min(frame.width), hgt.min(frame.height));
+        for &(fx, fy) in &[(0.1, 0.1), (0.5, 0.5), (0.9, 0.2), (0.3, 0.8)] {
+            let (x, y) = ((cw as f32 * fx) as usize, (ch as f32 * fy) as usize);
+            let o = (y * w as usize + x) * 4;
+            let f = (y * frame.width as usize + x) * 4;
+            assert!(same(px, f), "image du jeu en ({x}, {y})");
+            for c in 0..3 {
+                assert!(img[o + c].abs_diff(px[f + c]) <= 1, "pixel ({x}, {y}) canal {c}");
+            }
+            assert_eq!(img[o + 3], 255, "opaque");
+        }
+        let hooked = v.game_hooked(uuid).expect("jeu accroché");
+        assert_eq!(hooked.title, title);
+        // Le son de la source suit la fenêtre accrochée.
+        let src = h.state().loaded.as_ref().unwrap().source(uuid).unwrap().clone();
+        let t = crate::audio::process_target(&src).unwrap();
+        assert_eq!(t.priority, 0);
+        assert_eq!(obs_platform::capture::WindowInfo::decode(&t.window).unwrap().title, title);
+    }
+    // Mode raccourci : rien avant la touche, puis la fenêtre au premier plan.
+    let hwnd =
+        obs_platform::wincap::find_window(obs_platform::capture::SearchMode::IncludeMinimized, 1, &info).unwrap();
+    h.state_mut().doc.as_mut().unwrap().edit_source_quiet(uuid, |s| s.settings.set_string("capture_mode", "hotkey"));
+    h.state_mut().refresh();
+    h.run_steps(3);
+    assert!(h.state().video.as_ref().unwrap().game_frame(uuid).is_none(), "mode raccourci : rien sans la touche");
+    h.state().hk_queue.lock().unwrap().push(crate::scene_hotkeys::Action::Game {
+        uuid: uuid.into(),
+        start: true,
+        foreground: hwnd,
+    });
+    wait(&mut h, &mut child, "mode raccourci");
+    h.state().hk_queue.lock().unwrap().push(crate::scene_hotkeys::Action::Game {
+        uuid: uuid.into(),
+        start: false,
+        foreground: 0,
+    });
+    h.run_steps(3);
+    assert!(h.state().video.as_ref().unwrap().game_frame(uuid).is_none(), "« Arrêter la capture »");
+    // Raccourcis de la source rangés avec elle.
+    assert!(h.state().source_hk.iter().any(|k| k.uuid == uuid && k.ids.len() == 2));
+    let _ = child.kill();
+}

@@ -294,6 +294,8 @@ pub struct Video {
     screens: HashMap<String, ScreenSlot>,
     /// Captures de fenêtre, par source.
     windows: HashMap<String, WindowSlot>,
+    /// Captures de jeu, par source.
+    games: HashMap<String, GameSlot>,
     /// Périphériques de capture vidéo, par source.
     dshow: HashMap<String, crate::dshow_source::Slot>,
     /// Stingers : transitions de la collection (`t\0<nom>`), des éléments
@@ -713,6 +715,53 @@ impl WindowSlot {
             _ => self.capture.as_ref().map_or((0, 0), |c| (c.width, c.height)),
         }
     }
+}
+
+/// Réglages d'une capture de jeu (`get_config`).
+pub(crate) fn game_config(s: &Data) -> obs_platform::gamecap::Config {
+    use obs_platform::gamecap::{Config, Mode};
+    let window = s.get_string("window");
+    // `using_older_non_mode_format`
+    let mode = if s.has_user_value("capture_any_fullscreen") && !s.has_user_value("capture_mode") {
+        if s.get_bool("capture_any_fullscreen") { Mode::Any } else { Mode::Window }
+    } else {
+        Mode::from_setting(s.get_string("capture_mode"))
+    };
+    Config {
+        mode,
+        window: obs_platform::capture::WindowInfo::decode(window),
+        window_set: !window.is_empty(),
+        priority: s.get_int("priority"),
+        force_shmem: s.get_bool("sli_compatibility"),
+        cursor: s.get_bool("capture_cursor"),
+        allow_transparency: s.get_bool("allow_transparency"),
+        premultiplied_alpha: s.get_bool("premultiplied_alpha"),
+        limit_framerate: s.get_bool("limit_framerate"),
+        capture_overlays: s.get_bool("capture_overlays"),
+        anticheat_hook: s.get_bool("anti_cheat_hook"),
+        hook_rate: s.get_int("hook_rate"),
+        is_10a2_2100pq: s.get_string("rgb10a2_space") == "2100pq",
+    }
+}
+
+/// Une capture de jeu (`struct game_capture`) et ses textures.
+struct GameSlot {
+    cap: obs_platform::gamecap::GameCapture,
+    settings: Option<Data>,
+    last_tick: Option<std::time::Instant>,
+    /// Fenêtre annoncée au son de la source (`reconfigure_audio_source`).
+    audio_window: Option<isize>,
+    tex: Option<(TexId, u64)>,
+    cursor_tex: Option<(TexId, u64)>,
+    seen: u64,
+}
+
+/// `data/obs-plugins/win-capture` d'OBS (crochet, aides d'injection).
+fn win_capture_files() -> obs_platform::gamecap::Files {
+    let dir = crate::encoder_props::obs_bin_dir()
+        .and_then(|b| b.parent()?.parent().map(|r| r.join("data").join("obs-plugins").join("win-capture")))
+        .unwrap_or_default();
+    obs_platform::gamecap::Files::new(&dir)
 }
 
 /// Rotation de `duplicator_capture_render` : l'image de l'écran tournée,
@@ -1194,6 +1243,7 @@ impl Video {
             media: HashMap::new(),
             screens: HashMap::new(),
             windows: HashMap::new(),
+            games: HashMap::new(),
             dshow: HashMap::new(),
             stingers: HashMap::new(),
             stinger_tex: HashMap::new(),
@@ -1589,6 +1639,7 @@ impl Video {
             }
             "monitor_capture" => Some(self.screen_content(&src.uuid)),
             "window_capture" => Some(self.window_content(&src.uuid)),
+            "game_capture" => Some(self.game_content(&src.uuid)),
             "dshow_input" => Some(self.dshow_content(&src.uuid)),
             "slideshow" => {
                 let owner = src.uuid.clone();
@@ -2725,6 +2776,145 @@ impl Video {
             let showing = active.contains(&src.uuid) || slot.seen + 1 >= frame;
             slot.tick(showing, seconds);
         }
+    }
+
+    /// Chaque image : chaque capture de jeu suit ses réglages et
+    /// `game_capture_tick` (accroche, copie de l'image, curseur).
+    pub fn tick_games(&mut self, l: &Loaded) {
+        let list: Vec<&Source> = l.sources.iter().filter(|s| s.id == "game_capture").collect();
+        let gone: Vec<String> = self.games.keys().filter(|k| !list.iter().any(|s| &s.uuid == *k)).cloned().collect();
+        for k in gone {
+            if let Some(slot) = self.games.remove(&k) {
+                crate::audio::game_audio_window(&k, None);
+                let ids: Vec<TexId> = [slot.tex, slot.cursor_tex].into_iter().flatten().map(|(id, _)| id).collect();
+                self.engine.retain_textures(|t| !ids.contains(&t));
+            }
+        }
+        if list.is_empty() {
+            return;
+        }
+        let active = self.active_sources(l);
+        let frame = self.frame;
+        let fps = self.fps;
+        let now = std::time::Instant::now();
+        for src in list {
+            let mut s = src.settings.clone();
+            crate::props::defaults("game_capture", (l.base.width, l.base.height), &mut s);
+            let slot = self.games.entry(src.uuid.clone()).or_insert_with(|| GameSlot {
+                cap: obs_platform::gamecap::GameCapture::new(&src.name, win_capture_files()),
+                settings: None,
+                last_tick: None,
+                audio_window: None,
+                tex: None,
+                cursor_tex: None,
+                seen: 0,
+            });
+            slot.cap.set_name(&src.name);
+            if slot.settings.as_ref() != Some(&s) {
+                slot.cap.update(game_config(&s));
+                slot.settings = Some(s);
+                // `setup_audio_source` : le son revient aux réglages.
+                slot.audio_window = None;
+                crate::audio::game_audio_window(&src.uuid, None);
+            }
+            let seconds = slot.last_tick.map_or(0.0, |t| now.duration_since(t).as_secs_f32());
+            slot.last_tick = Some(now);
+            let showing = active.contains(&src.uuid) || slot.seen + 1 >= frame;
+            slot.cap.tick(showing, seconds, fps);
+            // Signaux `hooked` / `unhooked` : le son suit la fenêtre
+            // accrochée (`reconfigure_audio_source`).
+            let hooked = slot.cap.hooked().map(|h| h.window);
+            if hooked != slot.audio_window && (hooked.is_some() || slot.audio_window.is_some()) {
+                let encoded = match slot.cap.hooked() {
+                    Some(h) => obs_platform::capture::WindowInfo {
+                        title: h.title.clone(),
+                        class: h.class.clone(),
+                        exe: h.executable.clone(),
+                    }
+                    .encoded(),
+                    None => obs_platform::capture::WindowInfo::default().encoded(),
+                };
+                crate::audio::game_audio_window(&src.uuid, Some(encoded));
+                slot.audio_window = hooked;
+            }
+        }
+    }
+
+    /// Raccourcis « Capturer la fenêtre au premier plan » / « Arrêter la
+    /// capture ».
+    pub fn game_hotkey(&mut self, uuid: &str, start: bool, foreground: isize) {
+        if let Some(slot) = self.games.get_mut(uuid) {
+            if start {
+                slot.cap.hotkey_start(foreground);
+            } else {
+                slot.cap.hotkey_stop();
+            }
+        }
+    }
+
+    /// Fenêtre accrochée d'une capture de jeu (`get_hooked`).
+    pub(crate) fn game_hooked(&self, uuid: &str) -> Option<obs_platform::gamecap::Hooked> {
+        self.games.get(uuid)?.cap.hooked().cloned()
+    }
+
+    /// `game_capture_render` : l'image du jeu (opaque sans « Permettre la
+    /// transparence »), puis le curseur.
+    fn game_content(&mut self, uuid: &str) -> Content {
+        let frame = self.frame;
+        let sdr_white = self.sdr_white;
+        let Some(slot) = self.games.get_mut(uuid) else { return ((0, 0), Vec::new()) };
+        slot.seen = frame;
+        let size = slot.cap.size();
+        let Some((serial, f)) = slot.cap.frame() else { return (size, Vec::new()) };
+        let id = Self::screen_texture(&mut self.engine, &mut self.next_id, &mut slot.tex, serial, &f);
+        let (multiplier, tonemap) = obs_platform::screen::render_params(slot.cap.color_space(), false, 80.0, sdr_white);
+        let mut nodes = vec![Node::Opaque {
+            xf: Affine2::IDENTITY,
+            width: f.width as f32,
+            height: f.height as f32,
+            tex: id,
+            multiplier,
+            tonemap,
+            opaque: !slot.cap.config().allow_transparency,
+        }];
+        if slot.cap.cursor_shown()
+            && let Some((x, y)) = slot.cap.cursor_pos()
+            && let Some((w, h, px)) = slot.cap.cursor.image.as_ref()
+        {
+            let serial = slot.cap.cursor.serial;
+            let id = match slot.cursor_tex {
+                Some((id, s)) if s == serial => id,
+                other => {
+                    let id = other.map_or_else(
+                        || {
+                            self.next_id += 1;
+                            self.next_id - 1
+                        },
+                        |(id, _)| id,
+                    );
+                    self.engine.upload(id, *w, *h, px);
+                    slot.cursor_tex = Some((id, serial));
+                    id
+                }
+            };
+            nodes.push(Node::Texture {
+                xf: Affine2 { tx: x as f32, ty: y as f32, ..Affine2::IDENTITY },
+                width: *w as f32,
+                height: *h as f32,
+                tex: id,
+                blend: if slot.cap.cursor.monochrome { Blend::InvDstColor } else { Blend::Straight },
+                srgb: true,
+                point: false,
+            });
+        }
+        (size, nodes)
+    }
+
+    /// Image d'une capture de jeu et la taille de la source (tests).
+    #[cfg(test)]
+    pub(crate) fn game_frame(&self, uuid: &str) -> Option<(std::sync::Arc<obs_platform::screen::Frame>, (u32, u32))> {
+        let s = self.games.get(uuid)?;
+        Some((s.cap.frame()?.1, s.cap.size()))
     }
 
     /// Chaque image : chaque périphérique de capture vidéo suit ses
