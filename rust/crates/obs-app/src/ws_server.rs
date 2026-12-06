@@ -667,6 +667,28 @@ pub struct Session {
     kick: AtomicBool,
 }
 
+impl Session {
+    /// Session de l'application elle-même : les scripts appellent les
+    /// mêmes requêtes que les clients, sans réseau.
+    pub fn local() -> Self {
+        Self {
+            id: 0,
+            remote: String::new(),
+            connected_at: 0,
+            incoming: AtomicU64::new(0),
+            outgoing: AtomicU64::new(0),
+            identified: AtomicBool::new(true),
+            subscriptions: AtomicU64::new(0),
+            rpc: AtomicU8::new(RPC_VERSION),
+            msgpack: false,
+            auth_required: false,
+            challenge: String::new(),
+            events: Mutex::new(Vec::new()),
+            kick: AtomicBool::new(false),
+        }
+    }
+}
+
 /// Ce que la fenêtre des réglages montre d'une session.
 #[derive(Clone, Debug)]
 pub struct SessionInfo {

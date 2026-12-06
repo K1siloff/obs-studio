@@ -5847,3 +5847,188 @@ fn assistant_de_configuration_diffusion() {
     assert_eq!(c.get_string("Stream1", "EnableMultitrackVideo"), Some("false"));
     assert!(c.get_int("SimpleOutput", "VBitrate") > 0);
 }
+
+// ------------------------------------------------------------ scripts
+
+/// Script livré avec OBS (`frontend-tools/data/scripts`), copié dans le
+/// dossier de test.
+fn obs_script(dir: &Path, name: &str) -> String {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../plugins/frontend-tools/data/scripts").join(name);
+    let dst = dir.join(name);
+    std::fs::copy(src, &dst).unwrap();
+    dst.to_string_lossy().replace('\\', "/")
+}
+
+fn own_script(dir: &Path, name: &str, code: &str) -> String {
+    let dst = dir.join(name);
+    std::fs::write(&dst, code).unwrap();
+    dst.to_string_lossy().replace('\\', "/")
+}
+
+fn source_text(h: &Harness<'static, App>, name: &str) -> String {
+    let d = h.state().doc.as_ref().unwrap();
+    d.coll.sources().into_iter().find(|s| s.name == name).unwrap().settings.get_string("text").to_owned()
+}
+
+fn script_log(h: &Harness<'static, App>) -> String {
+    h.state().scripts.log.borrow().text.clone()
+}
+
+#[test]
+fn script_compte_a_rebours_d_obs() {
+    use crate::props::Edit;
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let path = obs_script(&dir, "countdown.lua");
+    let uid = h.state_mut().script_add(&path).expect("script chargé");
+    {
+        let s = h.state().scripts.list.iter().find(|s| s.uid == uid).unwrap();
+        assert_eq!(s.file, "countdown.lua");
+        assert_eq!(s.desc, "Sets a text source to act as a countdown timer when the source is active.\n\nMade by Lain");
+        // `script_defaults`
+        let d = s.settings_data();
+        assert_eq!(d.get_int("duration"), 5);
+        assert_eq!(d.get_string("stop_text"), "Starting soon (tm)");
+    }
+    assert!(script_log(&h).contains("Loaded lua script") || script_log(&h).is_empty());
+    // `script_properties` : la liste ne propose que les sources de texte.
+    let props = h.state_mut().script_properties(uid);
+    {
+        let p = props.root.borrow();
+        let names: Vec<_> = p.iter().map(|x| x.name().to_owned()).collect();
+        assert_eq!(names, ["duration", "source", "stop_text", "reset_button"]);
+        let list = p.get("source").unwrap().list().unwrap();
+        let items: Vec<_> = list.items.iter().map(|i| i.name.as_deref().unwrap_or("").to_owned()).collect();
+        assert_eq!(items, ["Titre"]);
+    }
+    // Choix de la source puis de la durée : `script_update` à chaque fois,
+    // la source est active (scène du programme) et le texte change.
+    h.state_mut().scripts_apply_edits(
+        uid,
+        &props,
+        vec![("source".into(), Edit::Str("Titre".into())), ("duration".into(), Edit::Int(1))],
+    );
+    assert_eq!(source_text(&h, "Titre"), "00:01:00");
+    // Minuteur d'une seconde.
+    h.run_steps(2);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    h.run_steps(2);
+    assert_eq!(source_text(&h, "Titre"), "00:00:59");
+    // Bouton « Reset Timer ».
+    h.state_mut().scripts_apply_edits(uid, &props, vec![("reset_button".into(), Edit::Click)]);
+    assert_eq!(source_text(&h, "Titre"), "00:01:00");
+    // Raccourci du script dans les paramètres et enregistrement dans la
+    // collection (`modules.scripts-tool`).
+    h.state_mut().save_scripts();
+    let c = saved(&mut h, &dir);
+    let arr = c.resave();
+    let tool = arr.get_obj("modules").unwrap().get_array("scripts-tool").unwrap();
+    assert_eq!(tool.len(), 1);
+    let it = tool.iter().next().unwrap();
+    assert_eq!(it.get_string("path"), path);
+    let st = it.get_obj("settings").unwrap();
+    assert_eq!(st.get_string("source"), "Titre");
+    assert_eq!(st.get_int("duration"), 1);
+    assert!(st.get_array("reset_hotkey").is_some());
+    drop(h);
+    // Rechargé avec la collection.
+    let h = harness(&dir);
+    assert_eq!(h.state().scripts.list.len(), 1);
+    assert_eq!(source_text(&h, "Titre"), "00:01:00");
+}
+
+#[test]
+fn script_evenements_journal_et_erreurs() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let code = r#"obs = obslua
+function on_event(e)
+    if e == obs.OBS_FRONTEND_EVENT_SCENE_CHANGED then
+        local s = obs.obs_frontend_get_current_scene()
+        print("scène : " .. obs.obs_source_get_name(s))
+        obs.obs_source_release(s)
+    end
+end
+function script_load(settings)
+    obs.obs_frontend_add_event_callback(on_event)
+    obs.script_log(obs.LOG_INFO, "chargé\nsur deux lignes")
+    local rec = obs.obs_frontend_get_recording_output()
+    print(obs.obs_output_get_name(rec) .. " " .. obs.obs_output_get_id(rec))
+    obs.obs_output_release(rec)
+end
+"#;
+    let path = own_script(&dir, "evenements.lua", code);
+    h.state_mut().script_add(&path).expect("script chargé");
+    let log = script_log(&h);
+    assert!(log.contains("\n[evenements.lua] chargé\n[evenements.lua] sur deux lignes"), "{log}");
+    assert!(!h.state().scripts_log_open, "une information n'ouvre pas le journal");
+    assert!(log.contains("[evenements.lua] simple_file_output mp4_output"), "{log}");
+    // Changement de scène du programme : `SCENE_CHANGED`.
+    h.state_mut().ws_call("SetCurrentProgramScene", serde_json::json!({"sceneName": "B"}));
+    h.run_steps(3);
+    assert!(script_log(&h).contains("[evenements.lua] scène : B"), "{}", script_log(&h));
+    // Script invalide : erreur au journal, qui s'ouvre seul.
+    let bad = own_script(&dir, "casse.lua", "function (\n");
+    assert!(h.state_mut().script_add(&bad).is_some(), "le script reste dans la liste, comme dans OBS");
+    h.run_steps(2);
+    let log = script_log(&h);
+    assert!(log.contains("[casse.lua] Error loading file:"), "{log}");
+    assert!(h.state().scripts_log_open);
+    // Erreur à l'exécution d'un rappel.
+    let boom = own_script(
+        &dir,
+        "boom.lua",
+        "obs = obslua\nfunction script_update(s)\n    local x = nil
+    x.y = 1\nend\n",
+    );
+    h.state_mut().script_add(&boom).unwrap();
+    // `error` d'OBS journalise sans interrompre.
+    let warn = own_script(
+        &dir,
+        "avertit.lua",
+        "error('panne')
+print('suite')
+",
+    );
+    h.state_mut().script_add(&warn).unwrap();
+    assert!(
+        script_log(&h).contains(
+            "[avertit.lua] panne
+[avertit.lua] suite"
+        ),
+        "{}",
+        script_log(&h)
+    );
+    assert!(
+        script_log(&h).contains("[boom.lua] Failed to call script_update for obs_lua_script_update:"),
+        "{}",
+        script_log(&h)
+    );
+}
+
+#[test]
+fn script_pause_d_obs_et_fenetre() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let path = obs_script(&dir, "pause-scene.lua");
+    h.state_mut().script_add(&path).unwrap();
+    h.run_steps(2);
+    // Outils > Scripts, comme une personne.
+    h.get_by_label("Outils").click();
+    h.run_steps(2);
+    h.get_by_label("Scripts").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Scripts chargés").is_some());
+    h.get_by_label("pause-scene.lua").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Adds the ability to pause recording when switching to a specific scene").is_some());
+    assert!(h.query_by_label("Pause Scene").is_some());
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Fermer").click();
+    h.run_steps(2);
+    assert!(h.state().scripts_dialog.is_none());
+    let ini = obs_config::Config::open(dir.join("user.ini"), obs_config::OpenType::Existing).unwrap();
+    assert_eq!(ini.get_int("scripts-tool", "prevScriptRow"), 0);
+}

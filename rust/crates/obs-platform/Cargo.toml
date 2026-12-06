@@ -9,6 +9,9 @@ rust-version.workspace = true
 [dependencies]
 obs-hotkey.workspace = true
 log.workspace = true
+# Scripts Lua d'OBS : LuaJIT, avec `ffi` et les modules C comme
+# `obs-scripting-lua` (état ouvert par `luaL_openlibs` + `luaopen_ffi`).
+mlua = { version = "0.11", features = ["luajit", "vendored"] }
 
 [target.'cfg(windows)'.dependencies]
 # Poignée d'une fenêtre donnée par son HWND (pages des docks Internet).

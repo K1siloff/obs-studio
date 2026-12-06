@@ -592,7 +592,7 @@ impl App {
 
     /// Transitions de la liste d'OBS : Fondu, Coupure, puis celles de la
     /// collection (nom, UUID, type, fixe, configurable, réglages).
-    fn ws_transitions(&mut self) -> Vec<(String, String, String, bool, bool, Data)> {
+    pub(crate) fn ws_transitions(&mut self) -> Vec<(String, String, String, bool, bool, Data)> {
         if self.ws_builtin_uuids.is_none() {
             self.ws_builtin_uuids = Some([uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string()]);
         }
@@ -617,7 +617,7 @@ impl App {
         v
     }
 
-    fn ws_current_transition(&self) -> (String, i64) {
+    pub(crate) fn ws_current_transition(&self) -> (String, i64) {
         match &self.doc {
             Some(d) => {
                 let n = d.coll.current_transition();
@@ -2260,6 +2260,8 @@ impl App {
     /// `OnEvent` d'une sortie : l'événement part à la fin de l'image (ou
     /// avant la réponse de la requête qui l'a causé).
     pub(crate) fn ws_output(&mut self, kind: &'static str, data: Value) {
+        // Événements du frontend et signaux des sorties pour les scripts.
+        self.scripts_output(kind, &data);
         if self.ws.is_some() {
             self.ws_out.push((sub::OUTPUTS, kind, data));
         }

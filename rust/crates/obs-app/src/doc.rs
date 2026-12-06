@@ -521,6 +521,17 @@ impl Doc {
         self.touch();
     }
 
+    /// Tableau d'un outil dans `modules` (`scripts-tool`).
+    pub fn set_module_array(&mut self, name: &str, arr: obs_data::DataArray) {
+        let mut modules = self.coll.data.get_obj("modules").cloned().unwrap_or_default();
+        if modules.get_array(name) == Some(&arr) {
+            return;
+        }
+        modules.set_array(name, arr);
+        self.coll.data.set_obj("modules", modules);
+        self.touch();
+    }
+
     /// Projecteurs rangés dans la collection (`saved_projectors`).
     pub fn saved_projectors(&self) -> Vec<Data> {
         self.coll.data.get_array("saved_projectors").map(|a| a.iter().cloned().collect()).unwrap_or_default()

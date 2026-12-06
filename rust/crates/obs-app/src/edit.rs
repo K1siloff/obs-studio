@@ -822,6 +822,10 @@ impl App {
                     self.toggle_output_timer();
                     ui.close();
                 }
+                if ui.button("Scripts").clicked() {
+                    self.open_scripts();
+                    ui.close();
+                }
                 if ui.button("Paramètres du serveur WebSocket").clicked() {
                     self.open_ws_dialog();
                     ui.close();

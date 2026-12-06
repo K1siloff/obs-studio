@@ -76,6 +76,9 @@ mod scene_hotkeys;
 mod scene_mix;
 mod scene_switcher;
 mod scene_transition;
+mod scripting;
+mod scripting_lua;
+mod scripts_ui;
 mod services;
 mod settings;
 mod settings_advanced;
@@ -383,6 +386,12 @@ struct App {
     /// Outils > Sous-titres (expérimental).
     captions: captions::Captions,
     captions_dialog: Option<captions::Dialog>,
+    /// Outils > Scripts : scripts chargés, fenêtre, journal.
+    scripts: scripting::Scripts,
+    scripts_dialog: Option<scripts_ui::Dialog>,
+    scripts_log_open: bool,
+    /// Dernier dossier du sélecteur de scripts.
+    scripts_last_dir: Option<String>,
     captions_error: Option<String>,
     #[cfg(windows)]
     browser_views: browser_docks::Views,
@@ -721,6 +730,10 @@ impl App {
             switcher_dialog: None,
             captions: captions::Captions::default(),
             captions_dialog: None,
+            scripts: scripting::Scripts::default(),
+            scripts_dialog: None,
+            scripts_log_open: false,
+            scripts_last_dir: None,
             captions_error: None,
             #[cfg(windows)]
             browser_views: browser_docks::Views::default(),
@@ -865,6 +878,9 @@ impl App {
 
     fn open(&mut self, path: PathBuf) {
         let t = Instant::now();
+        // `OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING`, enregistrement des
+        // scripts puis `CLEANUP` : ils sont détruits avec l'ancienne collection.
+        self.scripts_collection_leaving();
         // Les modifications en attente de l'ancienne collection partent d'abord.
         if let Some(d) = self.doc.as_mut() {
             d.save_now();
@@ -941,6 +957,9 @@ impl App {
         self.load_captions();
         self.load_scene_switcher();
         self.load_output_timer();
+        // `obs_frontend_add_preload_callback` des scripts, puis événements
+        // de fin de chargement.
+        self.scripts_collection_loaded();
     }
 
     /// Canevas vidéo : résolution de base du profil.
@@ -1363,6 +1382,7 @@ impl App {
 
 impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.scripts_exit();
         self.ws_exit();
         log::info!("==== Shutting down ==================================================");
         log::logger().flush();
@@ -1401,6 +1421,7 @@ impl eframe::App for App {
         self.run_fades(now);
         self.hide_from_capture(now);
         self.scene_switcher_tick(&ctx, now);
+        self.scripts_tick(&ctx);
         self.output_timer_tick(&ctx, now);
         #[cfg(windows)]
         if self.tray.is_some() {
@@ -1568,6 +1589,10 @@ impl eframe::App for App {
         self.run_hotkey_actions();
         // Requêtes et événements d'obs-websocket.
         self.ws_frame();
+        // `save_script_data` avant chaque enregistrement de la collection.
+        if self.doc.as_ref().is_some_and(|d| d.is_dirty()) && !self.scripts.list.is_empty() {
+            self.save_scripts();
+        }
         if let Some(d) = self.doc.as_mut() {
             d.save_if_due();
         }
@@ -1600,6 +1625,7 @@ impl eframe::App for App {
         self.captions_window(&ctx);
         self.scene_switcher_window(&ctx);
         self.output_timer_window(&ctx);
+        self.scripts_window(&ctx);
         self.ws_dialog_window(&ctx);
         // Pages des docks Internet : cachées si leur bloc n'est plus dessiné.
         self.browser_end_frame(&ctx);
