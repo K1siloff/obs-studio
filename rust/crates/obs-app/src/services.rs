@@ -133,6 +133,19 @@ impl Catalog {
         }
     }
 
+    /// Serveur « Auto » d'après la liste gardée par OBS (premier ingest) :
+    /// `auto` de Twitch, `auto-rtmps` / `auto-rtmp` d'Amazon IVS.
+    pub fn ingest(&self, service: &str, server: &str) -> Option<String> {
+        match (service, server) {
+            ("Twitch", "auto") => self.twitch.first().map(|i| i.url.clone()),
+            ("Amazon IVS", "auto-rtmp") => self.ivs.first().map(|i| i.url.clone()),
+            ("Amazon IVS", "auto-rtmps") => {
+                self.ivs.first().map(|i| if i.rtmps_url.is_empty() { i.url.clone() } else { i.rtmps_url.clone() })
+            }
+            _ => None,
+        }
+    }
+
     /// `is_protocol_available`.
     fn available(service: &Value) -> bool {
         if let Some(p) = str_val(service, "protocol") {

@@ -630,6 +630,9 @@ ProfileDir=Essai
     assert_eq!(
         front,
         [
+            "Commencer le streaming",
+            "Arrêter le streaming",
+            "Arrêter le streaming (immédiatement)",
             "Démarrer l'enregistrement",
             "Arrêter l'enregistrement",
             "Mettre en pause l'enregistrement",
@@ -3259,6 +3262,15 @@ fn serveur_websocket_avec_un_vrai_client() {
         // Requête inconnue et champ manquant.
         ws_send(&mut c, json!({"op": 6, "d": {"requestType": "Inexistante", "requestId": "x"}}));
         assert_eq!(ws_until(&mut c, 7, &mut seen)["d"]["requestStatus"]["code"], 204);
+        // Sorties arrêtées : codes d'état d'obs-websocket.
+        for (req, code) in [("StopStream", 501), ("StopRecord", 501), ("ResumeRecord", 503), ("SplitRecordFile", 501)] {
+            ws_send(&mut c, json!({"op": 6, "d": {"requestType": req, "requestId": req}}));
+            assert_eq!(ws_until(&mut c, 7, &mut seen)["d"]["requestStatus"]["code"], code, "{req}");
+        }
+        ws_send(&mut c, json!({"op": 6, "d": {"requestType": "GetStreamStatus", "requestId": "s"}}));
+        let r = ws_until(&mut c, 7, &mut seen);
+        assert_eq!(r["d"]["responseData"]["outputActive"], false);
+        assert_eq!(r["d"]["responseData"]["outputTimecode"], "00:00:00.000");
         ws_send(
             &mut c,
             json!({"op": 6, "d": {"requestType": "SetCurrentProgramScene", "requestId": "y", "requestData": {}}}),
@@ -4089,4 +4101,93 @@ fn enregistrement_reel() {
     let c = &img[(45 * 160 + 80) * 4..][..3];
     assert!(c.iter().all(|v| v.abs_diff(0xD1) <= 4), "{c:?}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Diffusion réelle : serveur RTMP local (le FFmpeg d'OBS en écoute),
+/// service « Personnalisé... », confirmation `WarnBeforeStartingStream`,
+/// bouton « Commencer le streaming », une seconde et demie en direct,
+/// arrêt ; le serveur a reçu l'image H.264 et le son AAC.
+#[test]
+fn diffusion_reelle() {
+    let Some(bin) = crate::outputs::bin_dir() else {
+        eprintln!("OBS introuvable : test sauté");
+        return;
+    };
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(
+        prof.join("basic.ini"),
+        "[General]\nName=Essai\n\n[Video]\nBaseCX=320\nBaseCY=180\nOutputCX=160\nOutputCY=90\nFPSCommon=30\n\n\
+         [Output]\nMode=Simple\n\n[SimpleOutput]\nStreamEncoder=x264\nVBitrate=600\nABitrate=128\n",
+    )
+    .unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let server = format!("rtmp://127.0.0.1:{port}/live");
+    std::fs::write(
+        prof.join("service.json"),
+        format!(r#"{{"type":"rtmp_custom","settings":{{"server":"{server}","key":"cle"}}}}"#),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n\n\
+         [BasicWindow]\nWarnBeforeStartingStream=true\n",
+    )
+    .unwrap();
+    let listen = format!("{server}/cle");
+    let b = bin.clone();
+    let rx = std::thread::spawn(move || {
+        obs_platform::encode::probe_with(&b, &listen, &[("listen", "1"), ("timeout", "20")])
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    h.get_by_label("Commencer le streaming").click();
+    h.run_steps(1);
+    if h.state().stream_ui.ask == Some(crate::streaming_ui::Ask::NoSources) {
+        h.get_by_label("Oui").click();
+        h.run_steps(1);
+    }
+    assert_eq!(h.state().stream_ui.ask, Some(crate::streaming_ui::Ask::Start));
+    h.run_steps(2);
+    assert!(h.query_by_label("Êtes-vous sûr de vouloir démarrer le stream ?").is_some());
+    h.get_by_label("Oui").click();
+    h.run_steps(1);
+    // Préparation, puis connexion.
+    let t0 = std::time::Instant::now();
+    while !h.state().stream_ui.stream.as_ref().is_some_and(|s| s.stats.was_live.load(Ordering::Acquire)) {
+        assert!(t0.elapsed().as_secs() < 15, "{:?}", h.state().stream_ui.error);
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        h.run_steps(1);
+    }
+    for _ in 0..100 {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        h.run_steps(1);
+    }
+    assert!(h.query_by_label_contains("kbps").is_some(), "débit affiché");
+    assert!(h.query_by_label_contains("Paquets perdus (réseau) : 0 (0,0%)").is_some());
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Arrêter le streaming").click();
+    h.run_steps(1);
+    let t0 = std::time::Instant::now();
+    while h.state().streaming_active() {
+        assert!(t0.elapsed().as_secs() < 15);
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        h.run_steps(1);
+    }
+    assert!(h.state().stream_ui.error.is_none(), "{:?}", h.state().stream_ui.error);
+    let (fmt, got) = rx.join().unwrap().expect("réception");
+    assert_eq!(fmt, "flv");
+    let v = got.iter().find(|(n, _)| n == "h264").expect("vidéo reçue");
+    assert!(v.1 >= 60, "{got:?}");
+    assert!(got.iter().any(|(n, c)| n == "aac" && *c >= 60), "{got:?}");
+    assert!(h.query_by_label("Commencer le streaming").is_some());
 }

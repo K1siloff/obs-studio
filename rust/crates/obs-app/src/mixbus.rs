@@ -12,7 +12,97 @@
 use obs_platform::resample::Resampler;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// Marge laissée aux captures avant de retirer le son (comme le tampon
+/// audio de libobs).
+pub const AUDIO_DELAY: Duration = Duration::from_millis(200);
+/// Taille d'un bloc retiré (`AUDIO_OUTPUT_FRAMES`).
+pub const AUDIO_BLOCK: usize = 1024;
+
+/// Une sortie abonnée au son : reçoit chaque bloc des six pistes et
+/// l'instant de capture de son premier échantillon ; rend faux pour se
+/// désabonner.
+pub type Subscriber = Box<dyn FnMut(&[Vec<Vec<f32>>], Instant) -> bool + Send>;
+
+#[derive(Default)]
+struct HubInner {
+    subs: Vec<(u64, Subscriber)>,
+    next: u64,
+    run: Option<(JoinHandle<()>, Arc<AtomicBool>)>,
+}
+
+/// Distributeur du bus (`audio_output` de libobs et ses connexions) : un
+/// seul fil retire le son au rythme de l'horloge et le donne à chaque
+/// sortie active (enregistrement, diffusion…).
+#[derive(Default)]
+pub struct Hub(Mutex<HubInner>);
+
+pub fn hub() -> &'static Arc<Hub> {
+    static HUB: std::sync::OnceLock<Arc<Hub>> = std::sync::OnceLock::new();
+    HUB.get_or_init(|| Arc::new(Hub::default()))
+}
+
+impl Hub {
+    fn lock(&self) -> MutexGuard<'_, HubInner> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Abonne une sortie ; le premier abonné démarre le bus au format du
+    /// profil.
+    pub fn subscribe(self: &Arc<Self>, rate: u32, channels: usize, bin: Option<PathBuf>, f: Subscriber) -> u64 {
+        let mut h = self.lock();
+        let id = h.next;
+        h.next += 1;
+        h.subs.push((id, f));
+        if h.run.is_none() {
+            global().start(rate, channels, 1000, bin);
+            let stop = Arc::new(AtomicBool::new(false));
+            let (me, st) = (self.clone(), stop.clone());
+            if let Ok(j) = std::thread::Builder::new()
+                .name("obs-rs son des sorties".into())
+                .spawn(move || hub_loop(&me, rate, &st))
+            {
+                h.run = Some((j, stop));
+            }
+        }
+        id
+    }
+
+    /// Désabonne ; le dernier arrête le fil et le bus.
+    pub fn unsubscribe(&self, id: u64) {
+        let run = {
+            let mut h = self.lock();
+            h.subs.retain(|(i, _)| *i != id);
+            if h.subs.is_empty() { h.run.take() } else { None }
+        };
+        if let Some((j, stop)) = run {
+            stop.store(true, Ordering::Release);
+            let _ = j.join();
+            global().stop();
+        }
+    }
+}
+
+/// Retire le bus par blocs, avec [`AUDIO_DELAY`] de marge.
+fn hub_loop(hub: &Hub, rate: u32, stop: &AtomicBool) {
+    let started = Instant::now();
+    let mut pulled: u64 = 0;
+    while !stop.load(Ordering::Acquire) {
+        std::thread::sleep(Duration::from_millis(10));
+        let elapsed = started.elapsed().saturating_sub(AUDIO_DELAY);
+        let target = (elapsed.as_secs_f64() * f64::from(rate)) as u64;
+        while pulled + AUDIO_BLOCK as u64 <= target {
+            let tracks = global().pull(AUDIO_BLOCK);
+            let at = started + Duration::from_secs_f64(pulled as f64 / f64::from(rate.max(1)));
+            pulled += AUDIO_BLOCK as u64;
+            hub.lock().subs.retain_mut(|(_, f)| f(&tracks, at));
+        }
+    }
+}
 
 /// Pistes des sorties (`MAX_AUDIO_MIXES`).
 pub const TRACKS: usize = 6;

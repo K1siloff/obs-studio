@@ -30,6 +30,8 @@ pub(crate) struct RecUi {
     /// Débit d'écriture mesuré chaque seconde (kb/s), et dernier relevé.
     pub kbps: f64,
     mark: Option<(u64, Instant)>,
+    /// Dernier fichier écrit (`obs_frontend_get_last_recording`).
+    pub last_file: Option<String>,
 }
 
 impl RecUi {
@@ -103,7 +105,7 @@ impl App {
         let Some(bin) = outputs::bin_dir() else {
             return fail(self, "OBS Studio introuvable : ses DLL FFmpeg servent à encoder".into());
         };
-        match Recording::start(plan, &bin, crate::mixbus::global()) {
+        match Recording::start(plan, &bin) {
             Ok(r) => {
                 log::info!("==== Recording Start ===============================================");
                 log::info!("Writing file '{}'", r.plan.spec.url);
@@ -120,8 +122,8 @@ impl App {
     pub(crate) fn stop_recording(&mut self) {
         let Some(rec) = self.rec_ui.rec.take() else { return };
         let res = match self.video.as_ref() {
-            Some(v) => rec.stop(|r, w| v.output_read(r, w), crate::mixbus::global()),
-            None => rec.stop(|_, _| None, crate::mixbus::global()),
+            Some(v) => rec.stop(|r, w| v.output_read(r, w)),
+            None => rec.stop(|_, _| None),
         };
         log::info!("==== Recording Stop ================================================");
         if let Some(e) = res.error {
@@ -132,6 +134,7 @@ impl App {
             return;
         }
         let Some(last) = res.files.last().cloned() else { return };
+        self.rec_ui.last_file = Some(last.clone());
         self.notify(format!("Enregistrement sauvegardé dans '{last}'"));
         if let Some(ext) = res.remux {
             self.auto_remux(&last, &ext);
@@ -164,6 +167,14 @@ impl App {
         }
     }
 
+    /// `obs_frontend_recording_pause` : rien hors d'un enregistrement
+    /// pausable ou si l'état est déjà le bon.
+    pub(crate) fn set_record_paused(&mut self, on: bool) {
+        if self.rec_ui.rec.as_ref().is_some_and(|r| r.is_paused() != on) {
+            self.toggle_pause();
+        }
+    }
+
     /// `PauseRecording` / `UnpauseRecording`.
     pub(crate) fn toggle_pause(&mut self) {
         if let Some(r) = self.rec_ui.rec.as_mut()
@@ -175,8 +186,28 @@ impl App {
         }
     }
 
-    /// Chaque image : gain et pistes des sources vers le bus, image due
-    /// rendue et relue, erreurs et disque surveillés.
+    /// Gain, pistes, décalage et écoute de chaque source vers le bus des
+    /// sorties (enregistrement et diffusion).
+    pub(crate) fn sync_output_inputs(&self) {
+        let bus = crate::mixbus::global();
+        for s in &self.strips {
+            bus.set_input(
+                &s.uuid,
+                crate::mixbus::InputCfg {
+                    gain: s.fader.mul(),
+                    mixers: s.props.mixers,
+                    to_outputs: true,
+                    sync_ns: s.props.sync,
+                    monitored: s.props.monitoring,
+                },
+            );
+        }
+        let keep: std::collections::HashSet<&str> = self.strips.iter().map(|s| s.uuid.as_str()).collect();
+        bus.retain(|u| keep.contains(u));
+    }
+
+    /// Chaque image : image due rendue et relue, erreurs et disque
+    /// surveillés.
     pub(crate) fn recording_tick(&mut self, ctx: &egui::Context) {
         if let Some((out, rx)) = &self.rec_ui.remux
             && let Ok(ok) = rx.try_recv()
@@ -199,21 +230,6 @@ impl App {
         if self.rec_ui.rec.is_none() {
             return;
         }
-        let bus = crate::mixbus::global();
-        for s in &self.strips {
-            bus.set_input(
-                &s.uuid,
-                crate::mixbus::InputCfg {
-                    gain: s.fader.mul(),
-                    mixers: s.props.mixers,
-                    to_outputs: true,
-                    sync_ns: s.props.sync,
-                    monitored: s.props.monitoring,
-                },
-            );
-        }
-        let keep: std::collections::HashSet<&str> = self.strips.iter().map(|s| s.uuid.as_str()).collect();
-        bus.retain(|u| keep.contains(u));
         if let (Ok(l), Some(v), Some(r)) = (&self.loaded, self.video.as_mut(), self.rec_ui.rec.as_mut()) {
             if let Some(pts) = r.frame_due() {
                 let rb = v.output_frame(l, r.plan.size, r.plan.scale_type);

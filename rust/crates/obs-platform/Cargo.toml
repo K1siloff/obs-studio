@@ -43,6 +43,10 @@ windows = { version = "0.62", features = [
     "Win32_System_Variant",
 ] }
 
+[dev-dependencies]
+# Terminateur TLS du test RTMPS (FFmpeg n'écoute pas en RTMPS).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
 # Appels à l'API Windows : le seul crate du moteur qui a besoin de `unsafe`
 # (clavier, fenêtres et écrans à capturer).
 [lints.rust]

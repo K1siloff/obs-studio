@@ -1,0 +1,1336 @@
+//! Diffusion : `SimpleOutput` / `AdvancedOutput::SetupStreaming` pour les
+//! encodeurs, `rtmp-common.c` / `rtmp-custom.c` / `whip-service.cpp` pour
+//! l'adresse, puis la sortie elle-même, comme `rtmp-stream.c`,
+//! `obs-ffmpeg-mpegts.c` et le délai d'`obs-output` :
+//!
+//! - les paquets encodés passent par une file : retenus `DelaySec`
+//!   secondes si le délai est actif, puis envoyés ;
+//! - sous congestion (plus de 700 ms de vidéo en attente), les images
+//!   jetables sont abandonnées, puis toutes les images non clés au-delà de
+//!   900 ms, jusqu'à la prochaine image clé (`drop_frames`) ;
+//! - une connexion perdue est rétablie après `RetryDelay` secondes,
+//!   multipliées par 1,5 à chaque essai, `MaxRetries` fois au plus ; le
+//!   flux reprend sur une image clé.
+//!
+//! RTMP et RTMPS partent en FLV (FLV étendu pour HEVC et AV1), SRT et RIST
+//! en MPEG-TS, WHIP par le multiplexeur WHIP de FFmpeg, HLS en segments.
+
+use crate::mixbus::AUDIO_BLOCK;
+use crate::outputs::{Canvas, FramePump, audio_encoder, video_encoder};
+use crate::services::{CUSTOM_SERVER, Catalog};
+use crate::settings_stream::{Kind, StreamForm};
+use obs_data::Data;
+use obs_platform::encode::{AudioSpec, Encoder, Muxer, Packet, Spec, Streams, VideoSpec};
+use serde_json::Value;
+use std::collections::VecDeque;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// Seuils de `rtmp-stream.c` (`drop_threshold_usec`,
+/// `pframe_drop_threshold_usec`).
+const DROP_THRESHOLD_USEC: i64 = 700_000;
+const PFRAME_DROP_THRESHOLD_USEC: i64 = 900_000;
+/// `enum obs_encoder_priority` : `OBS_NAL_PRIORITY_HIGH`, `…_HIGHEST`.
+const PRIORITY_HIGH: u8 = 2;
+const PRIORITY_HIGHEST: u8 = 3;
+/// `RECONNECT_RETRY_MAX_MSEC`, `RECONNECT_RETRY_BASE_EXP`.
+const RETRY_MAX_MSEC: f64 = 15.0 * 60.0 * 1000.0;
+const RETRY_BASE_EXP: f64 = 1.5;
+
+/// Adresse et protocole d'une diffusion.
+#[derive(Clone, Debug)]
+pub struct Target {
+    pub protocol: String,
+    pub url: String,
+    pub format: &'static str,
+    /// Réglages du protocole (clé de flux, identifiants…) : jamais écrits
+    /// dans le journal.
+    pub io: Vec<(String, String)>,
+    pub muxer: String,
+}
+
+/// Ce qu'une diffusion va envoyer.
+#[derive(Clone, Debug)]
+pub struct StreamPlan {
+    pub spec: Spec,
+    pub target: Target,
+    pub size: (u32, u32),
+    pub scale_type: i64,
+    /// Piste du bus envoyée.
+    pub mix: usize,
+    pub canvas: Canvas,
+    /// `DelaySec` si `DelayEnable`.
+    pub delay: Duration,
+    /// `DelayPreserve`.
+    pub preserve: bool,
+    /// `RetryDelay`, `MaxRetries` si `Reconnect`.
+    pub reconnect: Option<(u32, u32)>,
+    /// Nom du service (journal, barre d'état).
+    pub service: String,
+}
+
+fn opt(k: &str, v: impl ToString) -> (String, String) {
+    (k.to_owned(), v.to_string())
+}
+
+/// `RTMP_SetupURL2` : l'application est le chemin de l'adresse, le flux la
+/// clé ; des identifiants vont dans l'adresse (authentification d'avformat).
+fn rtmp_target(server: &str, key: &str, auth: Option<(&str, &str)>) -> Result<Target, String> {
+    let server = server.trim().trim_end_matches('/');
+    let (scheme, rest) = server.split_once("://").ok_or_else(bad_url)?;
+    let (host, app) = rest.split_once('/').unwrap_or((rest, ""));
+    if host.is_empty() {
+        return Err(bad_url());
+    }
+    let url = match auth {
+        Some((u, p)) if !u.is_empty() => format!("{scheme}://{}:{}@{rest}", enc(u), enc(p)),
+        _ => server.to_owned(),
+    };
+    let mut io = vec![opt("rtmp_app", app), opt("rw_timeout", 30_000_000)];
+    if !key.is_empty() {
+        io.push(opt("rtmp_playpath", key));
+    }
+    Ok(Target { protocol: scheme.to_uppercase(), url, format: "flv", io, muxer: String::new() })
+}
+
+/// Encodage d'une partie d'adresse (identifiants).
+fn enc(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// « Output.ConnectFail.BadPath ».
+fn bad_url() -> String {
+    "Adresse de connexion ou chemin invalide. Veuillez vérifier vos paramètres afin de confirmer leur validité.".into()
+}
+
+/// Adresse, conteneur et réglages selon le protocole (`rtmp_output`,
+/// `ffmpeg_mpegts_muxer`, `whip_output`, `ffmpeg_hls_muxer`).
+pub fn target(
+    protocol: &str,
+    server: &str,
+    key: &str,
+    auth: Option<(&str, &str)>,
+    keyint_sec: i64,
+) -> Result<Target, String> {
+    if server.trim().is_empty() {
+        return Err(bad_url());
+    }
+    let mut t = match protocol {
+        "SRT" => {
+            // `connect_mpegts_url` : clé en `streamid`, mot de passe en
+            // phrase de chiffrement.
+            let mut io = Vec::new();
+            if !key.is_empty() {
+                io.push(opt("streamid", key));
+            }
+            if let Some((_, p)) = auth
+                && !p.is_empty()
+            {
+                io.push(opt("passphrase", p));
+            }
+            Target { protocol: "SRT".into(), url: server.trim().into(), format: "mpegts", io, muxer: String::new() }
+        }
+        "RIST" => {
+            // Clé en secret partagé ; identifiants dans l'adresse (librist).
+            let mut io = Vec::new();
+            if !key.is_empty() {
+                io.push(opt("secret", key));
+                io.push(opt("encryption", 128));
+            }
+            let mut url = server.trim().to_owned();
+            if let Some((u, p)) = auth
+                && !u.is_empty()
+            {
+                url.push(if url.contains('?') { '&' } else { '?' });
+                url.push_str(&format!("username={}&password={}", enc(u), enc(p)));
+            }
+            Target { protocol: "RIST".into(), url, format: "mpegts", io, muxer: String::new() }
+        }
+        "WHIP" => {
+            let muxer = if key.is_empty() { String::new() } else { format!("authorization={key}") };
+            Target { protocol: "WHIP".into(), url: server.trim().into(), format: "whip", io: Vec::new(), muxer }
+        }
+        "HLS" => {
+            let mut muxer = format!(
+                "method=PUT http_persistent=1 ignore_io_errors=1 http_user_agent=obs-rs-studio/{}",
+                env!("CARGO_PKG_VERSION")
+            );
+            if keyint_sec > 0 {
+                muxer.push_str(&format!(" hls_time={keyint_sec}"));
+            }
+            Target {
+                protocol: "HLS".into(),
+                url: server.trim().replace("{stream_key}", key),
+                format: "hls",
+                io: Vec::new(),
+                muxer,
+            }
+        }
+        _ => rtmp_target(server, key, auth)?,
+    };
+    if t.protocol == "RTMPS" || t.protocol == "RTMP" {
+        t.format = "flv";
+    }
+    Ok(t)
+}
+
+/// Liste d'ingests d'un service (`service_ingests_refresh`), premier
+/// serveur : celui qu'« Auto » désigne.
+fn refresh_ingest(url: &str, secure: bool) -> Option<String> {
+    let agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(3))).build().new_agent();
+    let text = agent.get(url).call().ok()?.body_mut().read_to_string().ok()?;
+    let root: Value = serde_json::from_str(&text).ok()?;
+    let first = root.get("ingests")?.as_array()?.iter().find(|i| {
+        let name = i.get("name").and_then(Value::as_str).unwrap_or("");
+        !name.contains("deprecated") && !name.contains("depracated")
+    })?;
+    let key = if secure { "url_template_secure" } else { "url_template" };
+    Some(first.get(key)?.as_str()?.replace("/{stream_key}", ""))
+}
+
+/// Adresse obtenue d'une API de service : `(adresse, clé, identifiants)`.
+fn api_get(url: &str, timeout: u64) -> Option<Value> {
+    let agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(timeout))).build().new_agent();
+    let text = agent.get(url).call().ok()?.body_mut().read_to_string().ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Adresse, clé et identifiants d'une connexion.
+type Endpoint = (String, String, Option<(String, String)>);
+
+/// `rtmp_common_url` / `rtmp_common_key` / identifiants : adresse réelle
+/// d'un service de la liste.
+fn common_server(catalog: &Catalog, service: &str, server: &str, key: &str) -> Result<Endpoint, String> {
+    let get = |k: &str| catalog.ingest(service, k);
+    match (service, server) {
+        ("Twitch", "auto") => {
+            let url = refresh_ingest("https://ingest.twitch.tv/ingests", false).or_else(|| get("auto"));
+            Ok((url.unwrap_or_else(|| "rtmp://ingest.global-contribute.live-video.net/app".into()), key.into(), None))
+        }
+        ("Amazon IVS", s) if s.starts_with("auto") => {
+            let rtmp = s == "auto-rtmp";
+            let url = refresh_ingest("https://ingest.contribute.live-video.net/ingests", !rtmp)
+                .or_else(|| get(s))
+                .ok_or_else(bad_url)?;
+            Ok((url, key.into(), None))
+        }
+        ("Nimo TV", "auto") => {
+            let v = api_get(&format!("https://globalcdnweb.nimo.tv/api/ingests/nimo?id={}", enc(key)), 3)
+                .ok_or("Nimo TV : la liste des serveurs n'a pas pu être obtenue")?;
+            let url = v.pointer("/ingests/0/url").and_then(Value::as_str).ok_or_else(bad_url)?;
+            Ok((url.to_owned(), key.into(), None))
+        }
+        ("SHOWROOM", s) if !key.is_empty() => {
+            // `showroom_get_ingest` : adresse et clé rendues par l'API.
+            let v = api_get(&format!("{s}{key}"), 30).ok_or("SHOWROOM : la clé n'a pas pu être vérifiée")?;
+            let url = v.get("streaming_url_rtmp").and_then(Value::as_str).ok_or_else(bad_url)?;
+            let k = v.get("streaming_key").and_then(Value::as_str).unwrap_or("");
+            Ok((url.to_owned(), k.to_owned(), None))
+        }
+        ("Dacast", s) if !key.is_empty() => {
+            // `dacast_ingests_load_data` : serveur, identifiants, clé.
+            let v = api_get(&format!("{s}{key}"), 3).ok_or("Dacast : la clé n'a pas pu être vérifiée")?;
+            let st = v.get("stream").ok_or_else(bad_url)?;
+            let f = |k: &str| st.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+            Ok((f("server"), f("streamkey"), Some((f("username"), f("password")))))
+        }
+        _ => Ok((server.to_owned(), key.to_owned(), None)),
+    }
+}
+
+/// `apply_video_encoder_settings` / `apply_audio_encoder_settings` de
+/// `rtmp-common.c`.
+fn apply_service(rec: &Value, max_video: i64, video: &mut Data, audio_kbps: &mut i64) {
+    if let Some(k) = rec.get("keyint").and_then(Value::as_i64) {
+        video.set_int("keyint_sec", k);
+    }
+    video.set_string("rate_control", "CBR");
+    if let Some(p) = rec.get("profile").and_then(Value::as_str)
+        && video.contains("profile")
+    {
+        video.set_string("profile", p);
+    }
+    if max_video > 0 && video.get_int("bitrate") > max_video {
+        video.set_int("bitrate", max_video);
+        video.set_int("buffer_size", max_video);
+    }
+    if let Some(bf) = rec.get("bframes").and_then(Value::as_i64) {
+        video.set_int("bf", bf);
+    }
+    if let Some(x) = rec.get("x264opts").and_then(Value::as_str) {
+        let cur = video.get_string("x264opts").to_owned();
+        video.set_string("x264opts", &if cur.is_empty() { x.to_owned() } else { format!("{cur} {x}") });
+    }
+    if let Some(m) = rec.get("max audio bitrate").and_then(Value::as_i64)
+        && *audio_kbps > m
+    {
+        *audio_kbps = m;
+    }
+}
+
+/// Prépare la diffusion du profil.
+pub fn plan(
+    c: &obs_config::Config,
+    profile_dir: &Path,
+    obs_dir: Option<&Path>,
+    fps: (u32, u32),
+) -> Result<StreamPlan, String> {
+    use crate::settings_output::{OutputForm, fit_bitrate, simple_encoder_id};
+    let canvas = Canvas::load(c, fps)?;
+    let fpsf = f64::from(fps.0) / f64::from(fps.1.max(1));
+    let plugin = obs_dir.map(crate::services::config_dir);
+    let catalog = Catalog::load(plugin.as_deref());
+    let form = StreamForm::load(profile_dir, c, Catalog::load(plugin.as_deref()), canvas.output, fpsf);
+    let s = &form.now;
+    let encoders = crate::encoders::Encoders::load(obs_dir);
+    let out = OutputForm::load(c, profile_dir, encoders, canvas.base, canvas.output, false);
+    let v = &out.now;
+    let caps = crate::encoder_props::nvenc_caps().unwrap_or_default();
+    let surround = canvas.channels > 2;
+
+    // Service : adresse, clé, protocole.
+    let (protocol, server, mut key, mut auth) = match s.kind {
+        Kind::Common => {
+            let server = if s.server == CUSTOM_SERVER { s.service_custom_server.clone() } else { s.server.clone() };
+            let (url, key, auth) = common_server(&catalog, &s.service, &server, &s.key)?;
+            let protocol = if url.starts_with("rtmps://") { "RTMPS".to_owned() } else { catalog.protocol(&s.service) };
+            (protocol, url, key, auth)
+        }
+        Kind::Custom => {
+            let p = if s.custom_server.starts_with("rtmps://") {
+                "RTMPS"
+            } else if s.custom_server.starts_with("srt://") {
+                "SRT"
+            } else if s.custom_server.starts_with("rist://") {
+                "RIST"
+            } else {
+                "RTMP"
+            };
+            let auth = s.use_auth.then(|| (s.username.clone(), s.password.clone()));
+            (p.to_owned(), s.custom_server.clone(), s.key.clone(), auth)
+        }
+        Kind::Whip => ("WHIP".to_owned(), s.custom_server.clone(), s.key.clone(), None),
+    };
+    if s.kind == Kind::Custom && matches!(protocol.as_str(), "SRT" | "RIST") && !s.use_auth {
+        auth = None;
+    }
+    // Test de bande passante de Twitch (`bwtest`).
+    if s.bwtest && s.service == "Twitch" {
+        key.push_str("?bandwidthtest=true");
+    }
+
+    // Encodeurs : ceux de la diffusion, recommandations du service.
+    let enforce = !s.ignore_recommended;
+    let service_rec = (s.kind == Kind::Common)
+        .then(|| catalog.find(&s.service).and_then(|(v, _)| v.get("recommended").cloned()))
+        .flatten();
+    let max_video = catalog.recommended(&s.service, canvas.output, fpsf).video_bitrate;
+    let mut size = canvas.output;
+    let mut scale_type = canvas.scale_type;
+    let (vid, mut vd, aenc, mut akbps, mix);
+    if !v.advanced {
+        let sv = &v.simple;
+        let id = simple_encoder_id(&sv.stream_enc, &out.encoders).to_owned();
+        let mut d = Data::new();
+        crate::encoder_props::defaults(&id, &caps, &mut d);
+        let (k, preset) = match sv.stream_enc.as_str() {
+            "qsv" | "qsv_av1" => ("preset", &sv.qsv_preset),
+            "amd" | "amd_hevc" => ("preset", &sv.amd_preset),
+            "amd_av1" => ("preset", &sv.amd_av1_preset),
+            e if e.starts_with("nvenc") => {
+                (if id.starts_with("ffmpeg_") { "preset2" } else { "preset" }, &sv.nvenc_preset)
+            }
+            _ => ("preset", &sv.preset),
+        };
+        if !preset.is_empty() {
+            d.set_string(k, preset);
+        }
+        d.set_string("rate_control", "CBR");
+        d.set_int("bitrate", sv.vbitrate);
+        if sv.use_advanced {
+            d.set_string("x264opts", &sv.custom);
+        }
+        let mut a = sv.abitrate;
+        if let Some(rec) = &service_rec {
+            apply_service(rec, max_video, &mut d, &mut a);
+            if !enforce {
+                d.set_int("bitrate", sv.vbitrate);
+                a = sv.abitrate;
+            }
+        }
+        (vid, vd, aenc, akbps, mix) = (id, d, sv.stream_aenc.clone(), a, 0usize);
+    } else {
+        let st = &v.stream;
+        let file = profile_dir.join("streamEncoder.json");
+        let mut d = Data::from_json_file_safe(&file, Some("bak")).ok().unwrap_or_default();
+        crate::encoder_props::defaults(&st.encoder, &caps, &mut d);
+        let apply =
+            c.get_string("AdvOut", "ApplyServiceSettings").is_none() || c.get_bool("AdvOut", "ApplyServiceSettings");
+        let track = (st.track.clamp(1, 6) - 1) as usize;
+        let mut a = fit_bitrate(v.track_bitrate[track], surround);
+        if apply && let Some(rec) = &service_rec {
+            let (bitrate, keyint) = (d.get_int("bitrate"), d.get_int("keyint_sec"));
+            let mut ignored = a;
+            apply_service(rec, max_video, &mut d, if enforce { &mut a } else { &mut ignored });
+            if !enforce {
+                d.set_int("bitrate", bitrate);
+            }
+            if keyint != 0 && keyint < d.get_int("keyint_sec") {
+                d.set_int("keyint_sec", keyint);
+            }
+        }
+        if st.rescale_filter != 0
+            && let Some(r) = crate::outputs::res_of(&st.rescale_res)
+        {
+            size = r;
+            scale_type = st.rescale_filter;
+        }
+        (vid, vd, aenc, akbps, mix) = (st.encoder.clone(), d, st.aencoder.clone(), a, track);
+    }
+    if protocol == "WHIP" {
+        // `WHIPService::ApplyEncoderSettings`.
+        vd.set_int("bf", 0);
+    }
+    let keyint_sec = vd.get_int("keyint_sec");
+    let (vcodec, vopts) = video_encoder(&vid, &vd, fps)?;
+    let acodec = if protocol == "WHIP" { "libopus" } else { audio_encoder(&aenc)? };
+    if akbps <= 0 {
+        akbps = 160;
+    }
+    let tgt = target(&protocol, &server, &key, auth.as_ref().map(|(u, p)| (u.as_str(), p.as_str())), keyint_sec)?;
+    let delay_on = c.get_bool("Output", "DelayEnable");
+    let delay = if delay_on {
+        Duration::from_secs(
+            c.get_string("Output", "DelaySec").and_then(|v| v.parse().ok()).unwrap_or(20u64).clamp(1, 1800),
+        )
+    } else {
+        Duration::ZERO
+    };
+    let preserve = c.get_string("Output", "DelayPreserve").is_none() || c.get_bool("Output", "DelayPreserve");
+    let reconnect = (c.get_string("Output", "Reconnect").is_none() || c.get_bool("Output", "Reconnect")).then(|| {
+        let retry = c.get_string("Output", "RetryDelay").and_then(|v| v.parse().ok()).unwrap_or(2u32).clamp(1, 30);
+        let max = c.get_string("Output", "MaxRetries").and_then(|v| v.parse().ok()).unwrap_or(25u32).clamp(1, 10000);
+        (retry, max)
+    });
+    Ok(StreamPlan {
+        spec: Spec {
+            url: tgt.url.clone(),
+            format: Some(tgt.format.to_owned()),
+            muxer: String::new(),
+            video: Some(VideoSpec {
+                codec: vcodec,
+                width: size.0,
+                height: size.1,
+                fps,
+                options: vopts,
+                color: canvas.color,
+                full_range: canvas.full_range,
+                pix_fmt: canvas.pix_fmt.to_owned(),
+            }),
+            audio: vec![AudioSpec {
+                codec: acodec.to_owned(),
+                sample_rate: canvas.sample_rate,
+                channels: canvas.channels,
+                bitrate: akbps as u32,
+                title: String::new(),
+                options: Vec::new(),
+            }],
+        },
+        target: tgt,
+        size,
+        scale_type,
+        mix,
+        canvas,
+        delay,
+        preserve,
+        reconnect,
+        service: if s.kind == Kind::Common { s.service.clone() } else { protocol.clone() },
+    })
+}
+
+/// Avant de commencer : message de « Configuration du Stream manquante »
+/// quand le service ne peut pas tenter la connexion
+/// (`UIValidation::StreamSettingsConfirmation`), et test de bande passante
+/// d'un compte connecté (`ConfirmBWTest`).
+pub fn precheck(c: &obs_config::Config, profile_dir: &Path, obs_dir: Option<&Path>) -> (Option<&'static str>, bool) {
+    let plugin = obs_dir.map(crate::services::config_dir);
+    let form = StreamForm::load(profile_dir, c, Catalog::load(plugin.as_deref()), (0, 0), 30.0);
+    (missing_of(&form.now), form.now.bwtest && form.now.auth.is_some())
+}
+
+fn missing_of(s: &crate::settings_stream::StreamValues) -> Option<&'static str> {
+    let (url, key) = match s.kind {
+        Kind::Common => (
+            if s.server == CUSTOM_SERVER { s.service_custom_server.as_str() } else { s.server.as_str() },
+            s.key.as_str(),
+        ),
+        Kind::Custom | Kind::Whip => (s.custom_server.as_str(), s.key.as_str()),
+    };
+    let can = match s.kind {
+        // `rtmp_common_can_try_to_connect` : Dacast n'a besoin que de la clé.
+        Kind::Common if s.service == "Dacast" => !key.is_empty(),
+        Kind::Common => !url.is_empty() && !key.is_empty(),
+        // `rtmp_custom_can_try_to_connect`, `WHIPService::CanTryToConnect`.
+        Kind::Custom | Kind::Whip => !url.is_empty(),
+    };
+    if can {
+        return None;
+    }
+    let custom = s.kind == Kind::Custom;
+    Some(if !custom && url.is_empty() && key.is_empty() {
+        "L'URL et la clé de diffusion sont manquantes.
+
+Ouvrez les paramètres et entrez l'URL et la clé de diffusion dans l'onglet Stream."
+    } else if !custom && key.is_empty() {
+        "La clé de diffusion est manquante.
+
+Ouvrez les paramètres et entrez la clé de diffusion dans l'onglet Stream."
+    } else {
+        "L'URL de diffusion est manquante.
+
+Ouvrez les paramètres et entrez l'URL de diffusion dans l'onglet Stream."
+    })
+}
+
+/// État de la connexion.
+#[derive(Clone, Debug, PartialEq)]
+pub enum State {
+    Connecting,
+    Live,
+    /// Tentative `attempt`, prochain essai à `at`.
+    Reconnecting {
+        attempt: u32,
+        at: Instant,
+    },
+    /// Essai de reconnexion en cours.
+    Retrying {
+        attempt: u32,
+    },
+}
+
+/// Mesures partagées avec les fils.
+#[derive(Default)]
+pub struct StreamStats {
+    /// Octets envoyés, toutes connexions comprises.
+    pub bytes: AtomicU64,
+    /// Images vidéo encodées (`total_frames`).
+    pub frames: AtomicU64,
+    /// Images abandonnées sous congestion (`dropped_frames`).
+    pub dropped: AtomicU64,
+    /// Images répétées faute de rendu à temps (`MissedFrames`).
+    pub lagged: AtomicU64,
+    /// Images perdues, l'encodeur ne suivant pas (`SkippedFrames`).
+    pub skipped: AtomicU64,
+    /// `congestion` (0 à 1).
+    pub congestion: Mutex<f32>,
+    pub state: Mutex<Option<State>>,
+    pub error: Mutex<Option<(String, String)>>,
+    /// Fils terminés.
+    pub finished: AtomicBool,
+    /// Reconnexion réussie (message à afficher une fois).
+    pub reconnected: AtomicBool,
+    /// Première connexion établie.
+    pub was_live: AtomicBool,
+}
+
+impl StreamStats {
+    pub fn state(&self) -> Option<State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn set_state(&self, s: Option<State>) {
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = s;
+    }
+
+    fn fail(&self, title: &str, msg: String) {
+        self.error.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert((title.to_owned(), msg));
+    }
+}
+
+#[derive(Default)]
+struct Q {
+    /// Paquets retenus par le délai, avec l'instant où ils partent.
+    delayed: VecDeque<(Instant, Packet)>,
+    /// Paquets prêts à partir.
+    ready: VecDeque<Packet>,
+    /// Encodeurs terminés : plus rien n'arrivera.
+    closed: bool,
+    /// Arrêt immédiat : la file est abandonnée.
+    force: bool,
+    /// `min_priority` : images abandonnées jusqu'à cette priorité.
+    min_priority: u8,
+    /// `last_dts_usec` de la dernière image mise en file.
+    last_video_dts: i64,
+    /// Connexion établie (sinon la file est vidée, hors délai préservé).
+    connected: bool,
+    has_video: bool,
+}
+
+/// File des paquets encodés, partagée par les fils d'encodage et d'envoi.
+#[derive(Default)]
+struct PacketQueue {
+    q: Mutex<Q>,
+    cv: Condvar,
+}
+
+enum Pop {
+    Packet(Packet),
+    Idle,
+    End,
+}
+
+/// Priorité d'abandon d'un paquet (`drop_priority`).
+fn priority(p: &Packet) -> u8 {
+    if !p.video || p.key { PRIORITY_HIGHEST } else { p.priority }
+}
+
+impl PacketQueue {
+    fn lock(&self) -> MutexGuard<'_, Q> {
+        self.q.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn push(&self, p: Packet, delay: Duration) {
+        let mut q = self.lock();
+        q.delayed.push_back((Instant::now() + delay, p));
+        drop(q);
+        self.cv.notify_all();
+    }
+
+    fn close(&self, force: bool) {
+        let mut q = self.lock();
+        q.closed = true;
+        q.force |= force;
+        drop(q);
+        self.cv.notify_all();
+    }
+
+    /// `check_to_drop_frames` : `true` pour le seuil des images non clés.
+    fn check_to_drop(q: &mut Q, pframes: bool, stats: &StreamStats) {
+        let Some(first) = q.ready.iter().find(|p| p.video).map(Packet::dts_usec) else {
+            if !pframes {
+                *stats.congestion.lock().unwrap_or_else(|e| e.into_inner()) = 0.0;
+            }
+            return;
+        };
+        let duration = q.last_video_dts - first;
+        let threshold = if pframes { PFRAME_DROP_THRESHOLD_USEC } else { DROP_THRESHOLD_USEC };
+        if !pframes {
+            *stats.congestion.lock().unwrap_or_else(|e| e.into_inner()) =
+                (duration as f32 / threshold as f32).clamp(0.0, 1.0);
+        }
+        if duration > threshold {
+            // `drop_frames` : seules les images de priorité suffisante restent.
+            let keep = if pframes { PRIORITY_HIGHEST } else { PRIORITY_HIGH };
+            let before = q.ready.len();
+            q.ready.retain(|p| !p.video || priority(p) >= keep);
+            stats.dropped.fetch_add((before - q.ready.len()) as u64, Ordering::Relaxed);
+            q.min_priority = keep;
+        }
+    }
+
+    /// `add_video_packet` / `add_packet`.
+    fn add_ready(q: &mut Q, p: Packet, stats: &StreamStats) {
+        if p.video {
+            Self::check_to_drop(q, false, stats);
+            Self::check_to_drop(q, true, stats);
+            if priority(&p) < q.min_priority {
+                stats.dropped.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+            q.min_priority = 0;
+            q.last_video_dts = p.dts_usec();
+        }
+        q.ready.push_back(p);
+    }
+
+    /// Prochain paquet à envoyer ; attend au plus `wait`.
+    fn pop(&self, wait: Duration, stats: &StreamStats) -> Pop {
+        let mut q = self.lock();
+        let deadline = Instant::now() + wait;
+        loop {
+            if q.force {
+                return Pop::End;
+            }
+            let now = Instant::now();
+            while q.delayed.front().is_some_and(|(t, _)| *t <= now) {
+                let (_, p) = q.delayed.pop_front().expect("paquet");
+                Self::add_ready(&mut q, p, stats);
+            }
+            if let Some(p) = q.ready.pop_front() {
+                return Pop::Packet(p);
+            }
+            if q.closed && q.delayed.is_empty() {
+                return Pop::End;
+            }
+            let next = q.delayed.front().map_or(deadline, |(t, _)| (*t).min(deadline));
+            if now >= deadline {
+                return Pop::Idle;
+            }
+            q = self.cv.wait_timeout(q, next.saturating_duration_since(now)).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+
+    /// Hors connexion : les paquets prêts sont abandonnés (le flux reprendra
+    /// sur une image clé), sauf si le délai est préservé ; les paquets
+    /// retenus partent plus tard d'autant.
+    fn disconnected(&self, preserve: bool, stats: &StreamStats) {
+        let mut q = self.lock();
+        q.connected = false;
+        if preserve {
+            return;
+        }
+        let now = Instant::now();
+        while q.delayed.front().is_some_and(|(t, _)| *t <= now) {
+            let (_, p) = q.delayed.pop_front().expect("paquet");
+            Self::add_ready(&mut q, p, stats);
+        }
+        q.ready.clear();
+        q.min_priority = 0;
+    }
+
+    /// Connexion rétablie : les paquets retenus partent `outage` plus tard
+    /// (délai préservé) ; la file reprend sur une image clé.
+    fn reconnected(&self, outage: Duration, preserve: bool) {
+        let mut q = self.lock();
+        q.connected = true;
+        if preserve {
+            for (t, _) in &mut q.delayed {
+                *t += outage;
+            }
+        }
+        let has_video = q.has_video;
+        // Jusqu'à la première image clé : rien ne part.
+        while let Some(p) = q.ready.front() {
+            if !has_video || (p.video && p.key) {
+                break;
+            }
+            q.ready.pop_front();
+        }
+    }
+
+    /// Fin du délai en cours (`s'arrête dans`).
+    fn remaining(&self) -> Option<Duration> {
+        self.lock().delayed.back().map(|(t, _)| t.saturating_duration_since(Instant::now()))
+    }
+}
+
+enum Msg {
+    Video(Arc<Vec<u8>>, u32, u32, i64),
+    Audio(Vec<Vec<f32>>, i64),
+    Stop,
+}
+
+/// Diffusion en cours.
+pub struct Streaming {
+    pub plan: StreamPlan,
+    tx: SyncSender<Msg>,
+    encoder: Option<JoinHandle<()>>,
+    sender: Option<JoinHandle<()>>,
+    audio: Option<u64>,
+    pub stats: Arc<StreamStats>,
+    pub started: Instant,
+    queue: Arc<PacketQueue>,
+    cancel: Arc<AtomicBool>,
+    pump: FramePump,
+    /// Arrêt demandé (attente de la fin du délai).
+    pub stopping: bool,
+}
+
+impl Streaming {
+    /// Ouvre les encodeurs et lance la connexion.
+    pub fn start(plan: StreamPlan, bin_dir: &Path) -> Result<Self, String> {
+        let (encoder, streams) = Encoder::open(bin_dir, &plan.spec)?;
+        let stats = Arc::new(StreamStats::default());
+        stats.set_state(Some(State::Connecting));
+        let queue = Arc::new(PacketQueue::default());
+        queue.lock().has_video = plan.spec.video.is_some();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = sync_channel::<Msg>(256);
+        let started = Instant::now();
+        let enc = {
+            let (q, st, delay) = (queue.clone(), stats.clone(), plan.delay);
+            std::thread::Builder::new()
+                .name("obs-rs encodage diffusion".into())
+                .spawn(move || encode_loop(encoder, &rx, &q, &st, delay))
+                .map_err(|e| e.to_string())?
+        };
+        let send = {
+            let (q, st, c, p, bin) = (queue.clone(), stats.clone(), cancel.clone(), plan.clone(), bin_dir.to_owned());
+            std::thread::Builder::new()
+                .name("obs-rs envoi diffusion".into())
+                .spawn(move || send_loop(&bin, &streams, &p, &q, &st, &c))
+                .map_err(|e| e.to_string())?
+        };
+        let sub = audio_subscriber(tx.clone(), plan.mix, started, plan.canvas.sample_rate);
+        let audio = Some(crate::mixbus::hub().subscribe(
+            plan.canvas.sample_rate,
+            plan.canvas.channels as usize,
+            Some(bin_dir.to_owned()),
+            sub,
+        ));
+        Ok(Self {
+            plan,
+            tx,
+            encoder: Some(enc),
+            sender: Some(send),
+            audio,
+            stats,
+            started,
+            queue,
+            cancel,
+            pump: FramePump::default(),
+            stopping: false,
+        })
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    /// Image suivante due ? Rang de l'image à rendre maintenant.
+    pub fn frame_due(&mut self) -> Option<i64> {
+        if self.stopping {
+            return None;
+        }
+        let elapsed = self.elapsed();
+        self.pump.due(elapsed, self.plan.canvas.fps, &self.stats.lagged)
+    }
+
+    pub fn push_frame(&mut self, r: obs_video::Readback, pts: i64) {
+        self.pump.push(r, pts);
+    }
+
+    pub fn flush(&mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Vec<u8>>, wait: bool) {
+        let (w, h) = self.plan.size;
+        let tx = &self.tx;
+        self.pump.flush(read, wait, |img, pts| tx.try_send(Msg::Video(img, w, h, pts)).is_ok(), &self.stats.skipped);
+    }
+
+    /// Arrêt : les encodeurs se vident ; avec un délai, l'envoi continue
+    /// jusqu'à sa fin, sauf `force` (« Arrêter le streaming (immédiatement) »).
+    pub fn request_stop(&mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Vec<u8>>, force: bool) {
+        if !self.stopping {
+            self.flush(read, true);
+            self.stopping = true;
+            if let Some(id) = self.audio.take() {
+                crate::mixbus::hub().unsubscribe(id);
+            }
+            let _ = self.tx.send(Msg::Stop);
+        }
+        if force || self.plan.delay.is_zero() {
+            self.queue.close(force);
+        }
+        if force {
+            self.cancel.store(true, Ordering::Release);
+        }
+    }
+
+    /// Délai restant avant la fin de l'envoi (arrêt demandé).
+    pub fn stopping_in(&self) -> Option<Duration> {
+        self.stopping.then(|| self.queue.remaining()).flatten()
+    }
+
+    /// Délai restant avant le premier envoi.
+    pub fn starting_in(&self) -> Option<Duration> {
+        (!self.plan.delay.is_zero()).then(|| (self.started + self.plan.delay).saturating_duration_since(Instant::now()))
+    }
+
+    pub fn finished(&self) -> bool {
+        self.stats.finished.load(Ordering::Acquire)
+    }
+
+    /// Fils rejoints ; l'erreur éventuelle.
+    pub fn join(mut self) -> Option<(String, String)> {
+        self.cancel.store(true, Ordering::Release);
+        self.queue.close(true);
+        if let Some(id) = self.audio.take() {
+            crate::mixbus::hub().unsubscribe(id);
+        }
+        let _ = self.tx.try_send(Msg::Stop);
+        if let Some(e) = self.encoder.take() {
+            let _ = e.join();
+        }
+        if let Some(s) = self.sender.take() {
+            let _ = s.join();
+        }
+        self.stats.error.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl Drop for Streaming {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+        self.queue.close(true);
+        if let Some(id) = self.audio.take() {
+            crate::mixbus::hub().unsubscribe(id);
+        }
+    }
+}
+
+/// Son de la diffusion : sa piste seule, depuis son début.
+fn audio_subscriber(tx: SyncSender<Msg>, mix: usize, started: Instant, rate: u32) -> crate::mixbus::Subscriber {
+    let mut written: Option<i64> = None;
+    Box::new(move |tracks, at| {
+        if at < started {
+            return true;
+        }
+        let w = written.get_or_insert_with(|| (at.duration_since(started).as_secs_f64() * f64::from(rate)) as i64);
+        match tx.try_send(Msg::Audio(tracks[mix].clone(), *w)) {
+            Err(TrySendError::Disconnected(_)) => return false,
+            _ => *w += AUDIO_BLOCK as i64,
+        }
+        true
+    })
+}
+
+/// Fil d'encodage : images et son vers les encodeurs, paquets vers la file.
+fn encode_loop(mut enc: Encoder, rx: &Receiver<Msg>, q: &PacketQueue, stats: &StreamStats, delay: Duration) {
+    let mut v0: Option<i64> = None;
+    let fail = |e: String| {
+        log::warn!("Stream encoder error: {e}");
+        stats.fail("Erreur d'encodage", format!("Une erreur d'encodeur s'est produite durant le streaming :\n\n{e}"));
+        q.close(true);
+    };
+    while let Ok(msg) = rx.recv() {
+        let r = match msg {
+            Msg::Video(img, w, h, pts) => {
+                let base = *v0.get_or_insert(pts);
+                enc.video(&img, w, h, pts - base)
+            }
+            Msg::Audio(planes, pts) => {
+                let refs: Vec<&[f32]> = planes.iter().map(Vec::as_slice).collect();
+                enc.audio(0, &refs, pts)
+            }
+            Msg::Stop => break,
+        };
+        if let Err(e) = r {
+            fail(e);
+            return;
+        }
+        for p in enc.take() {
+            if p.video {
+                stats.frames.fetch_add(1, Ordering::Relaxed);
+            }
+            q.push(p, delay);
+        }
+    }
+    match enc.finish() {
+        Ok(rest) => {
+            for p in rest {
+                q.push(p, delay);
+            }
+        }
+        Err(e) => log::warn!("Stream encoder flush: {e}"),
+    }
+    q.close(false);
+}
+
+/// Attend `d`, ou moins si l'arrêt est demandé.
+fn sleep_unless(d: Duration, cancel: &AtomicBool) {
+    let end = Instant::now() + d;
+    while !cancel.load(Ordering::Acquire) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50).min(end.saturating_duration_since(Instant::now())));
+    }
+}
+
+/// Décalage d'horodatage d'une connexion, dans la base du paquet.
+fn shift(p: &mut Packet, offset_usec: i64) {
+    let off = (i128::from(offset_usec) * i128::from(p.tb.1) / (1_000_000 * i128::from(p.tb.0.max(1)))) as i64;
+    p.pts -= off;
+    p.dts -= off;
+}
+
+/// Fil d'envoi : connexion, envoi, reconnexion (`output_reconnect`).
+fn send_loop(
+    bin: &Path,
+    streams: &Streams,
+    plan: &StreamPlan,
+    q: &PacketQueue,
+    stats: &StreamStats,
+    cancel: &Arc<AtomicBool>,
+) {
+    let t = &plan.target;
+    let mut attempt: u32 = 0;
+    let mut retry_ms: f64 = 0.0;
+    let mut lost_at: Option<Instant> = None;
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            break;
+        }
+        if attempt > 0 {
+            stats.set_state(Some(State::Retrying { attempt }));
+        }
+        let opened = Muxer::open(bin, streams, &t.url, Some(t.format), &t.muxer, &t.io, cancel.clone());
+        let mut mux = match opened {
+            Ok(m) => m,
+            Err(e) => {
+                if cancel.load(Ordering::Acquire) {
+                    break;
+                }
+                log::warn!("Stream connection failed: {e}");
+                if !stats.was_live.load(Ordering::Acquire) || plan.reconnect.is_none() {
+                    stats.fail("Échec de la connexion", format!("Échec de la connexion au serveur\n\n{e}"));
+                    break;
+                }
+                if !wait_retry(plan, &mut attempt, &mut retry_ms, q, stats, cancel) {
+                    break;
+                }
+                continue;
+            }
+        };
+        log::info!("Connection to {} successful", t.protocol);
+        if let Some(at) = lost_at.take() {
+            q.reconnected(at.elapsed(), plan.preserve && !plan.delay.is_zero());
+            stats.reconnected.store(true, Ordering::Release);
+        } else {
+            q.lock().connected = true;
+        }
+        stats.was_live.store(true, Ordering::Release);
+        stats.set_state(Some(State::Live));
+        attempt = 0;
+        let mut offset: Option<i64> = None;
+        let mut sent_before = 0u64;
+        let lost = loop {
+            match q.pop(Duration::from_millis(100), stats) {
+                Pop::Packet(mut p) => {
+                    let off = *offset.get_or_insert_with(|| if p.video { p.dts_usec() } else { 0 });
+                    if !p.video && p.dts_usec() < off {
+                        continue;
+                    }
+                    shift(&mut p, off);
+                    if let Err(e) = mux.write(&p) {
+                        log::warn!("Stream send failed: {e}");
+                        break true;
+                    }
+                    let b = mux.bytes();
+                    stats.bytes.fetch_add(b - sent_before, Ordering::Relaxed);
+                    sent_before = b;
+                }
+                Pop::Idle => {
+                    if cancel.load(Ordering::Acquire) {
+                        break false;
+                    }
+                }
+                Pop::End => break false,
+            }
+        };
+        if !lost {
+            if !cancel.load(Ordering::Acquire) {
+                let _ = mux.finish();
+                // SRT, RIST : laisser partir les derniers paquets.
+                if matches!(t.protocol.as_str(), "SRT" | "RIST") {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            }
+            break;
+        }
+        drop(mux);
+        lost_at = Some(Instant::now());
+        q.disconnected(plan.preserve && !plan.delay.is_zero(), stats);
+        if plan.reconnect.is_none() {
+            stats.fail("Échec de la connexion", "Déconnecté du serveur.".into());
+            break;
+        }
+        if !wait_retry(plan, &mut attempt, &mut retry_ms, q, stats, cancel) {
+            break;
+        }
+    }
+    stats.set_state(None);
+    stats.finished.store(true, Ordering::Release);
+}
+
+/// `output_reconnect` : attente avant l'essai suivant ; faux quand les
+/// essais sont épuisés ou l'arrêt demandé.
+fn wait_retry(
+    plan: &StreamPlan,
+    attempt: &mut u32,
+    retry_ms: &mut f64,
+    q: &PacketQueue,
+    stats: &StreamStats,
+    cancel: &AtomicBool,
+) -> bool {
+    let Some((retry_sec, max)) = plan.reconnect else { return false };
+    if *attempt >= max {
+        stats.fail("Échec de la connexion", "Déconnecté du serveur.".into());
+        return false;
+    }
+    if *attempt == 0 {
+        *retry_ms = f64::from(retry_sec) * 1000.0;
+    } else {
+        let mut jitter = [0u8; 1];
+        let _ = getrandom::fill(&mut jitter);
+        *retry_ms = (*retry_ms * (RETRY_BASE_EXP + f64::from(jitter[0]) / 255.0 * 0.05)).min(RETRY_MAX_MSEC);
+    }
+    *attempt += 1;
+    let wait = Duration::from_millis(*retry_ms as u64);
+    log::info!("Reconnecting in {:.2} seconds..", wait.as_secs_f64());
+    stats.set_state(Some(State::Reconnecting { attempt: *attempt, at: Instant::now() + wait }));
+    let end = Instant::now() + wait;
+    while Instant::now() < end && !cancel.load(Ordering::Acquire) {
+        sleep_unless(Duration::from_millis(100), cancel);
+        q.disconnected(plan.preserve && !plan.delay.is_zero(), stats);
+    }
+    !cancel.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adresses_par_protocole() {
+        let t = target("RTMP", "rtmp://live.example.com/app/", "cle", None, 2).unwrap();
+        assert_eq!((t.url.as_str(), t.format), ("rtmp://live.example.com/app", "flv"));
+        assert!(t.io.contains(&opt("rtmp_app", "app")) && t.io.contains(&opt("rtmp_playpath", "cle")));
+        let t = target("RTMP", "rtmp://h:1935/a/b", "k", Some(("moi", "m p")), 2).unwrap();
+        assert_eq!(t.url, "rtmp://moi:m%20p@h:1935/a/b");
+        assert!(t.io.contains(&opt("rtmp_app", "a/b")));
+        let t = target("RTMPS", "rtmps://x.example.com:443/app", "k", None, 2).unwrap();
+        assert_eq!((t.protocol.as_str(), t.format), ("RTMPS", "flv"));
+        let t = target("SRT", "srt://h:9000", "id", Some(("", "secret")), 2).unwrap();
+        assert_eq!(t.format, "mpegts");
+        assert!(t.io.contains(&opt("streamid", "id")) && t.io.contains(&opt("passphrase", "secret")));
+        let t = target("RIST", "rist://h:5000", "k", Some(("u", "p")), 2).unwrap();
+        assert_eq!(t.url, "rist://h:5000?username=u&password=p");
+        let t = target("WHIP", "https://w.example.com/whip", "jeton", None, 2).unwrap();
+        assert_eq!((t.format, t.muxer.as_str()), ("whip", "authorization=jeton"));
+        let t = target("HLS", "https://u.example.com/hls?cid={stream_key}", "abc", None, 2).unwrap();
+        assert_eq!(t.url, "https://u.example.com/hls?cid=abc");
+        assert!(t.muxer.contains("method=PUT") && t.muxer.ends_with("hls_time=2"));
+        assert!(target("RTMP", "", "k", None, 2).is_err());
+        assert!(target("RTMP", "pas-une-adresse", "k", None, 2).is_err());
+    }
+
+    #[test]
+    fn recommandations_du_service() {
+        let rec: Value = serde_json::from_str(
+            r#"{"keyint": 2, "profile": "main", "max audio bitrate": 160, "bframes": 2, "x264opts": "scenecut=0"}"#,
+        )
+        .unwrap();
+        let mut d = Data::new();
+        d.set_int("bitrate", 9000);
+        d.set_string("x264opts", "a=1");
+        let mut a = 320;
+        apply_service(&rec, 6000, &mut d, &mut a);
+        assert_eq!((d.get_int("bitrate"), d.get_int("buffer_size"), d.get_int("keyint_sec")), (6000, 6000, 2));
+        assert_eq!((d.get_int("bf"), d.get_string("x264opts"), a), (2, "a=1 scenecut=0", 160));
+        assert_eq!(d.get_string("rate_control"), "CBR");
+    }
+
+    fn pkt(video: bool, key: bool, prio: u8, ms: i64) -> Packet {
+        Packet {
+            stream: usize::from(!video),
+            data: vec![0; 10],
+            pts: ms,
+            dts: ms,
+            duration: 0,
+            key,
+            video,
+            priority: prio,
+            tb: (1, 1000),
+        }
+    }
+
+    /// `drop_frames` : au-delà de 700 ms en attente, les images jetables
+    /// partent ; au-delà de 900 ms, toutes les images non clés, puis les
+    /// suivantes jusqu'à une image clé. Le son reste.
+    #[test]
+    fn abandon_sous_congestion() {
+        let q = PacketQueue::default();
+        let stats = StreamStats::default();
+        q.push(pkt(true, true, 3, 0), Duration::ZERO);
+        for i in 1..=24 {
+            q.push(pkt(true, false, if i % 2 == 0 { 0 } else { 2 }, i * 33), Duration::ZERO);
+            q.push(pkt(false, true, 3, i * 33), Duration::ZERO);
+        }
+        // Rien n'a été envoyé : 25 images (792 ms) en attente.
+        let mut q2 = q.lock();
+        let now = Instant::now();
+        while q2.delayed.front().is_some_and(|(t, _)| *t <= now) {
+            let (_, p) = q2.delayed.pop_front().unwrap();
+            PacketQueue::add_ready(&mut q2, p, &stats);
+        }
+        let video: Vec<u8> = q2.ready.iter().filter(|p| p.video).map(|p| p.priority).collect();
+        assert!(stats.dropped.load(Ordering::Relaxed) > 0);
+        assert!(!video.contains(&0), "images jetables abandonnées : {video:?}");
+        assert_eq!(q2.ready.iter().filter(|p| !p.video).count(), 24, "le son reste");
+        assert!(*stats.congestion.lock().unwrap() > 0.9);
+        // Au-delà de 900 ms : seules les images clés restent, la suivante
+        // non clé est refusée.
+        for i in 25..=30 {
+            PacketQueue::add_ready(&mut q2, pkt(true, false, 2, i * 33), &stats);
+        }
+        assert!(q2.ready.iter().filter(|p| p.video).all(|p| p.key), "seule l'image clé reste");
+        assert_eq!(q2.min_priority, PRIORITY_HIGHEST);
+        PacketQueue::add_ready(&mut q2, pkt(true, true, 3, 1000), &stats);
+        assert_eq!(q2.min_priority, 0);
+    }
+
+    /// Délai : un paquet ne part qu'après `delay` ; l'arrêt forcé abandonne
+    /// la file.
+    #[test]
+    fn delai_puis_arret() {
+        let q = PacketQueue::default();
+        let stats = StreamStats::default();
+        q.push(pkt(true, true, 3, 0), Duration::from_millis(150));
+        assert!(matches!(q.pop(Duration::from_millis(20), &stats), Pop::Idle));
+        let t0 = Instant::now();
+        assert!(matches!(q.pop(Duration::from_millis(500), &stats), Pop::Packet(_)));
+        assert!(t0.elapsed() >= Duration::from_millis(100));
+        q.push(pkt(true, false, 2, 33), Duration::from_secs(60));
+        q.close(false);
+        assert!(matches!(q.pop(Duration::from_millis(20), &stats), Pop::Idle), "le délai est attendu");
+        q.close(true);
+        assert!(matches!(q.pop(Duration::from_millis(20), &stats), Pop::End));
+    }
+
+    /// Reconnexion : la file reprend sur une image clé.
+    #[test]
+    fn reprise_sur_image_cle() {
+        let q = PacketQueue::default();
+        q.lock().has_video = true;
+        let stats = StreamStats::default();
+        for p in [pkt(false, true, 3, 0), pkt(true, false, 2, 10), pkt(true, true, 3, 20), pkt(false, true, 3, 21)] {
+            q.lock().ready.push_back(p);
+        }
+        q.reconnected(Duration::from_secs(1), false);
+        match q.pop(Duration::ZERO, &stats) {
+            Pop::Packet(p) => assert!(p.video && p.key),
+            _ => panic!("paquet attendu"),
+        }
+    }
+    /// Relais TCP : la première connexion part vers `ports[0]` et est
+    /// coupée après `cut` ; la suivante part vers `ports[1]`.
+    fn relais_coupe(l: &std::net::TcpListener, ports: [u16; 2], cut: Duration) {
+        use std::io::{ErrorKind, Read, Write};
+        for (i, port) in ports.into_iter().enumerate() {
+            let (mut a, _) = l.accept().unwrap();
+            let mut b = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let tick = Some(Duration::from_millis(5));
+            a.set_read_timeout(tick).unwrap();
+            b.set_read_timeout(tick).unwrap();
+            let start = Instant::now();
+            let mut buf = vec![0u8; 64 * 1024];
+            let idle = |e: &std::io::Error| matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut);
+            'relais: loop {
+                if i == 0 && start.elapsed() >= cut {
+                    break;
+                }
+                for dir in 0..2 {
+                    let (from, to) = if dir == 0 { (&mut a, &mut b) } else { (&mut b, &mut a) };
+                    match from.read(&mut buf) {
+                        Ok(0) => break 'relais,
+                        Ok(n) => {
+                            if to.write_all(&buf[..n]).is_err() {
+                                break 'relais;
+                            }
+                        }
+                        Err(e) if idle(&e) => {}
+                        Err(_) => break 'relais,
+                    }
+                }
+            }
+            let _ = a.shutdown(std::net::Shutdown::Both);
+            let _ = b.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    /// Reconnexion réelle : le serveur coupe la connexion en pleine
+    /// diffusion ; après `RetryDelay`, la diffusion reprend vers un second
+    /// serveur, depuis une image clé.
+    #[test]
+    fn reconnexion_reelle() {
+        let Some(bin) = crate::outputs::bin_dir() else { return };
+        let dir = std::env::temp_dir().join(format!("obs-rs-reconnexion-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let relay = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let rport = relay.local_addr().unwrap().port();
+        std::fs::write(
+            dir.join("basic.ini"),
+            "[Video]
+BaseCX=320
+BaseCY=180
+OutputCX=160
+OutputCY=90
+FPSCommon=30
+
+             [Output]
+Mode=Simple
+Reconnect=true
+RetryDelay=1
+MaxRetries=3
+
+             [SimpleOutput]
+StreamEncoder=x264
+VBitrate=600
+ABitrate=128
+",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("service.json"),
+            format!(r#"{{"type":"rtmp_custom","settings":{{"server":"rtmp://127.0.0.1:{rport}/live","key":"cle"}}}}"#),
+        )
+        .unwrap();
+        let c = obs_config::Config::open(dir.join("basic.ini"), obs_config::OpenType::Existing).unwrap();
+        let p = plan(&c, &dir, None, (30, 1)).unwrap();
+        assert_eq!(p.reconnect, Some((1, 3)));
+        let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let ports = [free(), free()];
+        let listeners: Vec<_> = ports
+            .iter()
+            .map(|&port| {
+                let b = bin.clone();
+                std::thread::spawn(move || {
+                    let url = format!("rtmp://127.0.0.1:{port}/live/cle");
+                    obs_platform::encode::probe_with(&b, &url, &[("listen", "1"), ("timeout", "20")])
+                })
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(300));
+        let relay = std::thread::spawn(move || relais_coupe(&relay, ports, Duration::from_millis(1200)));
+        let s = Streaming::start(p, &bin).unwrap();
+        let (w, h) = s.plan.size;
+        let img = Arc::new(vec![120u8; (w * h * 4) as usize]);
+        let mut states = Vec::new();
+        for i in 0..150 {
+            s.tx.send(Msg::Video(img.clone(), w, h, i)).unwrap();
+            if let Some(st) = s.stats.state() {
+                let name = match st {
+                    State::Connecting => "connexion",
+                    State::Live => "direct",
+                    State::Reconnecting { .. } => "attente",
+                    State::Retrying { .. } => "essai",
+                };
+                if states.last() != Some(&name) {
+                    states.push(name);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(33));
+        }
+        assert!(s.stats.reconnected.load(Ordering::Acquire), "{states:?}");
+        let mut s = s;
+        s.request_stop(|_, _| None, false);
+        let t0 = Instant::now();
+        while !s.finished() {
+            assert!(t0.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(s.join(), None);
+        relay.join().unwrap();
+        let got: Vec<_> = listeners.into_iter().map(|l| l.join().unwrap().expect("réception")).collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        let frames = |i: usize| got[i].1.iter().find(|(n, _)| n == "h264").map_or(0, |v| v.1);
+        assert!(frames(0) > 10 && frames(1) > 10, "{got:?}");
+        assert!(states.contains(&"attente") && states.ends_with(&["direct"]), "{states:?}");
+    }
+}

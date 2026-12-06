@@ -35,6 +35,10 @@ pub(crate) enum Action {
     Quick(i64),
     /// Raccourci média d'une source (diaporama).
     Media { uuid: String, op: MediaOp },
+    /// `StartStreaming` / `StopStreaming`.
+    Stream(bool),
+    /// `ForceStopStreaming`.
+    ForceStopStream,
     /// `StartRecording` / `StopRecording`.
     Record(bool),
     /// `PauseRecording` / `UnpauseRecording`.
@@ -254,6 +258,8 @@ const STUDIO: [&str; 2] = ["OBSBasic.EnablePreviewProgram", "OBSBasic.DisablePre
 /// Ancien nom, repris pour les deux membres de la paire (`LoadHotkeyPair`).
 const STUDIO_OLD: &str = "OBSBasic.TogglePreviewProgram";
 const TRANSITION: &str = "OBSBasic.Transition";
+const STREAM: [&str; 2] = ["OBSBasic.StartStreaming", "OBSBasic.StopStreaming"];
+const FORCE_STOP: &str = "OBSBasic.ForceStopStreaming";
 const REC: [&str; 2] = ["OBSBasic.StartRecording", "OBSBasic.StopRecording"];
 const PAUSE: [&str; 2] = ["OBSBasic.PauseRecording", "OBSBasic.UnpauseRecording"];
 const SPLIT: &str = "OBSBasic.SplitFile";
@@ -267,12 +273,17 @@ fn ini_bindings(ini: Option<&Config>, name: &str) -> Option<DataArray> {
 }
 
 /// Raccourcis de l'interface qui ont une action dans ce logiciel. Les
-/// autres d'OBS (diffusion, tampon de relecture, caméra virtuelle…)
+/// autres d'OBS (tampon de relecture, caméra virtuelle…)
 /// attendent leurs sorties : ils ne sont pas proposés.
 pub(crate) struct FrontendHotkeys {
     hotkeys: Arc<Hotkeys>,
     studio: PairId,
     transition: HotkeyId,
+    stream: PairId,
+    force_stop: HotkeyId,
+    /// État de la diffusion vu par le fil des raccourcis : active, en
+    /// cours de démarrage (`streamingStarting`).
+    pub stream_state: Arc<[AtomicBool; 2]>,
     record: PairId,
     pause: PairId,
     split: HotkeyId,
@@ -289,8 +300,38 @@ pub(crate) struct FrontendHotkeys {
 
 impl FrontendHotkeys {
     pub fn new(hk: &Arc<Hotkeys>, queue: &Queue, studio_on: bool, ini: Option<&Config>) -> Self {
-        // Ordre d'`InitHotkeys` : enregistrement, pause, fractionnement, puis
-        // mode studio et transition.
+        // Ordre d'`InitHotkeys` : diffusion, arrêt immédiat, enregistrement,
+        // pause, fractionnement, puis mode studio et transition.
+        let stream_state: Arc<[AtomicBool; 2]> = Arc::new(Default::default());
+        let on_stream = |check: fn(&[AtomicBool; 2]) -> bool, action: Action| -> PairFn {
+            let (q, st) = (queue.clone(), stream_state.clone());
+            Arc::new(move |_, _, pressed| {
+                if !pressed || !check(&st) {
+                    return false;
+                }
+                push(&q, action.clone());
+                true
+            })
+        };
+        let stream = hk.register_pair_frontend(
+            STREAM,
+            ["Commencer le streaming", "Arrêter le streaming"],
+            [
+                on_stream(|s| !s[0].load(Ordering::SeqCst) && !s[1].load(Ordering::SeqCst), Action::Stream(true)),
+                on_stream(|s| s[0].load(Ordering::SeqCst) && !s[1].load(Ordering::SeqCst), Action::Stream(false)),
+            ],
+        );
+        hk.pair_load(stream, ini_bindings(ini, STREAM[0]).as_ref(), ini_bindings(ini, STREAM[1]).as_ref());
+        let (q, st) = (queue.clone(), stream_state.clone());
+        let force_stop =
+            hk.register_frontend(FORCE_STOP, "Arrêter le streaming (immédiatement)", move |_, _, pressed| {
+                if pressed && st[0].load(Ordering::SeqCst) {
+                    push(&q, Action::ForceStopStream);
+                }
+            });
+        if let Some(a) = ini_bindings(ini, FORCE_STOP) {
+            hk.load(force_stop, &a);
+        }
         let rec_state: Arc<[AtomicBool; 3]> = Arc::new(Default::default());
         // `MAKE_CALLBACK(condition, action)` : vrai si l'action part.
         let when = |check: fn(&[AtomicBool; 3]) -> bool, action: Action| -> PairFn {
@@ -365,6 +406,9 @@ impl FrontendHotkeys {
             hotkeys: hk.clone(),
             studio,
             transition,
+            stream,
+            force_stop,
+            stream_state,
             record,
             pause,
             split,
@@ -423,6 +467,8 @@ impl FrontendHotkeys {
     /// Dans l'ordre d'enregistrement.
     pub fn ids(&self) -> Vec<HotkeyId> {
         let mut ids: Vec<HotkeyId> = Vec::new();
+        ids.extend(self.hotkeys.pair(self.stream).map(|p| p.id.to_vec()).unwrap_or_default());
+        ids.push(self.force_stop);
         for p in [self.record, self.pause] {
             ids.extend(self.hotkeys.pair(p).map(|p| p.id.to_vec()).unwrap_or_default());
         }
@@ -456,6 +502,8 @@ impl Drop for FrontendHotkeys {
     fn drop(&mut self) {
         self.hotkeys.unregister_pair(self.studio);
         self.hotkeys.unregister(self.transition);
+        self.hotkeys.unregister_pair(self.stream);
+        self.hotkeys.unregister(self.force_stop);
         self.hotkeys.unregister_pair(self.record);
         self.hotkeys.unregister_pair(self.pause);
         self.hotkeys.unregister(self.split);
@@ -547,6 +595,9 @@ OBSBasic.Transition={\"bindings\":[{\"key\":\"OBS_KEY_F6\"}]}
         assert_eq!(
             desc,
             [
+                "Commencer le streaming",
+                "Arrêter le streaming",
+                "Arrêter le streaming (immédiatement)",
                 "Démarrer l'enregistrement",
                 "Arrêter l'enregistrement",
                 "Mettre en pause l'enregistrement",
@@ -569,12 +620,13 @@ OBSBasic.Transition={\"bindings\":[{\"key\":\"OBS_KEY_F6\"}]}
         let got = std::mem::take(&mut *q.lock().unwrap());
         assert_eq!(got, [Action::Studio(true), Action::Transition, Action::Studio(false)]);
         // Écriture : nouveau nom, JSON compact, ancien nom retiré.
-        // Après enregistrement (2), pause (2) et fractionnement (1) : le mode
-        // studio (5, 6) puis la transition (7).
-        let id = f.ids()[7];
+        // Après diffusion (2), arrêt immédiat (1), enregistrement (2), pause
+        // (2) et fractionnement (1) : le mode studio (8, 9) puis la
+        // transition (10).
+        let id = f.ids()[10];
         hk.load_bindings(id, &[KeyCombination::new(0, Key::F7)]);
         let mut out = ini.clone();
-        f.save(&mut out, &[f.ids()[5], id]);
+        f.save(&mut out, &[f.ids()[8], id]);
         assert_eq!(out.get_string("Hotkeys", "OBSBasic.Transition"), Some(r#"{"bindings":[{"key":"OBS_KEY_F7"}]}"#));
         assert_eq!(
             out.get_string("Hotkeys", "OBSBasic.EnablePreviewProgram"),

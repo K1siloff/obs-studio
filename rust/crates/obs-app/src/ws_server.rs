@@ -59,6 +59,8 @@ pub mod status {
     pub const TOO_MANY_REQUEST_FIELDS: u16 = 404;
     pub const OUTPUT_RUNNING: u16 = 500;
     pub const OUTPUT_NOT_RUNNING: u16 = 501;
+    pub const OUTPUT_PAUSED: u16 = 502;
+    pub const OUTPUT_NOT_PAUSED: u16 = 503;
     pub const STUDIO_MODE_ACTIVE: u16 = 505;
     pub const STUDIO_MODE_NOT_ACTIVE: u16 = 506;
     pub const RESOURCE_NOT_FOUND: u16 = 600;

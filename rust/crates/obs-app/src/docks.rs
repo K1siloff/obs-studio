@@ -820,11 +820,7 @@ impl App {
             ui.vertical_centered(|ui| {
                 let w = ui.available_width();
                 let size = egui::vec2(w, 28.0);
-                let tip = "La diffusion arrive avec les sorties réseau";
-                // Texte centré, comme les boutons d'OBS.
-                ui.add_enabled_ui(false, |ui| ui.add_sized(size, egui::Button::new("Démarrer le streaming")))
-                    .inner
-                    .on_disabled_hover_text(tip);
+                self.stream_button(ui, size);
                 // « Démarrer l'enregistrement », coché pendant l'enregistrement,
                 // et le bouton de pause à côté quand la sortie le permet.
                 let active = self.recording_active();

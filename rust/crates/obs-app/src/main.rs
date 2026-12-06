@@ -75,6 +75,8 @@ mod settings_output;
 mod settings_stream;
 mod slideshow;
 mod stream_checks;
+mod streaming;
+mod streaming_ui;
 mod studio_options;
 mod switch;
 mod theme;
@@ -472,6 +474,7 @@ struct App {
     ctx_dialog: Option<context_bar::Dialog>,
     /// Enregistrement en cours et ses boîtes.
     rec_ui: recording_ui::RecUi,
+    stream_ui: streaming_ui::StreamUi,
     monitor: monitor::Monitor,
 }
 
@@ -721,6 +724,7 @@ impl App {
             ctx_cache: None,
             ctx_dialog: None,
             rec_ui: recording_ui::RecUi::default(),
+            stream_ui: streaming_ui::StreamUi::default(),
             monitor: monitor::Monitor::default(),
         };
         app.snapping = xform::snapping(app.dir.as_deref());
@@ -1201,6 +1205,10 @@ impl App {
                     self.recording_status(ui);
                     ui.add_space(14.0);
                 }
+                if self.streaming_active() {
+                    self.streaming_status(ui);
+                    ui.add_space(14.0);
+                }
                 let metric = |ui: &mut egui::Ui, glyph: &str, text: String, tip: &str| {
                     ui.label(RichText::new(text).small().color(PARAGRAPH())).on_hover_text(tip);
                     ui.label(RichText::new(glyph).font(FontId::proportional(13.0)).color(ICON())).on_hover_text(tip);
@@ -1259,7 +1267,11 @@ impl eframe::App for App {
         let decay = self.profile.as_ref().map_or(DECAY_FAST, |p| p.meter_decay);
         self.follow_program_mix();
         self.monitor_tick();
+        if self.recording_active() || self.streaming_active() {
+            self.sync_output_inputs();
+        }
         self.recording_tick(&ctx);
+        self.streaming_tick(&ctx);
         self.run_fades(now);
         self.hide_from_capture(now);
         self.scene_switcher_tick(&ctx, now);
@@ -1406,6 +1418,7 @@ impl eframe::App for App {
         self.missing_window(&ctx);
         self.context_dialogs(&ctx);
         self.recording_dialogs(&ctx);
+        self.streaming_dialogs(&ctx);
         self.sync_audio();
         self.run_hotkey_actions();
         // Requêtes et événements d'obs-websocket.

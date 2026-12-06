@@ -3646,6 +3646,7 @@ version = "0.1.0"
 dependencies = [
  "obs-hotkey",
  "raw-window-handle",
+ "rustls",
  "windows",
  "windows-sys 0.61.2",
 ]

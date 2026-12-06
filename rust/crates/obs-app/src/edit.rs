@@ -818,6 +818,12 @@ impl App {
                         self.set_studio(on);
                     }
                 }
+                crate::scene_hotkeys::Action::Stream(on) => {
+                    if on != self.streaming_active() {
+                        if on { self.start_streaming() } else { self.stop_streaming(false) }
+                    }
+                }
+                crate::scene_hotkeys::Action::ForceStopStream => self.stop_streaming(true),
                 crate::scene_hotkeys::Action::Record(on) => {
                     if on != self.recording_active() {
                         if on { self.start_recording() } else { self.stop_recording() }

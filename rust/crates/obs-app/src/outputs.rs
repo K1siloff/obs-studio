@@ -10,7 +10,7 @@
 //! ([`crate::mixbus`]), retiré avec 200 ms de marge par un fil à part.
 
 use crate::encoder_props::NvCaps;
-use crate::mixbus::Bus;
+use crate::mixbus::AUDIO_BLOCK;
 use obs_data::Data;
 use obs_platform::encode::{AudioSpec, ColorSpace, Spec, VideoSpec, Writer};
 use std::collections::VecDeque;
@@ -20,12 +20,6 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-
-/// Marge du son : le bus est vidé avec ce retard sur l'horloge, pour que
-/// chaque capture ait déposé ses paquets.
-const AUDIO_DELAY: Duration = Duration::from_millis(200);
-/// Taille des blocs retirés du bus.
-const AUDIO_BLOCK: usize = 1024;
 
 /// Options « clé=valeur » séparées par des espaces (`obs_parse_options`,
 /// `av_dict_parse_string`) ; les mots sans « = » sont ignorés.
@@ -407,7 +401,7 @@ pub fn calc_crf(crf: i64, output: (u32, u32), low_cpu: bool) -> i64 {
     crf - reduction as i64
 }
 
-fn res_of(s: &str) -> Option<(u32, u32)> {
+pub(crate) fn res_of(s: &str) -> Option<(u32, u32)> {
     let (w, h) = s.split_once('x')?;
     let (w, h) = (w.trim().parse().ok()?, h.trim().parse().ok()?);
     (w > 0 && h > 0).then_some((w, h))
@@ -727,8 +721,10 @@ pub struct Stats {
     /// Octets des morceaux déjà fermés (découpage).
     pub closed_bytes: AtomicU64,
     pub frames: AtomicU64,
-    /// Images répétées faute de rendu à temps.
+    /// Images répétées faute de rendu à temps (`MissedFrames`).
     pub lagged: AtomicU64,
+    /// Images perdues, l'encodeur ne suivant pas (`SkippedFrames`).
+    pub skipped: AtomicU64,
     pub error: Mutex<Option<String>>,
     /// Fichiers écrits, dans l'ordre.
     pub files: Mutex<Vec<String>>,
@@ -742,25 +738,87 @@ enum Pending {
     Dup(i64),
 }
 
-/// Enregistrement en cours.
-pub struct Recording {
-    pub plan: RecPlan,
-    tx: SyncSender<Msg>,
-    writer: Option<JoinHandle<()>>,
-    audio: Option<JoinHandle<()>>,
-    audio_stop: Arc<AtomicBool>,
-    pub stats: Arc<Stats>,
-    pub started: Instant,
-    paused: Arc<Mutex<Option<Instant>>>,
-    paused_total: Arc<Mutex<Duration>>,
+/// Cadence des images d'une sortie : rang dû selon l'horloge, échéances
+/// manquées répétées (comptées comme images manquées), relectures rendues
+/// dans l'ordre.
+#[derive(Default)]
+pub struct FramePump {
     next_frame: i64,
     pending: VecDeque<Pending>,
     last: Option<Arc<Vec<u8>>>,
 }
 
+impl FramePump {
+    /// Rang de l'image à rendre maintenant, s'il y en a une.
+    pub fn due(&mut self, elapsed: Duration, fps: (u32, u32), lagged: &AtomicU64) -> Option<i64> {
+        let (n, d) = fps;
+        let due = (elapsed.as_secs_f64() * f64::from(n) / f64::from(d.max(1))) as i64;
+        if due < self.next_frame {
+            return None;
+        }
+        // Échéances manquées : l'image précédente est répétée.
+        for pts in self.next_frame..due {
+            self.pending.push_back(Pending::Dup(pts));
+            lagged.fetch_add(1, Ordering::Relaxed);
+        }
+        self.next_frame = due + 1;
+        Some(due)
+    }
+
+    pub fn push(&mut self, r: obs_video::Readback, pts: i64) {
+        self.pending.push_back(Pending::Read(r, pts));
+    }
+
+    /// Rend les images relues, dans l'ordre ; `send` faux : image perdue,
+    /// comptée dans `lagged` (l'encodeur ne suit pas).
+    pub fn flush(
+        &mut self,
+        read: impl Fn(&obs_video::Readback, bool) -> Option<Vec<u8>>,
+        wait: bool,
+        mut send: impl FnMut(Arc<Vec<u8>>, i64) -> bool,
+        lagged: &AtomicU64,
+    ) {
+        while let Some(p) = self.pending.front() {
+            let (img, pts) = match p {
+                Pending::Read(r, pts) => match read(r, wait) {
+                    Some(img) => (Arc::new(img), *pts),
+                    None => return,
+                },
+                Pending::Dup(pts) => match &self.last {
+                    Some(img) => (img.clone(), *pts),
+                    None => {
+                        self.pending.pop_front();
+                        continue;
+                    }
+                },
+            };
+            self.pending.pop_front();
+            self.last = Some(img.clone());
+            if !send(img, pts) {
+                // Encodage trop lent : l'image est perdue (comptée).
+                lagged.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// Enregistrement en cours.
+pub struct Recording {
+    pub plan: RecPlan,
+    tx: SyncSender<Msg>,
+    writer: Option<JoinHandle<()>>,
+    /// Abonnement au son des sorties.
+    audio: Option<u64>,
+    pub stats: Arc<Stats>,
+    pub started: Instant,
+    paused: Arc<Mutex<Option<Instant>>>,
+    paused_total: Arc<Mutex<Duration>>,
+    pump: FramePump,
+}
+
 impl Recording {
     /// Ouvre la sortie et lance les fils ; le bus commence à garder le son.
-    pub fn start(plan: RecPlan, bin_dir: &Path, bus: &Arc<Bus>) -> Result<Self, String> {
+    pub fn start(plan: RecPlan, bin_dir: &Path) -> Result<Self, String> {
         let writer = Writer::open(bin_dir, &plan.spec)?;
         let stats = Arc::new(Stats::default());
         stats.files.lock().unwrap_or_else(|e| e.into_inner()).push(plan.spec.url.clone());
@@ -775,33 +833,26 @@ impl Recording {
                 .spawn(move || write_loop(writer, rx, &stats, &plan, &bin, started))
                 .map_err(|e| e.to_string())?
         };
-        let audio_stop = Arc::new(AtomicBool::new(false));
-        let a = if plan.mixes.is_empty() {
-            None
-        } else {
-            bus.start(plan.canvas.sample_rate, plan.canvas.channels as usize, 1000, Some(bin_dir.to_owned()));
-            let (bus, tx, stop, paused) = (bus.clone(), tx.clone(), audio_stop.clone(), paused.clone());
-            let (rate, mixes) = (plan.canvas.sample_rate, plan.mixes.clone());
-            Some(
-                std::thread::Builder::new()
-                    .name("obs-rs son des sorties".into())
-                    .spawn(move || audio_loop(&bus, &tx, &stop, &paused, rate, &mixes, started))
-                    .map_err(|e| e.to_string())?,
+        let a = (!plan.mixes.is_empty()).then(|| {
+            let sub =
+                audio_subscriber(tx.clone(), paused.clone(), plan.mixes.clone(), started, plan.canvas.sample_rate);
+            crate::mixbus::hub().subscribe(
+                plan.canvas.sample_rate,
+                plan.canvas.channels as usize,
+                Some(bin_dir.to_owned()),
+                sub,
             )
-        };
+        });
         Ok(Self {
             plan,
             tx,
             writer: Some(w),
             audio: a,
-            audio_stop,
             stats,
             started,
             paused,
             paused_total,
-            next_frame: 0,
-            pending: VecDeque::new(),
-            last: None,
+            pump: FramePump::default(),
         })
     }
 
@@ -834,49 +885,20 @@ impl Recording {
         if self.is_paused() {
             return None;
         }
-        let (n, d) = self.plan.canvas.fps;
-        let due = (self.elapsed().as_secs_f64() * f64::from(n) / f64::from(d.max(1))) as i64;
-        if due < self.next_frame {
-            return None;
-        }
-        // Échéances manquées : l'image précédente est répétée.
-        for pts in self.next_frame..due {
-            self.pending.push_back(Pending::Dup(pts));
-            self.stats.lagged.fetch_add(1, Ordering::Relaxed);
-        }
-        self.next_frame = due + 1;
-        Some(due)
+        let elapsed = self.elapsed();
+        self.pump.due(elapsed, self.plan.canvas.fps, &self.stats.lagged)
     }
 
     /// Image rendue pour le rang `pts`, en cours de relecture.
     pub fn push_frame(&mut self, r: obs_video::Readback, pts: i64) {
-        self.pending.push_back(Pending::Read(r, pts));
+        self.pump.push(r, pts);
     }
 
     /// Envoie au fil d'écriture les images relues, dans l'ordre.
     pub fn flush(&mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Vec<u8>>, wait: bool) {
         let (w, h) = self.plan.size;
-        while let Some(p) = self.pending.front() {
-            let (img, pts) = match p {
-                Pending::Read(r, pts) => match read(r, wait) {
-                    Some(img) => (Arc::new(img), *pts),
-                    None => return,
-                },
-                Pending::Dup(pts) => match &self.last {
-                    Some(img) => (img.clone(), *pts),
-                    None => {
-                        self.pending.pop_front();
-                        continue;
-                    }
-                },
-            };
-            self.pending.pop_front();
-            self.last = Some(img.clone());
-            if self.tx.try_send(Msg::Video(img, w, h, pts)).is_err() {
-                // Écriture trop lente : l'image est perdue (comptée).
-                self.stats.lagged.fetch_add(1, Ordering::Relaxed);
-            }
-        }
+        let tx = &self.tx;
+        self.pump.flush(read, wait, |img, pts| tx.try_send(Msg::Video(img, w, h, pts)).is_ok(), &self.stats.skipped);
     }
 
     /// Découpage manuel (`obs_output_split`).
@@ -896,13 +918,11 @@ impl Recording {
 
     /// Arrête : dernières images, fin des fils, fichier fermé. Rend les
     /// fichiers écrits et l'erreur éventuelle.
-    pub fn stop(mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Vec<u8>>, bus: &Bus) -> StopResult {
+    pub fn stop(mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Vec<u8>>) -> StopResult {
         self.flush(read, true);
-        self.audio_stop.store(true, Ordering::Release);
-        if let Some(a) = self.audio.take() {
-            let _ = a.join();
+        if let Some(id) = self.audio.take() {
+            crate::mixbus::hub().unsubscribe(id);
         }
-        bus.stop();
         let _ = self.tx.send(Msg::Stop);
         if let Some(w) = self.writer.take() {
             let _ = w.join();
@@ -1063,36 +1083,34 @@ fn reopen(
     Ok((w, url))
 }
 
-/// Fil du son : vide le bus au rythme de l'horloge, avec la marge
-/// [`AUDIO_DELAY`] ; pendant une pause, le son est retiré et jeté.
-fn audio_loop(
-    bus: &Bus,
-    tx: &SyncSender<Msg>,
-    stop: &AtomicBool,
-    paused: &Mutex<Option<Instant>>,
-    rate: u32,
-    mixes: &[usize],
+/// Son d'un enregistrement : les blocs captés avant son début sont
+/// ignorés ; pendant une pause, le son est jeté.
+fn audio_subscriber(
+    tx: SyncSender<Msg>,
+    paused: Arc<Mutex<Option<Instant>>>,
+    mixes: Vec<usize>,
     started: Instant,
-) {
-    let mut pulled: u64 = 0;
-    let mut written: i64 = 0;
-    while !stop.load(Ordering::Acquire) {
-        std::thread::sleep(Duration::from_millis(10));
-        let elapsed = started.elapsed().saturating_sub(AUDIO_DELAY);
-        let target = (elapsed.as_secs_f64() * f64::from(rate)) as u64;
-        while pulled + AUDIO_BLOCK as u64 <= target {
-            let tracks = bus.pull(AUDIO_BLOCK);
-            pulled += AUDIO_BLOCK as u64;
-            if paused.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
-                continue;
-            }
-            let out: Vec<Vec<Vec<f32>>> = mixes.iter().map(|&m| tracks[m].clone()).collect();
-            if tx.send(Msg::Audio(out, written)).is_err() {
-                return;
-            }
-            written += AUDIO_BLOCK as i64;
+    rate: u32,
+) -> crate::mixbus::Subscriber {
+    let mut written: Option<i64> = None;
+    Box::new(move |tracks, at| {
+        if at < started {
+            return true;
         }
-    }
+        // Premier bloc : sa place depuis le début de la sortie.
+        let written =
+            written.get_or_insert_with(|| (at.duration_since(started).as_secs_f64() * f64::from(rate)) as i64);
+        if paused.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            return true;
+        }
+        let out: Vec<Vec<Vec<f32>>> = mixes.iter().map(|&m| tracks[m].clone()).collect();
+        match tx.try_send(Msg::Audio(out, *written)) {
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return false,
+            // Fil d'écriture en retard : le bloc manque, le trou devient du silence.
+            _ => *written += AUDIO_BLOCK as i64,
+        }
+        true
+    })
 }
 
 /// Dossier des DLL d'OBS (FFmpeg).

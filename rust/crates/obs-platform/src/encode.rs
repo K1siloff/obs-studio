@@ -171,16 +171,196 @@ impl Writer {
     }
 }
 
+/// Paquet encodé, détaché de FFmpeg : ce qu'un encodeur rend et ce qu'un
+/// [`Muxer`] envoie (`struct encoder_packet` d'OBS).
+#[derive(Clone, Debug)]
+pub struct Packet {
+    /// Flux : 0 pour la vidéo s'il y en a une, puis les pistes audio.
+    pub stream: usize,
+    pub data: Vec<u8>,
+    pub pts: i64,
+    pub dts: i64,
+    pub duration: i64,
+    /// Image clé (ou paquet audio).
+    pub key: bool,
+    pub video: bool,
+    /// Priorité d'abandon (`drop_priority`) : 3 image clé, 2 image de
+    /// référence, 0 image jetable (`AV_PKT_FLAG_DISPOSABLE`).
+    pub priority: u8,
+    /// Base de temps de l'encodeur (numérateur, dénominateur).
+    pub tb: (i32, i32),
+}
+
+impl Packet {
+    /// `dts` en microsecondes.
+    pub fn dts_usec(&self) -> i64 {
+        (i128::from(self.dts) * 1_000_000 * i128::from(self.tb.0) / i128::from(self.tb.1.max(1))) as i64
+    }
+}
+
+/// Encodeurs seuls : les paquets sont rendus au lieu d'être écrits (une
+/// sortie réseau les met en file, les retarde, en jette sous congestion,
+/// et rouvre la connexion sans recréer les encodeurs).
+pub struct Encoder {
+    #[cfg(windows)]
+    inner: imp::Writer,
+}
+
+/// Paramètres des flux produits par un [`Encoder`], pour ouvrir des
+/// [`Muxer`] (une fois par connexion).
+pub struct Streams {
+    #[cfg(windows)]
+    inner: imp::Streams,
+}
+
+impl Encoder {
+    /// Ouvre les encodeurs de `spec` ; `spec.format` (ou l'adresse) dit si
+    /// le conteneur veut des en-têtes globaux.
+    pub fn open(bin_dir: &Path, spec: &Spec) -> Result<(Self, Streams), String> {
+        #[cfg(windows)]
+        {
+            imp::Writer::encoders(bin_dir, spec).map(|(inner, s)| (Self { inner }, Streams { inner: s }))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (bin_dir, spec);
+            Err("sorties disponibles sous Windows seulement".into())
+        }
+    }
+
+    pub fn video(&mut self, rgba: &[u8], width: u32, height: u32, pts: i64) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            self.inner.video(rgba, width, height, pts)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (rgba, width, height, pts);
+            Ok(())
+        }
+    }
+
+    pub fn audio(&mut self, track: usize, planes: &[&[f32]], pts: i64) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            self.inner.audio(track, planes, pts)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (track, planes, pts);
+            Ok(())
+        }
+    }
+
+    /// Paquets produits depuis le dernier appel.
+    pub fn take(&mut self) -> Vec<Packet> {
+        #[cfg(windows)]
+        {
+            self.inner.take()
+        }
+        #[cfg(not(windows))]
+        {
+            Vec::new()
+        }
+    }
+
+    /// Vide les encodeurs : derniers paquets.
+    pub fn finish(self) -> Result<Vec<Packet>, String> {
+        #[cfg(windows)]
+        {
+            self.inner.finish_collect()
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(Vec::new())
+        }
+    }
+}
+
+/// Conteneur ouvert sur un fichier ou une connexion, qui écrit des
+/// [`Packet`].
+pub struct Muxer {
+    #[cfg(windows)]
+    inner: imp::Muxer,
+}
+
+impl Muxer {
+    /// Ouvre `url` : `io` sont les réglages du protocole (`rw_timeout`,
+    /// `rtmp_playpath`, `streamid`…), `muxer` ceux du conteneur. `cancel`
+    /// interrompt une connexion ou une écriture bloquée.
+    pub fn open(
+        bin_dir: &Path,
+        streams: &Streams,
+        url: &str,
+        format: Option<&str>,
+        muxer: &str,
+        io: &[(String, String)],
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<Self, String> {
+        #[cfg(windows)]
+        {
+            imp::Muxer::open(bin_dir, &streams.inner, url, format, muxer, io, cancel).map(|inner| Self { inner })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (bin_dir, streams, url, format, muxer, io, cancel);
+            Err("sorties disponibles sous Windows seulement".into())
+        }
+    }
+
+    pub fn write(&mut self, p: &Packet) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            self.inner.write(p)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = p;
+            Ok(())
+        }
+    }
+
+    /// Octets écrits.
+    pub fn bytes(&self) -> u64 {
+        #[cfg(windows)]
+        {
+            self.inner.bytes
+        }
+        #[cfg(not(windows))]
+        {
+            0
+        }
+    }
+
+    /// Fin du conteneur et fermeture.
+    pub fn finish(self) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            self.inner.finish()
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(())
+        }
+    }
+}
+
 /// Relit un fichier écrit : (nom du conteneur, nombre de flux, paquets de
 /// chaque flux). Pour les tests et la vérification d'un enregistrement.
 pub fn probe(bin_dir: &Path, path: &str) -> Option<(String, Vec<(String, u64)>)> {
+    probe_with(bin_dir, path, &[])
+}
+
+/// Comme [`probe`], avec des réglages d'ouverture (`listen=1` pour
+/// recevoir un flux RTMP ou SRT, dans les tests).
+pub fn probe_with(bin_dir: &Path, url: &str, options: &[(&str, &str)]) -> Option<(String, Vec<(String, u64)>)> {
     #[cfg(windows)]
     {
-        imp::probe(bin_dir, path)
+        imp::probe(bin_dir, url, options)
     }
     #[cfg(not(windows))]
     {
-        let _ = (bin_dir, path);
+        let _ = (bin_dir, url, options);
         None
     }
 }
@@ -201,10 +381,12 @@ pub fn first_frame(bin_dir: &Path, path: &str) -> Option<(u32, u32, Vec<u8>)> {
 
 #[cfg(windows)]
 mod imp {
-    use super::{AudioSpec, ColorSpace, Spec, VideoSpec};
+    use super::{AudioSpec, ColorSpace, Packet, Spec, VideoSpec};
     use crate::ffmpeg::imp::Lib;
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
     use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     type Ptr = *mut c_void;
 
@@ -227,8 +409,15 @@ mod imp {
     const FR_COLORSPACE: usize = 292;
     const FR_CH_LAYOUT: usize = 384;
     // AVPacket.
+    const PKT_PTS: usize = 8;
+    const PKT_DTS: usize = 16;
+    const PKT_DATA: usize = 24;
     const PKT_SIZE: usize = 32;
     const PKT_STREAM_INDEX: usize = 36;
+    const PKT_FLAGS: usize = 40;
+    const PKT_DURATION: usize = 64;
+    const AV_PKT_FLAG_KEY: c_int = 1;
+    const AV_PKT_FLAG_DISPOSABLE: c_int = 0x10;
     // AVFormatContext, AVOutputFormat, AVStream.
     const FMT_OFORMAT: usize = 16;
     const FMT_PB: usize = 32;
@@ -373,6 +562,11 @@ mod imp {
         avformat_find_stream_info: avformat => fn(Ptr, Ptr) -> c_int;
         av_read_frame: avformat => fn(Ptr, Ptr) -> c_int;
         avformat_close_input: avformat => fn(*mut Ptr);
+        av_guess_format: avformat => fn(*const c_char, *const c_char, *const c_char) -> Ptr;
+        avcodec_parameters_alloc: avcodec => fn() -> Ptr;
+        avcodec_parameters_free: avcodec => fn(*mut Ptr);
+        avcodec_parameters_copy: avcodec => fn(Ptr, Ptr) -> c_int;
+        av_new_packet: avcodec => fn(Ptr, c_int) -> c_int;
         sws_getContext: swscale => fn(c_int, c_int, c_int, c_int, c_int, c_int, c_int, Ptr, Ptr, Ptr) -> Ptr;
         sws_freeContext: swscale => fn(Ptr);
         sws_scale: swscale => fn(Ptr, *const *const u8, *const c_int, c_int, c_int, *const *mut u8, *const c_int) -> c_int;
@@ -453,6 +647,28 @@ mod imp {
         pkt: Ptr,
         pub(super) bytes: u64,
         header: bool,
+        /// Sans conteneur (`Encoder`) : paquets rendus, paramètres des flux.
+        collect: Option<Vec<Packet>>,
+        pars: Vec<(Ptr, Rational, String)>,
+    }
+
+    /// Paramètres des flux d'un `Encoder` (copies d'`AVCodecParameters`).
+    pub(super) struct Streams {
+        dir: std::path::PathBuf,
+        list: Vec<(Ptr, Rational, String)>,
+        api: Api,
+    }
+
+    // SAFETY : copies propres à cet objet, lues par un seul fil à la fois.
+    unsafe impl Send for Streams {}
+
+    impl Drop for Streams {
+        fn drop(&mut self) {
+            for (p, ..) in &mut self.list {
+                // SAFETY : alloué par avcodec_parameters_alloc.
+                unsafe { (self.api.avcodec_parameters_free)(p) };
+            }
+        }
     }
 
     // SAFETY : le contexte n'est utilisé que par le fil qui possède le
@@ -475,6 +691,9 @@ mod imp {
                 }
                 if !self.pkt.is_null() {
                     (a.av_packet_free)(&mut self.pkt);
+                }
+                for (p, ..) in &mut self.pars {
+                    (a.avcodec_parameters_free)(p);
                 }
                 if !self.fmt.is_null() {
                     let ofmt = get::<Ptr>(self.fmt, FMT_OFORMAT);
@@ -512,6 +731,8 @@ mod imp {
                 pkt: std::ptr::null_mut(),
                 bytes: 0,
                 header: false,
+                collect: None,
+                pars: Vec::new(),
             };
             let a = &me.api;
             let format = spec.format.as_deref().map(cstr).transpose()?;
@@ -544,7 +765,15 @@ mod imp {
                     me.pix_fmt = (me.api.av_get_pix_fmt)(name.as_ptr());
                 }
                 for t in &spec.audio {
-                    let track = me.open_audio(t, global)?;
+                    let mut track = me.open_audio(t, global)?;
+                    let added = me.add_stream(track.ctx, &t.title);
+                    match added {
+                        Ok(i) => track.stream = i,
+                        Err(e) => {
+                            (me.api.avcodec_free_context)(&mut track.ctx);
+                            return Err(e);
+                        }
+                    }
                     me.tracks.push(track);
                 }
                 if get::<c_int>(ofmt, OFMT_FLAGS) & AVFMT_NOFILE == 0 {
@@ -573,6 +802,121 @@ mod imp {
                 me.header = true;
             }
             Ok(me)
+        }
+
+        /// Encodeurs seuls (`Encoder`) : les paquets sont gardés ; les
+        /// paramètres des flux sont copiés pour les conteneurs à venir.
+        pub(super) fn encoders(dir: &Path, spec: &Spec) -> Result<(Self, Streams), String> {
+            let api = Api::get(dir)?;
+            let url = cstr(&spec.url)?;
+            let format = spec.format.as_deref().map(cstr).transpose()?;
+            // SAFETY : chaînes terminées ; `av_guess_format` rend un
+            // descripteur statique ou nul.
+            let global = unsafe {
+                let ofmt = (api.av_guess_format)(
+                    format.as_ref().map_or(std::ptr::null(), |f| f.as_ptr()),
+                    url.as_ptr(),
+                    std::ptr::null(),
+                );
+                if ofmt.is_null() {
+                    return Err("conteneur inconnu".into());
+                }
+                get::<c_int>(ofmt, OFMT_FLAGS) & AVFMT_GLOBALHEADER != 0
+            };
+            let mut me = Self {
+                api,
+                fmt: std::ptr::null_mut(),
+                video: None,
+                pix_fmt: AV_PIX_FMT_YUV420P,
+                sws: std::ptr::null_mut(),
+                sws_size: (0, 0),
+                color: (ColorSpace::Bt709, false),
+                out_size: (0, 0),
+                tracks: Vec::new(),
+                pkt: std::ptr::null_mut(),
+                bytes: 0,
+                header: false,
+                collect: Some(Vec::new()),
+                pars: Vec::new(),
+            };
+            // SAFETY : comme `open`.
+            unsafe {
+                me.pkt = (me.api.av_packet_alloc)();
+                if let Some(v) = &spec.video {
+                    let ctx = me.open_video(v, global)?;
+                    let tb = Rational { num: v.fps.1 as c_int, den: v.fps.0 as c_int };
+                    let st = me.add_par(ctx, tb, "")?;
+                    me.video = Some((ctx, st, tb));
+                    me.color = (v.color, v.full_range);
+                    me.out_size = (v.width, v.height);
+                    let name = cstr(&v.pix_fmt)?;
+                    me.pix_fmt = (me.api.av_get_pix_fmt)(name.as_ptr());
+                }
+            }
+            for t in &spec.audio {
+                let mut track = me.open_audio(t, global)?;
+                match me.add_par(track.ctx, track.tb, &t.title) {
+                    Ok(i) => track.stream = i,
+                    Err(e) => {
+                        // SAFETY : contexte ouvert par `open_audio`.
+                        unsafe { (me.api.avcodec_free_context)(&mut track.ctx) };
+                        return Err(e);
+                    }
+                }
+                me.tracks.push(track);
+            }
+            let mut list = Vec::new();
+            for (p, tb, title) in &me.pars {
+                // SAFETY : copie d'un `AVCodecParameters` rempli.
+                unsafe {
+                    let mut c = (me.api.avcodec_parameters_alloc)();
+                    if c.is_null() || (me.api.avcodec_parameters_copy)(c, *p) < 0 {
+                        (me.api.avcodec_parameters_free)(&mut c);
+                        return Err("paramètres du flux".into());
+                    }
+                    list.push((c, *tb, title.clone()));
+                }
+            }
+            let streams = Streams { dir: dir.to_owned(), list, api: Api::get(dir)? };
+            Ok((me, streams))
+        }
+
+        /// Paramètres d'un flux sans conteneur.
+        fn add_par(&mut self, ctx: Ptr, tb: Rational, title: &str) -> Result<usize, String> {
+            let a = &self.api;
+            // SAFETY : encodeur ouvert.
+            unsafe {
+                let mut p = (a.avcodec_parameters_alloc)();
+                if p.is_null() {
+                    return Err("paramètres du flux".into());
+                }
+                let r = (a.avcodec_parameters_from_context)(p, ctx);
+                if r < 0 {
+                    (a.avcodec_parameters_free)(&mut p);
+                    return Err(a.err("paramètres du flux", r));
+                }
+                self.pars.push((p, tb, title.to_owned()));
+            }
+            Ok(self.pars.len() - 1)
+        }
+
+        pub(super) fn take(&mut self) -> Vec<Packet> {
+            self.collect.as_mut().map(std::mem::take).unwrap_or_default()
+        }
+
+        /// Fin des encodeurs sans conteneur : derniers paquets.
+        pub(super) fn finish_collect(mut self) -> Result<Vec<Packet>, String> {
+            for i in 0..self.tracks.len() {
+                self.flush_track(i, true)?;
+            }
+            if let Some((ctx, st, tb)) = self.video {
+                self.drain(ctx, st, tb, std::ptr::null_mut())?;
+            }
+            for i in 0..self.tracks.len() {
+                let (ctx, st, tb) = (self.tracks[i].ctx, self.tracks[i].stream, self.tracks[i].tb);
+                self.drain(ctx, st, tb, std::ptr::null_mut())?;
+            }
+            Ok(self.take())
         }
 
         /// Réglages communs puis ouverture ; les réglages restés sans
@@ -707,10 +1051,10 @@ mod imp {
                         let mut fs = 0i64;
                         // SAFETY : contexte ouvert ; `frame_size` est une option.
                         unsafe { (a.av_opt_get_int)(ctx, c"frame_size".as_ptr(), 0, &mut fs) };
-                        let stream = self.add_stream(ctx, &t.title)?;
+                        // Le flux est ajouté par l'appelant.
                         return Ok(Track {
                             ctx,
-                            stream,
+                            stream: usize::MAX,
                             tb: Rational { num: 1, den: t.sample_rate as c_int },
                             // PCM : pas de taille imposée.
                             frame_size: if fs > 0 { fs as usize } else { 1024 },
@@ -753,6 +1097,9 @@ mod imp {
         }
 
         fn stream_tb(&self, i: usize) -> Rational {
+            if self.fmt.is_null() {
+                return self.pars[i].1;
+            }
             // SAFETY : `i < nb_streams`.
             unsafe { get::<Rational>(*get::<*const Ptr>(self.fmt, FMT_STREAMS).add(i), ST_TIME_BASE) }
         }
@@ -774,6 +1121,40 @@ mod imp {
                 }
                 if r < 0 {
                     return Err(a.err("encodage", r));
+                }
+                if let Some(out) = self.collect.as_mut() {
+                    // SAFETY : paquet reçu de l'encodeur ; `data` a `size` octets.
+                    unsafe {
+                        let size = get::<c_int>(self.pkt, PKT_SIZE).max(0) as usize;
+                        let data = get::<*const u8>(self.pkt, PKT_DATA);
+                        let video = self.video.is_some_and(|v| v.1 == stream);
+                        let flags = get::<c_int>(self.pkt, PKT_FLAGS);
+                        let key = !video || flags & AV_PKT_FLAG_KEY != 0;
+                        out.push(Packet {
+                            stream,
+                            data: if data.is_null() {
+                                Vec::new()
+                            } else {
+                                std::slice::from_raw_parts(data, size).to_vec()
+                            },
+                            pts: get::<i64>(self.pkt, PKT_PTS),
+                            dts: get::<i64>(self.pkt, PKT_DTS),
+                            duration: get::<i64>(self.pkt, PKT_DURATION),
+                            key,
+                            video,
+                            priority: if key {
+                                3
+                            } else if flags & AV_PKT_FLAG_DISPOSABLE != 0 {
+                                0
+                            } else {
+                                2
+                            },
+                            tb: (tb.num, tb.den),
+                        });
+                        self.bytes += size as u64;
+                        (a.av_packet_unref)(self.pkt);
+                    }
+                    continue;
                 }
                 // SAFETY : paquet reçu de l'encodeur.
                 unsafe {
@@ -969,6 +1350,185 @@ mod imp {
         }
     }
 
+    #[repr(C)]
+    struct InterruptCb {
+        callback: extern "C" fn(Ptr) -> c_int,
+        opaque: Ptr,
+    }
+
+    /// `AVIOInterruptCB` : vrai quand l'arrêt est demandé.
+    extern "C" fn interrupted(p: Ptr) -> c_int {
+        // SAFETY : `p` vient d'un `Arc<AtomicBool>` gardé par le `Muxer`.
+        c_int::from(unsafe { &*p.cast::<AtomicBool>() }.load(Ordering::Acquire))
+    }
+
+    pub(super) struct Muxer {
+        api: Api,
+        fmt: Ptr,
+        pkt: Ptr,
+        tbs: Vec<Rational>,
+        header: bool,
+        pub(super) bytes: u64,
+        _cancel: Arc<AtomicBool>,
+        _cb: Box<InterruptCb>,
+    }
+
+    // SAFETY : utilisé par le seul fil qui le possède.
+    unsafe impl Send for Muxer {}
+
+    impl Drop for Muxer {
+        fn drop(&mut self) {
+            let a = &self.api;
+            // SAFETY : pointeurs alloués par FFmpeg, libérés une fois.
+            unsafe {
+                if !self.pkt.is_null() {
+                    (a.av_packet_free)(&mut self.pkt);
+                }
+                if !self.fmt.is_null() {
+                    let ofmt = get::<Ptr>(self.fmt, FMT_OFORMAT);
+                    if get::<c_int>(ofmt, OFMT_FLAGS) & AVFMT_NOFILE == 0 {
+                        (a.avio_closep)(field(self.fmt, FMT_PB).cast());
+                    }
+                    (a.avformat_free_context)(self.fmt);
+                }
+            }
+        }
+    }
+
+    impl Muxer {
+        pub(super) fn open(
+            dir: &Path,
+            streams: &Streams,
+            url: &str,
+            format: Option<&str>,
+            muxer: &str,
+            io: &[(String, String)],
+            cancel: Arc<AtomicBool>,
+        ) -> Result<Self, String> {
+            let _ = &streams.dir;
+            let api = Api::get(dir)?;
+            let cb = Box::new(InterruptCb { callback: interrupted, opaque: Arc::as_ptr(&cancel).cast_mut().cast() });
+            let mut me = Self {
+                api,
+                fmt: std::ptr::null_mut(),
+                pkt: std::ptr::null_mut(),
+                tbs: Vec::new(),
+                header: false,
+                bytes: 0,
+                _cancel: cancel,
+                _cb: cb,
+            };
+            let curl = cstr(url)?;
+            let format = format.map(cstr).transpose()?;
+            let a = &me.api;
+            // SAFETY : contextes alloués par FFmpeg, champs aux positions de
+            // FFmpeg 8 ; le rappel d'interruption vit autant que `me`.
+            unsafe {
+                if url.contains("://") {
+                    (a.avformat_network_init)();
+                }
+                let r = (a.avformat_alloc_output_context2)(
+                    &mut me.fmt,
+                    std::ptr::null_mut(),
+                    format.as_ref().map_or(std::ptr::null(), |f| f.as_ptr()),
+                    curl.as_ptr(),
+                );
+                if r < 0 || me.fmt.is_null() {
+                    me.fmt = std::ptr::null_mut();
+                    return Err(a.err("conteneur inconnu", r));
+                }
+                me.pkt = (a.av_packet_alloc)();
+                for (par, tb, title) in &streams.list {
+                    let st = (a.avformat_new_stream)(me.fmt, std::ptr::null_mut());
+                    if st.is_null() {
+                        return Err("nouveau flux".into());
+                    }
+                    let r = (a.avcodec_parameters_copy)(get::<Ptr>(st, ST_CODECPAR), *par);
+                    if r < 0 {
+                        return Err(a.err("paramètres du flux", r));
+                    }
+                    set::<Rational>(st, ST_TIME_BASE, *tb);
+                    if !title.is_empty() {
+                        let v = cstr(title)?;
+                        (a.av_dict_set)(field(st, ST_METADATA).cast(), c"title".as_ptr(), v.as_ptr(), 0);
+                    }
+                }
+                let ofmt = get::<Ptr>(me.fmt, FMT_OFORMAT);
+                if get::<c_int>(ofmt, OFMT_FLAGS) & AVFMT_NOFILE == 0 {
+                    let mut dict: Ptr = std::ptr::null_mut();
+                    for (k, v) in io {
+                        let (ck, cv) = (cstr(k)?, cstr(v)?);
+                        (a.av_dict_set)(&mut dict, ck.as_ptr(), cv.as_ptr(), 0);
+                    }
+                    let r = (a.avio_open2)(
+                        field(me.fmt, FMT_PB).cast(),
+                        curl.as_ptr(),
+                        AVIO_FLAG_WRITE,
+                        (&raw const *me._cb).cast_mut().cast(),
+                        &mut dict,
+                    );
+                    (a.av_dict_free)(&mut dict);
+                    if r < 0 {
+                        return Err(a.err("connexion", r));
+                    }
+                }
+                let mut dict: Ptr = std::ptr::null_mut();
+                if !muxer.trim().is_empty() {
+                    let m = cstr(muxer.trim())?;
+                    (a.av_dict_parse_string)(&mut dict, m.as_ptr(), c"=".as_ptr(), c" ".as_ptr(), 0);
+                }
+                let r = (a.avformat_write_header)(me.fmt, &mut dict);
+                (a.av_dict_free)(&mut dict);
+                if r < 0 {
+                    return Err(a.err("en-tête du conteneur", r));
+                }
+                me.header = true;
+                let n = get::<c_int>(me.fmt, FMT_NB_STREAMS) as usize;
+                let list = get::<*const Ptr>(me.fmt, FMT_STREAMS);
+                me.tbs = (0..n).map(|i| get::<Rational>(*list.add(i), ST_TIME_BASE)).collect();
+            }
+            Ok(me)
+        }
+
+        pub(super) fn write(&mut self, p: &Packet) -> Result<(), String> {
+            let Some(&st_tb) = self.tbs.get(p.stream) else { return Ok(()) };
+            let a = &self.api;
+            // SAFETY : paquet alloué ; `av_new_packet` réserve `size` octets.
+            unsafe {
+                let r = (a.av_new_packet)(self.pkt, p.data.len() as c_int);
+                if r < 0 {
+                    return Err(a.err("paquet", r));
+                }
+                std::ptr::copy_nonoverlapping(p.data.as_ptr(), get::<*mut u8>(self.pkt, PKT_DATA), p.data.len());
+                set::<i64>(self.pkt, PKT_PTS, p.pts);
+                set::<i64>(self.pkt, PKT_DTS, p.dts);
+                set::<i64>(self.pkt, PKT_DURATION, p.duration);
+                set::<c_int>(self.pkt, PKT_FLAGS, if p.key { AV_PKT_FLAG_KEY } else { 0 });
+                set::<c_int>(self.pkt, PKT_STREAM_INDEX, p.stream as c_int);
+                (a.av_packet_rescale_ts)(self.pkt, Rational { num: p.tb.0, den: p.tb.1 }, st_tb);
+                let w = (a.av_interleaved_write_frame)(self.fmt, self.pkt);
+                (a.av_packet_unref)(self.pkt);
+                if w < 0 {
+                    return Err(a.err("envoi", w));
+                }
+            }
+            self.bytes += p.data.len() as u64;
+            Ok(())
+        }
+
+        pub(super) fn finish(mut self) -> Result<(), String> {
+            if self.header {
+                self.header = false;
+                // SAFETY : en-tête écrit.
+                let r = unsafe { (self.api.av_write_trailer)(self.fmt) };
+                if r < 0 {
+                    return Err(self.api.err("fin du conteneur", r));
+                }
+            }
+            Ok(())
+        }
+    }
+
     /// Écrit des échantillons flottants au format d'avcodec.
     ///
     /// # Safety
@@ -1064,14 +1624,24 @@ mod imp {
         }
     }
 
-    pub(super) fn probe(dir: &Path, path: &str) -> Option<(String, Vec<(String, u64)>)> {
+    pub(super) fn probe(dir: &Path, path: &str, opts: &[(&str, &str)]) -> Option<(String, Vec<(String, u64)>)> {
         let a = Api::get(dir).ok()?;
         let p = cstr(path).ok()?;
         // SAFETY : lecture d'un fichier par FFmpeg ; champs aux positions
         // de FFmpeg 8.
         unsafe {
             let mut ctx: Ptr = std::ptr::null_mut();
-            if (a.avformat_open_input)(&mut ctx, p.as_ptr(), std::ptr::null_mut(), std::ptr::null_mut()) < 0 {
+            let mut dict: Ptr = std::ptr::null_mut();
+            for (k, v) in opts {
+                let (ck, cv) = (cstr(k).ok()?, cstr(v).ok()?);
+                (a.av_dict_set)(&mut dict, ck.as_ptr(), cv.as_ptr(), 0);
+            }
+            if path.contains("://") {
+                (a.avformat_network_init)();
+            }
+            let r = (a.avformat_open_input)(&mut ctx, p.as_ptr(), std::ptr::null_mut(), (&raw mut dict).cast());
+            (a.av_dict_free)(&mut dict);
+            if r < 0 {
                 return None;
             }
             (a.avformat_find_stream_info)(ctx, std::ptr::null_mut());
@@ -1180,6 +1750,301 @@ mod tests {
     }
 
     /// Réglage inconnu : refusé avec son nom, rien n'est écrit.
+    #[test]
+    fn diffusion_rtmp_locale() {
+        let Some(bin) = bin() else { return };
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let server = format!("rtmp://127.0.0.1:{port}/live");
+        let listen = format!("{server}/cle");
+        let b = bin.clone();
+        let rx = std::thread::spawn(move || probe_with(&b, &listen, &[("listen", "1"), ("timeout", "10")]));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let spec = Spec {
+            url: server.clone(),
+            format: Some("flv".into()),
+            muxer: String::new(),
+            video: Some(VideoSpec {
+                codec: "libx264".into(),
+                width: 64,
+                height: 64,
+                fps: (30, 1),
+                options: vec![("preset".into(), "ultrafast".into()), ("g".into(), "30".into())],
+                color: ColorSpace::Bt709,
+                full_range: false,
+                pix_fmt: "yuv420p".into(),
+            }),
+            audio: vec![AudioSpec {
+                codec: "aac".into(),
+                sample_rate: 48000,
+                channels: 2,
+                bitrate: 128,
+                title: String::new(),
+                options: vec![],
+            }],
+        };
+        let (mut enc, streams) = Encoder::open(&bin, &spec).unwrap();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let io = vec![("rtmp_playpath".to_owned(), "cle".to_owned())];
+        let mut mux = Muxer::open(&bin, &streams, &server, Some("flv"), "", &io, cancel).unwrap();
+        let img = vec![90u8; 64 * 64 * 4];
+        let tone = vec![0.1f32; 1600];
+        let mut keys = 0;
+        for i in 0..60 {
+            enc.video(&img, 64, 64, i).unwrap();
+            enc.audio(0, &[&tone, &tone], i * 1600).unwrap();
+            for p in enc.take() {
+                keys += usize::from(p.video && p.key);
+                mux.write(&p).unwrap();
+            }
+        }
+        for p in enc.finish().unwrap() {
+            mux.write(&p).unwrap();
+        }
+        assert!(mux.bytes() > 0 && keys >= 2);
+        mux.finish().unwrap();
+        let (fmt, got) = rx.join().unwrap().expect("réception");
+        assert_eq!(fmt, "flv");
+        let v = got.iter().find(|(n, _)| n == "h264").expect("vidéo reçue");
+        assert_eq!(v.1, 60, "{got:?}");
+        assert!(got.iter().any(|(n, c)| n == "aac" && *c >= 90), "{got:?}");
+    }
+
+    /// SRT (mpegts) : appelant vers un récepteur local en écoute ; la clé
+    /// part en `streamid`, comme `obs-ffmpeg-mpegts.c`.
+    #[test]
+    fn diffusion_srt_locale() {
+        let Some(bin) = bin() else { return };
+        let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let b = bin.clone();
+        let listen = format!("srt://127.0.0.1:{port}?mode=listener&listen_timeout=10000000");
+        let rx = std::thread::spawn(move || probe_with(&b, &listen, &[]));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let url = format!("srt://127.0.0.1:{port}");
+        let spec = Spec {
+            url: url.clone(),
+            format: Some("mpegts".into()),
+            muxer: String::new(),
+            video: Some(VideoSpec {
+                codec: "libx264".into(),
+                width: 64,
+                height: 64,
+                fps: (30, 1),
+                options: vec![("preset".into(), "ultrafast".into()), ("g".into(), "30".into())],
+                color: ColorSpace::Bt709,
+                full_range: false,
+                pix_fmt: "yuv420p".into(),
+            }),
+            audio: vec![],
+        };
+        let (mut enc, streams) = Encoder::open(&bin, &spec).unwrap();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let io = vec![("streamid".to_owned(), "cle".to_owned())];
+        let mut mux = Muxer::open(&bin, &streams, &url, Some("mpegts"), "", &io, cancel).unwrap();
+        let img = vec![90u8; 64 * 64 * 4];
+        for i in 0..60 {
+            enc.video(&img, 64, 64, i).unwrap();
+            for p in enc.take() {
+                mux.write(&p).unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for p in enc.finish().unwrap() {
+            mux.write(&p).unwrap();
+        }
+        // SRT en direct : laisser partir les derniers paquets avant de fermer.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        mux.finish().unwrap();
+        let (fmt, got) = rx.join().unwrap().expect("réception");
+        assert_eq!(fmt, "mpegts");
+        let v = got.iter().find(|(n, _)| n == "h264").expect("vidéo reçue");
+        assert!(v.1 >= 55, "{got:?}");
+    }
+
+    /// Image H.264 de test vers `url`, puis relue par l'écouteur.
+    fn envoi_local(bin: &Path, url: &str, format: &str, io: &[(String, String)]) {
+        let spec = Spec {
+            url: url.to_owned(),
+            format: Some(format.into()),
+            muxer: String::new(),
+            video: Some(VideoSpec {
+                codec: "libx264".into(),
+                width: 64,
+                height: 64,
+                fps: (30, 1),
+                options: vec![("preset".into(), "ultrafast".into()), ("g".into(), "30".into())],
+                color: ColorSpace::Bt709,
+                full_range: false,
+                pix_fmt: "yuv420p".into(),
+            }),
+            audio: vec![],
+        };
+        let (mut enc, streams) = Encoder::open(bin, &spec).unwrap();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut mux = Muxer::open(bin, &streams, url, Some(format), "", io, cancel).unwrap();
+        let img = vec![90u8; 64 * 64 * 4];
+        for i in 0..60 {
+            enc.video(&img, 64, 64, i).unwrap();
+            for p in enc.take() {
+                mux.write(&p).unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for p in enc.finish().unwrap() {
+            mux.write(&p).unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        mux.finish().unwrap();
+    }
+
+    /// RIST (mpegts) chiffré : la clé part en secret partagé
+    /// (`obs-ffmpeg-mpegts.c`), l'écouteur local la connaît.
+    #[test]
+    fn diffusion_rist_locale() {
+        let Some(bin) = bin() else { return };
+        let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        // librist : port pair.
+        let port = port & !1;
+        let b = bin.clone();
+        let listen = format!("rist://@127.0.0.1:{port}");
+        let rx = std::thread::spawn(move || {
+            // Sans connexion, pas de fin de flux : la lecture s'arrête au
+            // premier silence de deux secondes.
+            probe_with(&b, &listen, &[("secret", "cle-de-test"), ("encryption", "128"), ("rw_timeout", "2000000")])
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let io = vec![("secret".to_owned(), "cle-de-test".to_owned()), ("encryption".to_owned(), "128".to_owned())];
+        envoi_local(&bin, &format!("rist://127.0.0.1:{port}"), "mpegts", &io);
+        let (fmt, got) = rx.join().unwrap().expect("réception");
+        assert_eq!(fmt, "mpegts");
+        let v = got.iter().find(|(n, _)| n == "h264").expect("vidéo reçue");
+        assert!(v.1 >= 50, "{got:?}");
+    }
+
+    /// Terminateur TLS d'une connexion : déchiffre ce qui arrive sur
+    /// `tls` et le relaie en clair vers `plain`, dans les deux sens.
+    fn relais_tls(tls: std::net::TcpListener, plain: u16, cert: &Path, key: &Path) {
+        use rustls::pki_types::pem::PemObject;
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+        use std::io::{ErrorKind, Read, Write};
+        let certs = vec![CertificateDer::from_pem_file(cert).unwrap()];
+        let key = PrivateKeyDer::from_pem_file(key).unwrap();
+        // ring n'a pas d'échange post-quantique : sans importance pour un
+        // relais local de test.
+        #[allow(deprecated)]
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .unwrap();
+        let (sock, _) = tls.accept().unwrap();
+        let out = std::net::TcpStream::connect(("127.0.0.1", plain)).unwrap();
+        let tick = Some(std::time::Duration::from_millis(5));
+        sock.set_read_timeout(tick).unwrap();
+        out.set_read_timeout(tick).unwrap();
+        let conn = rustls::ServerConnection::new(std::sync::Arc::new(config)).unwrap();
+        let mut a = rustls::StreamOwned::new(conn, sock);
+        let mut b = out;
+        let mut buf = vec![0u8; 64 * 1024];
+        let idle = |e: &std::io::Error| matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut);
+        loop {
+            match a.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => b.write_all(&buf[..n]).unwrap(),
+                Err(e) if idle(&e) => {}
+                Err(_) => break,
+            }
+            match b.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if a.write_all(&buf[..n]).and_then(|()| a.flush()).is_err() {
+                        break;
+                    }
+                }
+                Err(e) if idle(&e) => {}
+                Err(_) => break,
+            }
+        }
+    }
+
+    /// RTMPS : RTMP dans TLS, vers un serveur RTMP local derrière un
+    /// terminateur TLS au certificat auto-signé (créé par `openssl`,
+    /// test sauté sans lui).
+    #[test]
+    fn diffusion_rtmps_locale() {
+        let Some(bin) = bin() else { return };
+        let dir = std::env::temp_dir().join(format!("obs-rs-rtmps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
+        let made = std::process::Command::new("openssl")
+            .args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1"])
+            .arg("-keyout")
+            .arg(&key)
+            .arg("-out")
+            .arg(&cert)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !made {
+            eprintln!("openssl absent : test sauté");
+            return;
+        }
+        let plain = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let b = bin.clone();
+        let listen = format!("rtmp://127.0.0.1:{plain}/live/cle");
+        let rx = std::thread::spawn(move || probe_with(&b, &listen, &[("listen", "1"), ("timeout", "10")]));
+        let tls = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = tls.local_addr().unwrap().port();
+        let (c, k) = (cert.clone(), key.clone());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let relay = std::thread::spawn(move || relais_tls(tls, plain, &c, &k));
+        let io = vec![("rtmp_playpath".to_owned(), "cle".to_owned())];
+        envoi_local(&bin, &format!("rtmps://127.0.0.1:{port}/live"), "flv", &io);
+        let got = rx.join().unwrap();
+        relay.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let (fmt, got) = got.expect("réception");
+        assert_eq!(fmt, "flv");
+        let v = got.iter().find(|(n, _)| n == "h264").expect("vidéo reçue");
+        assert_eq!(v.1, 60, "{got:?}");
+    }
+
+    /// Une connexion qui n'aboutit pas est interrompue par `cancel`.
+    #[test]
+    fn connexion_interrompue() {
+        let Some(bin) = bin() else { return };
+        // Un port qui accepte la connexion TCP mais ne répond jamais.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let spec = Spec {
+            url: format!("rtmp://127.0.0.1:{port}/live"),
+            format: Some("flv".into()),
+            muxer: String::new(),
+            video: None,
+            audio: vec![AudioSpec {
+                codec: "aac".into(),
+                sample_rate: 48000,
+                channels: 2,
+                bitrate: 128,
+                title: String::new(),
+                options: vec![],
+            }],
+        };
+        let (_enc, streams) = Encoder::open(&bin, &spec).unwrap();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let c = cancel.clone();
+        let t0 = std::time::Instant::now();
+        let h = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            c.store(true, std::sync::atomic::Ordering::Release);
+        });
+        let r = Muxer::open(&bin, &streams, &spec.url, Some("flv"), "", &[], cancel);
+        h.join().unwrap();
+        assert!(r.is_err());
+        assert!(t0.elapsed() < std::time::Duration::from_secs(5), "{:?}", t0.elapsed());
+        drop(l);
+    }
+
     #[test]
     fn reglage_inconnu_refuse() {
         let Some(dir) = bin() else { return };

@@ -120,11 +120,23 @@ pub const REQUESTS: &[&str] = &[
     "SetSceneItemIndex",
     "GetSceneItemBlendMode",
     "SetSceneItemBlendMode",
-    // Sorties (aucune ne tourne dans ce programme)
+    // Sorties
     "GetVirtualCamStatus",
     "GetReplayBufferStatus",
+    // Diffusion
     "GetStreamStatus",
+    "ToggleStream",
+    "StartStream",
+    "StopStream",
+    // Enregistrement
     "GetRecordStatus",
+    "ToggleRecord",
+    "StartRecord",
+    "StopRecord",
+    "ToggleRecordPause",
+    "PauseRecord",
+    "ResumeRecord",
+    "SplitRecordFile",
     // Interface
     "GetStudioModeEnabled",
     "SetStudioModeEnabled",
@@ -637,6 +649,52 @@ impl App {
 // ------------------------------------------------------------ requêtes
 
 impl App {
+    /// `GetStreamStatus` : durée tirée des images envoyées
+    /// (`GetOutputDuration`).
+    fn ws_stream_status(&self) -> Reply {
+        use std::sync::atomic::Ordering::Relaxed;
+        let s = self.stream_ui.stream.as_ref();
+        let frames = s.map_or(0, |s| s.stats.frames.load(Relaxed));
+        let ms = s.map_or(0, |s| {
+            let (n, d) = s.plan.canvas.fps;
+            frames * 1000 * u64::from(d) / u64::from(n.max(1))
+        });
+        let congestion = s.map_or(0.0, |s| *s.stats.congestion.lock().unwrap_or_else(|e| e.into_inner()));
+        let reconnecting = s.is_some_and(|s| {
+            matches!(
+                s.stats.state(),
+                Some(crate::streaming::State::Reconnecting { .. } | crate::streaming::State::Retrying { .. })
+            )
+        });
+        Reply::data(json!({
+            "outputActive": s.is_some(),
+            "outputReconnecting": reconnecting,
+            "outputTimecode": timecode(ms),
+            "outputDuration": ms,
+            "outputCongestion": if congestion.is_nan() { 0.0 } else { congestion },
+            "outputBytes": s.map_or(0, |s| s.stats.bytes.load(Relaxed)),
+            "outputSkippedFrames": s.map_or(0, |s| s.stats.dropped.load(Relaxed)),
+            "outputTotalFrames": frames,
+        }))
+    }
+
+    /// `GetRecordStatus`.
+    fn ws_record_status(&self) -> Reply {
+        use std::sync::atomic::Ordering::Relaxed;
+        let r = self.rec_ui.rec.as_ref();
+        let ms = r.map_or(0, |r| {
+            let (n, d) = r.plan.canvas.fps;
+            r.stats.frames.load(Relaxed) * 1000 * u64::from(d) / u64::from(n.max(1))
+        });
+        Reply::data(json!({
+            "outputActive": r.is_some(),
+            "outputPaused": r.is_some_and(crate::outputs::Recording::is_paused),
+            "outputTimecode": timecode(ms),
+            "outputDuration": ms,
+            "outputBytes": self.rec_ui.total_bytes(),
+        }))
+    }
+
     /// `RequestHandler::ProcessRequest`
     pub(crate) fn ws_handle(&mut self, req: &Request, session: &Session) -> Reply {
         if let Some(r) = ws::precheck(req) {
@@ -832,24 +890,92 @@ impl App {
             "GetReplayBufferStatus" => {
                 Err(Reply::err(status::INVALID_RESOURCE_STATE, "Replay buffer is not available."))
             }
-            // Aucune diffusion ni aucun enregistrement ne tourne ici.
-            "GetStreamStatus" => Ok(Reply::data(json!({
-                "outputActive": false,
-                "outputReconnecting": false,
-                "outputTimecode": timecode(0),
-                "outputDuration": 0,
-                "outputCongestion": 0.0,
-                "outputBytes": 0,
-                "outputSkippedFrames": 0,
-                "outputTotalFrames": 0,
-            }))),
-            "GetRecordStatus" => Ok(Reply::data(json!({
-                "outputActive": false,
-                "outputPaused": false,
-                "outputTimecode": timecode(0),
-                "outputDuration": 0,
-                "outputBytes": 0,
-            }))),
+            "GetStreamStatus" => Ok(self.ws_stream_status()),
+            "ToggleStream" => {
+                let on = !self.streaming_active();
+                if on {
+                    self.start_streaming()
+                } else {
+                    self.stop_streaming(false)
+                }
+                Ok(Reply::data(json!({"outputActive": on})))
+            }
+            "StartStream" => {
+                if self.streaming_active() {
+                    Err(Reply::code(status::OUTPUT_RUNNING))
+                } else {
+                    self.start_streaming();
+                    Ok(Reply::ok())
+                }
+            }
+            "StopStream" => {
+                if !self.streaming_active() {
+                    Err(Reply::code(status::OUTPUT_NOT_RUNNING))
+                } else {
+                    self.stop_streaming(false);
+                    Ok(Reply::ok())
+                }
+            }
+            "GetRecordStatus" => Ok(self.ws_record_status()),
+            "ToggleRecord" => {
+                let on = !self.recording_active();
+                if on {
+                    self.start_recording()
+                } else {
+                    self.stop_recording()
+                }
+                Ok(Reply::data(json!({"outputActive": on})))
+            }
+            "StartRecord" => {
+                if self.recording_active() {
+                    Err(Reply::code(status::OUTPUT_RUNNING))
+                } else {
+                    self.start_recording();
+                    Ok(Reply::ok())
+                }
+            }
+            "StopRecord" => {
+                if !self.recording_active() {
+                    Err(Reply::code(status::OUTPUT_NOT_RUNNING))
+                } else {
+                    self.stop_recording();
+                    Ok(Reply::data(json!({"outputPath": self.rec_ui.last_file.clone().unwrap_or_default()})))
+                }
+            }
+            "ToggleRecordPause" => {
+                let paused = self.rec_ui.rec.as_ref().is_some_and(crate::outputs::Recording::is_paused);
+                self.set_record_paused(!paused);
+                Ok(Reply::data(json!({"outputPaused": !paused})))
+            }
+            "PauseRecord" => {
+                if self.rec_ui.rec.as_ref().is_some_and(crate::outputs::Recording::is_paused) {
+                    Err(Reply::code(status::OUTPUT_PAUSED))
+                } else {
+                    self.set_record_paused(true);
+                    Ok(Reply::ok())
+                }
+            }
+            "ResumeRecord" => {
+                if !self.rec_ui.rec.as_ref().is_some_and(crate::outputs::Recording::is_paused) {
+                    Err(Reply::code(status::OUTPUT_NOT_PAUSED))
+                } else {
+                    self.set_record_paused(false);
+                    Ok(Reply::ok())
+                }
+            }
+            "SplitRecordFile" => {
+                if !self.recording_active() {
+                    Err(Reply::code(status::OUTPUT_NOT_RUNNING))
+                } else if self.rec_ui.rec.as_ref().is_none_or(|r| r.plan.split.is_none()) {
+                    Err(Reply::err(
+                        status::REQUEST_PROCESSING_FAILED,
+                        "Verify that file splitting is enabled in the output settings.",
+                    ))
+                } else {
+                    self.split_recording();
+                    Ok(Reply::ok())
+                }
+            }
             "GetStudioModeEnabled" => Ok(Reply::data(json!({"studioModeEnabled": self.studio}))),
             "SetStudioModeEnabled" => req.boolean("studioModeEnabled").map(|on| {
                 if on != self.studio {

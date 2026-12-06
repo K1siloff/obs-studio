@@ -157,9 +157,39 @@ impl App {
                     }
                     ui.end_row();
                     ui.label(RichText::new("Diffusion (Streaming)").color(TITLE()));
-                    ui.label(RichText::new("Inactif").color(ICON()));
-                    for _ in 0..3 {
-                        ui.label(RichText::new("—").color(PARAGRAPH()));
+                    match &self.stream_ui.stream {
+                        Some(s) => {
+                            use std::sync::atomic::Ordering::Relaxed;
+                            let reconnecting = matches!(
+                                s.stats.state(),
+                                Some(
+                                    crate::streaming::State::Reconnecting { .. }
+                                        | crate::streaming::State::Retrying { .. }
+                                )
+                            );
+                            let (t, c) = if reconnecting {
+                                ("Reconnexion en cours", WARNING())
+                            } else {
+                                ("EN DIRECT", METER_GREEN())
+                            };
+                            ui.label(RichText::new(t).color(c));
+                            let (total, dropped) = (s.stats.frames.load(Relaxed), s.stats.dropped.load(Relaxed));
+                            let pct = if total > 0 { dropped as f64 * 100.0 / total as f64 } else { 0.0 };
+                            ui.label(
+                                RichText::new(format!("{dropped} / {total} ({pct:.1}%)").replace('.', ","))
+                                    .color(if dropped > 0 { WARNING() } else { PARAGRAPH() }),
+                            );
+                            let mb = s.stats.bytes.load(Relaxed) as f64 / (1024.0 * 1024.0);
+                            ui.label(RichText::new(format!("{mb:.1} Mo").replace('.', ",")).color(PARAGRAPH()));
+                            let kbps = self.stream_ui.kbps.unwrap_or(0.0);
+                            ui.label(RichText::new(format!("{kbps:.0} kb/s")).color(PARAGRAPH()));
+                        }
+                        None => {
+                            ui.label(RichText::new("Inactif").color(ICON()));
+                            for _ in 0..3 {
+                                ui.label(RichText::new("—").color(PARAGRAPH()));
+                            }
+                        }
                     }
                     ui.end_row();
                     ui.label(RichText::new("Enregistrement").color(TITLE()));
@@ -185,18 +215,38 @@ impl App {
                     }
                     ui.end_row();
                 });
-                if let Some(r) = &self.rec_ui.rec {
-                    use std::sync::atomic::Ordering::Relaxed;
-                    let (lag, total) = (r.stats.lagged.load(Relaxed), r.stats.frames.load(Relaxed));
-                    let pct = if total > 0 { lag as f64 * 100.0 / total as f64 } else { 0.0 };
+                // `SkippedFrames`, `MissedFrames` : d'après la sortie active
+                // (la diffusion d'abord).
+                use std::sync::atomic::Ordering::Relaxed;
+                let counts = match (&self.stream_ui.stream, &self.rec_ui.rec) {
+                    (Some(s), _) => Some((
+                        s.stats.skipped.load(Relaxed),
+                        s.stats.lagged.load(Relaxed),
+                        s.stats.frames.load(Relaxed),
+                    )),
+                    (None, Some(r)) => Some((
+                        r.stats.skipped.load(Relaxed),
+                        r.stats.lagged.load(Relaxed),
+                        r.stats.frames.load(Relaxed),
+                    )),
+                    (None, None) => None,
+                };
+                if let Some((skipped, lag, total)) = counts {
                     ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(format!(
-                            "Images manquées (à cause d'un retard de rendu) : {lag} / {total} ({})",
-                            format!("{pct:.1} %").replace('.', ",")
-                        ))
-                        .color(if lag > 0 { WARNING() } else { PARAGRAPH() }),
-                    );
+                    // Les images répétées sont encodées ; les ignorées non.
+                    for (label, n, all) in [
+                        ("Images ignorées (à cause d'un retard d'encodage)", skipped, total + skipped),
+                        ("Images manquées (à cause d'un retard de rendu)", lag, total),
+                    ] {
+                        let pct = if all > 0 { n as f64 * 100.0 / all as f64 } else { 0.0 };
+                        ui.label(
+                            RichText::new(format!(
+                                "{label} : {n} / {all} ({})",
+                                format!("{pct:.1} %").replace('.', ",")
+                            ))
+                            .color(if n > 0 { WARNING() } else { PARAGRAPH() }),
+                        );
+                    }
                 }
             });
             ui.add_space(12.0);
