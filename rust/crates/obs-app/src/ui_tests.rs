@@ -7555,3 +7555,85 @@ fn parametres_multistream() {
     h.run_steps(3);
     assert!(crate::multistream::load(&prof).is_empty());
 }
+
+/// Enregistrement sélectif : un carré rouge réservé au stream, un bleu à
+/// l'enregistrement ; chaque sortie rendue par le moteur ne montre que le
+/// sien et les éléments communs, l'aperçu montre tout. Le choix se fait au
+/// clic droit (« Visible dans »), avec son étape d'annulation et son icône
+/// dans la liste.
+#[test]
+fn enregistrement_selectif() {
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let carre = |name: &str, uuid: &str, color: u32| {
+        serde_json::json!({
+            "name": name, "uuid": uuid, "id": "color_source", "versioned_id": "color_source_v3",
+            "settings": {"color": color, "width": 100, "height": 100}
+        })
+    };
+    let (u1, u2) = ("00000000-0000-4000-8000-0000000000e1", "00000000-0000-4000-8000-0000000000e2");
+    json["sources"].as_array_mut().unwrap().push(carre("Rouge", u1, 0xFF00_00FF));
+    json["sources"].as_array_mut().unwrap().push(carre("Bleu", u2, 0xFFFF_0000));
+    let items = json["sources"][0]["settings"]["items"].as_array_mut().unwrap();
+    items.push(serde_json::json!({"name": "Rouge", "source_uuid": u1, "id": 20, "visible": true, "locked": false,
+        "pos": {"x": 0.0, "y": 0.0}, "private_settings": {"obs_rs_output": "stream"}}));
+    items.push(serde_json::json!({"name": "Bleu", "source_uuid": u2, "id": 21, "visible": true, "locked": false,
+        "pos": {"x": 200.0, "y": 0.0}, "private_settings": {"obs_rs_output": "recording"}}));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(3);
+    let render = |h: &mut Harness<'static, App>, kind: Option<crate::selective::Output>| {
+        let app = h.state_mut();
+        let l = app.loaded.as_ref().unwrap();
+        let base = (l.base.width, l.base.height);
+        let v = app.video.as_mut().unwrap();
+        let rb = match kind {
+            Some(k) => v.output_frame(l, base, 0, k),
+            None => v.vcam_frame(l, &crate::video::ViewSrc::Program, base, 0),
+        };
+        let img = v.output_read(&rb, true).expect("image relue");
+        let px = |x: usize, y: usize| {
+            let i = (y * base.0 as usize + x) * 4;
+            [img[i], img[i + 1], img[i + 2]]
+        };
+        (px(50, 50), px(250, 50))
+    };
+    let (red, blue) = ([255, 0, 0], [0, 0, 255]);
+    let (a, b) = render(&mut h, Some(crate::selective::Output::Stream));
+    assert_eq!(a, red, "stream : le rouge");
+    assert_ne!(b, blue, "stream : pas le bleu");
+    let (a, b) = render(&mut h, Some(crate::selective::Output::Recording));
+    assert_ne!(a, red, "enregistrement : pas le rouge");
+    assert_eq!(b, blue, "enregistrement : le bleu");
+    let (a, b) = render(&mut h, None);
+    assert_eq!((a, b), (red, blue), "sans sortie choisie : tout");
+    // Icônes de la liste des sources (bulle au survol seulement).
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    // Clic droit > Visible dans > Enregistrement seulement, puis annulation.
+    h.get_by_label("Rouge").click_secondary();
+    h.run_steps(2);
+    h.get_by_label_contains("Visible dans").click();
+    h.run_steps(2);
+    h.get_by_label("Enregistrement seulement").click();
+    h.run_steps(3);
+    let rouge = item(&saved(&mut h, &dir), "A", "Rouge");
+    assert_eq!(crate::selective::of(&rouge), crate::selective::Only::Recording);
+    assert_eq!(
+        h.state().doc.as_ref().unwrap().undo_label(),
+        Some("Visible dans : Enregistrement seulement pour \"Rouge\"")
+    );
+    let (a, _) = render(&mut h, Some(crate::selective::Output::Recording));
+    assert_eq!(a, red, "le rouge passe à l'enregistrement");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(3);
+    let rouge = item(&saved(&mut h, &dir), "A", "Rouge");
+    assert_eq!(crate::selective::of(&rouge), crate::selective::Only::Stream);
+}

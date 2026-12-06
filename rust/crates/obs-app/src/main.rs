@@ -86,6 +86,7 @@ mod scripting_lua;
 mod scripting_python;
 mod scripting_sources;
 mod scripts_ui;
+mod selective;
 mod services;
 mod settings;
 mod settings_advanced;

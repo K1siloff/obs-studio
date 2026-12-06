@@ -304,7 +304,7 @@ impl App {
         }
         if let (Ok(l), Some(v), Some(s)) = (&self.loaded, self.video.as_mut(), self.stream_ui.stream.as_mut()) {
             if let Some(pts) = s.frame_due() {
-                let rb = v.output_frame(l, s.plan.size, s.plan.scale_type);
+                let rb = v.output_frame(l, s.plan.size, s.plan.scale_type, crate::selective::Output::Stream);
                 s.push_frame(rb, pts);
             }
             if !s.stopping {

@@ -312,6 +312,9 @@ pub struct Video {
     slide_events: Vec<(String, crate::media::MediaEvent)>,
     /// États des filtres vidéo, par uuid de filtre.
     filter_states: HashMap<String, filters::FilterState>,
+    /// Sortie en cours de rendu (enregistrement sélectif) ; `None` pour
+    /// l'aperçu, les projecteurs et la caméra virtuelle, qui montrent tout.
+    render_for: Option<crate::selective::Output>,
     /// Fréquence d'images du profil (`fps_num`, `fps_den`).
     pub fps: (u32, u32),
     /// Blanc SDR du profil, en nits (`obs_get_video_sdr_white_level`).
@@ -1292,6 +1295,7 @@ impl Video {
             audio_channels: 2,
             slide_events: Vec::new(),
             filter_states: HashMap::new(),
+            render_for: None,
             fps: (30, 1),
             sdr_white: 300.0,
             hdr_peak: 1000.0,
@@ -1791,6 +1795,9 @@ impl Video {
             if !item.visible && trans.is_none() {
                 continue;
             }
+            if self.render_for.is_some_and(|o| !crate::selective::shown_in(item, o)) {
+                continue;
+            }
             let Some(src) = over.and_then(|m| m.get(&item.source_uuid)).or_else(|| l.source(&item.source_uuid)) else {
                 continue;
             };
@@ -1909,8 +1916,18 @@ impl Video {
     /// Image du programme pour les sorties (`render_output_texture`) :
     /// rendue à la taille de sortie avec l'effet de mise à l'échelle du
     /// profil (`get_scale_effect`), puis relue sans attendre le GPU.
-    pub fn output_frame(&mut self, l: &Loaded, out: (u32, u32), scale_type: i64) -> obs_video::Readback {
+    /// Image du programme pour une sortie : les éléments réservés à
+    /// l'autre sortie n'y paraissent pas (enregistrement sélectif).
+    pub fn output_frame(
+        &mut self,
+        l: &Loaded,
+        out: (u32, u32),
+        scale_type: i64,
+        kind: crate::selective::Output,
+    ) -> obs_video::Readback {
+        self.render_for = Some(kind);
         let nodes = self.program_nodes(l);
+        self.render_for = None;
         self.output_nodes(l, nodes, out, scale_type, false)
     }
 

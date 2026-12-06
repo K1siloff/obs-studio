@@ -232,7 +232,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Fenêtre « Passer en direct » (titre, catégorie, plateformes) | Absent | |
 | Multistream (plusieurs plateformes en même temps) | Fait | Paramètres > Stream, section « Multistream » (`multistream.rs`) : destinations de plus (service de la liste d'OBS avec ses serveurs, ou adresse saisie RTMP, RTMPS, SRT, RIST), clé masquée, chacune activable ; rangées dans `multistream.json` du profil, clés chiffrées par DPAPI. En direct, l'image est encodée une fois et chaque plateforme a sa file, ses pertes et ses reconnexions (`streaming.rs`) : une destination en échec est signalée et n'arrête pas les autres ; pastille d'état par plateforme dans la barre d'état. Essayé avec deux serveurs RTMP locaux qui reçoivent H.264 et AAC. Les limites du service principal (débit maximal) s'appliquent à tous. |
 | Double sortie horizontale / verticale | Absent | |
-| Enregistrement sélectif | Absent | |
+| Enregistrement sélectif | Fait | Clic droit d'une source > « Visible dans » : Stream et enregistrement, Stream seulement, Enregistrement seulement (`selective.rs`, avec son étape d'annulation) ; rangé dans les réglages privés de l'élément, qu'OBS garde. Le moteur rend le programme à part pour chaque sortie : le stream sans les éléments réservés à l'enregistrement, l'enregistrement et le tampon de relecture sans ceux réservés au stream ; l'aperçu, les projecteurs et la caméra virtuelle montrent tout. Icône dans la liste des sources. Vérifié pixel par pixel sur le rendu de chaque sortie. |
 | Alertes (boîte d'alertes) | Absent | |
 | Widgets : objectifs, liste d'événements, chat à l'écran, compteur, crédits, roue, mur d'emotes | Absent | |
 | Thèmes / overlays prêts à l'emploi | Absent | |
@@ -322,13 +322,13 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 8. Paramètres | 10 | 0 | 0 | 10 |
 | 9. Fenêtres et dialogues d'OBS | 16 | 0 | 1 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 14 | 0 | 2 | 16 |
-| 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 4 | 0 | 9 | 13 |
+| 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 5 | 0 | 8 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 3 | 12 | 16 |
 | 13. Fond (fiabilité, distribution) | 8 | 0 | 3 | 11 |
 | 14. Motion design | 18 | 0 | 0 | 18 |
-| **Ensemble** | **171** | **6** | **30** | **207** |
+| **Ensemble** | **172** | **6** | **29** | **207** |
 
-Sur 207 fonctions : 171 faites (83 %), 6 partielles (3 %), 30 absentes (14 %).
+Sur 207 fonctions : 172 faites (83 %), 6 partielles (3 %), 29 absentes (14 %).
 
 ## Ordre de travail
 

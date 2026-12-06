@@ -485,6 +485,9 @@ fn source_row(
         return;
     }
     let mut right: Vec<(&str, Color32, &str)> = Vec::new();
+    if let Some((g, tip)) = crate::selective::badge(item) {
+        right.push((g, ICON(), tip));
+    }
     if src.is_some_and(|s| !s.filters.is_empty()) {
         right.push((icon::FUNNEL, ICON(), "A des filtres"));
     }

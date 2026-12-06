@@ -175,7 +175,8 @@ impl App {
         }
         if let (Ok(l), Some(v), Some(rb)) = (&self.loaded, self.video.as_mut(), self.replay_ui.rb.as_mut()) {
             if let Some(pts) = rb.frame_due() {
-                let r = v.output_frame(l, rb.plan.rec.size, rb.plan.rec.scale_type);
+                let r =
+                    v.output_frame(l, rb.plan.rec.size, rb.plan.rec.scale_type, crate::selective::Output::Recording);
                 rb.push_frame(r, pts);
             }
             rb.flush(|r, w| v.output_read(r, w), false);

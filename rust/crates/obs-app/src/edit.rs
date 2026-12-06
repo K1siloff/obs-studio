@@ -1211,6 +1211,7 @@ pub fn item_menu(
         && crate::item_render::has_video(&src.id)
     {
         crate::item_render::render_menus(ui, scene, item, src, cmd);
+        crate::selective::menu(ui, scene, item, &src.name, cmd);
         crate::item_transition::transition_menu(ui, scene, item, true, ms, clip, cmd);
         crate::item_transition::transition_menu(ui, scene, item, false, ms, clip, cmd);
         ui.separator();

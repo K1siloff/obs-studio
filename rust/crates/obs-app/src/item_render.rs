@@ -17,6 +17,8 @@ pub enum RenderOp {
     Scale(ScaleFilter),
     Blend(BlendType),
     Method(BlendMethod),
+    /// Enregistrement sélectif : sortie où l'élément paraît.
+    Output(crate::selective::Only),
 }
 
 /// Sources sans image (`OBS_SOURCE_VIDEO` absent) : pas de ces menus.
@@ -149,6 +151,7 @@ impl RenderOp {
             Self::Scale(v) => item.scale_filter = v,
             Self::Blend(v) => item.blend_type = v,
             Self::Method(v) => item.blend_method = v,
+            Self::Output(v) => crate::selective::set(item, v),
         }
     }
 }
