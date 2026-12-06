@@ -50,6 +50,7 @@ mod model;
 mod monitor;
 mod motion;
 mod multiview;
+mod output_timer;
 mod outputs;
 mod pages;
 mod preview;
@@ -365,6 +366,8 @@ struct App {
     browser_dialog: Option<browser_docks::Dialog>,
     /// Commutateur de scène automatique (Outils).
     switcher: scene_switcher::Switcher,
+    /// Outils > Minuteur de sortie.
+    output_timer: output_timer::OutputTimer,
     switcher_dialog: Option<scene_switcher::Dialog>,
     #[cfg(windows)]
     browser_views: browser_docks::Views,
@@ -682,6 +685,7 @@ impl App {
             browser_docks: Vec::new(),
             browser_dialog: None,
             switcher: scene_switcher::Switcher::default(),
+            output_timer: output_timer::OutputTimer::new(output_timer::Settings::default()),
             switcher_dialog: None,
             #[cfg(windows)]
             browser_views: browser_docks::Views::default(),
@@ -893,6 +897,7 @@ impl App {
         // `ClearSceneData` puis `SaveProjectors` coché : projecteurs rouverts.
         self.load_saved_projectors();
         self.load_scene_switcher();
+        self.load_output_timer();
     }
 
     /// Canevas vidéo : résolution de base du profil.
@@ -1344,6 +1349,7 @@ impl eframe::App for App {
         self.run_fades(now);
         self.hide_from_capture(now);
         self.scene_switcher_tick(&ctx, now);
+        self.output_timer_tick(&ctx, now);
         #[cfg(windows)]
         if self.tray.is_some() {
             let outs = self.tray_outputs();
@@ -1528,6 +1534,7 @@ impl eframe::App for App {
         self.projector_windows(&ctx);
         self.browser_dialog_window(&ctx);
         self.scene_switcher_window(&ctx);
+        self.output_timer_window(&ctx);
         self.ws_dialog_window(&ctx);
         // Pages des docks Internet : cachées si leur bloc n'est plus dessiné.
         self.browser_end_frame(&ctx);

@@ -777,6 +777,10 @@ impl App {
                     self.open_scene_switcher();
                     ui.close();
                 }
+                if ui.button("Minuteur de sortie").clicked() {
+                    self.toggle_output_timer();
+                    ui.close();
+                }
                 if ui.button("Paramètres du serveur WebSocket").clicked() {
                     self.open_ws_dialog();
                     ui.close();

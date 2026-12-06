@@ -4785,6 +4785,121 @@ fn enregistrement_reel() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Minuteur de sortie pour de vrai : réglages lus dans `modules` >
+/// `output-timer` (1 s, « à chaque fois »), l'enregistrement s'arrête seul ;
+/// puis la fenêtre (Outils > Minuteur de sortie) le démarre par son bouton,
+/// montre le compte à rebours, et le minuteur l'arrête de nouveau ; les
+/// réglages repartent dans la collection.
+#[test]
+fn minuteur_de_sortie_reel() {
+    if crate::outputs::bin_dir().is_none() {
+        eprintln!("OBS introuvable : test sauté");
+        return;
+    }
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    let rec = dir.join("videos");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::create_dir_all(&rec).unwrap();
+    std::fs::write(
+        prof.join("basic.ini"),
+        format!(
+            "[General]
+Name=Essai
+
+[Video]
+BaseCX=320
+BaseCY=180
+OutputCX=160
+OutputCY=90
+FPSCommon=30
+             AutoRemux=false
+
+[Output]
+Mode=Simple
+FilenameFormatting=minuteur %CCYY
+
+[SimpleOutput]
+             FilePath={}
+RecQuality=Small
+RecEncoder=x264
+RecFormat2=mkv
+RecTracks=1
+",
+            rec.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]
+SceneCollection=Essai
+SceneCollectionFile=Essai
+Profile=Essai
+ProfileDir=Essai
+",
+    )
+    .unwrap();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    json["modules"] = serde_json::json!({"output-timer": {
+        "recordTimerHours": 0, "recordTimerMinutes": 0, "recordTimerSeconds": 1,
+        "autoStartRecordTimer": true, "pauseRecordTimer": true
+    }});
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    let wait_stop = |h: &mut Harness<'static, App>| {
+        let t0 = std::time::Instant::now();
+        while h.state().recording_active() {
+            assert!(t0.elapsed().as_secs() < 5, "enregistrement jamais arrêté");
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            h.run_steps(1);
+        }
+        t0.elapsed()
+    };
+    h.get_by_label("Démarrer l'enregistrement").click();
+    h.run_steps(1);
+    assert!(h.state().recording_active(), "{:?}", h.state().rec_ui.error);
+    let took = wait_stop(&mut h);
+    assert!(took.as_millis() >= 800, "arrêté trop tôt : {took:?}");
+    assert!(h.state().rec_ui.error.is_none(), "{:?}", h.state().rec_ui.error);
+    // La fenêtre : le bouton démarre l'enregistrement, le minuteur part.
+    h.get_by_label("Outils").click();
+    h.run_steps(3);
+    h.get_by_label("Minuteur de sortie").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Arrêt de l'enregistrement dans :").is_some());
+    // Comme OBS : arrêté par le minuteur fenêtre fermée, `RecordTimerStop`
+    // sort tôt et le bouton reste « Arrêter » ; sans enregistrement en
+    // cours, il en démarre un.
+    assert_eq!(h.query_all_by_label("Démarrer").count(), 1, "bouton de la diffusion");
+    h.get_by_label("Arrêter").click();
+    h.run_steps(2);
+    assert!(h.state().recording_active(), "{:?}", h.state().rec_ui.error);
+    assert!(h.query_by_label("Arrêter").is_some(), "bouton coché pendant le compte à rebours");
+    assert!(h.query_by_label("00:00:01").is_some() || h.query_by_label("00:00:00").is_some());
+    wait_stop(&mut h);
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("Démarrer").count(), 2, "bouton décoché à l'arrêt");
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Fermer").click();
+    h.run_steps(1);
+    let m = h.state().doc.as_ref().unwrap().coll.data.get_obj("modules").unwrap().get_obj("output-timer").cloned();
+    let m = m.expect("réglages rangés dans la collection");
+    assert_eq!((m.get_int("recordTimerSeconds"), m.get_bool("autoStartRecordTimer")), (1, true));
+    let year = chrono::Local::now().format("%Y").to_string();
+    assert!(rec.join(format!("minuteur {year}.mkv")).exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Diffusion réelle : serveur RTMP local (le FFmpeg d'OBS en écoute),
 /// service « Personnalisé... », confirmation `WarnBeforeStartingStream`,
 /// bouton « Commencer le streaming », une seconde et demie en direct,

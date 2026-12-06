@@ -2269,6 +2269,10 @@ impl App {
     /// (`GetOutputStateActive`).
     pub(crate) fn ws_output_state(&mut self, kind: &'static str, state: &'static str) {
         use out_state::*;
+        // Mêmes événements du frontend pour le minuteur de sortie.
+        if kind == "StreamStateChanged" {
+            self.output_timer_stream_event(state);
+        }
         let active = matches!(state, STARTED | RECONNECTED | RESUMED);
         self.ws_output(kind, json!({"outputActive": active, "outputState": state}));
     }
@@ -2277,6 +2281,7 @@ impl App {
     /// l'arrêt, `null` sinon.
     pub(crate) fn ws_record_state(&mut self, state: &'static str, path: Option<&str>) {
         use out_state::*;
+        self.output_timer_record_event(state);
         let active = matches!(state, STARTED | RESUMED);
         self.ws_output("RecordStateChanged", json!({"outputActive": active, "outputState": state, "outputPath": path}));
     }
