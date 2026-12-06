@@ -9,7 +9,7 @@
 
 use obs_data::Data;
 use obs_platform::dshow::{AudioDevice, VideoCap, VideoDevice, format as vf};
-use obs_platform::dshowcap::{AudioMode, AudioRequest};
+use obs_platform::dshowcap::{Activation, AudioMode, AudioRequest, Buffering};
 use obs_properties::{ComboFormat, ComboType, ListValue, Properties, PropertyContainer};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -301,11 +301,7 @@ fn audio_request(s: &Data, dev: &VideoDevice, sample_rate: i32) -> AudioRequest 
 /// `UpdateVideoConfig` puis la demande de `UpdateAudioConfig`, sur la
 /// liste fraîche des périphériques ; `None` si l'identifiant ne se lit
 /// pas, si le périphérique manque ou si aucun format ne convient.
-pub fn activation(
-    s: &Data,
-    devices: &[VideoDevice],
-    sample_rate: i32,
-) -> Option<(obs_platform::dshowcap::VideoConfig, AudioRequest)> {
+pub fn activation(s: &Data, devices: &[VideoDevice], sample_rate: i32) -> Option<Activation> {
     let Some((name, path)) = decode_id(s.get_string(VIDEO_DEVICE_ID)) else {
         log::warn!("DecodeDeviceId failed");
         return None;
@@ -369,7 +365,11 @@ pub fn activation(
         internal_format: format,
         format,
     };
-    Some((video, audio_request(s, dev, sample_rate)))
+    Some(Activation {
+        video,
+        audio: audio_request(s, dev, sample_rate),
+        buffering: Buffering::from_setting(s.get_int("buffering")),
+    })
 }
 
 /// `InsertResolution`
@@ -891,12 +891,15 @@ mod tests {
         assert_eq!(audio_request(&s, &mute, 44100), AudioRequest::NoAudio);
         // L'activation porte la demande avec la configuration vidéo.
         s.set_string(VIDEO_DEVICE_ID, &device_id(&dev.name, &dev.path));
-        let (v, a) = activation(&s, &d.video, 48000).expect("activation");
-        assert!(v.use_default_config);
+        let a = activation(&s, &d.video, 48000).expect("activation");
+        assert!(a.video.use_default_config);
         assert_eq!(
-            a,
+            a.audio,
             AudioRequest::Setup { custom: None, separate: true, mode: AudioMode::WaveOut, sample_rate: 48000 }
         );
+        assert_eq!(a.buffering, Buffering::Auto);
+        s.set_int("buffering", 2);
+        assert_eq!(activation(&s, &d.video, 48000).map(|a| a.buffering), Some(Buffering::Off));
     }
 
     fn items(p: &Properties, key: &str) -> Vec<(String, bool)> {

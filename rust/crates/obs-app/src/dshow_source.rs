@@ -68,7 +68,8 @@ impl Params {
 /// État partagé avec le fil du périphérique.
 #[derive(Default)]
 pub struct Shared {
-    frame: Mutex<Option<(u64, Arc<Frame>)>>,
+    /// Images reçues, en attente du rendu (`async_frames`).
+    queue: Mutex<crate::async_video::Queue<Arc<Frame>>>,
     /// `obs_source_set_async_rotation`
     rotation: AtomicI32,
     params: Mutex<Params>,
@@ -96,14 +97,24 @@ struct Receiver {
     bin: Option<PathBuf>,
     decoder: Option<VideoDecoder>,
     last_rotation: i32,
-    serial: u64,
+}
+
+/// Ce qui distingue le cache d'images (`async_texture_changed`).
+fn frame_key(format: Format, width: u32, height: u32, full: bool, cs: ColorSpace) -> crate::async_video::Key {
+    crate::async_video::Key {
+        width,
+        height,
+        convert: crate::async_video::convert_type(format, full, cs == ColorSpace::Pq2100),
+    }
 }
 
 impl Receiver {
-    fn store(&mut self, width: u32, height: u32, rgba: Vec<u8>, straight_alpha: bool) {
-        self.serial += 1;
-        let f = Arc::new(Frame { width, height, rgba, straight_alpha });
-        *self.shared.frame.lock().unwrap_or_else(|e| e.into_inner()) = Some((self.serial, f));
+    /// `obs_source_output_video2` : l'image part dans la file, horodatée
+    /// en ns (`startTime * 100`).
+    fn store(&mut self, start_time: i64, key: crate::async_video::Key, rgba: Vec<u8>, straight_alpha: bool) {
+        let f = Arc::new(Frame { width: key.width, height: key.height, rgba, straight_alpha });
+        let ts = (start_time as u64).wrapping_mul(100);
+        self.shared.queue.lock().unwrap_or_else(|e| e.into_inner()).push(ts, key, f);
     }
 
     /// `OnEncodedVideoData` : décodeur refait si le codec change.
@@ -139,7 +150,8 @@ impl Receiver {
                 let params = yuv::parameters(cs, range);
                 let full = yuv::resolve_range(format, range) == Range::Full;
                 if let Some(rgba) = yuv::convert(format, v.width, v.height, &v.planes, &params, full, p.flip) {
-                    out = Some((v.width, v.height, rgba, matches!(format, Format::Bgra | Format::Rgba)));
+                    let key = frame_key(format, v.width, v.height, full, cs);
+                    out = Some((v.pts, key, rgba, matches!(format, Format::Bgra | Format::Rgba)));
                 }
             })
         });
@@ -147,8 +159,8 @@ impl Receiver {
             log::warn!("Error decoding video");
             return;
         }
-        if let Some((w, h, rgba, a)) = out {
-            self.store(w, h, rgba, a);
+        if let Some((pts, key, rgba, a)) = out {
+            self.store(pts, key, rgba, a);
         }
     }
 
@@ -189,10 +201,12 @@ impl Receiver {
             _ => return,
         };
         let range = p.range;
-        let params = yuv::parameters(p.color_space(s.activated_format), range);
+        let cs = p.color_space(s.activated_format);
+        let params = yuv::parameters(cs, range);
         let full = yuv::resolve_range(format, range) == Range::Full;
         if let Some(rgba) = yuv::convert(format, cx as u32, cy as u32, &planes, &params, full, flip) {
-            self.store(cx as u32, cy as u32, rgba, format == Format::Bgra);
+            let key = frame_key(format, cx as u32, cy as u32, full, cs);
+            self.store(s.start_time, key, rgba, format == Format::Bgra);
         }
     }
 }
@@ -324,23 +338,52 @@ pub struct Slot {
     pub seen: u64,
     /// Son actif déjà signalé au mixeur.
     audio_shown: bool,
+    /// Image montrée (texture asynchrone) et son numéro.
+    current: Option<(u64, Arc<Frame>)>,
+    serial: u64,
 }
 
 impl Slot {
     pub fn new(uuid: &str, bin: Option<PathBuf>) -> Self {
         let shared = Arc::new(Shared::default());
         let mut a = AudioReceiver { uuid: uuid.to_owned(), bin: bin.clone(), decoder: None };
-        let mut r = Receiver { shared: shared.clone(), bin, decoder: None, last_rotation: 0, serial: 0 };
+        let mut r = Receiver { shared: shared.clone(), bin, decoder: None, last_rotation: 0 };
         let sh = shared.clone();
         let capture = Capture::new(
             Box::new(move |s| match s {
                 Some(s) => r.video(s),
                 // `obs_source_output_video2(source, NULL)`
-                None => *sh.frame.lock().unwrap_or_else(|e| e.into_inner()) = None,
+                None => sh.queue.lock().unwrap_or_else(|e| e.into_inner()).clear(),
             }),
             Box::new(move |s| a.audio(s)),
         );
-        Self { capture, shared, settings: None, active: false, showing: false, tex: None, seen: 0, audio_shown: true }
+        Self {
+            capture,
+            shared,
+            settings: None,
+            active: false,
+            showing: false,
+            tex: None,
+            seen: 0,
+            audio_shown: true,
+            current: None,
+            serial: 0,
+        }
+    }
+
+    /// `async_tick` : l'image à montrer à ce rendu (`sys_time` en ns) ;
+    /// plus rien quand la source a cessé d'envoyer (`async_active`).
+    pub fn tick(&mut self, sys_time: u64) {
+        let unbuffered = self.capture.unbuffered();
+        let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if !q.active() {
+            self.current = None;
+            return;
+        }
+        if let Some(f) = q.tick(sys_time, unbuffered) {
+            self.serial += 1;
+            self.current = Some((self.serial, f));
+        }
     }
 
     /// `QueueActivate` : réglages relus à l'activation.
@@ -411,9 +454,9 @@ impl Slot {
         }
     }
 
-    /// Dernière image et son numéro.
+    /// Image montrée et son numéro.
     pub fn frame(&self) -> Option<(u64, Arc<Frame>)> {
-        self.shared.frame.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.current.clone()
     }
 
     /// Rotation de l'image en degrés (`async_rotation`).

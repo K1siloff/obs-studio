@@ -21,6 +21,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod a11y;
+mod async_video;
 mod audio;
 mod browser_docks;
 mod chat;

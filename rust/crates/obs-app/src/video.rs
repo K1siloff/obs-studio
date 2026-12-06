@@ -2569,6 +2569,8 @@ impl Video {
         let active = self.active_sources(l);
         let frame = self.frame;
         let bin = crate::encoder_props::obs_bin_dir();
+        // `obs->video.video_time` : heure de ce rendu.
+        let sys_time = crate::audio::now_ns();
         for src in list {
             let mut s = src.settings.clone();
             crate::props::defaults("dshow_input", (l.base.width, l.base.height), &mut s);
@@ -2583,6 +2585,7 @@ impl Video {
                 slot.set_showing(showing);
             }
             slot.follow_audio(&src.uuid);
+            slot.tick(sys_time);
         }
     }
 

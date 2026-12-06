@@ -153,10 +153,47 @@ pub struct AudioSample<'a> {
 /// Son de la source (`OnAudioData`).
 pub type AudioCallback = Box<dyn FnMut(&AudioSample) + Send>;
 
-/// `UpdateVideoConfig` puis la demande de `UpdateAudioConfig`, calculées
-/// sur la liste fraîche des périphériques (`Device::EnumVideoDevices`),
-/// ou `None`.
-pub type Configure = Box<dyn FnOnce(&[VideoDevice]) -> Option<(VideoConfig, AudioRequest)> + Send>;
+/// `BufferingType` du réglage « buffering ».
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Buffering {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+impl Buffering {
+    /// `(BufferingType)obs_data_get_int(settings, "buffering")` : hors 0 et
+    /// 1, la mise en tampon est coupée.
+    pub fn from_setting(v: i64) -> Self {
+        match v {
+            0 => Self::Auto,
+            1 => Self::On,
+            _ => Self::Off,
+        }
+    }
+}
+
+/// `IsDelayedDevice` : H.264 / HEVC, ou cartes connues pour leur latence.
+pub fn is_delayed_device(config: &VideoConfig) -> bool {
+    let name = config.name.to_lowercase();
+    config.format > crate::dshow::format::MJPEG
+        || name.contains("elgato game capture hd")
+        || name.contains("stream engine")
+}
+
+/// Ce que l'activation demande : `UpdateVideoConfig`, la demande de
+/// `UpdateAudioConfig` et le réglage de `SetupBuffering`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Activation {
+    pub video: VideoConfig,
+    pub audio: AudioRequest,
+    pub buffering: Buffering,
+}
+
+/// L'activation voulue, calculée sur la liste fraîche des périphériques
+/// (`Device::EnumVideoDevices`), ou `None`.
+pub type Configure = Box<dyn FnOnce(&[VideoDevice]) -> Option<Activation> + Send>;
 
 /// `ClosestAudioMTCallback` : écarts de fréquence et de canaux d'une
 /// capacité audio, comme l'original les compte.
@@ -306,6 +343,19 @@ impl Capture {
         }
     }
 
+    /// `obs_source_async_unbuffered` : décidé par `SetupBuffering` à
+    /// chaque activation (faux à la création, comme libobs).
+    pub fn unbuffered(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.inner.unbuffered.load(std::sync::atomic::Ordering::Acquire)
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
     /// Configuration audio retenue par la source (`audioConfig`).
     pub fn audio_config(&self) -> AudioConfig {
         #[cfg(windows)]
@@ -384,8 +434,8 @@ impl Drop for Capture {
 #[cfg(windows)]
 pub(crate) mod imp {
     use super::{
-        AudioCallback, AudioCaps, AudioConfig, AudioFormat, AudioMode, AudioRequest, AudioSample, Configure, Dialog,
-        Outcome, VideoCallback, VideoConfig, VideoSample,
+        AudioCallback, AudioCaps, AudioConfig, AudioFormat, AudioMode, AudioRequest, AudioSample, Buffering, Configure,
+        Dialog, Outcome, VideoCallback, VideoConfig, VideoSample,
     };
     use crate::dshow::format;
     use crate::dshow::imp::{MediaType, capture_pin, devices, is_direction, pin_caps, pins, video_cap};
@@ -1950,6 +2000,8 @@ pub(crate) mod imp {
         pub(crate) audio: Mutex<AudioConfig>,
         /// `obs_source_audio_active`
         pub(crate) audio_active: AtomicBool,
+        /// `obs_source_async_unbuffered`
+        pub(crate) unbuffered: AtomicBool,
     }
 
     impl Inner {
@@ -2034,11 +2086,11 @@ pub(crate) mod imp {
                 self.set(Outcome::Failed(msg));
                 self.clear_video();
             };
-            let Some((config, audio)) = configure(&list) else {
+            let Some(act) = configure(&list) else {
                 video_failed("Video configuration failed".into());
                 return;
             };
-            if let Err(e) = d.set_video_config(config, &self.callback) {
+            if let Err(e) = d.set_video_config(act.video, &self.callback) {
                 log::warn!("device.SetVideoConfig failed: {e}");
                 video_failed(e);
                 return;
@@ -2047,6 +2099,14 @@ pub(crate) mod imp {
                 video_failed("Frame width or height are zero".into());
                 return;
             }
+            // `SetupBuffering`
+            let buffered = match act.buffering {
+                Buffering::Auto => super::is_delayed_device(&d.config),
+                b => b == Buffering::On,
+            };
+            self.unbuffered.store(!buffered, Ordering::Release);
+            log::info!("\tbuffering: {}", if buffered { "enabled" } else { "disabled" });
+            let audio = act.audio;
             if !self.update_audio_config(d, audio) {
                 log::warn!("Audio configuration failed, ignoring audio");
             }
@@ -2087,6 +2147,7 @@ pub(crate) mod imp {
             audio_callback: Arc::new(Mutex::new(audio)),
             audio: Mutex::new(AudioConfig::default()),
             audio_active: AtomicBool::new(true),
+            unbuffered: AtomicBool::new(false),
         });
         let me = inner.clone();
         let thread = std::thread::Builder::new()
@@ -2256,6 +2317,21 @@ mod tests {
         assert_eq!(AudioMode::from_setting(7), AudioMode::DirectSound);
         assert!(AudioConfig::default().use_default_config);
         assert!(AudioFormat::Aac.encoded() && !AudioFormat::WaveFloat.encoded());
+    }
+
+    /// `SetupBuffering` : réglage, et détection des périphériques lents.
+    #[test]
+    fn mise_en_tampon() {
+        assert_eq!(Buffering::from_setting(0), Buffering::Auto);
+        assert_eq!(Buffering::from_setting(1), Buffering::On);
+        assert_eq!(Buffering::from_setting(2), Buffering::Off);
+        assert_eq!(Buffering::from_setting(5), Buffering::Off);
+        let c = |name: &str, format| VideoConfig { name: name.into(), format, ..VideoConfig::default() };
+        assert!(is_delayed_device(&c("Cam", crate::dshow::format::H264)));
+        assert!(!is_delayed_device(&c("Cam", crate::dshow::format::MJPEG)));
+        assert!(is_delayed_device(&c("Elgato Game Capture HD60", crate::dshow::format::YUY2)));
+        assert!(is_delayed_device(&c("AVerMedia Stream Engine", crate::dshow::format::NV12)));
+        assert!(!is_delayed_device(&c("Elgato 4K Pro", crate::dshow::format::NV12)));
     }
 
     #[test]

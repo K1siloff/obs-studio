@@ -474,7 +474,7 @@ mod tests {
                     format: fmt,
                     ..VideoConfig::default()
                 };
-                Some((video, audio))
+                Some(crate::dshowcap::Activation { video, audio, buffering: crate::dshowcap::Buffering::Off })
             }));
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             let mut got = None;
@@ -496,6 +496,7 @@ mod tests {
                 o => panic!("issue {o:?}"),
             }
             assert!(!cap.audio_active(), "pas de son : source muette pour le mixeur");
+            assert!(cap.unbuffered());
             eprintln!("format {fmt} : {} octets reçus et identiques", data.len());
             cap.deactivate();
             while cap.done() < 2 {
