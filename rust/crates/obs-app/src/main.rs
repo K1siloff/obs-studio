@@ -78,6 +78,7 @@ mod settings_hotkeys;
 mod settings_output;
 mod settings_stream;
 mod slideshow;
+mod stinger;
 mod stream_checks;
 mod streaming;
 mod streaming_ui;
@@ -1060,6 +1061,7 @@ impl App {
     /// commutateur…) y passe avec la transition choisie (`TransitionToScene`).
     fn follow_program_video(&mut self) {
         let levels = self.profile.as_ref().map(|p| (p.fps_frac, p.sdr_white));
+        let channels = self.output_channels;
         let Some(v) = self.video.as_mut() else { return };
         if let Some((fps, sdr_white)) = levels {
             v.fps = fps;
@@ -1072,6 +1074,7 @@ impl App {
         v.watch_items(l);
         v.tick_slideshows(l);
         v.tick_media(l);
+        v.tick_stingers(l, channels);
         // Fondu vers le noir : le programme reste noir.
         if self.ftb.is_some() {
             return;

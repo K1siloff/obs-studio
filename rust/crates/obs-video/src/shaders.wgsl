@@ -390,6 +390,21 @@ fn fs_luma_wipe(v: VertOut) -> @location(0) vec4<f32> {
     return mix(a_color, b_color, alpha);
 }
 
+// stinger_matte_transition.effect (PSStingerMatte) : luminance Rec. 709 du
+// cache (inversée si p.x), A et B mêlés, puis linéarisés.
+@fragment
+fn fs_stinger_matte(v: VertOut) -> @location(0) vec4<f32> {
+    let a_color = textureSample(image, samp, v.uv);
+    let b_color = textureSample(image_b, samp, v.uv);
+    let matte_color = textureSample(image_l, samp, v.uv);
+    var matte_luma = (matte_color.x * 0.2126) + (matte_color.y * 0.7152) + (matte_color.z * 0.0722);
+    if u.p.x > 0.5 {
+        matte_luma = 1.0 - matte_luma;
+    }
+    let rgba = mix(a_color, b_color, matte_luma);
+    return vec4<f32>(srgb_nonlinear_to_linear(rgba.rgb), rgba.a);
+}
+
 // -------------------------------------------------------------- filtres vidéo
 // obs-filters : chaque filtre lit le rendu de sa cible (`filter_texrender`,
 // prémultiplié) et le dessine avec son effet (`obs_source_process_filter_end`).

@@ -4061,6 +4061,155 @@ fn source_media_lecture_reelle() {
     wait_for(&mut h, "arrêt", |h| state(h) == MediaState::Stopped && px(h) == [0xD1, 0xD1, 0xD1]);
 }
 
+/// Vidéo de stinger d'une seconde (30 images) en FFV1 avec alpha et un son
+/// AAC ; `pixel(x, y)` donne chaque point. `None` sans les DLL FFmpeg.
+fn stinger_clip(dir: &Path, name: &str, size: (u32, u32), pixel: impl Fn(u32, u32) -> [u8; 4]) -> Option<String> {
+    use obs_platform::encode::{AudioSpec, ColorSpace, Spec, VideoSpec, Writer};
+    let bin = crate::encoder_props::obs_bin_dir()?;
+    let clip = dir.join(name);
+    let spec = Spec {
+        url: clip.to_string_lossy().into_owned(),
+        format: None,
+        muxer: String::new(),
+        video: Some(VideoSpec {
+            codec: "ffv1".into(),
+            width: size.0,
+            height: size.1,
+            fps: (30, 1),
+            options: Vec::new(),
+            color: ColorSpace::Bt709,
+            full_range: false,
+            pix_fmt: "yuva420p".into(),
+        }),
+        audio: vec![AudioSpec {
+            codec: "aac".into(),
+            sample_rate: 48000,
+            channels: 2,
+            bitrate: 160,
+            title: String::new(),
+            options: Vec::new(),
+        }],
+    };
+    let mut w = Writer::open(&bin, &spec).expect("FFV1 + AAC");
+    let mut img = Vec::with_capacity((size.0 * size.1 * 4) as usize);
+    for y in 0..size.1 {
+        for x in 0..size.0 {
+            img.extend_from_slice(&pixel(x, y));
+        }
+    }
+    for f in 0..30 {
+        w.video(&img, size.0, size.1, f).unwrap();
+    }
+    let tone: Vec<f32> = (0..48000).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 48000.0).sin() * 0.5).collect();
+    for k in 0..10 {
+        let part = &tone[k * 4800..(k + 1) * 4800];
+        w.audio(0, &[part, part], (k * 4800) as i64).unwrap();
+    }
+    w.finish().unwrap();
+    Some(clip.to_string_lossy().replace('\\', "/"))
+}
+
+/// Stinger joué pour de vrai : sa vidéo par-dessus le programme, A puis B
+/// sous la partie transparente au point de transition (500 ms d'une vidéo
+/// d'une seconde : 40 % de 1 250 ms), durée fixe de la vidéo plus 250 ms,
+/// son de la vidéo vers les pistes ; puis un cache de piste côte à côte
+/// (moitié blanche : la scène d'arrivée, moitié noire : celle de départ).
+#[test]
+fn stinger_reel() {
+    let dir = fixture();
+    let green_top = |_: u32, y: u32| if y < 24 { [0u8, 255, 0, 255] } else { [0, 0, 0, 0] };
+    let Some(clip) = stinger_clip(&dir, "stinger.mkv", (64, 48), green_top) else {
+        eprintln!("DLL FFmpeg d'OBS absentes : test sauté");
+        return;
+    };
+    // Gauche : stinger transparent ; droite : cache blanc en haut, noir en bas.
+    let matte = |x: u32, y: u32| {
+        if x < 64 {
+            [0u8, 0, 0, 0]
+        } else if y < 24 {
+            [255, 255, 255, 255]
+        } else {
+            [0, 0, 0, 255]
+        }
+    };
+    let matte_clip = stinger_clip(&dir, "cache.mkv", (128, 48), matte).unwrap();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Bleu", "uuid": "00000000-0000-4000-8000-0000000000b1", "id": "color_source",
+        "versioned_id": "color_source_v3", "settings": {"color": 0xFFFF0000u32}
+    }));
+    json["sources"][1]["settings"]["items"] = serde_json::json!([
+        {"name": "Bleu", "source_uuid": "00000000-0000-4000-8000-0000000000b1", "id": 1, "visible": true, "locked": false}
+    ]);
+    json["transitions"] = serde_json::json!([
+        {"name": "Stinger", "id": "obs_stinger_transition", "settings": {"path": clip, "transition_point": 500}},
+        {"name": "Cache", "id": "obs_stinger_transition", "settings": {"path": matte_clip, "transition_point": 500,
+         "track_matte_enabled": true, "track_matte_layout": 0, "preload": true}}
+    ]);
+    json["current_transition"] = "Stinger".into();
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    let out = crate::video::Video::OUTPUT;
+    let at = |h: &Harness<'static, App>, y: usize| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
+        let i = (y * w as usize + 960) * 4;
+        [img[i], img[i + 1], img[i + 2]]
+    };
+    let gray = |c: [u8; 3]| c.iter().all(|&v| v.abs_diff(0xD1) <= 2);
+    let green = |c: [u8; 3]| c[0] < 40 && c[1] > 200 && c[2] < 40;
+    let blue = |c: [u8; 3]| c[0] < 40 && c[1] < 40 && c[2] > 200;
+    assert!(gray(at(&h, 200)) && gray(at(&h, 900)));
+    // Vidéos ouvertes au chargement, image d'attente prête (comme OBS).
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    h.run_steps(1);
+    let t0 = std::time::Instant::now();
+    h.state_mut().pick_scene("B".into());
+    wait_for(&mut h, "vidéo du stinger", |h| green(at(h, 200)));
+    assert!(gray(at(&h, 900)), "A sous la vidéo avant le point : {:?}", at(&h, 900));
+    wait_for(&mut h, "B au point de transition", |h| blue(at(h, 900)));
+    let switch = t0.elapsed().as_millis();
+    assert!((380..=900).contains(&switch), "point de transition à {switch} ms");
+    assert!(green(at(&h, 200)), "vidéo toujours là : {:?}", at(&h, 200));
+    // Son du programme, fondu sortant puis entrant : A s'est tue au point.
+    let pa = h.state().video.as_ref().unwrap().program_audio().unwrap();
+    let (_, ma, mb) = pa.b.expect("transition en cours");
+    assert_eq!(ma, 0.0);
+    assert!((0.0..=1.0).contains(&mb), "{mb}");
+    // Son de la vidéo dans sa voie vers les pistes.
+    let audio = h.state().video.as_ref().unwrap().stinger_audio();
+    assert_eq!(audio.len(), 2, "un stinger par transition de la collection");
+    let (uuid, _, playing) = audio.iter().find(|a| a.2).cloned().expect("stinger en cours");
+    assert!(playing);
+    wait_for(&mut h, "son du stinger", |_| crate::audio::feed_format(&uuid) == Some((48000, 2)));
+    // Vidéo finie (image effacée) : B ; la transition dure encore jusqu'à
+    // 1 250 ms (vidéo + 250 ms).
+    wait_for(&mut h, "fin de la vidéo", |h| blue(at(h, 200)));
+    wait_for(&mut h, "fin du stinger", |h| !h.state().video.as_ref().unwrap().program_transitioning());
+    let total = t0.elapsed().as_millis();
+    assert!((1200..=2500).contains(&total), "durée {total} ms");
+
+    // Cache de piste, vidéo préchargée en RAM : de B (bleu) vers A (gris).
+    h.state_mut().doc.as_mut().unwrap().set_transition("Cache", 300);
+    h.state_mut().refresh();
+    h.run_steps(2);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    h.run_steps(1);
+    h.state_mut().pick_scene("A".into());
+    wait_for(&mut h, "cache : arrivée en haut", |h| gray(at(h, 200)));
+    assert!(blue(at(&h, 900)), "départ en bas : {:?}", at(&h, 900));
+    // Vidéo finie : B directement (`matte_rendered`), puis fin.
+    wait_for(&mut h, "fin du cache", |h| gray(at(h, 900)));
+    wait_for(&mut h, "fin de la transition", |h| !h.state().video.as_ref().unwrap().program_transitioning());
+    assert!(gray(at(&h, 200)) && gray(at(&h, 900)));
+}
+
 /// Entrées média par obs-websocket : état, position, actions refusées ou
 /// faites, événements de lecture et d'action.
 #[test]

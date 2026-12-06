@@ -117,6 +117,8 @@ enum Shader {
     FadeToColor,
     /// `luma_wipe_transition.effect`
     LumaWipe,
+    /// `stinger_matte_transition.effect` (technique StingerMatte).
+    StingerMatte,
     /// `crop_filter.effect` avec bord transparent.
     DrawBorder,
     BicubicUndistort,
@@ -157,6 +159,7 @@ impl Shader {
             Shader::Swipe => "fs_swipe",
             Shader::FadeToColor => "fs_fade_to_color",
             Shader::LumaWipe => "fs_luma_wipe",
+            Shader::StingerMatte => "fs_stinger_matte",
             Shader::DrawBorder => "fs_draw_border",
             Shader::BicubicUndistort => "fs_bicubic_undistort",
             Shader::LanczosUndistort => "fs_lanczos_undistort",
@@ -302,6 +305,9 @@ pub enum TransitionFx {
     FadeToColor { color: u32, switch_point: f32, t: f32 },
     /// `luma_wipe_callback` : image de balayage (niveaux de gris).
     LumaWipe { image: TexId, invert: bool, softness: f32, t: f32 },
+    /// `stinger_matte_render` : A et B mêlés par la luminance du cache de
+    /// piste (`Transition::matte`), inversée ou non.
+    StingerMatte { invert: bool },
 }
 
 /// `cubic_ease_in_out` (easings.h)
@@ -334,6 +340,9 @@ pub struct Transition {
     /// quand la source manque.
     pub a: Option<Vec<Node>>,
     pub b: Option<Vec<Node>>,
+    /// Cache de piste du stinger (`matte_tex`), rendu à la taille de la
+    /// transition sur un fond vidé.
+    pub matte: Option<Vec<Node>>,
     pub fx: TransitionFx,
 }
 
@@ -1021,15 +1030,15 @@ fn record(
 ) {
     // Calques d'abord.
     let mut layer_index: Vec<Option<usize>> = Vec::with_capacity(nodes.len());
-    // Transitions : textures de A et de B.
-    let mut trans_index: Vec<(Src, Src)> = Vec::with_capacity(nodes.len());
+    // Transitions : textures de A, de B et du cache.
+    let mut trans_index: Vec<(Src, Src, Src)> = Vec::with_capacity(nodes.len());
     for n in nodes {
         if let Node::Layer(l) = n {
             let i = layers.len();
             layers.push((l.width, l.height, false));
             record(&l.children, Some(i), (l.width.max(1), l.height.max(1)), false, passes, uniforms, layers);
             layer_index.push(Some(i));
-            trans_index.push((Src::None, Src::None));
+            trans_index.push((Src::None, Src::None, Src::None));
         } else if let Node::Filter(f) = n {
             let i = layers.len();
             layers.push((f.in_width, f.in_height, f.hdr_in));
@@ -1048,7 +1057,7 @@ fn record(
             } else {
                 layer_index.push(Some(i));
             }
-            trans_index.push((Src::None, Src::None));
+            trans_index.push((Src::None, Src::None, Src::None));
         } else if let Node::Transition(tr) = n {
             let mut child = |c: &Option<Vec<Node>>| match c {
                 Some(children) => {
@@ -1061,11 +1070,12 @@ fn record(
             };
             let a = child(&tr.a);
             let b = child(&tr.b);
+            let m = child(&tr.matte);
             layer_index.push(None);
-            trans_index.push((a, b));
+            trans_index.push((a, b, m));
         } else {
             layer_index.push(None);
-            trans_index.push((Src::None, Src::None));
+            trans_index.push((Src::None, Src::None, Src::None));
         }
     }
     let first = passes.len();
@@ -1083,7 +1093,7 @@ fn record(
         uv: [0.0, 0.0, 1.0, 1.0],
         ..Default::default()
     };
-    for ((n, li), (ta, tb)) in nodes.iter().zip(layer_index).zip(trans_index) {
+    for ((n, li), (ta, tb, tm)) in nodes.iter().zip(layer_index).zip(trans_index) {
         match n {
             Node::Solid { xf, width, height, color, blend, srgb } => {
                 let mut u = base(xf, *width, *height);
@@ -1194,6 +1204,12 @@ fn record(
                     TransitionFx::LumaWipe { image, invert, softness, t } => {
                         u.p = [t, if invert { 1.0 } else { 0.0 }, softness, 0.0];
                         (Shader::LumaWipe, true, true, ta, tb, Src::Tex(image))
+                    }
+                    TransitionFx::StingerMatte { invert } => {
+                        // Espace sRGB : fondu non linéaire (`a_tex`, `b_tex`
+                        // lus tels quels), puis linéarisé.
+                        u.p[0] = if invert { 1.0 } else { 0.0 };
+                        (Shader::StingerMatte, false, true, ta, tb, tm)
                     }
                 };
                 uniforms.push(u);

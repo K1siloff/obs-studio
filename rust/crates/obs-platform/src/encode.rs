@@ -455,6 +455,19 @@ impl MediaReader {
         }
     }
 
+    /// `mp_media_get_frames` : nombre d'images du flux vidéo
+    /// (`nb_frames`, sinon estimé par la durée et `avg_frame_rate`).
+    pub fn nb_frames(&self) -> i64 {
+        #[cfg(windows)]
+        {
+            self.inner.nb_frames()
+        }
+        #[cfg(not(windows))]
+        {
+            0
+        }
+    }
+
     /// Image (`video`) ou bloc de son suivant ; `None` à la fin du flux.
     pub fn next(&mut self, video: bool) -> Option<MediaFrame> {
         #[cfg(windows)]
@@ -1806,6 +1819,8 @@ mod imp {
     const AVSEEK_FLAG_BACKWARD: c_int = 1;
     const AVSEEK_FLAG_FRAME: c_int = 8;
     const AV_NOPTS_VALUE: i64 = i64::MIN;
+    const ST_NB_FRAMES: usize = 56;
+    const ST_AVG_FRAME_RATE: usize = 88;
 
     use super::MediaFrame as Decoded;
 
@@ -1980,6 +1995,27 @@ mod imp {
             // SAFETY : contexte ouvert.
             let d = unsafe { get::<i64>(self.fmt, FMT_DURATION) };
             if d == AV_NOPTS_VALUE { 0 } else { d.max(0) }
+        }
+
+        /// `mp_media_get_frames`.
+        pub(crate) fn nb_frames(&self) -> i64 {
+            // SAFETY : contexte ouvert ; champs d'AVStream de FFmpeg 8.
+            unsafe {
+                let idx = (self.a.av_find_best_stream)(self.fmt, AVMEDIA_TYPE_VIDEO, -1, -1, std::ptr::null_mut(), 0);
+                if idx < 0 {
+                    log::warn!("MP: Getting number of frames failed: No video stream in media file!");
+                    return 0;
+                }
+                let st = *get::<*const Ptr>(self.fmt, FMT_STREAMS).add(idx as usize);
+                let n = get::<i64>(st, ST_NB_FRAMES);
+                if n > 0 {
+                    return n;
+                }
+                log::debug!("MP: nb_frames not set, estimating using frame rate and duration");
+                let r = get::<Rational>(st, ST_AVG_FRAME_RATE);
+                let d = get::<i64>(self.fmt, FMT_DURATION);
+                (d as f64 / 1_000_000.0 * f64::from(r.num) / f64::from(r.den)).ceil() as i64
+            }
         }
 
         /// `fmt->start_time` en µs (0 si inconnu).
@@ -2339,6 +2375,10 @@ mod tests {
         assert!(r.has(true) && r.has(false));
         let d = r.duration_us();
         assert!((1_900_000..=2_150_000).contains(&d), "durée {d}");
+        // Matroska ne range pas `nb_frames` : estimation par la durée et
+        // `avg_frame_rate` (près de 30 images/s, base à la milliseconde).
+        let n = r.nb_frames();
+        assert!((60..=63).contains(&n), "images estimées {n}");
         assert!(r.start_us().abs() < 100_000, "début {}", r.start_us());
         let mut last = -1i64;
         let mut n = 0;
@@ -2392,6 +2432,39 @@ mod tests {
         drop(r);
         let _ = std::fs::remove_file(&tmp);
         assert!(MediaReader::open(&dir, &path, "", "", None).is_err());
+    }
+
+    /// MP4 : `nb_frames` rangé dans le fichier (`mp_media_get_frames`).
+    #[test]
+    fn nombre_d_images_mp4() {
+        let Some(dir) = bin() else { return };
+        let tmp = std::env::temp_dir().join(format!("obs-rs-frames-{}.mp4", std::process::id()));
+        let spec = Spec {
+            url: tmp.to_string_lossy().into_owned(),
+            format: None,
+            muxer: String::new(),
+            video: Some(VideoSpec {
+                codec: "libx264".into(),
+                width: 32,
+                height: 32,
+                fps: (25, 1),
+                options: vec![("preset".into(), "veryfast".into())],
+                color: ColorSpace::Bt709,
+                full_range: false,
+                pix_fmt: "yuv420p".into(),
+            }),
+            audio: Vec::new(),
+        };
+        let mut w = Writer::open(&dir, &spec).expect("ouverture");
+        let px: Vec<u8> = [10u8, 200, 30, 255].repeat(32 * 32);
+        for f in 0..37 {
+            w.video(&px, 32, 32, f).expect("image");
+        }
+        w.finish().expect("fin");
+        let r = MediaReader::open(&dir, &tmp.to_string_lossy(), "", "", None);
+        let _ = std::fs::remove_file(&tmp);
+        let r = r.expect("lecture");
+        assert_eq!(r.nb_frames(), 37);
     }
 
     /// Rappel d'interruption posé (positions d'`AVFormatContext` vérifiées

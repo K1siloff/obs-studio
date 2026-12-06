@@ -246,6 +246,7 @@ fn transition(e: &mut Engine, fx: TransitionFx, a: bool, b: bool) -> Vec<u8> {
         height: 4,
         a: a.then(|| solid(0xFF0000FF)),
         b: b.then(|| solid(0xFFFF0000)),
+        matte: None,
         fx,
     };
     e.render(&t, &[Node::Transition(Box::new(tr))]);
@@ -307,6 +308,39 @@ fn transitions_d_obs() {
     let img = transition(&mut e, fx, true, true);
     assert_eq!(px(&img, 8, 1, 1), [255, 0, 0, 255]);
     assert_eq!(px(&img, 8, 6, 1), [0, 0, 255, 255]);
+}
+
+/// `stinger_matte_render` : blanc du cache → B, noir → A ; inversé, l'inverse.
+#[test]
+fn cache_de_piste_du_stinger() {
+    let Some(mut e) = engine() else { return };
+    let t = e.create_target(8, 4);
+    let solid = |x: f32, w: f32, c: u32| Node::Solid {
+        xf: Affine2 { tx: x, ..Affine2::IDENTITY },
+        width: w,
+        height: 4.0,
+        color: color_srgb(c),
+        blend: Blend::Straight,
+        srgb: true,
+    };
+    for invert in [false, true] {
+        let tr = Transition {
+            xf: Affine2::IDENTITY,
+            width: 8,
+            height: 4,
+            a: Some(vec![solid(0.0, 8.0, 0xFF0000FF)]),
+            b: Some(vec![solid(0.0, 8.0, 0xFFFF0000)]),
+            // Moitié gauche blanche, moitié droite noire.
+            matte: Some(vec![solid(0.0, 4.0, 0xFFFFFFFF), solid(4.0, 4.0, 0xFF000000)]),
+            fx: TransitionFx::StingerMatte { invert },
+        };
+        e.render(&t, &[Node::Transition(Box::new(tr))]);
+        let img = e.read(&t);
+        let (left, right) =
+            if invert { ([255, 0, 0, 255], [0, 0, 255, 255]) } else { ([0, 0, 255, 255], [255, 0, 0, 255]) };
+        assert_eq!(px(&img, 8, 1, 1), left, "inversé : {invert}");
+        assert_eq!(px(&img, 8, 6, 1), right, "inversé : {invert}");
+    }
 }
 
 #[test]

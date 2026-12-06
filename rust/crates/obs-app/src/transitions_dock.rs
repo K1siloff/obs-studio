@@ -58,6 +58,8 @@ pub(crate) struct TransPreview {
     /// `direction` d'OBS inversé : faux, le prochain essai va de A vers B.
     back: bool,
     running: Option<(Instant, u32)>,
+    /// La transition vient de finir (`transition_stop`).
+    ended: bool,
     /// Réglages de la dernière image : un changement remet l'aperçu sur A.
     settings: Option<Data>,
 }
@@ -78,6 +80,7 @@ impl TransPreview {
         if t >= 1.0 {
             self.shown_b = !self.shown_b;
             self.running = None;
+            self.ended = true;
             return None;
         }
         Some(t)
@@ -121,6 +124,13 @@ impl App {
     ) {
         p.follow(settings);
         let t = p.time();
+        let stinger = id == "obs_stinger_transition";
+        if std::mem::take(&mut p.ended)
+            && stinger
+            && let Some(v) = video.as_mut()
+        {
+            v.preview_stinger_stop(key);
+        }
         let width = ui.available_width();
         let height = (width * base.height as f32 / base.width.max(1) as f32).min(220.0);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
@@ -139,6 +149,11 @@ impl App {
         }
         ui.add_space(6.0);
         if ui.button(format!("{}  Prévisualiser la transition", icon::PLAY)).clicked() {
+            // Durée fixe du stinger : sa vidéo plus 250 ms.
+            let ms = match video.as_mut() {
+                Some(v) if stinger => v.preview_stinger_start(key, settings),
+                _ => ms,
+            };
             p.click(ms);
         }
     }

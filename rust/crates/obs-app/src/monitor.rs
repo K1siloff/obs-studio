@@ -116,7 +116,9 @@ impl Monitor {
     }
 
     /// Une image : sources écoutées, périphérique, déduplication.
-    pub fn tick(&mut self, device_id: &str, strips: &[Strip]) {
+    /// `extra` : sources sans tranche écoutées (vidéos des stingers en
+    /// cours, volume 1).
+    pub fn tick(&mut self, device_id: &str, strips: &[Strip], extra: &[String]) {
         let mut listened: Vec<&Strip> = Vec::new();
         let mut dup: Option<(String, u32)> = None;
         for s in strips {
@@ -133,7 +135,7 @@ impl Monitor {
             }
         }
         mixbus::global().set_dedup(dup);
-        if listened.is_empty() {
+        if listened.is_empty() && extra.is_empty() {
             if self.stream.is_some() {
                 self.close();
             }
@@ -157,14 +159,26 @@ impl Monitor {
             // `user_volume` : le curseur, sourdine ignorée.
             bus.set_input(&s.uuid, InputCfg { gain: s.fader.mul(), mixers: 1, ..InputCfg::default() });
         }
-        bus.retain(|u| listened.iter().any(|s| s.uuid == u));
+        for u in extra {
+            bus.set_input(u, InputCfg { mixers: 1, ..InputCfg::default() });
+        }
+        bus.retain(|u| listened.iter().any(|s| s.uuid == u) || extra.iter().any(|e| e == u));
     }
 }
 
 impl App {
     pub(crate) fn monitor_tick(&mut self) {
         let id = self.profile.as_ref().map_or("default", |p| p.monitor_id.as_str()).to_owned();
-        self.monitor.tick(&id, &self.strips);
+        let extra: Vec<String> = self
+            .video
+            .as_ref()
+            .map(|v| v.stinger_audio())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, monitored, playing)| *monitored && *playing)
+            .map(|(u, _, _)| u)
+            .collect();
+        self.monitor.tick(&id, &self.strips, &extra);
     }
 }
 

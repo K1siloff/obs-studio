@@ -44,6 +44,19 @@ impl RecUi {
     }
 }
 
+/// Pondération du son des sources de scène vers les sorties.
+pub(crate) struct ProgramFade {
+    parts: Vec<(std::collections::HashSet<String>, f32)>,
+}
+
+impl ProgramFade {
+    /// Coefficient d'une source : somme de ceux des scènes qui la
+    /// contiennent ; 0 hors du programme.
+    pub(crate) fn of(&self, uuid: &str) -> f32 {
+        self.parts.iter().filter(|(set, _)| set.contains(uuid)).map(|(_, k)| *k).sum()
+    }
+}
+
 impl App {
     pub(crate) fn recording_active(&self) -> bool {
         self.rec_ui.rec.is_some()
@@ -202,11 +215,13 @@ impl App {
     /// sorties (enregistrement et diffusion).
     pub(crate) fn sync_output_inputs(&self) {
         let bus = crate::mixbus::global();
+        let fade = self.program_fade();
         for s in &self.strips {
+            let k = if s.global { 1.0 } else { fade.as_ref().map_or(1.0, |f| f.of(&s.uuid)) };
             bus.set_input(
                 &s.uuid,
                 crate::mixbus::InputCfg {
-                    gain: s.fader.mul(),
+                    gain: s.fader.mul() * k,
                     mixers: s.props.mixers,
                     to_outputs: true,
                     sync_ns: s.props.sync,
@@ -214,8 +229,34 @@ impl App {
                 },
             );
         }
-        let keep: std::collections::HashSet<&str> = self.strips.iter().map(|s| s.uuid.as_str()).collect();
+        // Vidéos des stingers : volume 1 dans toutes les pistes.
+        let stingers = self.video.as_ref().map(|v| v.stinger_audio()).unwrap_or_default();
+        for (uuid, monitored, _) in &stingers {
+            bus.set_input(uuid, crate::mixbus::InputCfg { monitored: *monitored, ..Default::default() });
+        }
+        let mut keep: std::collections::HashSet<&str> = self.strips.iter().map(|s| s.uuid.as_str()).collect();
+        keep.extend(stingers.iter().map(|(u, _, _)| u.as_str()));
         bus.retain(|u| keep.contains(u));
+    }
+
+    /// Ce que le programme fait entendre des sources de scène
+    /// (`obs_transition_audio_render`) : celles de A, puis pendant une
+    /// transition A et B pondérées par `mix_a` et `mix_b` ; une source
+    /// présente dans les deux compte deux fois, comme dans libobs.
+    fn program_fade(&self) -> Option<ProgramFade> {
+        let pa = self.video.as_ref()?.program_audio()?;
+        let l = self.loaded.as_ref().ok()?;
+        let members = |uuid: &Option<String>| -> std::collections::HashSet<String> {
+            uuid.as_ref()
+                .and_then(|u| l.source(u))
+                .map(|s| l.sources_in_scene(&s.name).into_iter().map(|s| s.uuid.clone()).collect())
+                .unwrap_or_default()
+        };
+        let a = members(&pa.a);
+        Some(match pa.b {
+            None => ProgramFade { parts: vec![(a, 1.0)] },
+            Some((b, ma, mb)) => ProgramFade { parts: vec![(a, ma), (members(&b), mb)] },
+        })
     }
 
     /// Chaque image : image due rendue et relue, erreurs et disque

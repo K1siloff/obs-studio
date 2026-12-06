@@ -112,6 +112,8 @@ struct Shared {
     is_local: bool,
     destroy_media: bool,
     reconnecting: bool,
+    /// `is_track_matte` : l'image reste à la fin (le cache la lit).
+    is_track_matte: bool,
     name: String,
 }
 
@@ -122,7 +124,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// `media_stopped` : fin du média, arrêt ou échec du lecteur.
 fn media_stopped(shared: &Mutex<Shared>) {
     let mut s = lock(shared);
-    if s.clear_on_end {
+    if s.clear_on_end && !s.is_track_matte {
         s.screen.output(None);
     }
     if s.close_when_inactive || !s.is_local {
@@ -160,6 +162,8 @@ struct Ctl {
     looping: bool,
     stopping: bool,
     reconnecting: bool,
+    /// `preload_frame` : la source redemande l'image d'attente.
+    preload_frame: bool,
     /// Sémaphore (`os_sem_post` / `os_sem_wait`).
     sem: u32,
 }
@@ -169,6 +173,8 @@ struct Ctl {
 struct Info {
     has_video: bool,
     duration_us: i64,
+    /// `mp_media_get_frames`.
+    nb_frames: i64,
     /// `mp_media_get_base_pts`, en nanosecondes.
     base_pts: i64,
 }
@@ -185,6 +191,12 @@ struct Open {
     /// `force_range` : 0 celle du fichier, 1 limitée, 2 complète.
     range: i64,
     uuid: String,
+    /// `request_preload` (stinger) : l'image d'attente n'est donnée qu'à
+    /// la demande (`mp_media_preload_frame`).
+    request_preload: bool,
+    /// `full_decode` d'un fichier local : tout le média décodé en mémoire
+    /// à l'ouverture (`is_cached`, `mp_cache`).
+    full_decode: bool,
 }
 
 /// Un média en lecture (`media_playback_t`) : son fil vit avec lui.
@@ -195,6 +207,7 @@ pub(crate) struct Player {
     abort: Arc<AtomicBool>,
     info: Arc<Mutex<Info>>,
     speed: i32,
+    request_preload: bool,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -203,6 +216,7 @@ impl Player {
         let ctl = Arc::new((Mutex::new(Ctl { reconnecting, ..Ctl::default() }), Condvar::new()));
         let info = Arc::new(Mutex::new(Info::default()));
         let speed = o.speed;
+        let request_preload = o.request_preload;
         let abort = Arc::new(AtomicBool::new(false));
         let (c, i, ab) = (ctl.clone(), info.clone(), abort.clone());
         let thread = std::thread::Builder::new()
@@ -215,7 +229,7 @@ impl Player {
             })
             .map_err(|e| log::warn!("MP: Could not create media thread: {e}"))
             .ok()?;
-        Some(Self { ctl, abort, info, speed, thread: Some(thread) })
+        Some(Self { ctl, abort, info, speed, request_preload, thread: Some(thread) })
     }
 
     fn with(&self, f: impl FnOnce(&mut Ctl)) {
@@ -268,6 +282,18 @@ impl Player {
                 c.seek_pos = ms * 1000;
             }
         });
+    }
+
+    /// `mp_media_preload_frame` : l'image d'attente redonnée à la source.
+    fn preload_frame(&self) {
+        if self.request_preload {
+            self.with(|c| c.preload_frame = true);
+        }
+    }
+
+    /// `mp_media_get_frames`.
+    fn nb_frames(&self) -> i64 {
+        lock(&self.info).nb_frames
     }
 
     /// `mp_media_set_looping`.
@@ -325,6 +351,77 @@ impl Dec {
     }
 }
 
+/// Image ou bloc décodé, prêt à jouer.
+#[derive(Clone)]
+enum Frame {
+    Video { frame: Arc<VideoFrame>, pts: Option<i64>, duration: i64, key: bool },
+    Audio { rate: u32, planes: Vec<Vec<f32>>, pts: Option<i64>, duration: i64 },
+}
+
+impl From<MediaFrame> for Frame {
+    fn from(f: MediaFrame) -> Self {
+        match f {
+            MediaFrame::Video { width, height, rgba, pts, duration, key } => {
+                Frame::Video { frame: Arc::new(VideoFrame { width, height, rgba }), pts, duration, key }
+            }
+            MediaFrame::Audio { rate, planes, pts, duration } => Frame::Audio { rate, planes, pts, duration },
+        }
+    }
+}
+
+impl Frame {
+    fn pts(&self) -> Option<i64> {
+        match self {
+            Frame::Video { pts, .. } | Frame::Audio { pts, .. } => *pts,
+        }
+    }
+}
+
+/// Média décodé en entier à l'ouverture (`mp_cache`, « Précharger la
+/// vidéo en RAM ») : la lecture puise dans la mémoire.
+struct Cache {
+    frames: [Vec<Frame>; 2],
+    pos: [usize; 2],
+    duration_us: i64,
+}
+
+impl Cache {
+    /// `mp_cache_init` : tout le fichier décodé.
+    fn fill(r: &mut MediaReader) -> Self {
+        let mut frames: [Vec<Frame>; 2] = Default::default();
+        for (i, video) in [(0, true), (1, false)] {
+            if r.has(video) {
+                while let Some(f) = r.next(video) {
+                    frames[i].push(f.into());
+                }
+            }
+        }
+        Self { frames, pos: [0, 0], duration_us: r.duration_us() }
+    }
+
+    fn next(&mut self, video: bool) -> Option<Frame> {
+        let i = usize::from(!video);
+        let f = self.frames[i].get(self.pos[i])?.clone();
+        self.pos[i] += 1;
+        Some(f)
+    }
+
+    /// `seek_to` du cache : première image (et premier bloc) dont
+    /// l'horodatage atteint `pos`, sinon la dernière.
+    fn seek(&mut self, pos_us: i64) {
+        if pos_us > self.duration_us {
+            log::warn!("MP: Invalid seek position");
+            return;
+        }
+        let pos_ns = pos_us.saturating_mul(1000);
+        for i in 0..2 {
+            let list = &self.frames[i];
+            self.pos[i] =
+                list.iter().position(|f| f.pts().is_some_and(|p| p >= pos_ns)).unwrap_or(list.len().saturating_sub(1));
+        }
+    }
+}
+
 /// Écart d'horodatage au-delà duquel une image passe tout de suite
 /// (`MAX_TS_VAR`).
 const MAX_TS_VAR: i64 = 2_000_000_000;
@@ -332,6 +429,11 @@ const MAX_TS_VAR: i64 = 2_000_000_000;
 /// L'état du fil (`mp_media_t` côté fil).
 struct Engine<'a> {
     r: MediaReader,
+    /// Média décodé en mémoire (`full_decode`).
+    cache: Option<Cache>,
+    /// Dernière image donnée à la source (`obsframe`), oubliée dès qu'une
+    /// autre se décode.
+    obsframe: Option<Arc<VideoFrame>>,
     has_video: bool,
     has_audio: bool,
     v: Dec,
@@ -382,11 +484,16 @@ impl Engine<'_> {
             let mut i = lock(info);
             i.has_video = r.has(true);
             i.duration_us = r.duration_us();
+            i.nb_frames = if r.has(true) { r.nb_frames() } else { 0 };
         }
+        // `is_cached` : fichier local et « Précharger la vidéo en RAM ».
+        let cache = (o.full_decode && o.is_local).then(|| Cache::fill(&mut r));
         let mut m = Engine {
             has_video: r.has(true),
             has_audio: r.has(false),
             r,
+            cache,
+            obsframe: None,
             v: Dec::default(),
             a: Dec::default(),
             base_ts: 0,
@@ -420,11 +527,12 @@ impl Engine<'_> {
             } else {
                 timeout = m.sleep();
             }
-            let (reset, kill, pause, seek, seek_pos, reset_time) = {
+            let (reset, kill, pause, seek, seek_pos, reset_time, preload_frame) = {
                 let mut c = lock(&ctl.0);
-                let v = (c.reset, c.kill, c.pause, c.seek, c.seek_pos, c.reset_ts);
+                let v = (c.reset, c.kill, c.pause, c.seek, c.seek_pos, c.reset_ts, c.preload_frame);
                 c.reset = false;
                 c.kill = false;
+                c.preload_frame = false;
                 c.seek = false;
                 c.reset_ts = false;
                 v
@@ -448,6 +556,13 @@ impl Engine<'_> {
             }
             if pause {
                 continue;
+            }
+            // Image d'attente redemandée (stinger) : celle qui attend.
+            if preload_frame
+                && !is_active
+                && let Some(f) = m.obsframe.clone()
+            {
+                m.preload_cb(f);
             }
             if is_active && !timeout {
                 if m.has_video {
@@ -487,7 +602,10 @@ impl Engine<'_> {
 
     /// `mp_decode_next` : image ou bloc suivant du flux, horodaté.
     fn decode_next(&mut self, video: bool) {
-        let f = self.r.next(video);
+        let f = match self.cache.as_mut() {
+            Some(c) => c.next(video),
+            None => self.r.next(video).map(Frame::from),
+        };
         let speed = i64::from(self.o.speed);
         let d = if video { &mut self.v } else { &mut self.a };
         let Some(f) = f else {
@@ -496,12 +614,12 @@ impl Engine<'_> {
         };
         let last_pts = d.frame_pts;
         let (pts, duration) = match f {
-            MediaFrame::Video { width, height, rgba, pts, duration, key } => {
-                d.video = Some(Arc::new(VideoFrame { width, height, rgba }));
+            Frame::Video { frame, pts, duration, key } => {
+                d.video = Some(frame);
                 d.key = key;
                 (pts, duration)
             }
-            MediaFrame::Audio { rate, planes, pts, duration } => {
+            Frame::Audio { rate, planes, pts, duration } => {
                 let n = planes.first().map_or(0, Vec::len) as i64;
                 d.audio = Some((rate, planes));
                 // `get_estimated_duration` du son.
@@ -529,6 +647,9 @@ impl Engine<'_> {
     /// `mp_media_prepare_frames`.
     fn prepare_frames(&mut self) -> bool {
         while !(self.ready_to_start()) {
+            // Un stinger interrompu peut redemander son image pendant
+            // qu'une autre se décode : elle n'est plus valable.
+            self.obsframe = None;
             if self.has_video && !self.v.ready && !self.v.eof {
                 self.decode_next(true);
             }
@@ -609,30 +730,35 @@ impl Engine<'_> {
             );
             return;
         }
+        self.obsframe = Some(frame.clone());
         if !self.o.is_local && !self.got_first_keyframe {
             if !self.v.key {
                 return;
             }
             self.got_first_keyframe = true;
         }
-        let mut s = lock(self.shared);
         if !preload {
             // `get_frame`.
-            s.screen.output(Some(frame));
+            lock(self.shared).screen.output(Some(frame));
         } else if self.seek_next_ts {
             // `seek_frame` : `obs_source_set_video_frame`.
-            s.screen.output(Some(frame));
-        } else {
-            // `preload_frame`.
-            if s.close_when_inactive {
-                return;
-            }
-            if s.clear_on_end || s.looping {
-                s.screen.preload = Some(frame);
-            }
-            drop(s);
-            self.reconnected();
+            lock(self.shared).screen.output(Some(frame));
+        } else if !self.o.request_preload {
+            self.preload_cb(frame);
         }
+    }
+
+    /// `preload_frame` de la source (`obs_source_preload_video`).
+    fn preload_cb(&self, frame: Arc<VideoFrame>) {
+        let mut s = lock(self.shared);
+        if s.close_when_inactive {
+            return;
+        }
+        if s.clear_on_end || s.looping {
+            s.screen.preload = Some(frame);
+        }
+        drop(s);
+        self.reconnected();
     }
 
     /// « Reconnected. » au premier son ou à la première image reçus après
@@ -664,7 +790,10 @@ impl Engine<'_> {
     /// `seek_to` : position en microsecondes.
     fn seek_to(&mut self, pos: i64) {
         if self.o.is_local {
-            self.r.seek(pos);
+            match self.cache.as_mut() {
+                Some(c) => c.seek(pos),
+                None => self.r.seek(pos),
+            }
         }
         if self.has_video && self.o.is_local {
             self.v.flush();
@@ -818,6 +947,8 @@ pub(crate) struct MediaSource {
     clear_on_end: bool,
     restart_on_activate: bool,
     is_stinger: bool,
+    is_track_matte: bool,
+    full_decode: bool,
     reconnect_delay_sec: i64,
     reconnect_at: Option<Instant>,
     /// Réglages appliqués (`ffmpeg_source_update` quand ils changent).
@@ -854,6 +985,8 @@ impl MediaSource {
             clear_on_end: false,
             restart_on_activate: false,
             is_stinger: false,
+            is_track_matte: false,
+            full_decode: false,
             reconnect_delay_sec: 10,
             reconnect_at: None,
             settings: None,
@@ -968,6 +1101,8 @@ impl MediaSource {
         self.is_local_file = is_local_file;
         self.seekable = settings.get_bool("seekable");
         self.is_stinger = is_stinger;
+        self.is_track_matte = settings.get_bool("is_track_matte");
+        self.full_decode = settings.get_bool("full_decode");
         self.input = Some(input.clone());
         self.input_format = input_format.clone();
         self.ffmpeg_options = Some(ffmpeg_options.clone());
@@ -977,6 +1112,7 @@ impl MediaSource {
             s.clear_on_end = self.clear_on_end;
             s.close_when_inactive = self.close_when_inactive;
             s.is_local = is_local_file;
+            s.is_track_matte = self.is_track_matte;
         }
         if self.media.is_some() && should_restart {
             self.media = None;
@@ -1044,6 +1180,8 @@ impl MediaSource {
             is_local,
             range: self.range,
             uuid: self.uuid.clone(),
+            request_preload: self.is_stinger,
+            full_decode: self.full_decode,
         };
         let reconnecting = lock(&self.shared).reconnecting;
         self.media = Player::create(o, reconnecting, self.shared.clone());
@@ -1159,6 +1297,27 @@ impl MediaSource {
             self.set_state(MediaState::Stopped);
         }
         self.emit(MediaEvent::Stopped);
+    }
+
+    /// `preload_first_frame` (procédure appelée par le stinger à la fin de
+    /// sa transition) : le cache s'efface, l'image d'attente revient.
+    pub(crate) fn preload_first_frame(&self) {
+        if self.is_track_matte {
+            self.output_video(None);
+        }
+        if let Some(m) = &self.media {
+            m.preload_frame();
+        }
+    }
+
+    /// `get_duration` (procédure) : durée en nanosecondes.
+    pub(crate) fn duration_ns(&self) -> i64 {
+        self.media.as_ref().map_or(0, |m| m.duration_us()) * 1000
+    }
+
+    /// `get_nb_frames` (procédure).
+    pub(crate) fn nb_frames(&self) -> i64 {
+        self.media.as_ref().map_or(0, Player::nb_frames)
     }
 
     /// `obs_source_media_get_duration`, en millisecondes.

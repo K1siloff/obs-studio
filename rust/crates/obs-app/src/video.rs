@@ -285,6 +285,14 @@ pub struct Video {
     slides: HashMap<String, crate::slideshow::SlideShow>,
     /// Sources média, par source.
     media: HashMap<String, MediaSlot>,
+    /// Stingers : transitions de la collection (`t\0<nom>`), des éléments
+    /// (`i\0<scène>\0<id>\0<affichage>`) et de l'aperçu des propriétés
+    /// (`p\0<clé>`).
+    stingers: HashMap<String, crate::stinger::Stinger>,
+    /// Textures des vidéos des stingers et de leurs caches, par uuid.
+    stinger_tex: HashMap<String, (TexId, u64)>,
+    /// Canaux de sortie du profil (voie du son des stingers).
+    audio_channels: usize,
     /// Signaux média des diaporamas pas encore relayés.
     slide_events: Vec<(String, crate::media::MediaEvent)>,
     /// États des filtres vidéo, par uuid de filtre.
@@ -387,6 +395,8 @@ struct Running {
     /// Mode manuel (barre en T) : valeur et cible (`transition_manual_val`,
     /// `transition_manual_target`), dernier tick.
     manual: Option<(f32, f32, std::time::Instant)>,
+    /// Clé du stinger qui joue cette transition.
+    stinger: Option<String>,
 }
 
 /// `calc_torquef` (math-extra.c)
@@ -455,6 +465,7 @@ impl Running {
             start: std::time::Instant::now(),
             duration: std::time::Duration::from_millis(u64::from(ms)),
             manual: None,
+            stinger: None,
         }
     }
 
@@ -475,12 +486,101 @@ impl Running {
 }
 
 /// Une transition à durée fixe nulle (`cut_transition`) bascule tout de
-/// suite ; le stinger, qui demande la lecture de sa vidéo, aussi.
+/// suite.
 fn instant(id: &str) -> bool {
     !matches!(
         id,
-        "fade_transition" | "slide_transition" | "swipe_transition" | "fade_to_color_transition" | "wipe_transition"
+        "fade_transition"
+            | "slide_transition"
+            | "swipe_transition"
+            | "fade_to_color_transition"
+            | "wipe_transition"
+            | STINGER
     )
+}
+
+const STINGER: &str = "obs_stinger_transition";
+
+/// Clé du stinger d'une transition de la collection.
+fn program_stinger_key(name: &str) -> String {
+    format!("t\u{0}{name}")
+}
+
+/// Clé du stinger d'affichage ou de masquage d'un élément.
+fn item_stinger_key(scene: &str, id: i64, show: bool) -> String {
+    format!("i\u{0}{scene}\u{0}{id}\u{0}{}", u8::from(show))
+}
+
+/// Clé du stinger de l'aperçu des propriétés `key`.
+fn preview_stinger_key(key: &str) -> String {
+    format!("p\u{0}{key}")
+}
+
+/// Texture de l'image affichée d'une source média
+/// (`obs_source_render_async_video`), envoyée quand elle change : alpha
+/// prémultiplié en gamma (`DrawNonlinearAlpha`), ou en linéaire.
+fn media_texture(
+    engine: &mut Engine,
+    next_id: &mut TexId,
+    src: &crate::media::MediaSource,
+    slot: &mut Option<(TexId, u64)>,
+) -> Option<((u32, u32), TexId)> {
+    let (cur, serial) = src.frame();
+    let f = cur?;
+    let id = match *slot {
+        Some((id, s)) if s == serial => id,
+        other => {
+            let id = other.map_or_else(
+                || {
+                    *next_id += 1;
+                    *next_id - 1
+                },
+                |(id, _)| id,
+            );
+            if f.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
+                engine.upload(id, f.width, f.height, &f.rgba);
+            } else {
+                let mut px = f.rgba.clone();
+                let how = if src.linear_alpha() { Alpha::PremultiplySrgb } else { Alpha::Premultiply };
+                premultiply(&mut px, how);
+                engine.upload(id, f.width, f.height, &px);
+            }
+            *slot = Some((id, serial));
+            id
+        }
+    };
+    Some(((f.width, f.height), id))
+}
+
+/// Image d'une source média dessinée à sa taille, puis par `xf`.
+fn media_node(size: (u32, u32), tex: TexId, xf: Affine2, srgb: bool) -> Node {
+    Node::Texture {
+        xf,
+        width: size.0 as f32,
+        height: size.1 as f32,
+        tex,
+        blend: Blend::Premultiplied,
+        srgb,
+        point: false,
+    }
+}
+
+/// `mix_a` / `mix_b` des transitions d'obs-transitions (sans le stinger).
+fn audio_mix(id: &str, settings: &Data, t: f32) -> (f32, f32) {
+    match id {
+        "slide_transition" | "swipe_transition" => {
+            let c = obs_video::cubic_ease_in_out(t);
+            (1.0 - c, c)
+        }
+        "fade_to_color_transition" => {
+            let mut s = settings.clone();
+            crate::props_transitions::defaults(id, &mut s);
+            let sp = s.get_int("switch_point") as f32 / 100.0;
+            let lerp = |a: f32, b: f32, x: f32| a + (b - a) * x;
+            (lerp(1.0 - t, 0.0, obs_video::smoothstep(0.0, sp, t)), lerp(0.0, t, obs_video::smoothstep(sp, 1.0, t)))
+        }
+        _ => (1.0 - t, t),
+    }
 }
 
 const PREVIEW_A: &str = "\u{0}apercu-a";
@@ -534,6 +634,14 @@ fn color_of(src: &Source) -> ((u32, u32), u32) {
     let get = |k: &str, d: i64| if s.has_user_value(k) { s.get_int(k) } else { d };
     let size = (get("width", dw as i64).max(0) as u32, get("height", dh as i64).max(0) as u32);
     (size, get("color", dc as i64) as u32)
+}
+
+/// Son du programme (`obs_transition_audio_render`) : scène A (`None` :
+/// le noir) et, pendant une transition, scène B avec les coefficients
+/// `mix_a` et `mix_b` du moment.
+pub struct ProgramAudio {
+    pub a: Option<String>,
+    pub b: Option<(Option<String>, f32, f32)>,
 }
 
 /// Ce que montre la caméra virtuelle (source de `virtualCamView`).
@@ -609,6 +717,9 @@ impl Video {
             preview: None,
             slides: HashMap::new(),
             media: HashMap::new(),
+            stingers: HashMap::new(),
+            stinger_tex: HashMap::new(),
+            audio_channels: 2,
             slide_events: Vec::new(),
             filter_states: HashMap::new(),
             fps: (30, 1),
@@ -913,45 +1024,12 @@ impl Video {
                 let frame = self.frame;
                 let slot = self.media.get_mut(&src.uuid)?;
                 slot.seen = frame;
-                let (cur, serial) = slot.src.frame();
-                let linear = slot.src.linear_alpha();
                 // Rien d'affiché : taille nulle (`async_active` faux).
-                let Some(f) = cur else { return Some(((0, 0), Vec::new())) };
-                let id = match slot.tex {
-                    Some((id, s)) if s == serial => id,
-                    other => {
-                        let id = other.map_or_else(
-                            || {
-                                self.next_id += 1;
-                                self.next_id - 1
-                            },
-                            |(id, _)| id,
-                        );
-                        // `obs_source_render_async_video` : alpha prémultiplié
-                        // en gamma (`DrawNonlinearAlpha`), ou en linéaire.
-                        if f.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
-                            self.engine.upload(id, f.width, f.height, &f.rgba);
-                        } else {
-                            let mut px = f.rgba.clone();
-                            premultiply(&mut px, if linear { Alpha::PremultiplySrgb } else { Alpha::Premultiply });
-                            self.engine.upload(id, f.width, f.height, &px);
-                        }
-                        slot.tex = Some((id, serial));
-                        id
-                    }
+                let Some((size, id)) = media_texture(&mut self.engine, &mut self.next_id, &slot.src, &mut slot.tex)
+                else {
+                    return Some(((0, 0), Vec::new()));
                 };
-                Some((
-                    (f.width, f.height),
-                    vec![Node::Texture {
-                        xf: Affine2::IDENTITY,
-                        width: f.width as f32,
-                        height: f.height as f32,
-                        tex: id,
-                        blend: Blend::Premultiplied,
-                        srgb: true,
-                        point: false,
-                    }],
-                ))
+                Some((size, vec![media_node(size, id, Affine2::IDENTITY, true)]))
             }
             "slideshow" => {
                 let owner = src.uuid.clone();
@@ -996,6 +1074,7 @@ impl Video {
                                 height: size.1,
                                 a,
                                 b,
+                                matte: None,
                                 fx,
                             }))],
                             None => b.unwrap_or_default(),
@@ -1040,12 +1119,14 @@ impl Video {
             let trans = match self.item_trans.get(&key) {
                 Some((show, r)) if *show == item.visible => {
                     let t = r.time(now);
-                    if t >= 1.0 { None } else { Some((r.id.clone(), r.settings.clone(), t)) }
+                    if t >= 1.0 { None } else { Some((r.id.clone(), r.settings.clone(), t, r.stinger.clone())) }
                 }
                 _ => None,
             };
-            if trans.is_none() {
-                self.item_trans.remove(&key);
+            if trans.is_none()
+                && let Some((_, r)) = self.item_trans.remove(&key)
+            {
+                self.end_running(&r);
             }
             // `user_visible || transition_active(hide_transition)`
             if !item.visible && trans.is_none() {
@@ -1062,18 +1143,11 @@ impl Video {
             // La transition remplace la source, à sa taille, alignée au
             // centre (`obs_sceneitem_do_transition`) : de rien vers la
             // source à l'affichage, de la source vers rien au masquage.
-            if let Some((id, settings, t)) = trans
-                && let Some(fx) = self.transition_fx(&id, &settings, t)
+            if let Some((id, settings, t, sk)) = trans
+                && (id == STINGER || self.transition_fx(&id, &settings, t).is_some())
             {
                 let (a, b) = if item.visible { (None, Some(content)) } else { (Some(content), None) };
-                content = vec![Node::Transition(Box::new(Transition {
-                    xf: Affine2::IDENTITY,
-                    width: w,
-                    height: h,
-                    a,
-                    b,
-                    fx,
-                }))];
+                content = self.transition_nodes(&id, &settings, sk.as_deref(), t, (w, h), a, b);
             }
             let t = item.transform(canvas, w, h);
             let nested = src.id == "scene";
@@ -1151,9 +1225,10 @@ impl Video {
             *last = now;
         }
         if self.program_next.as_ref().is_some_and(|(_, r)| r.time(now) >= 1.0)
-            && let Some((b, _)) = self.program_next.take()
+            && let Some((b, r)) = self.program_next.take()
         {
             self.program = Some(b);
+            self.end_running(&r);
             return true;
         }
         false
@@ -1254,35 +1329,290 @@ impl Video {
         let now = std::time::Instant::now();
         let a_src = self.program.clone().flatten();
         let a = self.prog_nodes(l, &a_src);
-        let next = self.program_next.as_ref().map(|(b, r)| (b.clone(), r.id.clone(), r.settings.clone(), r.time(now)));
+        let next = self
+            .program_next
+            .as_ref()
+            .map(|(b, r)| (b.clone(), r.id.clone(), r.settings.clone(), r.time(now), r.stinger.clone()));
         match next {
-            Some((b_src, id, settings, t)) => {
+            Some((b_src, id, settings, t, sk)) => {
                 let b = self.prog_nodes(l, &b_src);
-                match self.transition_fx(&id, &settings, t.min(1.0)) {
-                    // Scènes à la taille du canevas : la matrice de la
-                    // transition est l'identité.
-                    Some(fx) => vec![Node::Transition(Box::new(Transition {
-                        xf: Affine2::IDENTITY,
-                        width: size.0,
-                        height: size.1,
-                        a,
-                        b,
-                        fx,
-                    }))],
-                    None => b.unwrap_or_default(),
-                }
+                // Scènes à la taille du canevas : la matrice de la
+                // transition est l'identité.
+                self.transition_nodes(&id, &settings, sk.as_deref(), t.min(1.0), size, a, b)
             }
             None => a.unwrap_or_default(),
         }
+    }
+
+    /// Rendu d'une transition en cours, à la taille `size` : son effet
+    /// (`obs_transition_video_render`), ou la vidéo du stinger ; un type
+    /// inconnu montre B.
+    #[allow(clippy::too_many_arguments)]
+    fn transition_nodes(
+        &mut self,
+        id: &str,
+        settings: &Data,
+        stinger: Option<&str>,
+        t: f32,
+        size: (u32, u32),
+        a: Option<Vec<Node>>,
+        b: Option<Vec<Node>>,
+    ) -> Vec<Node> {
+        if id == STINGER {
+            return self.stinger_nodes(stinger, t, size, a, b);
+        }
+        match self.transition_fx(id, settings, t) {
+            Some(fx) => vec![Node::Transition(Box::new(Transition {
+                xf: Affine2::IDENTITY,
+                width: size.0,
+                height: size.1,
+                a,
+                b,
+                matte: None,
+                fx,
+            }))],
+            None => b.unwrap_or_default(),
+        }
+    }
+
+    /// `stinger_video_render` : A jusqu'au point de transition puis B, ou A
+    /// et B mêlés par le cache de piste ; la vidéo par-dessus, étirée à la
+    /// taille de la transition (sa moitié stinger avec un cache côte à côte
+    /// ou empilé), sauf en « Masque uniquement ».
+    fn stinger_nodes(
+        &mut self,
+        key: Option<&str>,
+        t: f32,
+        size: (u32, u32),
+        a: Option<Vec<Node>>,
+        b: Option<Vec<Node>>,
+    ) -> Vec<Node> {
+        use crate::stinger::{
+            MATTE_LAYOUT_HORIZONTAL, MATTE_LAYOUT_MASK, MATTE_LAYOUT_SEPARATE_FILE, MATTE_LAYOUT_VERTICAL,
+        };
+        let frame = self.frame;
+        let Some(st) = key.and_then(|k| self.stingers.get_mut(k)) else { return b.unwrap_or_default() };
+        st.seen = frame;
+        let mut slot = self.stinger_tex.get(&st.uuid).copied();
+        let media = media_texture(&mut self.engine, &mut self.next_id, &st.media, &mut slot);
+        if let Some(sl) = slot {
+            self.stinger_tex.insert(st.uuid.clone(), sl);
+        }
+        let (cx, cy) = (size.0 as f32, size.1 as f32);
+        let (wf, hf) = (st.matte_width_factor, st.matte_height_factor);
+        let (mcx, mcy) = media.map_or((0, 0), |m| m.0);
+        let mut out;
+        if st.track_matte_enabled {
+            let ready = st.media.active && mcx > 0 && mcy > 0;
+            if ready {
+                st.matte_rendered = true;
+                let matte_media = if st.matte_layout == MATTE_LAYOUT_SEPARATE_FILE {
+                    match st.matte.as_ref() {
+                        Some(m) => {
+                            let k = format!("{}\u{0}cache", st.uuid);
+                            let mut ms = self.stinger_tex.get(&k).copied();
+                            let r = media_texture(&mut self.engine, &mut self.next_id, m, &mut ms);
+                            if let Some(sl) = ms {
+                                self.stinger_tex.insert(k, sl);
+                            }
+                            r
+                        }
+                        None => None,
+                    }
+                } else {
+                    media
+                };
+                // `stinger_matte_render` : le cache (moitié droite ou basse
+                // d'un fichier partagé) étiré à la taille de la transition.
+                let mut matte = Vec::new();
+                if let Some((msize, mtex)) = matte_media {
+                    let (matte_cx, matte_cy) = (msize.0 as f32 / wf, msize.1 as f32 / hf);
+                    if matte_cx > 0.0 && matte_cy > 0.0 {
+                        let (sx, sy) = (cx / matte_cx, cy / matte_cy);
+                        let wo = if st.matte_layout == MATTE_LAYOUT_HORIZONTAL { -matte_cx } else { 0.0 };
+                        let ho = if st.matte_layout == MATTE_LAYOUT_VERTICAL { -matte_cy } else { 0.0 };
+                        let xf = Affine2 { a: sx, d: sy, tx: wo * sx, ty: ho * sy, ..Affine2::IDENTITY };
+                        matte.push(media_node(msize, mtex, xf, false));
+                    }
+                }
+                out = vec![Node::Transition(Box::new(Transition {
+                    xf: Affine2::IDENTITY,
+                    width: size.0,
+                    height: size.1,
+                    a,
+                    b,
+                    matte: Some(matte),
+                    fx: TransitionFx::StingerMatte { invert: st.invert_matte },
+                }))];
+            } else {
+                out = if st.matte_rendered { b } else { a }.unwrap_or_default();
+            }
+            if st.matte_layout == MATTE_LAYOUT_MASK {
+                return out;
+            }
+        } else {
+            out = if t < st.transition_point { a } else { b }.unwrap_or_default();
+        }
+        let Some((msize, mtex)) = media.filter(|_| mcx > 0 && mcy > 0) else { return out };
+        if st.do_texrender {
+            // `stinger_texrender` : la moitié stinger de la vidéo, étirée.
+            let k = Affine2 { a: cx / (mcx as f32 / wf), d: cy / (mcy as f32 / hf), ..Affine2::IDENTITY };
+            out.push(Node::Layer(Box::new(Layer {
+                xf: Affine2::IDENTITY,
+                width: size.0,
+                height: size.1,
+                children: vec![media_node(msize, mtex, k, false)],
+                scale: ScaleFilter::Disable,
+                output_scale: (1.0, 1.0),
+                blend: BlendType::Normal,
+                srgb: true,
+            })));
+        } else {
+            let k = Affine2 { a: cx / mcx as f32, d: cy / mcy as f32, ..Affine2::IDENTITY };
+            out.push(media_node(msize, mtex, k, true));
+        }
+        out
+    }
+
+    /// Le stinger `key` existe avec ces réglages (créé, ou mis à jour quand
+    /// ils changent) ; `audio` : son vers les pistes.
+    fn ensure_stinger(&mut self, key: &str, name: &str, settings: &Data, audio: bool) {
+        let frame = self.frame;
+        if let Some(st) = self.stingers.get_mut(key) {
+            if st.settings() != Some(settings) {
+                st.update(settings);
+            }
+            st.seen = frame;
+            return;
+        }
+        let uuid = format!("\u{0}stinger\u{0}{key}");
+        let bin = crate::encoder_props::obs_bin_dir();
+        let mut st = crate::stinger::Stinger::new(&uuid, name, bin, settings, audio.then_some(self.audio_channels));
+        st.seen = frame;
+        self.stingers.insert(key.to_owned(), st);
+    }
+
+    /// `obs_transition_start` d'un stinger : sa durée fixe.
+    fn stinger_begin(&mut self, key: &str, name: &str, settings: &Data, audio: bool) -> u32 {
+        self.ensure_stinger(key, name, settings, audio);
+        match self.stingers.get_mut(key) {
+            Some(st) => {
+                st.start();
+                st.fixed_ms
+            }
+            None => 0,
+        }
+    }
+
+    /// Fin d'une transition (`transition_stop`) : celle d'un stinger
+    /// arrête sa vidéo.
+    fn end_running(&mut self, r: &Running) {
+        if let Some(st) = r.stinger.as_ref().and_then(|k| self.stingers.get_mut(k)) {
+            st.stop();
+        }
+    }
+
+    /// Chaque image : un stinger par transition stinger de la collection et
+    /// des éléments (créés au chargement comme dans OBS, image d'attente
+    /// prête), ceux des aperçus fermés oubliés, puis leurs vidéos avancent.
+    pub fn tick_stingers(&mut self, l: &Loaded, channels: usize) {
+        self.audio_channels = channels;
+        let mut wanted: Vec<(String, String, Data)> = Vec::new();
+        for (name, id, settings) in &l.transition_defs {
+            if id == STINGER {
+                wanted.push((program_stinger_key(name), name.clone(), settings.clone()));
+            }
+        }
+        for (src, scene) in &l.scenes {
+            for item in &scene.items {
+                for (show, tr) in [(true, &item.show_transition), (false, &item.hide_transition)] {
+                    if let Some(r) = &tr.transition
+                        && r.id == STINGER
+                    {
+                        wanted.push((item_stinger_key(&src.uuid, item.id, show), r.name.clone(), r.settings.clone()));
+                    }
+                }
+            }
+        }
+        for (k, name, settings) in &wanted {
+            self.ensure_stinger(k, name, settings, true);
+        }
+        let frame = self.frame;
+        let gone: Vec<String> = self
+            .stingers
+            .iter()
+            .filter(
+                |(k, st)| {
+                    if k.starts_with("p\u{0}") { st.seen + 2 < frame } else { !wanted.iter().any(|w| &w.0 == *k) }
+                },
+            )
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in gone {
+            if let Some(st) = self.stingers.remove(&k) {
+                let ids: Vec<TexId> = [st.uuid.clone(), format!("{}\u{0}cache", st.uuid)]
+                    .iter()
+                    .filter_map(|u| self.stinger_tex.remove(u))
+                    .map(|(id, _)| id)
+                    .collect();
+                if !ids.is_empty() {
+                    self.engine.retain_textures(|t| !ids.contains(&t));
+                }
+            }
+        }
+        for st in self.stingers.values_mut() {
+            st.tick();
+        }
+    }
+
+    /// « Prévisualiser la transition » d'un stinger : sa durée fixe.
+    pub fn preview_stinger_start(&mut self, key: &str, settings: &Data) -> u32 {
+        self.stinger_begin(&preview_stinger_key(key), "Aperçu", settings, false)
+    }
+
+    /// Fin de l'aperçu d'un stinger.
+    pub fn preview_stinger_stop(&mut self, key: &str) {
+        if let Some(st) = self.stingers.get_mut(&preview_stinger_key(key)) {
+            st.stop();
+        }
+    }
+
+    /// Son des stingers vers les pistes : (uuid, écouté, en cours).
+    pub fn stinger_audio(&self) -> Vec<(String, bool, bool)> {
+        self.stingers
+            .values()
+            .filter(|s| s.has_audio())
+            .map(|s| (s.uuid.clone(), s.monitoring, s.transitioning))
+            .collect()
+    }
+
+    /// `obs_transition_audio_render` du programme : la scène A, et pendant
+    /// une transition la scène B avec les coefficients de A et de B ;
+    /// `None` tant que rien n'est au programme.
+    pub fn program_audio(&self) -> Option<ProgramAudio> {
+        let a = self.program.as_ref()?.as_ref().map(|p| p.uuid.clone());
+        let b = self.program_next.as_ref().map(|(b, r)| {
+            let t = r.time(std::time::Instant::now()).min(1.0);
+            let mix = match r.stinger.as_ref().and_then(|k| self.stingers.get(k)) {
+                Some(st) => (st.mix_a(t), st.mix_b(t)),
+                None => audio_mix(&r.id, &r.settings, t),
+            };
+            (b.as_ref().map(|p| p.uuid.clone()), mix.0, mix.1)
+        });
+        Some(ProgramAudio { a, b })
     }
 
     /// Oublie ce qui est au programme, les transitions et les visibilités
     /// (collection ouverte) : la prochaine scène s'affiche sans transition.
     pub fn reset_program(&mut self) {
         self.program = None;
-        self.program_next = None;
+        if let Some((_, r)) = self.program_next.take() {
+            self.end_running(&r);
+        }
         self.item_vis.clear();
-        self.item_trans.clear();
+        for (_, (_, r)) in std::mem::take(&mut self.item_trans) {
+            self.end_running(&r);
+        }
     }
 
     /// Ce que vise le programme : B pendant une transition, sinon A ;
@@ -1311,19 +1641,42 @@ impl Video {
     /// transition `how` (type, réglages, durée) ; sans `how`, avec une
     /// coupure, ou au premier passage, `obs_transition_set`. Une transition
     /// en cours finit d'abord sur B.
-    pub fn set_program(&mut self, to: Option<ProgSrc>, how: Option<(&str, &Data, u32)>) {
-        if let Some((b, _)) = self.program_next.take() {
+    pub fn set_program(&mut self, to: Option<ProgSrc>, how: Option<(&str, &Data, u32, &str)>) {
+        let prev = self.program_next.take().map(|(b, r)| {
             self.program = Some(b);
-        }
+            r
+        });
         let Some(a) = &self.program else {
             self.program = Some(to);
             return;
         };
-        if ProgSrc::same(a, &to) {
+        let same_target = ProgSrc::same(a, &to);
+        // Le même stinger relancé repart du début (`transitioning`) ;
+        // remplacé par une autre transition, ou sans nouvelle transition,
+        // il s'arrête.
+        let restarts = match (&prev, how) {
+            (Some(p), Some((id, _, _, name))) if id == STINGER && !same_target => {
+                p.stinger.as_deref() == Some(program_stinger_key(name).as_str())
+            }
+            _ => false,
+        };
+        if let Some(p) = &prev
+            && !restarts
+        {
+            self.end_running(p);
+        }
+        if same_target {
             return;
         }
         match how {
-            Some((id, settings, ms)) if !instant(id) => {
+            Some((id, settings, _, name)) if id == STINGER => {
+                let key = program_stinger_key(name);
+                let ms = self.stinger_begin(&key, name, settings, true);
+                let mut r = Running::new(id, settings, ms);
+                r.stinger = Some(key);
+                self.program_next = Some((to, r));
+            }
+            Some((id, settings, ms, _)) if !instant(id) => {
                 self.program_next = Some((to, Running::new(id, settings, ms)));
             }
             _ => self.program = Some(to),
@@ -1333,8 +1686,9 @@ impl Video {
     /// `obs_transition_start` en mode manuel (barre en T) : la valeur part
     /// de 0, la cible suit la barre.
     pub fn start_manual(&mut self, to: Option<ProgSrc>, id: &str, settings: &Data) {
-        if let Some((b, _)) = self.program_next.take() {
+        if let Some((b, r)) = self.program_next.take() {
             self.program = Some(b);
+            self.end_running(&r);
         }
         if self.program.as_ref().is_some_and(|a| ProgSrc::same(a, &to)) {
             return;
@@ -1391,7 +1745,14 @@ impl Video {
         for (scene_uuid, id, visible) in started {
             let key = (scene_uuid.clone(), id);
             // `obs_transition_force_stop` des deux transitions.
-            self.item_trans.remove(&key);
+            if let Some((_, r)) = self.item_trans.remove(&key) {
+                self.end_running(&r);
+            }
+            for show in [true, false] {
+                if let Some(st) = self.stingers.get_mut(&item_stinger_key(&scene_uuid, id, show)) {
+                    st.stop();
+                }
+            }
             let Some(item) = l
                 .scenes
                 .iter()
@@ -1406,7 +1767,15 @@ impl Video {
                 continue;
             }
             let ms = if tr.duration == 0 { 300 } else { tr.duration };
-            self.item_trans.insert(key, (visible, Running::new(&r.id, &r.settings, ms)));
+            let (rid, rs, rname) = (r.id.clone(), r.settings.clone(), r.name.clone());
+            let mut run = Running::new(&rid, &rs, ms);
+            if rid == STINGER {
+                let k = item_stinger_key(&scene_uuid, id, visible);
+                let fixed = self.stinger_begin(&k, &rname, &rs, true);
+                run.duration = std::time::Duration::from_millis(u64::from(fixed));
+                run.stinger = Some(k);
+            }
+            self.item_trans.insert(key, (visible, run));
         }
     }
 
@@ -1434,16 +1803,26 @@ impl Video {
         self.preview = Some(pl);
         let (from, to) = if shown_b { (b, a) } else { (a, b) };
         let size = (base.width, base.height);
-        let nodes = match t.and_then(|t| self.transition_fx(id, settings, t)) {
-            Some(fx) => vec![Node::Transition(Box::new(Transition {
-                xf: Affine2::IDENTITY,
-                width: size.0,
-                height: size.1,
-                a: Some(from),
-                b: Some(to),
-                fx,
-            }))],
-            None => from,
+        let nodes = if id == STINGER {
+            let pk = preview_stinger_key(key);
+            self.ensure_stinger(&pk, "Aperçu", settings, false);
+            match t {
+                Some(t) => self.transition_nodes(id, settings, Some(&pk), t, size, Some(from), Some(to)),
+                None => from,
+            }
+        } else {
+            match t.and_then(|t| self.transition_fx(id, settings, t)) {
+                Some(fx) => vec![Node::Transition(Box::new(Transition {
+                    xf: Affine2::IDENTITY,
+                    width: size.0,
+                    height: size.1,
+                    a: Some(from),
+                    b: Some(to),
+                    matte: None,
+                    fx,
+                }))],
+                None => from,
+            }
         };
         Some((self.draw(ctx, key, size, &nodes)?, size))
     }

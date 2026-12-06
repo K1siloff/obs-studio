@@ -900,6 +900,31 @@ fn feeds() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, s
     m
 }
 
+/// Voie du son d'une source privée sans tranche (vidéo d'un stinger) :
+/// volume 1, aucun filtre, vers les pistes des sorties et l'écoute.
+pub(crate) fn private_feed(uuid: &str, output_channels: usize) -> Arc<Feed> {
+    let mut d = Data::new();
+    d.set_string("id", "ffmpeg_source");
+    d.set_string("versioned_id", "ffmpeg_source");
+    d.set_string("uuid", uuid);
+    d.set_string("name", uuid);
+    let src = Source::from_data(&d);
+    let meter = Meter::for_source(&src, false);
+    let chain = Arc::new(Mutex::new(Chain::from_source(&src)));
+    let f = Arc::new(Feed {
+        sink: Mutex::new(Sink::new(uuid, &meter, &chain, output_channels, None)),
+        format: Mutex::new(None),
+    });
+    feeds().insert(uuid.to_owned(), Arc::downgrade(&f));
+    f
+}
+
+/// Format du dernier paquet reçu par la voie `uuid` (tests).
+#[cfg(test)]
+pub(crate) fn feed_format(uuid: &str) -> Option<(u32, u16)> {
+    *feed(uuid)?.format.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Tranche du mixeur qui reçoit le son de la source `uuid`, s'il y en a.
 pub(crate) fn feed(uuid: &str) -> Option<Arc<Feed>> {
     feeds().get(uuid).and_then(std::sync::Weak::upgrade)

@@ -124,8 +124,9 @@ impl App {
             .unwrap_or_else(|| ("fade_transition".into(), Data::new()))
     }
 
-    /// Transition forcée de la scène (`GetOverrideTransition`) et sa durée.
-    fn override_transition(&self, scene: &str) -> Option<((String, Data), i64)> {
+    /// Transition forcée de la scène (`GetOverrideTransition`), sa durée et
+    /// son nom.
+    fn override_transition(&self, scene: &str) -> Option<((String, Data), i64, String)> {
         let l = self.loaded.as_ref().ok()?;
         let (src, _) = l.scene(scene)?;
         let forced = src.private_settings.get_string("transition");
@@ -134,7 +135,8 @@ impl App {
         }
         let def = crate::scene_transition::definition(l, forced)?;
         let p = &src.private_settings;
-        Some((def, if p.has_user_value("transition_duration") { p.get_int("transition_duration") } else { 300 }))
+        let ms = if p.has_user_value("transition_duration") { p.get_int("transition_duration") } else { 300 };
+        Some((def, ms, forced.to_owned()))
     }
 
     /// Ce que le programme va montrer : la scène, copiée en mode studio
@@ -166,8 +168,8 @@ impl App {
             },
             None => None,
         };
-        let (def, ms) = match quick {
-            Some((name, ms)) => (self.transition_def(&name), ms),
+        let (def, ms, name) = match quick {
+            Some((name, ms)) => (self.transition_def(&name), ms, name),
             None => match to.as_deref().and_then(|n| self.override_transition(n)) {
                 Some(o) => o,
                 None => {
@@ -176,12 +178,12 @@ impl App {
                         Err(_) => (String::new(), 0),
                     };
                     let name = if name.is_empty() { "Fondu".to_owned() } else { name };
-                    (self.transition_def(&name), if ms > 0 { ms } else { 300 })
+                    (self.transition_def(&name), if ms > 0 { ms } else { 300 }, name)
                 }
             },
         };
         if let Some(v) = self.video.as_mut() {
-            v.set_program(target, Some((&def.0, &def.1, ms.clamp(0, i64::from(u32::MAX)) as u32)));
+            v.set_program(target, Some((&def.0, &def.1, ms.clamp(0, i64::from(u32::MAX)) as u32, &name)));
         }
     }
 
