@@ -4,6 +4,7 @@
 //! Seul Windows est pris en charge pour l'instant ; ailleurs, [`is_pressed`]
 //! n'existe pas.
 
+pub mod appaudio;
 pub mod capture;
 pub mod crash;
 pub mod dshow;

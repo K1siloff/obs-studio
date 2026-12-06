@@ -649,7 +649,73 @@ pub struct Strip {
     pub linked: bool,
     /// Son reçu d'un lecteur de médias (`obs_source_output_audio`).
     feed: Option<Arc<Feed>>,
+    /// Capture du son d'une application (source dédiée, ou son d'une
+    /// capture de fenêtre ou de jeu) et la cible qu'elle suit.
+    process: Option<(obs_platform::appaudio::ProcessAudio, ProcessTarget)>,
     _stream: Option<cpal::Stream>,
+}
+
+/// Fréquence du mixage (`samples_per_sec` du profil), demandée à la
+/// capture audio d'une application.
+static OUTPUT_RATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(48000);
+
+/// Règle la fréquence du mixage (au chargement du profil).
+pub fn set_output_rate(rate: u32) {
+    OUTPUT_RATE.store(rate, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Fenêtre suivie par une capture audio d'application : valeur `window`
+/// enregistrée et priorité.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcessTarget {
+    pub window: String,
+    pub priority: i64,
+}
+
+/// Cible du son d'application d'une source : la source dédiée
+/// (`wasapi_process_output_capture`), ou la source enfant que
+/// `setup_audio_source` crée pour une capture de fenêtre ou de jeu dont
+/// « Capturer l'audio » est coché (fenêtre passée seulement en mode
+/// « fenêtre » pour le jeu).
+pub fn process_target(source: &Source) -> Option<ProcessTarget> {
+    let s = &source.settings;
+    let window = s.get_string("window").to_owned();
+    let priority = s.get_int("priority");
+    match source.id.as_str() {
+        "wasapi_process_output_capture" => Some(ProcessTarget { window, priority }),
+        "window_capture" if s.get_bool("capture_audio") => Some(ProcessTarget { window, priority }),
+        "game_capture" if s.get_bool("capture_audio") => Some(if s.get_string("capture_mode") == "window" {
+            ProcessTarget { window, priority }
+        } else {
+            ProcessTarget { window: String::new(), priority: 0 }
+        }),
+        _ => None,
+    }
+}
+
+/// Ouvre la capture audio d'une application vers la tranche : chaque
+/// paquet passe par la voie de la source (filtres, vumètre, pistes).
+fn open_process(
+    source: &Source,
+    target: &ProcessTarget,
+    meter: &Arc<Mutex<Meter>>,
+    chain: &Arc<Mutex<Chain>>,
+    output_channels: usize,
+) -> (obs_platform::appaudio::ProcessAudio, Arc<Feed>) {
+    let f = Arc::new(Feed {
+        sink: Mutex::new(Sink::new(&source.uuid, meter, chain, output_channels, None)),
+        format: Mutex::new(None),
+    });
+    let feed = f.clone();
+    let channels = output_channels.clamp(1, MAX_AUDIO_CHANNELS) as u16;
+    let rate = OUTPUT_RATE.load(std::sync::atomic::Ordering::Relaxed);
+    let cb = Box::new(move |data: &[f32], frames: usize, ch: u16, rate: u32| {
+        let n = usize::from(ch);
+        let planes: Vec<Vec<f32>> = (0..n).map(|c| data.chunks_exact(n).take(frames).map(|s| s[c]).collect()).collect();
+        feed.push(planes, rate);
+    });
+    let info = obs_platform::capture::WindowInfo::decode(&target.window).unwrap_or_default();
+    (obs_platform::appaudio::ProcessAudio::new(info, target.priority, rate, channels, cb), f)
 }
 
 impl Strip {
@@ -662,10 +728,17 @@ impl Strip {
 
         let chain = Arc::new(Mutex::new(Chain::from_source(source)));
         let mut feed = None;
+        let mut process = None;
+        let target = process_target(source);
         let (stream, capture, channels) = match source.id.as_str() {
             "wasapi_input_capture" => open(source, false, &meter, &chain, output_channels),
             "wasapi_output_capture" => open(source, true, &meter, &chain, output_channels),
-            "wasapi_process_output_capture" => (None, Capture::NotPorted("audio d'une application"), output_channels),
+            _ if let Some(t) = target => {
+                let (p, f) = open_process(source, &t, &meter, &chain, output_channels);
+                process = Some((p, t));
+                feed = Some(f);
+                (None, Capture::Waiting("audio d'une application"), output_channels)
+            }
             "ffmpeg_source" => {
                 let f = Arc::new(Feed {
                     sink: Mutex::new(Sink::new(&source.uuid, &meter, &chain, output_channels, None)),
@@ -697,6 +770,7 @@ impl Strip {
             touched: false,
             linked: false,
             feed,
+            process,
             _stream: stream,
         }
     }
@@ -704,6 +778,22 @@ impl Strip {
     /// Rouvre la capture si le périphérique choisi a changé (fenêtre
     /// Propriétés) ; volume, sourdine et filtres restent.
     pub fn follow_device(&mut self, source: &Source, output_channels: usize) {
+        // Son d'une application : `Update` (fenêtre ou priorité changée).
+        // Pour une capture de fenêtre ou de jeu, `settings_changed` : la
+        // priorité seule ne compte que si une fenêtre est choisie.
+        if let Some((p, cur)) = &mut self.process {
+            if let Some(t) = process_target(source) {
+                let child = source.id != "wasapi_process_output_capture";
+                let changed =
+                    t.window != cur.window || (t.priority != cur.priority && (!child || !t.window.is_empty()));
+                if changed {
+                    let info = obs_platform::capture::WindowInfo::decode(&t.window).unwrap_or_default();
+                    p.update(info, t.priority);
+                    *cur = t;
+                }
+            }
+            return;
+        }
         let wanted = source.settings.get_string("device_id");
         if wanted == self.device {
             return;
@@ -720,6 +810,19 @@ impl Strip {
         self.capture = capture;
         self.channels = channels;
         self.device = wanted.to_owned();
+    }
+
+    /// Source active (au programme, ou canal global) : la capture audio
+    /// d'une application ne réessaie que dans cet état.
+    pub fn set_active(&self, active: bool) {
+        if let Some((p, _)) = &self.process {
+            p.set_active(active);
+        }
+    }
+
+    /// La tranche capture le son d'une application.
+    pub fn has_process(&self) -> bool {
+        self.process.is_some()
     }
 
     /// Reprend le volume et la sourdine de la collection (après « Annuler »).

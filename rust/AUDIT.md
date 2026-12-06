@@ -122,8 +122,8 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Vumètres (crête, crête vraie, décroissance du profil) | Fait | calculs au bit près du C |
 | Faders (courbe d'OBS), sourdine | Fait | |
 | Capture des périphériques d'entrée et de sortie | Fait | WASAPI par cpal |
-| Audio d'une application | Absent | |
-| Audio des médias, du navigateur, des captures de jeu | Partiel | médias : le son décodé passe par la même chaîne que les périphériques (`audio.rs`, `Sink` : balance et mono, filtres audio de la source, vumètre, pistes des sorties, écoute), à la fréquence × vitesse comme `mp_media_next_audio` ; la tranche du mixeur passe à « Mesuré en direct » au premier paquet (vérifié en test : 48 kHz, 2 canaux). Restent le navigateur et la capture de jeu, avec leurs moteurs (lignes plus bas) |
+| Audio d'une application | Fait | `appaudio.rs` (`wasapi_process_output_capture` de `win-wasapi.cpp`) : boucle de processus WASAPI (processus de la fenêtre et ses enfants, `ActivateAudioInterfaceAsync`), au format du mixage (canaux et masque de haut-parleurs, fréquence du profil, flottant), fenêtre retrouvée comme la capture de fenêtre, fil « Audio » réveillé par WASAPI ou toutes les 10 ms, fin quand la fenêtre disparaît, reprise toutes les 3 s tant que la source est active, relance quand la fenêtre ou la priorité change ; vérifié sur le vrai son d'un autre processus (fréquence et niveau) |
+| Audio des médias, du navigateur, des captures de jeu | Partiel | médias : le son décodé passe par la même chaîne que les périphériques (`audio.rs`, `Sink` : balance et mono, filtres audio de la source, vumètre, pistes des sorties, écoute), à la fréquence × vitesse comme `mp_media_next_audio` ; la tranche du mixeur passe à « Mesuré en direct » au premier paquet (vérifié en test : 48 kHz, 2 canaux). Capture de fenêtre et capture de jeu : « Capturer l'audio » ouvre le son de l'application de la fenêtre dans la tranche de la source (`setup_audio_source`), vérifié de bout en bout (vumètre à −66 dB pour −66 dB joués). Restent le navigateur, et pour le jeu la fenêtre accrochée en mode plein écran ou raccourci (`reconfigure_audio_source`, avec l'injection, ligne plus bas) |
 | Filtres audio : gain, polarité, noise gate, compresseur, limiteur, expandeur, compresseur ascendant, égaliseur, RNNoise | Fait | |
 | Chaîne latérale du compresseur | Fait | Source cherchée par son nom toutes les 3 s (`compressor_tick`), audio filtré avant volume (silence si coupée) ; au bit près contre le C (banc : captures, coupures, changements de source). Écart : chaque source garde sa fréquence (libobs les ramène à celle de la sortie) et un canal absent reprend le premier |
 | Suppression du bruit Speex, NVIDIA Broadcast | Absent | |
@@ -211,7 +211,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Capture de jeu | Partiel | propriétés d'OBS (modes, fenêtres, compatibilité) ; pas d'injection (moteur vidéo) |
 | Périphérique de capture vidéo (webcam, carte) | Partiel | énumération DirectShow portée de libdshowcapture (périphériques, capacités, audio) et propriétés complètes ; pas encore d'image |
 | Capture audio d'entrée / de sortie | Fait | mesure, filtres, propriétés (choix du périphérique) ; pas de mixage vers une sortie |
-| Capture audio d'une application | Partiel | propriétés d'OBS (fenêtre, critères) ; pas de capture |
+| Capture audio d'une application | Fait | propriétés d'OBS (fenêtre, critères) et capture (`appaudio.rs`, voir la section audio) |
 | Image | Fait | rendue (alpha prémultiplié ou sRGB linéaire), GIF animés (délais, boucles NETSCAPE2.0, redémarrage), rechargement à la modification, déchargement quand cachée |
 | Diaporama | Fait | obs-slideshow-mk2 porté : fichiers et dossiers, tampons de 5, minuterie (durée + transition), une fois / boucle / aléatoire, masquer à la fin, comportements à l'activation, mode manuel, coupure / fondu / balayage / glissement, taille et cadrage par aspect, raccourcis Lecture/Pause, Relancer, Arrêter, Diapo suivante / précédente ; testé sur le GPU |
 | Couleur | Fait | rendue par le moteur vidéo |
@@ -315,19 +315,19 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 2. Bloc Scènes | 10 | 0 | 0 | 10 |
 | 3. Bloc Sources | 15 | 1 | 1 | 17 |
 | 4. Aperçu et éditeur | 15 | 0 | 1 | 16 |
-| 5. Audio | 13 | 1 | 3 | 17 |
+| 5. Audio | 14 | 1 | 2 | 17 |
 | 6. Transitions | 5 | 0 | 0 | 5 |
 | 7. Commandes et sorties | 7 | 2 | 1 | 10 |
 | 8. Paramètres | 10 | 0 | 0 | 10 |
 | 9. Fenêtres et dialogues d'OBS | 12 | 0 | 5 | 17 |
-| 10. Types de sources (plugins Windows d'OBS) | 10 | 4 | 2 | 16 |
+| 10. Types de sources (plugins Windows d'OBS) | 11 | 3 | 2 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 7 | 0 | 4 | 11 |
 | 14. Motion design | 18 | 0 | 0 | 18 |
-| **Ensemble** | **152** | **12** | **42** | **206** |
+| **Ensemble** | **154** | **11** | **41** | **206** |
 
-Sur 206 fonctions : 152 faites (74 %), 12 partielles (6 %), 42 absentes (20 %).
+Sur 206 fonctions : 154 faites (75 %), 11 partielles (5 %), 41 absentes (20 %).
 
 ## Ordre de travail
 

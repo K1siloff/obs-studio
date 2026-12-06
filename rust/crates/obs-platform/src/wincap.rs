@@ -479,7 +479,8 @@ mod imp {
 #[doc(hidden)]
 pub mod test_window {
     /// Variable d'environnement qui demande la fenêtre au processus de
-    /// test enfant : `titre|RRGGBB`.
+    /// test enfant : `titre|RRGGBB`, puis `|fréquence` pour qu'il joue un
+    /// son très faible (−66 dB).
     pub const ENV: &str = "OBS_RS_FENETRE_D_ESSAI";
     /// Classe de la fenêtre.
     pub const CLASS: &str = "ObsRsFenetreDEssai";
@@ -496,7 +497,12 @@ pub mod test_window {
             WS_OVERLAPPEDWINDOW,
         };
         let Ok(spec) = std::env::var(ENV) else { return };
-        let (title, color) = spec.split_once('|').unwrap_or((&spec, "00FF00"));
+        let mut parts = spec.split('|');
+        let title = parts.next().unwrap_or_default();
+        let color = parts.next().unwrap_or("00FF00");
+        if let Some(freq) = parts.next().and_then(|f| f.parse::<f32>().ok()) {
+            std::thread::spawn(move || crate::appaudio::test_tone::play(freq, 0.0005, 14.0));
+        }
         let rgb = u32::from_str_radix(color, 16).unwrap_or(0x00FF00);
         // COLORREF : 0x00BBGGRR.
         let colorref = ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF);
@@ -552,9 +558,18 @@ pub mod test_window {
     /// Dans le parent : relance le binaire de test sur `test_name` (qui
     /// appelle [`run_child`]) avec la fenêtre demandée.
     pub fn spawn(test_name: &str, title: &str, rgb: u32) -> std::io::Result<std::process::Child> {
+        launch(test_name, format!("{title}|{rgb:06X}"))
+    }
+
+    /// Même chose, la fenêtre jouant un son de `freq` Hz.
+    pub fn spawn_with_tone(test_name: &str, title: &str, rgb: u32, freq: u32) -> std::io::Result<std::process::Child> {
+        launch(test_name, format!("{title}|{rgb:06X}|{freq}"))
+    }
+
+    fn launch(test_name: &str, spec: String) -> std::io::Result<std::process::Child> {
         std::process::Command::new(std::env::current_exe()?)
             .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
-            .env(ENV, format!("{title}|{rgb:06X}"))
+            .env(ENV, spec)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -635,9 +650,12 @@ mod tests {
         };
         let exe = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
         let want = WindowInfo { title: title.clone(), class: test_window::CLASS.into(), exe };
+        // Par le titre d'abord : un autre test peut ouvrir au même moment
+        // une fenêtre de même classe et même exécutable, que la recherche
+        // par classe rendrait tant que celle-ci n'existe pas.
         let t0 = std::time::Instant::now();
         let hwnd = loop {
-            if let Some(h) = find_window(SearchMode::IncludeMinimized, 0, &want) {
+            if let Some(h) = find_window_top_level(SearchMode::IncludeMinimized, 1, &want) {
                 break h;
             }
             if t0.elapsed().as_secs() >= 10 {
@@ -646,7 +664,9 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         };
-        assert_eq!(find_window_top_level(SearchMode::IncludeMinimized, 1, &want), Some(hwnd));
+        // Par la classe : même classe et même exécutable départagés par le
+        // titre exact (note 0).
+        assert_eq!(find_window(SearchMode::IncludeMinimized, 0, &want), Some(hwnd));
         assert!(is_window(hwnd) && is_visible(hwnd) && !is_iconic(hwnd));
         // Le temps que la fenêtre se peigne.
         std::thread::sleep(std::time::Duration::from_millis(300));

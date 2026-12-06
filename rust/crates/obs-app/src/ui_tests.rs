@@ -4079,6 +4079,60 @@ fn capture_de_fenetre_wgc_reelle() {
     window_capture_check(2);
 }
 
+/// « Capturer l'audio » d'une capture de fenêtre pour de vrai : le son du
+/// processus de la fenêtre (440 Hz à −66 dB) arrive dans la tranche de la
+/// source, au format du mixage, et le vumètre le mesure.
+#[test]
+fn son_de_la_capture_de_fenetre_reel() {
+    use obs_platform::wincap::test_window;
+    if std::env::var(test_window::ENV).is_ok() {
+        return;
+    }
+    let title = format!("obs-rs essai son de fenêtre {}", std::process::id());
+    let Ok(mut child) = test_window::spawn_with_tone("ui_tests::fenetre_d_essai_enfant", &title, 0x405060, 440) else {
+        eprintln!("processus enfant impossible : test sauté");
+        return;
+    };
+    let exe = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+    let info = obs_platform::capture::WindowInfo { title, class: test_window::CLASS.into(), exe };
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let uuid = "00000000-0000-4000-8000-0000000000d3";
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Fenêtre", "uuid": uuid, "id": "window_capture", "versioned_id": "window_capture",
+        "settings": {"window": info.encoded(), "capture_audio": true, "priority": 1}
+    }));
+    json["sources"][0]["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!(
+        {"name": "Fenêtre", "source_uuid": uuid, "id": 3, "visible": true, "locked": false}
+    ));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let t0 = std::time::Instant::now();
+    let heard = loop {
+        h.run_steps(1);
+        let s = h.state().strips.iter().find(|s| s.uuid == uuid).expect("tranche de la capture de fenêtre");
+        if matches!(s.capture, crate::audio::Capture::Live { .. }) && s.display.peak[0] > -90.0 {
+            break true;
+        }
+        if t0.elapsed().as_secs() >= 12 {
+            break false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let s = h.state().strips.iter().find(|s| s.uuid == uuid).unwrap();
+    let (capture, peak) = (format!("{:?}", s.capture), s.display.peak[0]);
+    let _ = child.kill();
+    if !heard && capture.contains("Waiting") {
+        eprintln!("pas de sortie audio ou boucle de processus refusée : test sauté");
+        return;
+    }
+    assert!(heard, "son reçu : {capture}, crête {peak}");
+    assert_eq!(capture, format!("{:?}", crate::audio::Capture::Live { rate: 48000, channels: 2 }));
+    // −66 dBFS joués, mesurés par le vumètre de la tranche.
+    assert!((-70.0..-62.0).contains(&peak), "crête {peak} dB");
+}
+
 fn window_capture_check(method: i64) {
     use obs_platform::wincap::{Method, test_window};
     if std::env::var(test_window::ENV).is_ok() {
@@ -4086,7 +4140,10 @@ fn window_capture_check(method: i64) {
     }
     obs_platform::screen::per_monitor_dpi();
     let title = format!("obs-rs essai fenêtre {method} {}", std::process::id());
-    let Ok(mut child) = test_window::spawn("ui_tests::fenetre_d_essai_enfant", &title, 0x1EC850) else {
+    // Titre (priorité 1) et couleur propres à chaque test : d'autres tests
+    // ouvrent en même temps des fenêtres de même classe.
+    let rgb: u32 = if method == 2 { 0x1EC850 } else { 0xC8501E };
+    let Ok(mut child) = test_window::spawn("ui_tests::fenetre_d_essai_enfant", &title, rgb) else {
         eprintln!("processus enfant impossible : test sauté");
         return;
     };
@@ -4098,7 +4155,7 @@ fn window_capture_check(method: i64) {
     let uuid = "00000000-0000-4000-8000-0000000000d2";
     json["sources"].as_array_mut().unwrap().push(serde_json::json!({
         "name": "Fenêtre", "uuid": uuid, "id": "window_capture", "versioned_id": "window_capture",
-        "settings": {"window": info.encoded(), "cursor": false, "method": method, "priority": 0}
+        "settings": {"window": info.encoded(), "cursor": false, "method": method, "priority": 1}
     }));
     json["sources"][0]["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!(
         {"name": "Fenêtre", "source_uuid": uuid, "id": 3, "visible": true, "locked": false}
@@ -4113,9 +4170,9 @@ fn window_capture_check(method: i64) {
     h.state_mut().video = Some(v);
     // La fenêtre est cherchée chaque seconde ; puis peinte et copiée.
     let start = std::time::Instant::now();
-    let green = |px: &[u8], i: usize| {
-        px[i].abs_diff(0x1E) <= 1 && px[i + 1].abs_diff(0xC8) <= 1 && px[i + 2].abs_diff(0x50) <= 1
-    };
+    let [_, r, g, b] = rgb.to_be_bytes();
+    let green =
+        |px: &[u8], i: usize| px[i].abs_diff(r) <= 1 && px[i + 1].abs_diff(g) <= 1 && px[i + 2].abs_diff(b) <= 1;
     loop {
         h.run_steps(1);
         let ready = h.state().video.as_ref().unwrap().window_frame(uuid).is_some_and(|(f, _, _)| {

@@ -3649,6 +3649,7 @@ dependencies = [
  "raw-window-handle",
  "rustls",
  "windows",
+ "windows-core",
  "windows-sys 0.61.2",
 ]
 

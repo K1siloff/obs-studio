@@ -572,6 +572,7 @@ impl App {
         let collection = pick_collection(&collections, &current);
         let profiles = dir.as_deref().map(manage::scan_profiles).unwrap_or_default();
         let output_channels = profile.as_ref().map_or(2, |p| channels_of(&p.channels));
+        audio::set_output_rate(profile.as_ref().map_or(48000, |p| p.sample_rate));
         let env = |k: &str| std::env::var(k).ok();
         let shot = std::env::var_os("OBS_RS_SCREENSHOT").map(|p| Shot {
             path: PathBuf::from(p),
@@ -1033,6 +1034,35 @@ impl App {
         }
     }
 
+    /// `obs_source_active` des captures audio d'application : canal global,
+    /// ou montrée au programme (élément visible, scènes imbriquées
+    /// comprises).
+    fn audio_activity(&mut self) {
+        if !self.strips.iter().any(Strip::has_process) {
+            return;
+        }
+        let Ok(l) = &self.loaded else { return };
+        let mut active = std::collections::HashSet::new();
+        let mut stack = vec![self.program.clone()];
+        let mut seen = Vec::new();
+        while let Some(name) = stack.pop() {
+            if seen.contains(&name) {
+                continue;
+            }
+            seen.push(name.clone());
+            let Some((_, sc)) = l.scene_or_group(&name) else { continue };
+            for item in sc.items.iter().filter(|i| i.visible) {
+                let Some(src) = l.source(&item.source_uuid) else { continue };
+                if active.insert(src.uuid.clone()) && (src.is_scene() || src.is_group()) {
+                    stack.push(src.name.clone());
+                }
+            }
+        }
+        for s in &self.strips {
+            s.set_active(s.global || active.contains(&s.uuid));
+        }
+    }
+
     /// Choisit une scène : hors mode studio, elle passe aussi au programme.
     fn pick_scene(&mut self, name: String) {
         if !self.studio {
@@ -1300,6 +1330,7 @@ impl eframe::App for App {
         self.follow_program_video();
         let decay = self.profile.as_ref().map_or(DECAY_FAST, |p| p.meter_decay);
         self.follow_program_mix();
+        self.audio_activity();
         self.audio_filters_tick();
         self.monitor_tick();
         if self.recording_active() || self.streaming_active() || self.replay_active() {
