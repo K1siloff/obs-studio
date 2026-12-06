@@ -403,12 +403,30 @@ impl Chat {
     pub fn chat_ui(&mut self, ui: &mut egui::Ui) {
         let (mut body, mut bar, full) = split_toolbar(ui, "chat");
         if self.settings.channels.is_empty() {
-            empty(
-                &mut body,
-                icon::CHATS_CIRCLE,
-                "Aucune chaîne suivie",
-                "Le menu « Chaînes », en bas, ajoute une chaîne Twitch : son chat s'affiche ici en direct, sans compte.",
-            );
+            // Le formulaire d'ajout directement dans le bloc vide : pas de
+            // menu à trouver pour commencer.
+            egui::ScrollArea::vertical().id_salt("chat-vide").auto_shrink(false).show(&mut body, |ui| {
+                empty(
+                    ui,
+                    icon::CHATS_CIRCLE,
+                    "Aucune chaîne suivie",
+                    "Suivez une chaîne : son chat s'affiche ici en direct, sans compte.",
+                );
+                ui.add_space(12.0);
+                // Colonne centrée de 300 px au plus.
+                let w = ui.available_width().min(300.0);
+                let pad = ((ui.available_width() - w) / 2.0).max(0.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(pad);
+                    ui.vertical(|ui| {
+                        ui.set_width(w);
+                        egui::Frame::new().fill(SECTION()).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
+                            ui.set_width(w - 20.0);
+                            self.add_form(ui);
+                        });
+                    });
+                });
+            });
         } else {
             body.add(
                 egui::TextEdit::singleline(&mut self.search)
@@ -537,8 +555,14 @@ impl Chat {
             }
         });
         ui.add_space(4.0);
-        ui.label(RichText::new("Chaîne (nom ou adresse)").small().color(ICON()));
-        let te = ui.add(egui::TextEdit::singleline(&mut self.add_name).hint_text("zerator").desired_width(250.0));
+        let lbl = ui.label(RichText::new("Chaîne (nom ou adresse)").small().color(ICON()));
+        let te = ui
+            .add(
+                egui::TextEdit::singleline(&mut self.add_name)
+                    .hint_text("zerator")
+                    .desired_width(ui.available_width().min(260.0)),
+            )
+            .labelled_by(lbl.id);
         let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let b = ui.add_enabled(!self.add_name.trim().is_empty(), egui::Button::new("Suivre cette chaîne"));
         if b.clicked() || enter {
@@ -580,12 +604,15 @@ impl Chat {
 
     pub fn events_ui(&mut self, ui: &mut egui::Ui) {
         let (mut body, mut bar, full) = split_toolbar(ui, "activite");
-        body.add(
-            egui::TextEdit::singleline(&mut self.event_search)
-                .hint_text(format!("{}  Rechercher un pseudo ou un message", icon::MAGNIFYING_GLASS))
-                .desired_width(f32::INFINITY),
-        );
-        body.add_space(4.0);
+        // La recherche n'apparaît que s'il y a quelque chose à chercher.
+        if !self.events.is_empty() {
+            body.add(
+                egui::TextEdit::singleline(&mut self.event_search)
+                    .hint_text(format!("{}  Rechercher un pseudo ou un message", icon::MAGNIFYING_GLASS))
+                    .desired_width(f32::INFINITY),
+            );
+            body.add_space(4.0);
+        }
         let needle = self.event_search.trim().to_lowercase();
         let hidden = &self.settings.hidden;
         let list: Vec<(&Event, Option<f32>)> = self
@@ -607,7 +634,7 @@ impl Chat {
                 (
                     "Aucun événement pour l'instant",
                     "Les abonnements, abonnements offerts, raids, bits et annonces des chaînes suivies \
-                     arrivent ici en direct et restent d'une session à l'autre.",
+                     dans le bloc Chat arrivent ici en direct et restent d'une session à l'autre.",
                 )
             } else {
                 ("Aucun événement ne correspond", "Les filtres ou la recherche masquent tout.")

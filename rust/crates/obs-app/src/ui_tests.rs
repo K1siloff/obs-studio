@@ -7232,3 +7232,26 @@ fn apercu_wgpu_aux_bonnes_couleurs() {
     let dark = img.pixels().filter(|p| (0..3).all(|c| p[c].abs_diff(55) <= 2)).count();
     assert!(gray > 20_000, "gris 128 à l'écran : {gray} pixels (gris 55 : {dark})");
 }
+
+/// Bloc Chat sans chaîne : le formulaire « Suivre une chaîne » est dans le
+/// bloc lui-même (un nom invalide est refusé sans rien ouvrir) ; le bloc
+/// Activité vide n'a pas de barre de recherche.
+#[test]
+fn chat_vide_avec_formulaire() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    assert!(h.state().chat.settings.channels.is_empty());
+    assert!(h.query_by_label("Aucune chaîne suivie").is_some());
+    assert!(h.query_by_label_contains("Rechercher un pseudo").is_none());
+    h.get_by_label("Chaîne (nom ou adresse)").click();
+    h.run_steps(1);
+    h.get_by_label("Chaîne (nom ou adresse)").type_text("nom invalide !");
+    h.run_steps(1);
+    h.get_by_label("Suivre cette chaîne").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("n'a que des lettres").is_some());
+    assert!(h.state().chat.settings.channels.is_empty());
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+}

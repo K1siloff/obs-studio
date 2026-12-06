@@ -367,6 +367,10 @@ pub fn dock_style(ui: &egui::Ui) -> Style {
     s.tab_bar.hline_color = BORDER();
     s.tab_bar.corner_radius = top;
     s.tab_bar.fill_tab_bar = false;
+    // Triangle qui réaffiche une barre de titre masquée (celle de
+    // l'aperçu) : invisible au repos, il n'apparaît qu'au survol.
+    s.buttons.show_tab_bar_color = egui::Color32::TRANSPARENT;
+    s.buttons.show_tab_bar_active_color = ACCENT();
     s.tab.tab_body.bg_fill = SECTION();
     s.tab.tab_body.stroke = Stroke::new(1.0, BORDER());
     s.tab.tab_body.corner_radius = bottom;
