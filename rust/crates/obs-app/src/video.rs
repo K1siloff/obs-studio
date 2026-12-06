@@ -825,6 +825,8 @@ fn screen_rotation(rot: i32, w: f32, h: f32) -> Affine2 {
 /// Une source média et sa texture (identifiant, image envoyée).
 struct MediaSlot {
     src: crate::media::MediaSource,
+    /// Liste de lecture d'une source VLC, lue par `src`.
+    playlist: Option<crate::vlc_source::Playlist>,
     tex: Option<(TexId, u64)>,
     /// Dernière image d'interface où elle a été rendue.
     seen: u64,
@@ -1683,7 +1685,7 @@ impl Video {
                     }],
                 ))
             }
-            "ffmpeg_source" => {
+            "ffmpeg_source" | "vlc_source" => {
                 let frame = self.frame;
                 let slot = self.media.get_mut(&src.uuid)?;
                 slot.seen = frame;
@@ -2813,7 +2815,8 @@ impl Video {
     /// (`ffmpeg_source_activate` / `_deactivate`) et sa fin de lecture
     /// (`ffmpeg_source_tick`).
     pub fn tick_media(&mut self, l: &Loaded) {
-        let list: Vec<&Source> = l.sources.iter().filter(|s| s.id == "ffmpeg_source").collect();
+        let list: Vec<&Source> =
+            l.sources.iter().filter(|s| matches!(s.id.as_str(), "ffmpeg_source" | "vlc_source")).collect();
         let gone: Vec<String> = self.media.keys().filter(|k| !list.iter().any(|s| &s.uuid == *k)).cloned().collect();
         for k in gone {
             if let Some(slot) = self.media.remove(&k)
@@ -2831,15 +2834,38 @@ impl Video {
         let bin = crate::encoder_props::obs_bin_dir();
         for src in list {
             let mut s = src.settings.clone();
-            crate::props::defaults("ffmpeg_source", (l.base.width, l.base.height), &mut s);
+            let vlc = src.id == "vlc_source";
+            if vlc {
+                crate::vlc_source::defaults(&mut s);
+            } else {
+                crate::props::defaults("ffmpeg_source", (l.base.width, l.base.height), &mut s);
+            }
             let slot = self.media.entry(src.uuid.clone()).or_insert_with(|| MediaSlot {
                 src: crate::media::MediaSource::new(&src.uuid, &src.name, bin.clone()),
+                playlist: vlc.then(Default::default),
                 tex: None,
                 seen: 0,
             });
             let is_active = active.contains(&src.uuid);
             slot.src.showing = is_active || slot.seen + 1 >= frame;
             slot.src.rename(&src.name);
+            if let Some(pl) = &mut slot.playlist {
+                pl.showing = slot.src.showing;
+                if pl.settings() != Some(&s) {
+                    pl.update(&mut slot.src, &s);
+                }
+                if is_active != pl.active {
+                    pl.active = is_active;
+                    if is_active {
+                        pl.activate(&mut slot.src);
+                    } else {
+                        pl.deactivate(&mut slot.src);
+                    }
+                }
+                slot.src.tick();
+                pl.tick(&mut slot.src);
+                continue;
+            }
             if slot.src.settings() != Some(&s) {
                 slot.src.update(&s);
             }
@@ -3519,8 +3545,11 @@ impl Video {
     /// Signaux média émis depuis la dernière image, par source.
     pub(crate) fn media_events(&mut self) -> Vec<(String, crate::media::MediaEvent)> {
         let mut v = std::mem::take(&mut self.slide_events);
-        for (uuid, slot) in &self.media {
+        for (uuid, slot) in &mut self.media {
             v.extend(slot.src.take_events().into_iter().map(|e| (uuid.clone(), e)));
+            if let Some(pl) = &mut slot.playlist {
+                v.extend(pl.take_events().into_iter().map(|e| (uuid.clone(), e)));
+            }
         }
         v
     }
@@ -3554,6 +3583,12 @@ impl Video {
         }
     }
 
+    /// `get_metadata` d'une source VLC (procédure).
+    pub(crate) fn vlc_metadata(&self, uuid: &str, tag_id: &str) -> Option<String> {
+        let m = self.media.get(uuid).filter(|m| m.playlist.is_some())?;
+        crate::vlc_source::metadata(&m.src, tag_id)
+    }
+
     /// Diapositive affichée et nombre de fichiers (`current_index`,
     /// `total_files`).
     pub(crate) fn slide_counter(&self, uuid: &str) -> Option<(usize, usize)> {
@@ -3566,6 +3601,10 @@ impl Video {
     pub(crate) fn media_action(&mut self, uuid: &str, act: crate::media::MediaAction) {
         use crate::media::{MediaAction as A, MediaEvent as E};
         if let Some(m) = self.media.get_mut(uuid) {
+            if let Some(pl) = &mut m.playlist {
+                pl.action(&mut m.src, act);
+                return;
+            }
             match act {
                 A::PlayPause(p) => m.src.media_play_pause(p),
                 A::Restart => m.src.media_restart(),
@@ -3620,7 +3659,10 @@ impl Video {
     pub(crate) fn media_hotkey(&mut self, uuid: &str, op: crate::scene_hotkeys::MediaOp) {
         use crate::scene_hotkeys::MediaOp;
         if let Some(m) = self.media.get_mut(uuid) {
-            m.src.hotkey(op);
+            match &mut m.playlist {
+                Some(pl) => pl.hotkey(&mut m.src, op),
+                None => m.src.hotkey(op),
+            }
             return;
         }
         let frame = self.frame;

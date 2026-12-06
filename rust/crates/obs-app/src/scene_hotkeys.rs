@@ -84,15 +84,41 @@ impl SourceHotkeys {
     /// Diaporama : Lecture/Pause, Relancer, Arrêter, Diapo suivante, Diapo
     /// précédente.
     pub fn slideshow(hk: &Arc<Hotkeys>, queue: &Queue, src: &Source) -> Self {
+        Self::media_ops(
+            hk,
+            queue,
+            src,
+            [
+                ("SlideShow.PlayPause", "Lecture/Pause", MediaOp::PlayPause),
+                ("SlideShow.Restart", "Relancer", MediaOp::Restart),
+                ("SlideShow.Stop", "Arrêter", MediaOp::Stop),
+                ("SlideShow.NextSlide", "Diapo suivante", MediaOp::Next),
+                ("SlideShow.PreviousSlide", "Diapo précédente", MediaOp::Previous),
+            ],
+        )
+    }
+
+    /// Vidéo VLC (`vlcs_create`) : Lecture/Pause, Redémarrer, Arrêter,
+    /// Suivant, Précédent.
+    pub fn vlc(hk: &Arc<Hotkeys>, queue: &Queue, src: &Source) -> Self {
+        Self::media_ops(
+            hk,
+            queue,
+            src,
+            [
+                ("VLCSource.PlayPause", "Lecture/Pause", MediaOp::PlayPause),
+                ("VLCSource.Restart", "Redémarrer", MediaOp::Restart),
+                ("VLCSource.Stop", "Arrêter", MediaOp::Stop),
+                ("VLCSource.PlaylistNext", "Suivant", MediaOp::Next),
+                ("VLCSource.PlaylistPrev", "Précédent", MediaOp::Previous),
+            ],
+        )
+    }
+
+    fn media_ops(hk: &Arc<Hotkeys>, queue: &Queue, src: &Source, list: [(&str, &str, MediaOp); 5]) -> Self {
         let ctx = hk.create_context(src.hotkeys.clone());
         let mut ids = Vec::new();
-        for (name, desc, op) in [
-            ("SlideShow.PlayPause", "Lecture/Pause", MediaOp::PlayPause),
-            ("SlideShow.Restart", "Relancer", MediaOp::Restart),
-            ("SlideShow.Stop", "Arrêter", MediaOp::Stop),
-            ("SlideShow.NextSlide", "Diapo suivante", MediaOp::Next),
-            ("SlideShow.PreviousSlide", "Diapo précédente", MediaOp::Previous),
-        ] {
+        for (name, desc, op) in list {
             let (q, uuid) = (queue.clone(), src.uuid.clone());
             ids.push(hk.register(
                 Some(ctx),

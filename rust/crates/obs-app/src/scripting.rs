@@ -2192,6 +2192,24 @@ impl App {
                         }
                         is_browser
                     }
+                    // `vlcs_get_metadata` : « tag_id » → « tag_data ».
+                    (LProc::Source(uuid), "get_metadata") => {
+                        let is_vlc = self
+                            .loaded
+                            .as_ref()
+                            .ok()
+                            .and_then(|l| l.source(&uuid))
+                            .is_some_and(|s| s.id == "vlc_source");
+                        if is_vlc
+                            && let Some(cd) = cd
+                            && let Some(CdVal::Str(Some(tag))) = cd.get("tag_id")
+                            && let Some(v) = &self.video
+                            && let Some(val) = v.vlc_metadata(&uuid, &tag)
+                        {
+                            cd.set("tag_data", CdVal::Str(Some(val)));
+                        }
+                        is_vlc
+                    }
                     // `game_capture_get_hooked`
                     (LProc::Source(uuid), "get_hooked") => {
                         let is_game = self

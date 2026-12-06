@@ -774,6 +774,7 @@ mod tests {
                 "Périphérique de capture vidéo",
                 "Scène",
                 "Texte (GDI+)",
+                "Vidéo VLC",
                 "Obsolète",
             ]
         );

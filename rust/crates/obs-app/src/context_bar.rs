@@ -213,7 +213,7 @@ impl App {
     ) {
         // `createContextBarWidget` : source contrôlable, sauf flux réseau.
         let network = src.id == "ffmpeg_source" && !eff.get_bool("is_local_file");
-        if matches!(src.id.as_str(), "ffmpeg_source" | "slideshow") {
+        if matches!(src.id.as_str(), "ffmpeg_source" | "slideshow" | "vlc_source") {
             if !network {
                 self.media_controls(ui, src);
             }

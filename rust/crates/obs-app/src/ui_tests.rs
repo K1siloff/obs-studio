@@ -8831,3 +8831,309 @@ fn collab_cam_reelle() {
     assert!(h.state().collab.settings.guests.is_empty());
     h.state_mut().browser_close();
 }
+
+/// Source VLC réelle, sans VLC : la liste (un dossier et une liste .m3u)
+/// s'enchaîne rouge, vert, bleu puis reboucle ; Suivant, Précédent,
+/// Arrêter (retour au début), Redémarrer par la barre de contexte ; arrêt
+/// hors programme et reprise au début ; sans boucle, fin et image effacée ;
+/// la piste audio choisie est bien celle lue.
+#[test]
+fn source_vlc_reelle() {
+    use crate::media::MediaState;
+    use obs_platform::encode::{AudioSpec, ColorSpace, MediaFrame, MediaReader, Spec, VideoSpec, Writer};
+    const VLC: &str = "00000000-0000-4000-8000-0000000000c9";
+    let Some(bin) = crate::encoder_props::obs_bin_dir() else {
+        eprintln!("DLL FFmpeg d'OBS absentes : test sauté");
+        return;
+    };
+    let dir = fixture();
+    let folder = dir.join("liste");
+    std::fs::create_dir_all(&folder).unwrap();
+    // 0,6 s d'une couleur ; deux pistes audio (fort, puis faible).
+    let clip = |path: &std::path::Path, rgb: [u8; 3]| {
+        let a = |title: &str| AudioSpec {
+            codec: "aac".into(),
+            sample_rate: 48000,
+            channels: 2,
+            bitrate: 160,
+            title: title.into(),
+            options: Vec::new(),
+        };
+        let spec = Spec {
+            url: path.to_string_lossy().into_owned(),
+            format: None,
+            muxer: String::new(),
+            video: Some(VideoSpec {
+                codec: "libx264".into(),
+                width: 64,
+                height: 48,
+                fps: (30, 1),
+                options: vec![("preset".into(), "veryfast".into())],
+                color: ColorSpace::Bt709,
+                full_range: false,
+                pix_fmt: "yuv420p".into(),
+            }),
+            audio: vec![a("fort"), a("faible")],
+        };
+        let mut w = Writer::open(&bin, &spec).unwrap();
+        for f in 0..18 {
+            w.video(&[rgb[0], rgb[1], rgb[2], 255].repeat(64 * 48), 64, 48, f).unwrap();
+        }
+        let tone = |amp: f32| -> Vec<f32> {
+            (0..28800).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 48000.0).sin() * amp).collect()
+        };
+        for (track, amp) in [(0, 0.5), (1, 0.125)] {
+            let t = tone(amp);
+            for k in 0..6 {
+                let part = &t[k * 4800..(k + 1) * 4800];
+                w.audio(track, &[part, part], (k * 4800) as i64).unwrap();
+            }
+        }
+        w.finish().unwrap();
+    };
+    clip(&folder.join("1-rouge.mkv"), [255, 0, 0]);
+    clip(&folder.join("2-vert.mkv"), [0, 255, 0]);
+    std::fs::write(folder.join("notes.txt"), "pas un média").unwrap();
+    clip(&dir.join("bleu.mkv"), [0, 0, 255]);
+    let m3u = dir.join("suite.m3u");
+    std::fs::write(&m3u, "#EXTM3U\n#EXTINF:1,Bleu\nbleu.mkv\n").unwrap();
+    // Piste audio : la deuxième est la faible.
+    let peak = |track: Option<usize>| {
+        let mut r = MediaReader::open_tracks(
+            &bin,
+            &folder.join("1-rouge.mkv").to_string_lossy(),
+            "",
+            "",
+            None,
+            obs_platform::encode::Tracks { audio: track, subtitle: None },
+        )
+        .unwrap();
+        let mut peak = 0f32;
+        while let Some(f) = r.next(false) {
+            if let MediaFrame::Audio { planes, .. } = f {
+                peak = planes[0].iter().fold(peak, |m, v| m.max(v.abs()));
+            }
+        }
+        peak
+    };
+    let (fort, faible, defaut) = (peak(Some(0)), peak(Some(1)), peak(Some(7)));
+    assert!(fort > 0.4 && (0.08..0.2).contains(&faible), "{fort} {faible}");
+    assert!(defaut > 0.4, "piste absente : choix de FFmpeg ({defaut})");
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Liste", "uuid": VLC, "id": "vlc_source", "versioned_id": "vlc_source",
+        "settings": {"playlist": [
+            {"value": folder.to_string_lossy().replace('\\', "/"), "selected": false, "hidden": false},
+            {"value": m3u.to_string_lossy().replace('\\', "/"), "selected": false, "hidden": false}
+        ], "track": 2}, "mixers": 1
+    }));
+    json["sources"][0]["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!(
+        {"name": "Liste", "source_uuid": VLC, "id": 3, "visible": true, "locked": false}
+    ));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    let out = crate::video::Video::OUTPUT;
+    let px = |h: &Harness<'static, App>| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
+        let i = (24 * w as usize + 32) * 4;
+        [img[i], img[i + 1], img[i + 2]]
+    };
+    let red = |c: [u8; 3]| c[0] > 200 && c[1] < 50 && c[2] < 50;
+    let green = |c: [u8; 3]| c[0] < 50 && c[1] > 200 && c[2] < 50;
+    let blue = |c: [u8; 3]| c[0] < 50 && c[1] < 50 && c[2] > 200;
+    let state = |h: &Harness<'static, App>| h.state().video.as_ref().unwrap().media_state(VLC).unwrap();
+    // L'enchaînement, puis la boucle.
+    wait_for(&mut h, "rouge", |h| red(px(h)));
+    wait_for(&mut h, "vert", |h| green(px(h)));
+    wait_for(&mut h, "bleu (liste .m3u)", |h| blue(px(h)));
+    wait_for(&mut h, "rouge (boucle)", |h| red(px(h)));
+    assert_eq!(state(&h), MediaState::Playing);
+    // Le son passe par la tranche du mixeur.
+    let strip = h.state().strips.iter().find(|s| s.uuid == VLC).expect("tranche de la source VLC");
+    assert!(matches!(strip.capture, crate::audio::Capture::Live { rate: 48000, channels: 2 }), "{:?}", strip.capture);
+    // Raccourcis de la source, dans l'ordre d'OBS.
+    let hk = h.state().hotkeys.clone();
+    let ids = h.state().source_hk.iter().find(|s| s.uuid == VLC).unwrap().ids.clone();
+    let names: Vec<String> = ids.iter().map(|&i| hk.info(i).unwrap().description.to_string()).collect();
+    assert_eq!(names, ["Lecture/Pause", "Redémarrer", "Arrêter", "Suivant", "Précédent"]);
+    // Barre de contexte : Suivant, Précédent, Arrêter, Redémarrer.
+    h.state_mut().selected = Some(VLC.into());
+    h.run_steps(2);
+    wait_for(&mut h, "rouge", |h| red(px(h)));
+    h.get_by_label("Suivant dans la playlist").click();
+    wait_for(&mut h, "vert après Suivant", |h| green(px(h)));
+    h.get_by_label("Précédent dans la playlist").click();
+    wait_for(&mut h, "rouge après Précédent", |h| red(px(h)));
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Arrêter les médias").click();
+    wait_for(&mut h, "arrêt", |h| state(h) == MediaState::Stopped && px(h) == [0xD1, 0xD1, 0xD1]);
+    h.get_by_label("Redémarrer le média").click();
+    wait_for(&mut h, "rouge au début de la liste", |h| red(px(h)));
+    // Pause par le raccourci Lecture/Pause, puis reprise.
+    h.state()
+        .hk_queue
+        .lock()
+        .unwrap()
+        .push(crate::scene_hotkeys::Action::Media { uuid: VLC.into(), op: crate::scene_hotkeys::MediaOp::PlayPause });
+    wait_for(&mut h, "pause", |h| state(h) == MediaState::Paused);
+    let c = px(&h);
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    h.run_steps(2);
+    assert_eq!(px(&h), c, "image figée en pause");
+    h.state()
+        .hk_queue
+        .lock()
+        .unwrap()
+        .push(crate::scene_hotkeys::Action::Media { uuid: VLC.into(), op: crate::scene_hotkeys::MediaOp::PlayPause });
+    wait_for(&mut h, "reprise", |h| state(h) == MediaState::Playing);
+    // Hors programme : arrêt (« Arrêter quand la source n'est pas
+    // visible ») ; de retour, la liste repart du début.
+    wait_for(&mut h, "vert", |h| green(px(h)));
+    h.state_mut().pick_scene("B".into());
+    wait_for(&mut h, "arrêt hors programme", |h| state(h) == MediaState::Stopped);
+    h.state_mut().pick_scene("A".into());
+    wait_for(&mut h, "rouge au retour", |h| red(px(h)));
+    // Sans boucle : la liste se termine, image effacée.
+    let doc = h.state_mut().doc.as_mut().unwrap();
+    doc.edit_source("Boucle", VLC, |s| s.settings.set_bool("loop", false));
+    h.state_mut().refresh();
+    wait_for(&mut h, "rouge", |h| red(px(h)));
+    let start = std::time::Instant::now();
+    while state(&h) != MediaState::Ended || px(&h) != [0xD1, 0xD1, 0xD1] {
+        assert!(start.elapsed().as_secs() < 10, "fin de la liste jamais vue");
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    h.run_steps(2);
+    assert_eq!(state(&h), MediaState::Ended, "pas de reprise sans boucle");
+}
+
+/// Sous-titres de la source VLC : un MKV (`tests/data/sous-titres.mkv`,
+/// 320×180) à deux pistes SRT, « I » puis « MMMMMMMM ». Sans sous-titres,
+/// rien d'écrit ; piste 1, un peu de texte blanc en bas ; piste 2, bien
+/// plus.
+#[test]
+fn sous_titres_vlc_reels() {
+    const VLC: &str = "00000000-0000-4000-8000-0000000000ca";
+    if crate::encoder_props::obs_bin_dir().is_none() {
+        eprintln!("DLL FFmpeg d'OBS absentes : test sauté");
+        return;
+    }
+    let dir = fixture();
+    let file = dir.join("sous-titres.mkv");
+    std::fs::write(&file, include_bytes!("../tests/data/sous-titres.mkv")).unwrap();
+    // Fichier posé à côté : la piste 3, après les deux du MKV.
+    std::fs::write(dir.join("sous-titres.srt"), "1\r\n00:00:00,000 --> 00:00:01,500\r\n<i>WWWWWWWWWWWWWWWW</i>\r\n")
+        .unwrap();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Film", "uuid": VLC, "id": "vlc_source", "versioned_id": "vlc_source",
+        "settings": {"playlist": [{"value": file.to_string_lossy(), "selected": false, "hidden": false}]},
+        "mixers": 1
+    }));
+    json["sources"][0]["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!(
+        {"name": "Film", "source_uuid": VLC, "id": 3, "visible": true, "locked": false}
+    ));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    let out = crate::video::Video::OUTPUT;
+    // Largeur écrite en clair dans la moitié basse de la vidéo (320×180 en
+    // haut à gauche du programme), la plus grande vue pendant `ms`.
+    let white = |h: &mut Harness<'static, App>, ms: u64| {
+        let start = std::time::Instant::now();
+        let mut best = 0;
+        while start.elapsed().as_millis() < u128::from(ms) {
+            h.run_steps(1);
+            let (w, _, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
+            // Vidéo affichée (pas le fond gris du canevas entre deux
+            // lectures).
+            let i = (40 * w as usize + 40) * 4;
+            if img[i] > 60 {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+                continue;
+            }
+            let xs: Vec<usize> = (90..180usize)
+                .flat_map(|y| (0..320usize).map(move |x| (x, (y * w as usize + x) * 4)))
+                .filter(|&(_, i)| img[i] > 160 && img[i + 1] > 160 && img[i + 2] > 160)
+                .map(|(x, _)| x)
+                .collect();
+            let n = match (xs.iter().min(), xs.iter().max()) {
+                (Some(a), Some(b)) => b - a + 1,
+                _ => 0,
+            };
+            best = best.max(n);
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        best
+    };
+    let gray = |h: &Harness<'static, App>| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
+        let i = (40 * w as usize + 40) * 4;
+        img[i] < 60 && img[i + 1] < 60 && img[i + 2] < 60
+    };
+    wait_for(&mut h, "la vidéo", gray);
+    assert_eq!(white(&mut h, 1200), 0, "sous-titres coupés par défaut");
+    let set = |h: &mut Harness<'static, App>, track: i64| {
+        let doc = h.state_mut().doc.as_mut().unwrap();
+        doc.edit_source("Sous-titres", VLC, |s| {
+            s.settings.set_bool("subtitle_enable", true);
+            s.settings.set_int("subtitle", track);
+        });
+        h.state_mut().refresh();
+    };
+    set(&mut h, 1);
+    let one = white(&mut h, 2200);
+    set(&mut h, 2);
+    let two = white(&mut h, 2200);
+    set(&mut h, 3);
+    let three = white(&mut h, 2200);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        let (w, hh, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
+        image::RgbaImage::from_raw(w, hh, img).unwrap().save(p).unwrap();
+    }
+    assert!((1..10).contains(&one), "piste 1 : « I » écrit ({one} px de large)");
+    assert!(two > 40, "piste 2 : « MMMMMMMM » ({two} px)");
+    assert!(three > two + 30, "piste 3 : le fichier .srt à côté, « WWW… » ({three} px contre {two})");
+    // `get_metadata` par un script, comme `vlcs_get_metadata`.
+    let code = r#"obs = obslua
+function lire()
+    local src = obs.obs_get_source_by_name("Film")
+    if src == nil then return end
+    local ph = obs.obs_source_get_proc_handler(src)
+    for _, k in ipairs({"title", "artist", "album", "track_number", "track_total", "genre"}) do
+        local cd = obs.calldata_create()
+        obs.calldata_set_string(cd, "tag_id", k)
+        obs.proc_handler_call(ph, "get_metadata", cd)
+        print(k .. "=" .. tostring(obs.calldata_string(cd, "tag_data")))
+        obs.calldata_destroy(cd)
+    end
+    obs.obs_source_release(src)
+    obs.timer_remove(lire)
+end
+obs.timer_add(lire, 100)
+"#;
+    let script = own_script(&dir, "meta.lua", code);
+    h.state_mut().script_add(&script).expect("script chargé");
+    wait_for(&mut h, "étiquettes lues", |h| script_log(h).contains("genre="));
+    let log = script_log(&h);
+    for line in ["title=Mon film", "artist=Moi", "album=Essais", "track_number=3", "track_total=12", "genre=nil"] {
+        assert!(log.contains(line), "{line} : {log}");
+    }
+}

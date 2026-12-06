@@ -177,6 +177,8 @@ struct Info {
     nb_frames: i64,
     /// `mp_media_get_base_pts`, en nanosecondes.
     base_pts: i64,
+    /// Étiquettes du fichier (source VLC : `get_metadata`).
+    tags: Vec<(String, String)>,
 }
 
 /// Réglages d'ouverture (`struct mp_media_info`).
@@ -197,6 +199,10 @@ struct Open {
     /// `full_decode` d'un fichier local : tout le média décodé en mémoire
     /// à l'ouverture (`is_cached`, `mp_cache`).
     full_decode: bool,
+    /// Piste audio choisie (source VLC : `:audio-track`).
+    audio_track: Option<usize>,
+    /// Piste de sous-titres affichée (source VLC : `:sub-track`).
+    subtitle_track: Option<usize>,
 }
 
 /// Un média en lecture (`media_playback_t`) : son fil vit avec lui.
@@ -434,6 +440,8 @@ struct Engine<'a> {
     /// Dernière image donnée à la source (`obsframe`), oubliée dès qu'une
     /// autre se décode.
     obsframe: Option<Arc<VideoFrame>>,
+    /// Sous-titres affichés sur l'image (piste choisie).
+    subs: Option<crate::subtitles::Overlay>,
     has_video: bool,
     has_audio: bool,
     v: Dec,
@@ -465,7 +473,14 @@ impl Engine<'_> {
     ) -> bool {
         // `init_avformat` : rappel d'interruption pour un flux réseau.
         let interrupt = (!o.is_local).then(|| abort.clone());
-        let mut r = match MediaReader::open(&o.bin, &o.path, &o.format, &o.options, interrupt) {
+        let mut r = match MediaReader::open_tracks(
+            &o.bin,
+            &o.path,
+            &o.format,
+            &o.options,
+            interrupt,
+            obs_platform::encode::Tracks { audio: o.audio_track, subtitle: o.subtitle_track },
+        ) {
             Ok(r) => r,
             Err(e) => {
                 if !lock(&ctl.0).reconnecting {
@@ -485,15 +500,28 @@ impl Engine<'_> {
             i.has_video = r.has(true);
             i.duration_us = r.duration_us();
             i.nb_frames = if r.has(true) { r.nb_frames() } else { 0 };
+            i.tags = r.tags();
         }
         // `is_cached` : fichier local et « Précharger la vidéo en RAM ».
         let cache = (o.full_decode && o.is_local).then(|| Cache::fill(&mut r));
+        // Piste au-delà de celles du fichier : un fichier de sous-titres posé
+        // à côté (`film.srt`, `film.fr.ass`…), comme VLC les trouve.
+        let mut subs = o.subtitle_track.map(|_| crate::subtitles::Overlay::default());
+        if let (Some(n), Some(s)) = (o.subtitle_track, subs.as_mut()) {
+            let inside = r.subtitle_tracks();
+            if n >= inside
+                && let Some(f) = crate::subtitles::external_files(&o.path).get(n - inside)
+            {
+                s.preload(crate::subtitles::read_file(f), r.start_us() * 1000);
+            }
+        }
         let mut m = Engine {
             has_video: r.has(true),
             has_audio: r.has(false),
             r,
             cache,
             obsframe: None,
+            subs,
             v: Dec::default(),
             a: Dec::default(),
             base_ts: 0,
@@ -605,6 +633,13 @@ impl Engine<'_> {
         let f = match self.cache.as_mut() {
             Some(c) => c.next(video),
             None => self.r.next(video).map(Frame::from),
+        };
+        // Sous-titres de la piste choisie posés sur l'image.
+        let f = match (f, &mut self.subs) {
+            (Some(Frame::Video { frame, pts: Some(p), duration, key }), Some(s)) => {
+                Some(Frame::Video { frame: s.apply(frame, p, self.r.take_subtitles()), pts: Some(p), duration, key })
+            }
+            (f, _) => f,
         };
         let speed = i64::from(self.o.speed);
         let d = if video { &mut self.v } else { &mut self.a };
@@ -949,6 +984,8 @@ pub(crate) struct MediaSource {
     is_stinger: bool,
     is_track_matte: bool,
     full_decode: bool,
+    audio_track: Option<usize>,
+    subtitle_track: Option<usize>,
     reconnect_delay_sec: i64,
     reconnect_at: Option<Instant>,
     /// Réglages appliqués (`ffmpeg_source_update` quand ils changent).
@@ -987,6 +1024,8 @@ impl MediaSource {
             is_stinger: false,
             is_track_matte: false,
             full_decode: false,
+            audio_track: None,
+            subtitle_track: None,
             reconnect_delay_sec: 10,
             reconnect_at: None,
             settings: None,
@@ -1071,6 +1110,21 @@ impl MediaSource {
             speed_percent = 100;
         }
         let ffmpeg_options = settings.get_string("ffmpeg_options").to_owned();
+        // Réglage privé de la source VLC (jamais enregistré).
+        let audio_track = usize::try_from(settings.get_int("audio_track_index"))
+            .ok()
+            .filter(|_| settings.has_user_value("audio_track_index"));
+        if audio_track != self.audio_track {
+            should_restart = true;
+            self.audio_track = audio_track;
+        }
+        let subtitle_track = usize::try_from(settings.get_int("subtitle_track_index"))
+            .ok()
+            .filter(|_| settings.has_user_value("subtitle_track_index"));
+        if subtitle_track != self.subtitle_track {
+            should_restart = true;
+            self.subtitle_track = subtitle_track;
+        }
         if self.is_hw_decoding != is_hw_decoding
             || self.range != range
             || self.speed_percent != speed_percent
@@ -1182,6 +1236,8 @@ impl MediaSource {
             uuid: self.uuid.clone(),
             request_preload: self.is_stinger,
             full_decode: self.full_decode,
+            audio_track: self.audio_track,
+            subtitle_track: self.subtitle_track,
         };
         let reconnecting = lock(&self.shared).reconnecting;
         self.media = Player::create(o, reconnecting, self.shared.clone());
@@ -1209,6 +1265,35 @@ impl MediaSource {
             s.state = MediaState::Playing;
             s.events.push(MediaEvent::Started);
         }
+    }
+
+    /// Lecture depuis le début, sans signal (liste de lecture de la source
+    /// VLC : `libvlc_media_player_play`).
+    pub(crate) fn start_item(&mut self) {
+        self.start();
+    }
+
+    /// Pause ou reprise sans signal (`libvlc_media_list_player_pause` /
+    /// `_play`).
+    pub(crate) fn pause_quiet(&mut self, pause: bool) {
+        if let Some(m) = &self.media {
+            m.play_pause(pause);
+            self.set_state(if pause { MediaState::Paused } else { MediaState::Playing });
+        }
+    }
+
+    /// Arrêt sans signal (`libvlc_media_list_player_stop`) : l'image
+    /// reste.
+    pub(crate) fn stop_quiet(&mut self) {
+        if let Some(m) = &self.media {
+            m.stop();
+        }
+        self.set_state(MediaState::Stopped);
+    }
+
+    /// Image retirée (`obs_source_output_video(NULL)`).
+    pub(crate) fn clear(&self) {
+        self.output_video(None);
     }
 
     /// `ffmpeg_source_tick` : lecteur fermé après sa fin, reconnexion d'un
@@ -1318,6 +1403,16 @@ impl MediaSource {
     /// `get_nb_frames` (procédure).
     pub(crate) fn nb_frames(&self) -> i64 {
         self.media.as_ref().map_or(0, Player::nb_frames)
+    }
+
+    /// Étiquettes du média ouvert (`AVFormatContext.metadata`).
+    pub(crate) fn tags(&self) -> Vec<(String, String)> {
+        self.media.as_ref().map(|m| lock(&m.info).tags.clone()).unwrap_or_default()
+    }
+
+    /// Fichier ou adresse ouvert.
+    pub(crate) fn input(&self) -> Option<&str> {
+        self.input.as_deref()
     }
 
     /// `obs_source_media_get_duration`, en millisecondes.

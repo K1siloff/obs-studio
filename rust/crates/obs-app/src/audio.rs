@@ -792,7 +792,7 @@ impl Strip {
                 feed = Some(f);
                 (None, Capture::Waiting("audio d'une application"), output_channels)
             }
-            "ffmpeg_source" | "dshow_input" | "browser_source" => {
+            "ffmpeg_source" | "vlc_source" | "dshow_input" | "browser_source" => {
                 let f = Arc::new(Feed {
                     sink: Mutex::new(Sink::new(&source.uuid, &meter, &chain, output_channels, None)),
                     format: Mutex::new(None),
@@ -806,7 +806,6 @@ impl Strip {
                 };
                 (None, Capture::Waiting(what), output_channels)
             }
-            "vlc_source" => (None, Capture::NotPorted("lecture de médias VLC"), output_channels),
             _ => (None, Capture::NotPorted("capture vidéo"), output_channels),
         };
         Self {

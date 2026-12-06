@@ -388,6 +388,53 @@ pub enum MediaFrame {
     Audio { rate: u32, planes: Vec<Vec<f32>>, pts: Option<i64>, duration: i64 },
 }
 
+/// Une partie d'un sous-titre : texte (SRT, ASS, mov_text…) ou image
+/// (PGS, DVD, DVB) en RGBA, placée dans le cadre du sous-titre.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SubRect {
+    Text(String),
+    Bitmap { x: i32, y: i32, w: u32, h: u32, rgba: Vec<u8> },
+}
+
+/// Un sous-titre décodé, sur l'horloge du fichier (ns) : `end` absent, il
+/// reste jusqu'au suivant ; sans partie, il efface le précédent (fin d'un
+/// sous-titre PGS). `canvas` : cadre des images (0 : celui de la vidéo).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SubCue {
+    pub start: i64,
+    pub end: Option<i64>,
+    pub canvas: (u32, u32),
+    pub rects: Vec<SubRect>,
+}
+
+/// Texte d'une ligne `Dialogue` d'ASS (`ReadOrder,Layer,Style,Name,
+/// MarginL,MarginR,MarginV,Effect,Text`) : balises `{…}` retirées,
+/// `\N` en saut de ligne, `\h` en espace.
+pub fn ass_text(line: &str) -> String {
+    let text = line.splitn(9, ',').nth(8).unwrap_or(line);
+    let mut out = String::new();
+    let mut depth = 0;
+    for c in text.chars() {
+        match c {
+            '{' => depth += 1,
+            '}' if depth > 0 => depth -= 1,
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    out.replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ").trim().to_owned()
+}
+
+/// Pistes choisies à l'ouverture : la n-ième piste audio ou de
+/// sous-titres du fichier, à partir de 0 (options `:audio-track` et
+/// `:sub-track` de VLC). Une piste audio absente laisse le choix de
+/// FFmpeg ; sans piste de sous-titres, aucun n'est décodé.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tracks {
+    pub audio: Option<usize>,
+    pub subtitle: Option<usize>,
+}
+
 /// Média ouvert en lecture (`media-playback` d'OBS) : flux vidéo et audio
 /// décodés chacun dans l'ordre, recherche.
 pub struct MediaReader {
@@ -407,14 +454,64 @@ impl MediaReader {
         options: &str,
         interrupt: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     ) -> Result<Self, String> {
+        Self::open_tracks(bin_dir, path, format, options, interrupt, Tracks::default())
+    }
+
+    /// Comme [`MediaReader::open`], avec les pistes choisies.
+    pub fn open_tracks(
+        bin_dir: &Path,
+        path: &str,
+        format: &str,
+        options: &str,
+        interrupt: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        tracks: Tracks,
+    ) -> Result<Self, String> {
         #[cfg(windows)]
         {
-            imp::Reader::open(bin_dir, path, format, options, interrupt).map(|inner| Self { inner })
+            imp::Reader::open(bin_dir, path, format, options, interrupt, tracks).map(|inner| Self { inner })
         }
         #[cfg(not(windows))]
         {
-            let _ = (bin_dir, path, format, options, interrupt);
+            let _ = (bin_dir, path, format, options, interrupt, tracks);
             Err("lecture de médias disponible sous Windows seulement".into())
+        }
+    }
+
+    /// Nombre de pistes de sous-titres du fichier.
+    pub fn subtitle_tracks(&self) -> usize {
+        #[cfg(windows)]
+        {
+            self.inner.subtitle_tracks()
+        }
+        #[cfg(not(windows))]
+        {
+            0
+        }
+    }
+
+    /// Étiquettes du fichier (`AVFormatContext.metadata` : title, artist,
+    /// album…), dans leur ordre.
+    pub fn tags(&self) -> Vec<(String, String)> {
+        #[cfg(windows)]
+        {
+            self.inner.tags()
+        }
+        #[cfg(not(windows))]
+        {
+            Vec::new()
+        }
+    }
+
+    /// Sous-titres décodés depuis le dernier appel (les paquets passent
+    /// pendant la lecture de la vidéo et du son).
+    pub fn take_subtitles(&mut self) -> Vec<SubCue> {
+        #[cfg(windows)]
+        {
+            std::mem::take(&mut self.inner.cues)
+        }
+        #[cfg(not(windows))]
+        {
+            Vec::new()
         }
     }
 
@@ -881,6 +978,8 @@ mod imp {
         av_find_best_stream: avformat => fn(Ptr, c_int, c_int, c_int, *mut Ptr, c_int) -> c_int;
         av_find_input_format: avformat => fn(*const c_char) -> Ptr;
         avcodec_flush_buffers: avcodec => fn(Ptr);
+        avcodec_decode_subtitle2: avcodec => fn(Ptr, Ptr, *mut c_int, Ptr) -> c_int;
+        avsubtitle_free: avcodec => fn(Ptr);
         av_frame_unref: avutil => fn(Ptr);
         avformat_alloc_context: avformat => fn() -> Ptr;
     }
@@ -2036,7 +2135,43 @@ mod imp {
         force_full: Option<bool>,
         /// Drapeau lu par `interrupt_callback` (gardé en vie ici).
         _interrupt: Option<Arc<AtomicBool>>,
+        /// Piste de sous-titres décodée, et ses sous-titres pas encore lus.
+        sub: Option<SubTrack>,
+        pub(crate) cues: Vec<super::SubCue>,
     }
+
+    struct SubTrack {
+        index: c_int,
+        ctx: Ptr,
+        time_base: Rational,
+        canvas: (u32, u32),
+    }
+
+    const AVMEDIA_TYPE_SUBTITLE: c_int = 3;
+    /// `AVFormatContext.metadata` (FFmpeg 8 : après `data_codec_id`).
+    const FMT_METADATA: usize = 192;
+    const PAR_WIDTH: usize = 72;
+    const PAR_HEIGHT: usize = 76;
+    /// `AVSubtitle` : `start_display_time`, `end_display_time`,
+    /// `num_rects`, `rects` ; 32 octets.
+    const SUB_START: usize = 4;
+    const SUB_END: usize = 8;
+    const SUB_NUM_RECTS: usize = 12;
+    const SUB_RECTS: usize = 16;
+    /// `AVSubtitleRect`.
+    const RECT_X: usize = 0;
+    const RECT_Y: usize = 4;
+    const RECT_W: usize = 8;
+    const RECT_H: usize = 12;
+    const RECT_NB_COLORS: usize = 16;
+    const RECT_DATA: usize = 24;
+    const RECT_LINESIZE: usize = 56;
+    const RECT_TYPE: usize = 76;
+    const RECT_TEXT: usize = 80;
+    const RECT_ASS: usize = 88;
+    const SUBTITLE_BITMAP: c_int = 1;
+    const SUBTITLE_TEXT: c_int = 2;
+    const SUBTITLE_ASS: c_int = 3;
 
     /// `interrupt_callback` : FFmpeg abandonne l'attente quand le drapeau
     /// est levé.
@@ -2069,7 +2204,9 @@ mod imp {
             format: &str,
             options: &str,
             interrupt: Option<Arc<AtomicBool>>,
+            tracks: super::Tracks,
         ) -> Result<Self, String> {
+            let audio_track = tracks.audio;
             let a = Api::get(dir)?;
             let p = cstr(path)?;
             // SAFETY : ouverture et décodage par FFmpeg ; champs aux
@@ -2121,6 +2258,8 @@ mod imp {
                     sws_key: (0, 0, -1, -1, -1),
                     force_full: None,
                     _interrupt: interrupt,
+                    sub: None,
+                    cues: Vec::new(),
                 };
                 if (me.a.avformat_find_stream_info)(fmt, std::ptr::null_mut()) < 0 {
                     return Err(format!("MP: Failed to find stream info for '{path}'"));
@@ -2128,7 +2267,22 @@ mod imp {
                 me.frame = (me.a.av_frame_alloc)();
                 for (slot, kind) in [(0usize, AVMEDIA_TYPE_VIDEO), (1, AVMEDIA_TYPE_AUDIO)] {
                     let a = &me.a;
-                    let idx = (a.av_find_best_stream)(fmt, kind, -1, -1, std::ptr::null_mut(), 0);
+                    // La n-ième piste audio demandée, sinon la meilleure.
+                    let wanted = match audio_track {
+                        Some(n) if kind == AVMEDIA_TYPE_AUDIO => {
+                            let count = get::<u32>(fmt, FMT_NB_STREAMS) as usize;
+                            let streams = get::<*const Ptr>(fmt, FMT_STREAMS);
+                            (0..count)
+                                .filter(|&i| {
+                                    let par = get::<Ptr>(*streams.add(i), ST_CODECPAR);
+                                    get::<c_int>(par, PAR_CODEC_TYPE) == AVMEDIA_TYPE_AUDIO
+                                })
+                                .nth(n)
+                                .map_or(-1, |i| i as c_int)
+                        }
+                        _ => -1,
+                    };
+                    let idx = (a.av_find_best_stream)(fmt, kind, wanted, -1, std::ptr::null_mut(), 0);
                     if idx < 0 {
                         continue;
                     }
@@ -2159,6 +2313,9 @@ mod imp {
                 }
                 if me.tracks.iter().all(Option::is_none) {
                     return Err(format!("MP: Could not initialize audio or video: '{path}'"));
+                }
+                if let Some(n) = tracks.subtitle {
+                    me.open_subtitles(n);
                 }
                 Ok(me)
             }
@@ -2214,6 +2371,169 @@ mod imp {
             if s == AV_NOPTS_VALUE { 0 } else { s }
         }
 
+        pub(crate) fn subtitle_tracks(&self) -> usize {
+            // SAFETY : contexte ouvert ; champs de FFmpeg 8.
+            unsafe {
+                let count = get::<u32>(self.fmt, FMT_NB_STREAMS) as usize;
+                let streams = get::<*const Ptr>(self.fmt, FMT_STREAMS);
+                (0..count)
+                    .filter(|&i| {
+                        get::<c_int>(get::<Ptr>(*streams.add(i), ST_CODECPAR), PAR_CODEC_TYPE) == AVMEDIA_TYPE_SUBTITLE
+                    })
+                    .count()
+            }
+        }
+
+        /// `fmt->metadata` parcouru (`AV_DICT_IGNORE_SUFFIX`).
+        pub(crate) fn tags(&self) -> Vec<(String, String)> {
+            let a = &self.a;
+            let mut out = Vec::new();
+            // SAFETY : contexte ouvert ; entrées `AVDictionaryEntry { key,
+            // value }` lues tant que FFmpeg en rend.
+            unsafe {
+                let dict = get::<Ptr>(self.fmt, FMT_METADATA);
+                if dict.is_null() {
+                    return out;
+                }
+                let mut e: Ptr = std::ptr::null_mut();
+                loop {
+                    e = (a.av_dict_get)(dict, c"".as_ptr(), e, 2);
+                    if e.is_null() {
+                        break;
+                    }
+                    let k = get::<*const c_char>(e, 0);
+                    let v = get::<*const c_char>(e, 8);
+                    if k.is_null() || v.is_null() {
+                        continue;
+                    }
+                    out.push((
+                        std::ffi::CStr::from_ptr(k).to_string_lossy().into_owned(),
+                        std::ffi::CStr::from_ptr(v).to_string_lossy().into_owned(),
+                    ));
+                }
+            }
+            out
+        }
+
+        /// La n-ième piste de sous-titres du fichier, ouverte si FFmpeg sait
+        /// la décoder.
+        fn open_subtitles(&mut self, n: usize) {
+            let a = &self.a;
+            // SAFETY : contexte ouvert ; champs de FFmpeg 8.
+            unsafe {
+                let count = get::<u32>(self.fmt, FMT_NB_STREAMS) as usize;
+                let streams = get::<*const Ptr>(self.fmt, FMT_STREAMS);
+                let Some(idx) = (0..count)
+                    .filter(|&i| {
+                        get::<c_int>(get::<Ptr>(*streams.add(i), ST_CODECPAR), PAR_CODEC_TYPE) == AVMEDIA_TYPE_SUBTITLE
+                    })
+                    .nth(n)
+                else {
+                    return;
+                };
+                let st = *streams.add(idx);
+                let par = get::<Ptr>(st, ST_CODECPAR);
+                let codec = (a.avcodec_find_decoder)(get::<c_int>(par, PAR_CODEC_ID));
+                if codec.is_null() {
+                    log::warn!("MP: no decoder for subtitle track {n}");
+                    return;
+                }
+                let mut ctx = (a.avcodec_alloc_context3)(codec);
+                if (a.avcodec_parameters_to_context)(ctx, par) < 0
+                    || (a.avcodec_open2)(ctx, codec, std::ptr::null_mut()) < 0
+                {
+                    (a.avcodec_free_context)(&mut ctx);
+                    return;
+                }
+                let canvas = (get::<c_int>(par, PAR_WIDTH).max(0) as u32, get::<c_int>(par, PAR_HEIGHT).max(0) as u32);
+                self.sub =
+                    Some(SubTrack { index: idx as c_int, ctx, time_base: get::<Rational>(st, ST_TIME_BASE), canvas });
+            }
+        }
+
+        /// Paquet de sous-titre décodé tout de suite (`avcodec_decode_subtitle2`).
+        fn decode_subtitle(&mut self, pkt: Ptr) {
+            let Some(t) = &self.sub else { return };
+            let a = &self.a;
+            let tb = t.time_base;
+            let ns = |v: i64| (v as i128 * tb.num as i128 * 1_000_000_000 / tb.den.max(1) as i128) as i64;
+            let mut sub = [0u64; 4];
+            let mut got: c_int = 0;
+            // SAFETY : décodeur ouvert, `AVSubtitle` de 32 octets libéré par
+            // `avsubtitle_free` ; parties lues aux positions de FFmpeg 8.
+            unsafe {
+                let sp: Ptr = sub.as_mut_ptr().cast();
+                let r = (a.avcodec_decode_subtitle2)(t.ctx, sp, &mut got, pkt);
+                if r < 0 || got == 0 {
+                    return;
+                }
+                let mut pts = get::<i64>(pkt, PKT_PTS);
+                if pts == AV_NOPTS_VALUE {
+                    pts = get::<i64>(pkt, PKT_DTS);
+                }
+                let base = if pts == AV_NOPTS_VALUE { 0 } else { ns(pts) };
+                let start_ms = get::<u32>(sp, SUB_START);
+                let end_ms = get::<u32>(sp, SUB_END);
+                let start = base + i64::from(start_ms) * 1_000_000;
+                let dur = get::<i64>(pkt, PKT_DURATION);
+                let end = if end_ms != 0 && end_ms != u32::MAX {
+                    Some(base + i64::from(end_ms) * 1_000_000)
+                } else if dur > 0 {
+                    Some(base + ns(dur))
+                } else {
+                    None
+                };
+                let n = get::<u32>(sp, SUB_NUM_RECTS) as usize;
+                let rects = get::<*const Ptr>(sp, SUB_RECTS);
+                let mut out = Vec::new();
+                for i in 0..n {
+                    let r = *rects.add(i);
+                    match get::<c_int>(r, RECT_TYPE) {
+                        SUBTITLE_BITMAP => {
+                            let (x, y) = (get::<c_int>(r, RECT_X), get::<c_int>(r, RECT_Y));
+                            let (w, h) = (get::<c_int>(r, RECT_W).max(0) as u32, get::<c_int>(r, RECT_H).max(0) as u32);
+                            let idx = get::<*const u8>(r, RECT_DATA);
+                            let pal = get::<*const u32>(r, RECT_DATA + 8);
+                            let stride = get::<c_int>(r, RECT_LINESIZE).max(0) as usize;
+                            let colors = get::<c_int>(r, RECT_NB_COLORS).clamp(0, 256) as usize;
+                            if w == 0 || h == 0 || idx.is_null() || pal.is_null() {
+                                continue;
+                            }
+                            let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+                            for yy in 0..h as usize {
+                                for xx in 0..w as usize {
+                                    let k = *idx.add(yy * stride + xx) as usize;
+                                    // Palette en 0xAARRGGBB.
+                                    let c = if k < colors { pal.add(k).read_unaligned() } else { 0 };
+                                    rgba.extend_from_slice(&[
+                                        (c >> 16) as u8,
+                                        (c >> 8) as u8,
+                                        c as u8,
+                                        (c >> 24) as u8,
+                                    ]);
+                                }
+                            }
+                            out.push(super::SubRect::Bitmap { x, y, w, h, rgba });
+                        }
+                        kind @ (SUBTITLE_TEXT | SUBTITLE_ASS) => {
+                            let p = get::<*const c_char>(r, if kind == SUBTITLE_ASS { RECT_ASS } else { RECT_TEXT });
+                            if p.is_null() {
+                                continue;
+                            }
+                            let raw = std::ffi::CStr::from_ptr(p).to_string_lossy();
+                            let text = if kind == SUBTITLE_ASS { super::ass_text(&raw) } else { raw.trim().to_owned() };
+                            if !text.is_empty() {
+                                out.push(super::SubRect::Text(text));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                (a.avsubtitle_free)(sp);
+                self.cues.push(super::SubCue { start, end, canvas: t.canvas, rects: out });
+            }
+        }
+
         /// `mp_media_next_packet` : un paquet lu et rangé dans la file de
         /// son flux ; faux à la fin du fichier ou sur erreur.
         fn read_packet(&mut self) -> bool {
@@ -2230,6 +2550,12 @@ mod imp {
                     return false;
                 }
                 let idx = get::<c_int>(pkt, PKT_STREAM_INDEX);
+                if self.sub.as_ref().is_some_and(|t| t.index == idx) {
+                    self.decode_subtitle(pkt);
+                    (self.a.av_packet_free)(&mut pkt);
+                    return true;
+                }
+                let a = &self.a;
                 match self.tracks.iter_mut().flatten().find(|t| t.index == idx) {
                     Some(t) if get::<c_int>(pkt, PKT_SIZE) > 0 => t.packets.push_back(pkt),
                     _ => (a.av_packet_free)(&mut pkt),
@@ -2406,6 +2732,10 @@ mod imp {
                     t.drained = false;
                     t.done = false;
                 }
+                if let Some(t) = &self.sub {
+                    (a.avcodec_flush_buffers)(t.ctx);
+                }
+                self.cues.clear();
                 self.eof = false;
             }
         }
@@ -2420,6 +2750,9 @@ mod imp {
                     for mut p in t.packets.drain(..) {
                         (a.av_packet_free)(&mut p);
                     }
+                    (a.avcodec_free_context)(&mut t.ctx);
+                }
+                if let Some(t) = &mut self.sub {
                     (a.avcodec_free_context)(&mut t.ctx);
                 }
                 if !self.frame.is_null() {

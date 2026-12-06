@@ -89,6 +89,7 @@ pub fn defaults(versioned_id: &str, base: (u32, u32), s: &mut Data) {
             s.set_default_bool("unload", false);
             s.set_default_bool("linear_alpha", false);
         }
+        "vlc_source" => crate::vlc_source::defaults(s),
         "slideshow_v2" => {
             s.set_default_string("transition", "fade");
             s.set_default_int("slide_time", 2000);
@@ -251,6 +252,50 @@ pub fn properties(versioned_id: &str, s: &Data, base: (u32, u32)) -> Option<Prop
                 Some(SLIDESHOW_FILTER),
                 start.as_deref(),
             );
+        }
+        "vlc_source" => {
+            use crate::vlc_source as v;
+            p.add_bool(v::S_LOOP, "Répéter la liste de lecture");
+            p.add_bool(v::S_SHUFFLE, "Lecture aléatoire");
+            if let Some(l) =
+                p.add_list(v::S_BEHAVIOR, "Comportement de visibilité", ComboType::List, ComboFormat::String)
+            {
+                l.list_add_string(
+                    "Arrêter quand la source n'est pas visible, redémarrer lorsqu'elle est visible",
+                    "stop_restart",
+                );
+                l.list_add_string(
+                    "Mettre en pause lorsque la source n'est pas visible, reprendre lorsqu'elle est visible",
+                    "pause_unpause",
+                );
+                l.list_add_string("Toujours lire même lorsque la source n'est pas visible", "always_play");
+            }
+            let exts = |e: &str| e.replace(';', " ");
+            let filter = format!(
+                "Fichiers multimédias ({} {} {});;Fichiers vidéo ({});;Fichiers audio ({});;Fichiers de liste de lecture ({})",
+                exts(v::EXTENSIONS_VIDEO),
+                exts(v::EXTENSIONS_AUDIO),
+                exts(v::EXTENSIONS_PLAYLIST),
+                exts(v::EXTENSIONS_VIDEO),
+                exts(v::EXTENSIONS_AUDIO),
+                exts(v::EXTENSIONS_PLAYLIST)
+            );
+            let last =
+                s.get_array(v::S_PLAYLIST).and_then(|a| a.iter().last().map(|f| f.get_string("value").to_owned()));
+            let start = last.as_deref().filter(|p| !p.contains("://")).and_then(folder_of);
+            p.add_editable_list(
+                v::S_PLAYLIST,
+                "Liste de lecture",
+                EditableListType::FilesAndUrls,
+                Some(&filter),
+                start.as_deref(),
+            );
+            if let Some(n) = p.add_int(v::S_NETWORK_CACHING, "Mise en cache réseau", 100, 60000, 10) {
+                n.int_set_suffix(Some(" ms"));
+            }
+            p.add_int(v::S_TRACK, "Piste audio", 1, 10, 1);
+            p.add_bool(v::S_SUBTITLE_ENABLE, "Activer les sous-titres");
+            p.add_int(v::S_SUBTITLE_TRACK, "Piste de sous-titre", 1, 1000, 1);
         }
         "text_gdiplus" | "text_gdiplus_v2" | "text_gdiplus_v3" => {
             p.add_font("font", "Police");
@@ -2125,7 +2170,12 @@ mod tests {
         assert_eq!(items, vec!["2560x1440".to_owned()]);
         assert_eq!(eff.get_string("playback_mode"), "loop");
         assert_eq!(effective("browser_source", &s, (1, 1)).get_int("webpage_control_level"), 1);
-        assert!(properties("vlc_source", &s, (1, 1)).is_none());
+        // `vlcs_defaults`.
+        let vlc = effective("vlc_source", &s, (1, 1));
+        assert!(vlc.get_bool("loop") && !vlc.get_bool("shuffle") && !vlc.get_bool("subtitle_enable"));
+        assert_eq!(vlc.get_string("playback_behavior"), "stop_restart");
+        assert_eq!((vlc.get_int("network_caching"), vlc.get_int("track"), vlc.get_int("subtitle")), (400, 1, 1));
+        assert!(properties("vlc_source", &s, (1, 1)).is_some());
         let cam = effective("dshow_input", &s, (1, 1));
         assert_eq!(cam.get_int("frame_interval"), -1);
         assert!(cam.get_bool("autorotation") && !cam.get_bool("hw_decode"));

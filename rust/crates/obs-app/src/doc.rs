@@ -38,7 +38,7 @@ pub enum Move {
 /// Types de sources qu'on peut ajouter (ceux d'OBS sous Windows), avec
 /// l'identifiant versionné qu'OBS 31 écrit et le nom affiché en français
 /// (`get_name` des greffons, `fr-FR.ini`, l'anglais à défaut).
-pub const ADDABLE: [(&str, &str, &str); 13] = [
+pub const ADDABLE: [(&str, &str, &str); 14] = [
     ("monitor_capture", "monitor_capture", "Capture d'écran"),
     ("window_capture", "window_capture", "Capture de fenêtre"),
     ("game_capture", "game_capture", "Capture de jeu"),
@@ -51,6 +51,7 @@ pub const ADDABLE: [(&str, &str, &str); 13] = [
     ("color_source", "color_source_v3", "Couleur"),
     ("text_gdiplus", "text_gdiplus_v3", "Texte (GDI+)"),
     ("ffmpeg_source", "ffmpeg_source", "Média"),
+    ("vlc_source", "vlc_source", "Vidéo VLC"),
     ("browser_source", "browser_source", "Navigateur web"),
 ];
 

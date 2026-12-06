@@ -111,6 +111,7 @@ mod stream_checks;
 mod streaming;
 mod streaming_ui;
 mod studio_options;
+mod subtitles;
 mod switch;
 mod theme;
 mod themes;
@@ -124,6 +125,7 @@ mod vcam_ui;
 mod vertical;
 mod video;
 mod view;
+mod vlc_source;
 mod vst_filter;
 mod widgets;
 mod ws_dialog;
@@ -1127,7 +1129,12 @@ impl App {
         let shows: Vec<&obs_scene::Source> = l
             .sources
             .iter()
-            .filter(|s| matches!(s.id.as_str(), "slideshow" | "ffmpeg_source" | "game_capture" | "browser_source"))
+            .filter(|s| {
+                matches!(
+                    s.id.as_str(),
+                    "slideshow" | "ffmpeg_source" | "vlc_source" | "game_capture" | "browser_source"
+                )
+            })
             .collect();
         self.source_hk.retain(|h| shows.iter().any(|s| s.uuid == h.uuid));
         for s in &shows {
@@ -1135,6 +1142,9 @@ impl App {
                 Some(h) => h.name = s.name.clone(),
                 None if s.id == "slideshow" => {
                     self.source_hk.push(scene_hotkeys::SourceHotkeys::slideshow(&self.hotkeys, &self.hk_queue, s))
+                }
+                None if s.id == "vlc_source" => {
+                    self.source_hk.push(scene_hotkeys::SourceHotkeys::vlc(&self.hotkeys, &self.hk_queue, s))
                 }
                 None if s.id == "game_capture" => {
                     self.source_hk.push(scene_hotkeys::SourceHotkeys::game(&self.hotkeys, &self.hk_queue, s))
