@@ -3142,6 +3142,43 @@ fn docks_internet_personnalises() {
     assert_eq!(ini.get_string("BasicWindow", "ExtraBrowserDocks"), Some("[]"));
 }
 
+/// Le dock du plugin « Multichat » d'OBS (page de son serveur local, qui
+/// ne tourne que dans OBS) n'est pas affiché : le bloc « Chat » le
+/// remplace. Il reste dans user.ini pour OBS.
+#[test]
+fn dock_multichat_remplace_par_le_chat() {
+    use crate::layout::Dock;
+    let dir = fixture();
+    let ini = std::fs::read_to_string(dir.join("user.ini")).unwrap();
+    let docks = r#"[{"title":"Multichat","url":"http://127.0.0.1:21213/","uuid":"11111111111111111111111111111111"},{"title":"Autre","url":"https://exemple.org","uuid":"22222222222222222222222222222222"}]"#;
+    std::fs::write(
+        dir.join("user.ini"),
+        format!(
+            "{ini}[BasicWindow]
+ExtraBrowserDocks={docks}
+"
+        ),
+    )
+    .unwrap();
+    let mut h = harness(&dir);
+    let list = h.state().browser_docks.clone();
+    assert_eq!(list.len(), 2);
+    assert!(list[0].replaced_by_chat() && !list[1].replaced_by_chat());
+    assert!(!h.state().layout.is_shown(Dock::Browser(list[0].id())));
+    assert!(h.state().layout.is_shown(Dock::Browser(list[1].id())));
+    assert!(h.state().layout.is_shown(Dock::Chat));
+    // Menu Docks : pas d'entrée « Multichat ».
+    h.get_by_label("Docks").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Multichat").is_none());
+    assert!(h.query_all_by_label_contains("Autre").next().is_some());
+    // Appliquer le tableau d'OBS garde le dock du plugin dans user.ini.
+    h.state_mut().open_browser_dialog();
+    h.state_mut().apply_browser_dialog();
+    let ini = obs_config::Config::open(dir.join("user.ini"), obs_config::OpenType::Existing).unwrap();
+    assert_eq!(crate::browser_docks::parse(ini.get_string("BasicWindow", "ExtraBrowserDocks").unwrap()), list);
+}
+
 /// Outils > Commutateur de scène automatique : une règle ajoutée, le
 /// commutateur démarré puis Fermer ; réglages rangés dans `modules` de la
 /// collection comme OBS, et la fenêtre active choisit la scène.

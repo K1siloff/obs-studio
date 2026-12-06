@@ -30,7 +30,17 @@ pub struct BrowserDock {
     pub uuid: String,
 }
 
+/// Serveur local du plugin « Multichat » (Twitch + TikTok) : sa page ne
+/// répond que dans OBS, qui charge le plugin.
+const MULTICHAT_PLUGIN: &str = "http://127.0.0.1:21213";
+
 impl BrowserDock {
+    /// Dock d'un plugin d'OBS que le bloc « Chat » remplace ici : il reste
+    /// dans user.ini pour OBS, mais n'est pas affiché.
+    pub fn replaced_by_chat(&self) -> bool {
+        self.url.trim_end_matches('/') == MULTICHAT_PLUGIN || self.url.starts_with(&format!("{MULTICHAT_PLUGIN}/"))
+    }
+
     /// Identifiant du bloc dans la disposition.
     pub fn id(&self) -> u64 {
         dock_id(&self.uuid)
@@ -287,6 +297,12 @@ mod views {
 
 impl App {
     /// Titre d'un dock Internet.
+    /// Les docks Internet affichés (sans ceux que le bloc « Chat »
+    /// remplace).
+    pub(crate) fn shown_browser_docks(&self) -> impl Iterator<Item = &BrowserDock> {
+        self.browser_docks.iter().filter(|d| !d.replaced_by_chat())
+    }
+
     pub(crate) fn browser_title(&self, id: u64) -> String {
         self.browser_docks.iter().find(|d| d.id() == id).map_or_else(|| "Dock Internet".to_owned(), |d| d.title.clone())
     }
@@ -335,7 +351,7 @@ impl App {
     pub(crate) fn browser_end_frame(&mut self, ctx: &egui::Context) {
         #[cfg(windows)]
         {
-            let ids: Vec<u64> = self.browser_docks.iter().map(|d| d.id()).collect();
+            let ids: Vec<u64> = self.shown_browser_docks().map(BrowserDock::id).collect();
             self.browser_views.end_frame(ctx, |id| ids.contains(&id));
         }
         #[cfg(not(windows))]

@@ -596,7 +596,7 @@ impl App {
     /// Docks Internet de user.ini dans la disposition : ceux qui n'existent
     /// plus sont retirés, un nouveau s'affiche à droite la première fois.
     pub(crate) fn sync_browser_layout(&mut self) {
-        let ids: Vec<u64> = self.browser_docks.iter().map(|b| b.id()).collect();
+        let ids: Vec<u64> = self.shown_browser_docks().map(|b| b.id()).collect();
         let stale: Vec<Dock> = self
             .layout
             .dock
@@ -608,13 +608,14 @@ impl App {
         for d in stale {
             self.layout.hide(d);
         }
+        let ids_now = ids.clone();
         for id in ids {
             if !self.layout.browser_known.contains(&id) {
                 self.layout.browser_known.push(id);
                 self.layout.show_right(Dock::Browser(id));
             }
         }
-        self.layout.browser_known.retain(|id| self.browser_docks.iter().any(|b| b.id() == *id));
+        self.layout.browser_known.retain(|id| ids_now.contains(id));
     }
 
     /// Le contenu d'un bloc, docké ou détaché.
@@ -769,7 +770,7 @@ impl App {
                 });
             });
         }
-        let browsers: Vec<Dock> = self.browser_docks.iter().map(|b| Dock::Browser(b.id())).collect();
+        let browsers: Vec<Dock> = self.shown_browser_docks().map(|b| Dock::Browser(b.id())).collect();
         if !browsers.is_empty() {
             ui.separator();
         }
