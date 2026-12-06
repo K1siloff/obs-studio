@@ -228,7 +228,7 @@ impl StreamChecks {
 }
 
 /// `OBSMessageBox::question` : Oui / Non.
-fn question(ctx: &egui::Context, title: &str, msg: &str) -> Option<bool> {
+pub(crate) fn question(ctx: &egui::Context, title: &str, msg: &str) -> Option<bool> {
     let mut answer = None;
     egui::Modal::new(egui::Id::unique(("question-service", title))).show(ctx, |ui| {
         ui.set_max_width(480.0);

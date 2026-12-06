@@ -72,6 +72,7 @@ mod recording_ui;
 mod remux;
 mod replay;
 mod replay_ui;
+mod safe_mode;
 mod scene_hotkeys;
 mod scene_mix;
 mod scene_switcher;
@@ -153,6 +154,9 @@ fn main() -> eframe::Result {
     {
         journal::install_crash_handlers();
     }
+    // Mode sans échec : ligne de commande, ou question après une fermeture
+    // anormale (`checkForUncleanShutdown`).
+    safe_mode::startup(journal::data_dir().as_deref());
     updates::cleanup_old();
     // Paramètres > Avancé > Rendu (`[Video] Renderer` de global.ini) :
     // « OpenGL » dessine l'interface en OpenGL, « Direct3D 11 » garde le
@@ -162,7 +166,11 @@ fn main() -> eframe::Result {
         .is_some_and(|c| c.get_string("Video", "Renderer") == Some("OpenGL"));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("OBS Studio — moteur Rust")
+            .with_title(if safe_mode::enabled() {
+                "OBS Studio — moteur Rust (MODE SANS ECHEC)"
+            } else {
+                "OBS Studio — moteur Rust"
+            })
             .with_inner_size([1500.0, 920.0])
             .with_min_inner_size([1100.0, 700.0]),
         renderer: if opengl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
@@ -430,6 +438,16 @@ struct App {
     obs_sys: sysinfo::System,
     /// Tests d'interface : pas de copie de sauvegarde dans `%APPDATA%`.
     test: bool,
+    /// Mode sans échec (`safe_mode`) : ni scripts ni serveur WebSocket.
+    safe_mode: bool,
+    /// `_serverOffBySafeMode` d'obs-websocket : levé par « OK » ou
+    /// « Appliquer » dans ses paramètres.
+    ws_off_safe: bool,
+    /// Question « Redémarrage » d'Aide > Redémarrer… ouverte.
+    restart_ask: bool,
+    /// Relance à la fermeture (`restart` / `restart_safe`) : avec ou sans
+    /// `--safe-mode`.
+    relaunch: Option<bool>,
     /// Raccourcis clavier (`obs->hotkeys`) et fil qui lit le clavier.
     hotkeys: std::sync::Arc<obs_hotkey::Hotkeys>,
     hotkey_thread: Option<obs_hotkey::HotkeyThread>,
@@ -747,6 +765,10 @@ impl App {
             obs_check: None,
             obs_sys: sysinfo::System::new(),
             test,
+            safe_mode: !test && safe_mode::enabled(),
+            ws_off_safe: !test && safe_mode::enabled(),
+            restart_ask: false,
+            relaunch: None,
             hotkeys: std::sync::Arc::new(obs_hotkey::Hotkeys::new(None)),
             hotkey_thread: None,
             hotkey_focus: "NeverDisableHotkeys".to_owned(),
@@ -1388,6 +1410,19 @@ impl eframe::App for App {
         self.ws_exit();
         log::info!("==== Shutting down ==================================================");
         log::logger().flush();
+        // Fermeture normale : plus de témoin de lancement.
+        if !self.test {
+            safe_mode::clean_shutdown();
+        }
+        // Aide > Redémarrer… : nouveau lancement, avec ou sans `--safe-mode`.
+        if let Some(safe) = self.relaunch.take()
+            && let Ok(exe) = std::env::current_exe()
+        {
+            let args = safe_mode::restart_args(&std::env::args().collect::<Vec<_>>(), safe);
+            if let Err(e) = std::process::Command::new(exe).args(args).spawn() {
+                log::error!("Failed to restart: {e}");
+            }
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

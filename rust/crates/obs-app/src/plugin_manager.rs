@@ -539,7 +539,7 @@ fn section(ui: &mut egui::Ui, text: &str, enabled: bool, selected: bool) {
 }
 
 /// `frame-notice`
-fn notice(ui: &mut egui::Ui, text: &str) {
+pub(crate) fn notice(ui: &mut egui::Ui, text: &str) {
     egui::Frame::new().fill(BLUE6()).stroke(Stroke::new(1.0, BLUE5())).corner_radius(4.0).inner_margin(8.0).show(
         ui,
         |ui| {

@@ -6817,3 +6817,61 @@ obs.obs_register_source(src)
     // `mul(ligne, m)` lit la première colonne de chaque ligne de `m`.
     assert!(near(rgba_at(&rgba, w, 8, 8), [64, 128, 191, 255]), "{:?}", rgba_at(&rgba, w, 8, 8));
 }
+
+/// Mode sans échec : scripts ni chargés ni réécrits (leurs données restent
+/// dans la collection), pas d'outil Scripts, « Redémarrer normalement »
+/// dans l'Aide et avis du serveur WebSocket.
+#[test]
+fn mode_sans_echec() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let code = "obs = obslua\nfunction script_description() return \"essai\" end\n";
+    let path = own_script(&dir, "sans_echec.lua", code);
+    h.state_mut().script_add(&path).expect("script chargé");
+    h.state_mut().save_scripts();
+    // Aide, mode normal.
+    h.get_by_label("Aide").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Redémarrer en mode sans échec").is_some());
+    h.get_by_label_contains("Redémarrer en mode sans échec").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("plugins tiers, scripts et WebSockets désactivés").is_some());
+    h.get_by_label("Non").click();
+    h.run_steps(3);
+    assert!(h.state().relaunch.is_none() && !h.state().restart_ask);
+
+    // Passage en mode sans échec, collection relue.
+    h.state_mut().safe_mode = true;
+    h.state_mut().ws_off_safe = true;
+    h.state_mut().unload_scripts();
+    h.state_mut().load_scripts();
+    assert!(h.state().scripts.list.is_empty(), "aucun script chargé");
+    h.state_mut().save_scripts();
+    let c = saved(&mut h, &dir);
+    let arr = c.resave();
+    let tool = arr.get_obj("modules").unwrap().get_array("scripts-tool").unwrap();
+    assert_eq!(tool.len(), 1, "données des scripts gardées");
+    assert_eq!(tool.iter().next().unwrap().get_string("path"), path);
+
+    h.get_by_label("Outils").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Paramètres du serveur WebSocket").is_some());
+    assert!(h.query_by_label("Scripts").is_none(), "pas d'outil Scripts");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.get_by_label("Aide").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Redémarrer normalement").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Souhaitez-vous redémarrer OBS normalement ?").is_some());
+    h.get_by_label("Oui").click();
+    h.run_steps(3);
+    assert_eq!(h.state().relaunch, Some(false), "relance sans --safe-mode");
+
+    // Serveur WebSocket : case décochée et avis ; « OK » lève la retenue.
+    h.state_mut().ws_cfg.server_enabled = true;
+    h.state_mut().open_ws_dialog();
+    h.run_steps(3);
+    assert!(!h.state().ws_dialog.as_ref().unwrap().enabled);
+    assert!(h.query_by_label("Le serveur ne démarre pas automatiquement quand le Mode Sécurisé est activé.").is_some());
+}

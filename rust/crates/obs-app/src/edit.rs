@@ -822,7 +822,8 @@ impl App {
                     self.toggle_output_timer();
                     ui.close();
                 }
-                if ui.button("Scripts").clicked() {
+                // Pas d'outil de scripts en mode sans échec.
+                if !self.safe_mode && ui.button("Scripts").clicked() {
                     self.open_scripts();
                     ui.close();
                 }

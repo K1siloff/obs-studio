@@ -10,7 +10,7 @@ use egui_phosphor::regular as icon;
 
 /// État de la fenêtre (champs du formulaire, pas encore enregistrés).
 pub struct Dialog {
-    enabled: bool,
+    pub(crate) enabled: bool,
     alerts: bool,
     debug: bool,
     port: u16,
@@ -81,7 +81,9 @@ impl App {
     pub(crate) fn open_ws_dialog(&mut self) {
         let c = &self.ws_cfg;
         self.ws_dialog = Some(Dialog {
-            enabled: c.server_enabled,
+            // `RefreshData` : case décochée tant que le mode sans échec
+            // retient le serveur.
+            enabled: c.server_enabled && !self.ws_off_safe,
             alerts: c.alerts_enabled,
             debug: c.debug,
             port: c.server_port,
@@ -95,6 +97,8 @@ impl App {
 
     /// `SaveFormData` (sans les contrôles, déjà faits).
     fn ws_save_form(&mut self, d: &Dialog) {
+        // `ClearServerOffBySafeMode`
+        self.ws_off_safe = false;
         let c = &self.ws_cfg;
         let restart =
             c.server_enabled != d.enabled || c.server_port != d.port || (d.auth && c.server_password != d.password);
@@ -147,6 +151,14 @@ impl App {
             .resizable(false)
             .default_width(560.0)
             .show(ctx, |ui| {
+                // `frame-notice` du mode sans échec, en tête.
+                if self.safe_mode {
+                    crate::plugin_manager::notice(
+                        ui,
+                        "Le serveur ne démarre pas automatiquement quand le Mode Sécurisé est activé.",
+                    );
+                    ui.add_space(6.0);
+                }
                 ui.label(RichText::new("Paramètres du plugin").font(medium(13.0)).color(TITLE()));
                 ui.checkbox(&mut d.enabled, "Activer le serveur WebSocket");
                 ui.checkbox(&mut d.alerts, "Activer les alertes de la zone de notification");

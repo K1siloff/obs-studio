@@ -356,6 +356,11 @@ impl App {
         {
             self.updater.check(true, false);
         }
+        // `actionRestartSafe`
+        let label = if self.safe_mode { "Redémarrer normalement" } else { "Redémarrer en mode sans échec" };
+        if ui.button(format!("{}  {label}", icon::ARROW_COUNTER_CLOCKWISE)).clicked() {
+            self.restart_ask = true;
+        }
         ui.separator();
         if ui.add_enabled(idle, egui::Button::new(format!("{}  Nouveautés", icon::SPARKLE))).clicked() {
             self.updater.news();
@@ -371,6 +376,33 @@ impl App {
     /// Fenêtres du menu Aide : « À propos », « Voir les logs » et envoi.
     pub(crate) fn help_windows(&mut self, ctx: &egui::Context) {
         self.updater.show(ctx);
+        // Envoi du rapport de plantage accepté dans la question du
+        // démarrage : il part tout de suite.
+        if !self.test && self.log_upload.is_none() && crate::safe_mode::take_send_report() {
+            let mut d = UploadDialog::open(LogKind::Crash, self.journal.as_ref());
+            if d.page == Page::Start {
+                d.start();
+            }
+            self.log_upload = Some(d);
+        }
+        // `on_actionRestartSafe_triggered` : Oui ferme la fenêtre, le
+        // programme se relance dans l'autre mode.
+        if self.restart_ask {
+            let msg = if self.safe_mode {
+                "Souhaitez-vous redémarrer OBS normalement ?"
+            } else {
+                "Souhaitez-vous redémarrer OBS en mode sans échec (plugins tiers, scripts et WebSockets désactivés) ?"
+            };
+            if let Some(yes) = crate::stream_checks::question(ctx, "Redémarrage", msg) {
+                self.restart_ask = false;
+                if yes {
+                    self.relaunch = Some(!self.safe_mode);
+                    if !self.test {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+            }
+        }
         if let Some(d) = self.log_upload.as_mut()
             && !d.show(ctx)
         {

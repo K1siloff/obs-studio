@@ -871,6 +871,12 @@ impl App {
     /// `load_script_data` (avant les sources, `on_preload`), puis les
     /// rappels d'enregistrement avec `saving = false` (`on_load`).
     pub(crate) fn load_scripts(&mut self) {
+        // `obs_module_load` des outils : pas de scripts en mode sans échec,
+        // leurs données restent dans la collection.
+        if self.safe_mode {
+            log::warn!("Scripting is disabled in Safe Mode");
+            return;
+        }
         self.python_autoload();
         let modules = self.doc.as_ref().and_then(|d| d.coll.data.get_obj("modules").cloned()).unwrap_or_default();
         let entries: Vec<(String, Data)> = modules
@@ -934,7 +940,7 @@ impl App {
     /// `save_script_data`, avec les rappels d'enregistrement des scripts
     /// (`on_save`).
     pub(crate) fn save_scripts(&mut self) {
-        if self.doc.is_none() {
+        if self.doc.is_none() || self.safe_mode {
             return;
         }
         self.script_sources_save();

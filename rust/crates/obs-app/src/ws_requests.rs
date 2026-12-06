@@ -2431,6 +2431,11 @@ impl App {
         if self.test || !self.ws_cfg.server_enabled {
             return;
         }
+        // `obs_module_post_load` : pas de serveur en mode sans échec.
+        if self.ws_off_safe {
+            log::info!("[obs_module_post_load] OBS is in Safe Mode. WebSocket server will not be started.");
+            return;
+        }
         match ws::Server::start(&self.ws_cfg, Some(self.egui_ctx.clone())) {
             Ok(s) => {
                 s.set_ready(true);
