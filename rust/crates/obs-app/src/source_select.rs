@@ -9,7 +9,7 @@
 //! coupés tant qu'elle est ouverte (`DisableHotkeys`).
 
 use crate::App;
-use crate::doc::ADDABLE;
+use crate::doc::addable;
 use crate::edit::Cmd;
 use crate::model::Loaded;
 use crate::theme::*;
@@ -51,7 +51,7 @@ pub enum TypeRow {
 /// « Créé récemment » au-dessus et le titre « Obsolète » au bout (aucun
 /// type de Windows n'est obsolète).
 pub fn type_rows() -> Vec<TypeRow> {
-    let mut types: Vec<(&'static str, &'static str)> = ADDABLE.iter().map(|(id, _, name)| (*id, *name)).collect();
+    let mut types: Vec<(&'static str, &'static str)> = addable().into_iter().map(|(id, _, name)| (id, name)).collect();
     types.push(("scene", SCENE_LABEL));
     types.sort_by(|a, b| a.1.cmp(b.1));
     let mut rows = vec![TypeRow::Type { id: RECENT, name: RECENT_LABEL }];
@@ -65,7 +65,7 @@ pub fn display_name(kind: &str) -> &'static str {
     if kind == "scene" {
         return SCENE_LABEL;
     }
-    ADDABLE.iter().find(|(id, _, _)| *id == kind).map_or("", |(_, _, name)| *name)
+    addable().into_iter().find(|(id, _, _)| *id == kind).map_or("", |(_, _, name)| name)
 }
 
 /// Une source proposée : UUID, nom, type (non versionné).

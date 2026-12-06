@@ -15,7 +15,7 @@ mod filters;
 
 /// Traitement de l'alpha d'une image (`gs_image_alpha_mode`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Alpha {
+pub(crate) enum Alpha {
     /// `GS_IMAGE_ALPHA_PREMULTIPLY`
     Premultiply,
     /// `GS_IMAGE_ALPHA_PREMULTIPLY_SRGB` (« alpha linéaire »).
@@ -53,16 +53,16 @@ struct Img {
 }
 
 /// GIF animé (`gs_image_file_ex` avec `is_animated_gif`).
-struct Anim {
+pub(crate) struct Anim {
     /// Images complètes, prémultipliées.
     frames: Vec<Vec<u8>>,
     /// `get_time` de chaque image, en nanosecondes.
     delays: Vec<u64>,
     /// `gif_info->loop_max` (0 : sans fin).
     loop_max: u32,
-    cur_frame: usize,
+    pub(crate) cur_frame: usize,
     cur_time: u64,
-    cur_loop: u32,
+    pub(crate) cur_loop: u32,
     /// `last_time` : instant du dernier tick.
     last: Option<std::time::Instant>,
 }
@@ -94,8 +94,13 @@ impl Anim {
         new_frame
     }
 
+    /// Pixels de l'image affichée.
+    pub(crate) fn current(&self) -> &[u8] {
+        &self.frames[self.cur_frame]
+    }
+
     /// `gs_image_file_ex_tick` : vrai quand l'image affichée change.
-    fn tick(&mut self, elapsed: u64) -> bool {
+    pub(crate) fn tick(&mut self, elapsed: u64) -> bool {
         let loops = if self.loop_max >= 0xFFFF { 0 } else { self.loop_max };
         if loops == 0 || self.cur_loop < loops {
             let new_frame = self.calculate_new_frame(elapsed, loops);
@@ -187,9 +192,9 @@ fn premultiply(rgba: &mut [u8], alpha: Alpha) {
 
 /// `gs_image_file_ex_init` : image fixe ou GIF animé décodé en entier.
 /// Taille, pixels de la première image, animation.
-type Decoded = ((u32, u32), Vec<u8>, Option<Anim>);
+pub(crate) type Decoded = ((u32, u32), Vec<u8>, Option<Anim>);
 
-fn decode_image(path: &str, alpha: Alpha) -> Option<Decoded> {
+pub(crate) fn decode_image(path: &str, alpha: Alpha) -> Option<Decoded> {
     use image::AnimationDecoder;
     let gif =
         std::path::Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("gif"));
@@ -312,6 +317,11 @@ pub struct Video {
     /// Taille de chaque source rendue, filtres compris
     /// (`obs_source_get_width`).
     sizes: HashMap<String, (u32, u32)>,
+    /// Sources écrites en Lua : taille et dessins de `video_render` pour
+    /// l'image en cours, par source.
+    pub script_frames: HashMap<String, ((u32, u32), Vec<Node>)>,
+    /// Textures créées par les scripts (`gs_image_file_ex_init_texture`).
+    script_tex: std::collections::HashSet<TexId>,
 }
 
 /// `RESET_INTERVAL_SEC` : délai entre deux essais de duplication.
@@ -1178,7 +1188,35 @@ impl Video {
             sdr_white: 300.0,
             hdr_peak: 1000.0,
             sizes: HashMap::new(),
+            script_frames: HashMap::new(),
+            script_tex: std::collections::HashSet::new(),
         })
+    }
+
+    /// Texture d'un script : créée ou remplie (`gs_texture_create`,
+    /// `gs_texture_set_image`).
+    pub fn script_upload(&mut self, id: TexId, width: u32, height: u32, rgba: &[u8]) {
+        if width == 0 || height == 0 || rgba.len() < (width * height * 4) as usize {
+            return;
+        }
+        self.engine.upload(id, width, height, rgba);
+        self.script_tex.insert(id);
+    }
+
+    /// Image d'une source de script rendue et relue (tests).
+    #[cfg(test)]
+    pub(crate) fn script_frame_rgba(&mut self, uuid: &str) -> Option<(u32, u32, Vec<u8>)> {
+        let ((w, h), nodes) = self.script_frames.get(uuid)?.clone();
+        let t = self.engine.create_target(w, h);
+        self.engine.render(&t, &nodes);
+        Some((w, h, self.engine.read(&t)))
+    }
+
+    /// `gs_texture_destroy` d'une texture de script.
+    pub fn script_free(&mut self, id: TexId) {
+        if self.script_tex.remove(&id) {
+            self.engine.retain_textures(|t| t != id);
+        }
     }
 
     /// Début d'une image d'interface : les sources image non affichées à
@@ -1424,7 +1462,9 @@ impl Video {
         self.texts.clear();
         self.images.clear();
         self.filter_states.clear();
-        self.engine.retain_textures(|_| false);
+        // Les textures des scripts leur appartiennent : elles restent.
+        let keep = self.script_tex.clone();
+        self.engine.retain_textures(|id| keep.contains(&id));
     }
 
     /// `obs_source_video_render` d'une source : sa taille et ses dessins,
@@ -1558,7 +1598,8 @@ impl Video {
                 let nodes = self.scene_nodes(l, &uuid, &scene, scene.canvas(l.base), depth + 1);
                 Some(((c.width, c.height), nodes))
             }
-            _ => None,
+            // Type défini par un script Lua (`obs_register_source`).
+            _ => self.script_frames.get(&src.uuid).cloned(),
         }
     }
 

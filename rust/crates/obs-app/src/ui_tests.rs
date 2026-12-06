@@ -5874,6 +5874,173 @@ fn script_log(h: &Harness<'static, App>) -> String {
     h.state().scripts.log.borrow().text.clone()
 }
 
+/// Source d'un script ajoutée à la scène « A » (au programme).
+fn add_script_source(h: &mut Harness<'static, App>, kind: &str, name: &str) -> String {
+    let (uuid, _) = h.state_mut().doc.as_mut().unwrap().add_new_source("A", kind, name, true).expect("type ajoutable");
+    h.state_mut().refresh();
+    h.run_steps(2);
+    uuid
+}
+
+#[test]
+fn script_source_horloge_d_obs() {
+    use obs_video::Node;
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let images =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../plugins/frontend-tools/data/scripts/clock-source");
+    std::fs::create_dir_all(dir.join("clock-source")).unwrap();
+    for f in ["dial.png", "hour.png", "minute.png", "second.png"] {
+        std::fs::copy(images.join(f), dir.join("clock-source").join(f)).unwrap();
+    }
+    // Moteur vidéo sur un GPU à part : textures et rendu réels.
+    h.state_mut().video = crate::video::Video::new(None);
+    let path = obs_script(&dir, "clock-source.lua");
+    let uid = h.state_mut().script_add(&path).expect("script chargé");
+    // `obs_register_source` : le type est proposé dans « Ajouter une source ».
+    assert_eq!(crate::source_select::display_name("lua_clock_source"), "Lua Clock");
+    assert!(
+        crate::source_select::type_rows()
+            .iter()
+            .any(|r| matches!(r, crate::source_select::TypeRow::Type { id: "lua_clock_source", name: "Lua Clock" }))
+    );
+    let uuid = add_script_source(&mut h, "lua_clock_source", "Horloge");
+    assert!(h.state().scripts.insts.contains_key(&uuid), "create appelé");
+    assert!(!script_log(&h).contains("failed to load texture"), "{}", script_log(&h));
+    let ((w, hh), nodes) = h.state_mut().script_source_render(&uuid).expect("rendu");
+    assert_eq!((w, hh), (500, 500));
+    // Cadran puis aiguilles des minutes, des heures et des secondes.
+    assert_eq!(nodes.len(), 4);
+    let mut texs = Vec::new();
+    for (i, n) in nodes.iter().enumerate() {
+        let Node::Texture { xf, width, height, tex, .. } = n else { panic!("texture attendue : {n:?}") };
+        assert_eq!((*width, *height), (500.0, 500.0));
+        // Rotation autour du centre (250, 250) : le centre ne bouge pas.
+        let c = xf.apply(250.0, 250.0);
+        assert!((c.0 - 250.0).abs() < 1e-3 && (c.1 - 250.0).abs() < 1e-3, "{i} : {c:?}");
+        if i == 0 {
+            assert_eq!(*xf, obs_scene::Affine2::IDENTITY);
+        }
+        texs.push(*tex);
+    }
+    texs.dedup();
+    assert_eq!(texs.len(), 4);
+    // Avec le moteur vidéo, l'image de la source sert à l'aperçu.
+    if let Some(v) = h.state().video.as_ref() {
+        assert_eq!(v.script_frames.get(&uuid).map(|f| (f.0, f.1.len())), Some(((500, 500), 4)));
+    }
+    // Pixels relus : le cadran couvre le centre, les coins restent vides.
+    if let Some((w, hh, rgba)) = h.state_mut().video.as_mut().and_then(|v| v.script_frame_rgba(&uuid)) {
+        let px = |x: u32, y: u32| rgba[((y * w + x) * 4 + 3) as usize];
+        assert_eq!(px(0, 0), 0);
+        assert_eq!(px(250, 250), 255);
+        if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+            image::RgbaImage::from_raw(w, hh, rgba).unwrap().save(p).unwrap();
+        }
+    }
+    // Le script retiré : `destroy` puis le type disparaît.
+    h.state_mut().script_remove(uid);
+    assert!(h.state().scripts.insts.is_empty());
+    assert_eq!(crate::source_select::display_name("lua_clock_source"), "");
+}
+
+#[test]
+fn script_source_rappels_et_effet_plein() {
+    use obs_video::Node;
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let code = r#"obs = obslua
+bit = require("bit")
+-- Sans OBS_SOURCE_CUSTOM_DRAW, l'effet par défaut serait déjà ouvert et
+-- gs_effect_loop refuserait l'effet plein (« An effect is already active »).
+src = { id = "essai_lua", output_flags = bit.bor(obs.OBS_SOURCE_VIDEO, obs.OBS_SOURCE_CUSTOM_DRAW) }
+src.get_name = function() return "Essai Lua" end
+src.get_defaults = function(settings) obs.obs_data_set_default_int(settings, "w", 64) end
+src.create = function(settings, source)
+    print("create " .. obs.obs_data_get_int(settings, "w"))
+    return { w = obs.obs_data_get_int(settings, "w") }
+end
+src.update = function(data, settings)
+    data.w = obs.obs_data_get_int(settings, "w")
+    print("update " .. data.w)
+end
+src.show = function(data) print("show") end
+src.activate = function(data) print("activate") end
+src.deactivate = function(data) print("deactivate") end
+src.hide = function(data) print("hide") end
+src.save = function(data, settings) obs.obs_data_set_string(settings, "sauve", "oui") end
+src.destroy = function(data) print("destroy") end
+src.get_width = function(data) return data.w end
+src.get_height = function(data) return 32 end
+src.get_properties = function(data)
+    local p = obs.obs_properties_create()
+    obs.obs_properties_add_int(p, "w", "Largeur du bloc", 1, 1000, 1)
+    return p
+end
+src.video_render = function(data, effect)
+    local solid = obs.obs_get_base_effect(obs.OBS_EFFECT_SOLID)
+    local color = obs.gs_effect_get_param_by_name(solid, "color")
+    local c = obs.vec4()
+    obs.vec4_from_rgba(c, 0xff0000ff)
+    obs.gs_effect_set_vec4(color, c)
+    obs.gs_matrix_push()
+    obs.gs_matrix_translate3f(10, 5, 0)
+    while obs.gs_effect_loop(solid, "Solid") do
+        obs.gs_draw_sprite(nil, 0, data.w, 32)
+    end
+    obs.gs_matrix_pop()
+end
+obs.obs_register_source(src)
+"#;
+    let path = own_script(&dir, "essai.lua", code);
+    let uid = h.state_mut().script_add(&path).expect("script chargé");
+    let uuid = add_script_source(&mut h, "essai_lua", "Essai");
+    let log = script_log(&h);
+    assert!(log.contains("create 64"), "{log}");
+    // Dans la scène au programme : `show` puis `activate`.
+    let (s, a) = (log.find("show").expect(&log), log.find("activate").expect(&log));
+    assert!(s < a, "{log}");
+    let ((w, hh), nodes) = h.state_mut().script_source_render(&uuid).expect("rendu");
+    assert_eq!((w, hh), (64, 32));
+    let [Node::Solid { xf, width, height, color, .. }] = nodes.as_slice() else { panic!("{nodes:?}") };
+    assert_eq!((*width, *height), (64.0, 32.0));
+    assert_eq!(xf.apply(0.0, 0.0), (10.0, 5.0));
+    // `vec4_from_rgba(0xff0000ff)` : rouge opaque.
+    assert_eq!(*color, [1.0, 0.0, 0.0, 1.0]);
+    // Réglage changé : `update`.
+    h.state_mut().doc.as_mut().unwrap().edit_source("Essai", &uuid, |s| s.settings.set_int("w", 100));
+    h.state_mut().refresh();
+    h.run_steps(2);
+    assert!(script_log(&h).contains("update 100"), "{}", script_log(&h));
+    assert_eq!(h.state_mut().script_source_render(&uuid).unwrap().0, (100, 32));
+    // Fenêtre des propriétés : la liste vient de `get_properties`.
+    h.state_mut().open_properties(&uuid);
+    h.run_steps(3);
+    assert!(h.query_all_by_label_contains("Largeur du bloc").count() >= 1);
+    h.state_mut().props_win = None;
+    h.run_steps(2);
+    assert!(h.state().scripts.source_props.is_none());
+    // Scène B au programme : `deactivate` puis `hide`.
+    {
+        let app = h.state_mut();
+        (app.scene, app.program) = ("B".into(), "B".into());
+    }
+    h.state_mut().refresh();
+    h.run_steps(2);
+    let log = script_log(&h);
+    let (d, hi) = (log.find("deactivate").expect(&log), log.find("hide").expect(&log));
+    assert!(d < hi, "{log}");
+    // `save` écrit dans les réglages gardés par la collection.
+    h.state_mut().save_scripts();
+    let c = saved(&mut h, &dir);
+    let s = c.sources().into_iter().find(|s| s.uuid == uuid).unwrap();
+    assert_eq!(s.settings.get_string("sauve"), "oui");
+    assert_eq!(s.settings.get_int("w"), 100);
+    h.state_mut().script_remove(uid);
+    assert!(script_log(&h).contains("destroy"));
+    assert!(h.state().scripts.insts.is_empty());
+}
+
 #[test]
 fn script_compte_a_rebours_d_obs() {
     use crate::props::Edit;

@@ -1878,8 +1878,15 @@ impl App {
             self.props_auto = false;
             self.open_properties(&u);
         }
-        let Some(w) = self.props_win.as_ref() else { return };
+        let Some(w) = self.props_win.as_ref() else {
+            // Fenêtre fermée : la liste d'une source de script est à refaire.
+            self.scripts.source_props = None;
+            return;
+        };
         let uuid = w.uuid.clone();
+        // Type défini par un script : `get_properties` du script.
+        let script_built = self.script_source_props(&uuid);
+        let is_script = script_built.is_some();
         let Ok(l) = self.loaded.as_ref() else { return };
         // La source a disparu (supprimée, autre collection) : la fenêtre se ferme.
         let global = l.globals.iter().map(|(_, g)| g).find(|g| g.uuid == uuid);
@@ -1894,8 +1901,13 @@ impl App {
         if let Some(p) = &self.profile {
             set_obs_fps(p.fps_frac.0, p.fps_frac.1);
         }
-        let built = build(&src.versioned_id, &src.settings, base);
-        let writes = built.as_ref().map(|(_, eff)| callback_writes(&src.settings, eff)).unwrap_or_default();
+        let built = if is_script { script_built } else { build(&src.versioned_id, &src.settings, base) };
+        // Une source de script écrit elle-même ses réglages (`obs_data_set_*`).
+        let writes = if is_script {
+            Vec::new()
+        } else {
+            built.as_ref().map(|(_, eff)| callback_writes(&src.settings, eff)).unwrap_or_default()
+        };
         let mut edits = Vec::new();
         let mut defaults_clicked = false;
         let mut close: Option<Close> = None;
@@ -2033,7 +2045,11 @@ impl App {
             self.refresh();
         }
         if !edits.is_empty() {
+            let keys: Vec<(String, bool)> = edits.iter().map(|(k, e)| (k.clone(), matches!(e, Edit::Click))).collect();
             self.apply_props(edits);
+            if is_script {
+                self.script_source_edited(&uuid, &keys);
+            }
         }
         if defaults_clicked {
             self.props_defaults();

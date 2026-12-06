@@ -53,6 +53,16 @@ pub const ADDABLE: [(&str, &str, &str); 13] = [
     ("browser_source", "browser_source", "Navigateur web"),
 ];
 
+/// Types qu'on peut ajouter : ceux d'OBS et ceux des scripts chargés
+/// (`OBS_SOURCE_TYPE_INPUT`), dont l'identifiant n'a pas de version.
+pub fn addable() -> Vec<(&'static str, &'static str, &'static str)> {
+    let mut v = ADDABLE.to_vec();
+    for t in crate::scripting_lua::gfx::script_types().into_iter().filter(|t| t.kind == 0) {
+        v.push((t.id, t.id, t.name));
+    }
+    v
+}
+
 /// `LIBOBS_API_VER` de `obs-config.h` (33.0.1).
 const LIBOBS_API_VER: u32 = (33 << 24) | 1;
 
@@ -1034,7 +1044,7 @@ impl Doc {
     /// Crée une source de ce type (réglages par défaut d'OBS) et l'ajoute en
     /// haut de la scène ; renvoie son UUID et le numéro de l'élément.
     pub fn add_new_source(&mut self, scene: &str, type_id: &str, name: &str, visible: bool) -> Option<(String, i64)> {
-        let (id, versioned, _) = ADDABLE.iter().find(|(id, _, _)| *id == type_id)?;
+        let (id, versioned, _) = addable().into_iter().find(|(id, _, _)| *id == type_id)?;
         let name = self.unique_name(name);
         let d = self.new_source_data(&name, id, versioned);
         let uuid = d.get_string("uuid").to_owned();

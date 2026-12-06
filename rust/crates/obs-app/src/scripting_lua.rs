@@ -434,6 +434,10 @@ pub struct St {
     pub hk_queue: HkQueue,
     /// Noms des propriétés dont le rappel « modifié » a été demandé.
     pub recorder: Arc<Mutex<Vec<String>>>,
+    /// Types de sources inscrits par ce script (`obs_register_source`).
+    pub sources: Vec<gfx::SrcDef>,
+    /// Dessins en cours et textures du script.
+    pub gfx: gfx::Gfx,
 }
 
 fn st(lua: &Lua) -> mlua::AppDataRefMut<'_, St> {
@@ -1006,6 +1010,7 @@ pub fn install(lua: &Lua) -> Result<()> {
     data_fns(lua, &t)?;
     props_fns(lua, &t)?;
     misc_fns(lua, &t)?;
+    gfx::gfx_fns(lua, &t)?;
     let loaded: Table = lua.globals().get::<Table>("package")?.get("loaded")?;
     loaded.set("obslua", t.clone())?;
     lua.globals().set("obslua", t)?;
@@ -2446,3 +2451,6 @@ pub fn signal_exists(h: &LSignal, sig: &str) -> bool {
         }
     }
 }
+
+#[path = "scripting_gfx.rs"]
+pub mod gfx;

@@ -1470,8 +1470,10 @@ impl App {
 
     fn ws_input_kinds(&self, req: &Request) -> R<Reply> {
         let unversioned = if req.contains("unversioned") { req.opt_bool("unversioned")? } else { false };
-        let kinds: Vec<&str> =
-            crate::doc::ADDABLE.iter().map(|(id, versioned, _)| if unversioned { *id } else { *versioned }).collect();
+        let kinds: Vec<&str> = crate::doc::addable()
+            .into_iter()
+            .map(|(id, versioned, _)| if unversioned { id } else { versioned })
+            .collect();
         Ok(Reply::data(json!({"inputKinds": kinds})))
     }
 
@@ -1497,7 +1499,7 @@ impl App {
         if self.ws_name_taken(&name) {
             return Err(Reply::err(status::RESOURCE_ALREADY_EXISTS, "A source already exists by that input name."));
         }
-        let Some((id, _, _)) = crate::doc::ADDABLE.iter().find(|(_, v, _)| *v == kind) else {
+        let Some((id, _, _)) = crate::doc::addable().into_iter().find(|(_, v, _)| *v == kind) else {
             return Err(Reply::err(
                 status::INVALID_INPUT_KIND,
                 "Your specified input kind is not supported by OBS. Check that your specified kind is properly versioned and that any necessary plugins are loaded.",
@@ -1541,10 +1543,13 @@ impl App {
         Ok(Reply::ok())
     }
 
-    fn ws_input_defaults(&self, req: &Request) -> R<Reply> {
+    fn ws_input_defaults(&mut self, req: &Request) -> R<Reply> {
         let kind = req.string("inputKind")?;
-        if !crate::doc::ADDABLE.iter().any(|(_, v, _)| *v == kind) {
+        if !crate::doc::addable().iter().any(|(_, v, _)| *v == kind) {
             return Err(Reply::code(status::INVALID_INPUT_KIND));
+        }
+        if let Some(d) = self.script_type_defaults(&kind) {
+            return Ok(Reply::data(json!({"defaultInputSettings": data_json_defaults(&d)})));
         }
         let mut d = Data::new();
         let base = self.profile.as_ref().map_or((1920, 1080), |p| p.base);

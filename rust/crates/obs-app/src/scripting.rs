@@ -130,6 +130,12 @@ pub(crate) struct Scripts {
     pub started: bool,
     /// Passage d'image en cours : son heure vaut pour tous les rappels.
     ticking: bool,
+    /// Sources des types définis par les scripts, par UUID.
+    pub insts: std::collections::HashMap<String, crate::scripting_sources::Inst>,
+    /// Collection tout juste lue : les instances créées reçoivent `load`.
+    pub loading_sources: bool,
+    /// Propriétés de la source de script montrée dans sa fenêtre.
+    pub source_props: Option<(String, LProps)>,
 }
 
 impl Default for Scripts {
@@ -147,6 +153,9 @@ impl Default for Scripts {
             stream_seen: false,
             started: false,
             ticking: false,
+            insts: std::collections::HashMap::new(),
+            loading_sources: false,
+            source_props: None,
         }
     }
 }
@@ -206,7 +215,7 @@ impl App {
 
     /// Appel dans un script : l'hôte est branché le temps de l'appel ;
     /// les événements levés partent ensuite.
-    fn in_scope<R>(&mut self, lua: &Lua, f: impl FnOnce(&Lua) -> R) -> R {
+    pub(crate) fn in_scope<R>(&mut self, lua: &Lua, f: impl FnOnce(&Lua) -> R) -> R {
         // Hors d'un passage d'image, `obs_get_video_frame_time` reste à
         // moins d'une image de l'heure réelle, comme le fil vidéo d'OBS.
         if self.scripts.depth == 0 && !self.scripts.ticking {
@@ -310,7 +319,7 @@ impl App {
         }
     }
 
-    fn script_lua(&self, uid: u64) -> Option<Lua> {
+    pub(crate) fn script_lua(&self, uid: u64) -> Option<Lua> {
         self.scripts.list.iter().find(|s| s.uid == uid)?.lua.clone()
     }
 
@@ -474,6 +483,8 @@ impl App {
             hotkeys: self.hotkeys.clone(),
             hk_queue: self.scripts.hk_queue.clone(),
             recorder: Arc::new(Mutex::new(Vec::new())),
+            sources: Vec::new(),
+            gfx: Default::default(),
         });
         let (path, dir) = (s.path.clone(), s.dir.clone());
         let settings = LData::shared(s.settings.clone());
@@ -560,6 +571,8 @@ impl App {
     fn script_unload(&mut self, s: &mut Script) {
         let Some(lua) = s.lua.take() else { return };
         [s.f_props, s.f_update, s.f_save, s.f_tick] = [None, None, None, None];
+        // `undef_lua_script_sources`, avant `script_unload`.
+        self.script_sources_undef(&lua, s.uid);
         self.in_scope(&lua, |l| {
             if let Ok(Value::Function(f)) = l.globals().get::<Value>("script_unload") {
                 let _ = f.call::<()>(());
@@ -649,8 +662,31 @@ impl App {
         }
     }
 
+    /// `obs_properties_apply_settings` d'une liste de propriétés d'une
+    /// source avec ses réglages.
+    pub(crate) fn script_props_apply(&mut self, uid: u64, props: &LProps, settings: &LData) {
+        let Some(lua) = self.script_lua(uid) else { return };
+        let rec = lua.app_data_ref::<St>().map(|s| s.recorder.clone());
+        let Some(rec) = rec else { return };
+        rec.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let mut scratch = Data::new();
+        props.root.borrow_mut().apply_settings(&mut scratch);
+        let names = std::mem::take(&mut *rec.lock().unwrap_or_else(|e| e.into_inner()));
+        for n in names {
+            self.script_modified_with(uid, props, &n, settings.clone());
+        }
+    }
+
     /// `obs_property_modified` : vrai si la vue doit se recharger.
     pub(crate) fn script_modified(&mut self, uid: u64, props: &LProps, name: &str) -> bool {
+        let settings = self.scripts.list.iter().find(|s| s.uid == uid).map(|s| LData::shared(s.settings.clone()));
+        let Some(settings) = settings else { return false };
+        self.script_modified_with(uid, props, name, settings)
+    }
+
+    /// Rappel « modifié » d'une propriété avec ces réglages (ceux du
+    /// script, ou ceux d'une source d'un type de script).
+    pub(crate) fn script_modified_with(&mut self, uid: u64, props: &LProps, name: &str, settings: LData) -> bool {
         let Some(lua) = self.script_lua(uid) else { return false };
         let Some(id) = lua
             .app_data_ref::<St>()
@@ -661,8 +697,6 @@ impl App {
         if props.root.borrow().get(name).is_none_or(|p| !p.has_modified_callback()) {
             return false;
         }
-        let settings = self.scripts.list.iter().find(|s| s.uid == uid).map(|s| LData::shared(s.settings.clone()));
-        let Some(settings) = settings else { return false };
         let prop = sl::LProp { root: props.root.clone(), name: name.to_owned() };
         let p2 = props.clone();
         let r = self.in_scope(&lua, |l| sl::call_cb::<Value>(l, id, (p2, prop, settings), "modified_callback"));
@@ -784,6 +818,7 @@ impl App {
 
     /// Collection chargée : scripts créés, puis les événements d'OBS.
     pub(crate) fn scripts_collection_loaded(&mut self) {
+        self.scripts.loading_sources = true;
         self.load_scripts();
         self.scripts_event(event("SCENE_CHANGED"));
         self.scripts_event(event("PREVIEW_SCENE_CHANGED"));
@@ -803,6 +838,7 @@ impl App {
         if self.doc.is_none() {
             return;
         }
+        self.script_sources_save();
         let mut arr = DataArray::new();
         for i in 0..self.scripts.list.len() {
             let settings = self.script_save(i);
@@ -876,6 +912,11 @@ impl App {
         if self.scripts.list.iter().all(|s| s.lua.is_none()) {
             self.scripts.watch = None;
             self.scripts.last_tick = None;
+            if let Some(v) = self.video.as_mut()
+                && !v.script_frames.is_empty()
+            {
+                v.script_frames.clear();
+            }
             return;
         }
         let ts = sl::gettime_ns();
@@ -929,6 +970,8 @@ impl App {
             }
         }
         self.scripts.ticking = false;
+        // Sources des types de scripts (`tick_sources` puis rendu).
+        self.script_sources_frame(seconds);
         // Une image par intervalle vidéo tant que des scripts tournent.
         let fps = self.profile.as_ref().map_or((30, 1), |p| p.fps_frac);
         let frame = std::time::Duration::from_nanos(1_000_000_000 * u64::from(fps.1.max(1)) / u64::from(fps.0.max(1)));
@@ -1073,7 +1116,7 @@ impl App {
     /// Sources actives et montrées (`obs_source_active`,
     /// `obs_source_showing`) : la scène au programme et ses éléments
     /// visibles, les audio globales ; la scène de l'aperçu en mode studio.
-    fn active_sets(&self) -> (Vec<String>, Vec<String>) {
+    pub(crate) fn active_sets(&self) -> (Vec<String>, Vec<String>) {
         let Ok(l) = &self.loaded else { return (Vec::new(), Vec::new()) };
         let tree = |root: &str| -> Vec<String> {
             let mut out: Vec<String> = Vec::new();

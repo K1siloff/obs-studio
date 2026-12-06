@@ -78,6 +78,7 @@ mod scene_switcher;
 mod scene_transition;
 mod scripting;
 mod scripting_lua;
+mod scripting_sources;
 mod scripts_ui;
 mod services;
 mod settings;
@@ -1398,6 +1399,9 @@ impl eframe::App for App {
             v.begin_frame();
         }
         self.follow_program_video();
+        // Scripts : minuteurs, rappels d'image, sources de scripts (avant
+        // le rendu des sorties de cette image).
+        self.scripts_tick(&ctx);
         // Son d'un périphérique de capture activé ou coupé : le mixeur suit
         // (`source_audio_activate` / `source_audio_deactivate`).
         let g = dshow_source::audio_generation();
@@ -1421,7 +1425,6 @@ impl eframe::App for App {
         self.run_fades(now);
         self.hide_from_capture(now);
         self.scene_switcher_tick(&ctx, now);
-        self.scripts_tick(&ctx);
         self.output_timer_tick(&ctx, now);
         #[cfg(windows)]
         if self.tray.is_some() {
