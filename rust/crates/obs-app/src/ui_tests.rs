@@ -4716,6 +4716,89 @@ fn filtres_video_dans_le_rendu() {
     assert_eq!(px(&h, &key, 10, 10), [255, 0, 255, 255]);
 }
 
+/// Filtre « User-defined shader » (obs-shaderfilter) rendu : un shader
+/// écrit dans les réglages qui inverse les couleurs, puis, avec les
+/// exemples livrés avec le plugin, coins arrondis et ombre portée dans des
+/// marges ajoutées (`expand_right`, `expand_bottom`).
+#[test]
+fn filtre_shader_reel() {
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let examples = crate::shader_filter::data_dir().map(|d| d.join("examples").to_string_lossy().replace('\\', "/"));
+    let invert = "float4 mainImage(VertData v_in) : TARGET\n{\n\tfloat4 c = image.Sample(textureSampler, v_in.uv);\n\treturn float4(1.0 - c.rgb, c.a);\n}\n";
+    let a = "00000000-0000-4000-8000-0000000005a1";
+    let b = "00000000-0000-4000-8000-0000000005b1";
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Inversé", "uuid": a, "id": "color_source", "versioned_id": "color_source_v3",
+        "settings": {"color": 0xFF00_00FFu32, "width": 100, "height": 50},
+        "filters": [
+            {"name": "Inverser", "uuid": "00000000-0000-4000-8000-0000000005a2", "id": "shader_filter",
+             "versioned_id": "shader_filter", "settings": {"shader_text": invert}}
+        ]
+    }));
+    let mut filters = Vec::new();
+    if let Some(ex) = &examples {
+        filters.push(serde_json::json!(
+            {"name": "Coins", "uuid": "00000000-0000-4000-8000-0000000005b2", "id": "shader_filter",
+             "versioned_id": "shader_filter", "settings": {"from_file": true,
+             "shader_file_name": format!("{ex}/rounded_rect_per_corner.shader"),
+             "corner_radius_tl": 40, "corner_radius_tr": 40, "corner_radius_br": 40, "corner_radius_bl": 40}}));
+        filters.push(serde_json::json!(
+            {"name": "Ombre", "uuid": "00000000-0000-4000-8000-0000000005b3", "id": "shader_filter",
+             "versioned_id": "shader_filter", "settings": {"from_file": true,
+             "shader_file_name": format!("{ex}/drop_shadow.shader"), "expand_right": 20, "expand_bottom": 20,
+             "shadow_offset_x": 10, "shadow_offset_y": 10, "shadow_blur_size": 0, "shadow_color": 0xFF00_0000u32}}));
+    }
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Carte", "uuid": b, "id": "color_source", "versioned_id": "color_source_v3",
+        "settings": {"color": 0xFF00_00FFu32, "width": 200, "height": 100},
+        "filters": filters
+    }));
+    let items = json["sources"][0]["settings"]["items"].as_array_mut().unwrap();
+    items.push(serde_json::json!({"name": "Inversé", "source_uuid": a, "id": 7, "visible": true, "locked": false,
+        "pos": {"x": 300.0, "y": 0.0}}));
+    items.push(serde_json::json!({"name": "Carte", "source_uuid": b, "id": 8, "visible": true, "locked": false,
+        "pos": {"x": 0.0, "y": 200.0}}));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(4);
+    let (w, hh, img) = h.state().video.as_ref().unwrap().read(crate::video::Video::OUTPUT).unwrap();
+    let px = |x: usize, y: usize| {
+        let i = (y * w as usize + x) * 4;
+        [img[i], img[i + 1], img[i + 2], img[i + 3]]
+    };
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        image::RgbaImage::from_raw(w, hh, img.clone()).unwrap().save(p).unwrap();
+    }
+    // Rouge inversé : cyan.
+    assert_eq!(px(310, 10), [0, 255, 255, 255]);
+    assert_eq!(px(399, 49), [0, 255, 255, 255]);
+    let Some(_) = examples else { return };
+    let sizes = h.state().video.as_ref().unwrap().sizes().clone();
+    assert_eq!(sizes.get(b), Some(&(220, 120)), "marges de l'ombre");
+    // Coin arrondi : le fond ; centre : rouge ; ombre noire décalée de
+    // 10 pixels sous le bord bas.
+    assert_eq!(px(2, 202), [0xD1, 0xD1, 0xD1, 255], "coin arrondi");
+    assert_eq!(px(100, 250), [255, 0, 0, 255]);
+    assert_eq!(px(150, 305), [0, 0, 0, 255], "ombre");
+    assert_eq!(px(5, 305), [0xD1, 0xD1, 0xD1, 255], "pas d'ombre à gauche du décalage");
+    // Fenêtre des filtres : réglages tirés des annotations du shader.
+    h.state_mut().open_filters(b);
+    h.run_steps(3);
+    for l in ["Corner radius top left", "Border thickness", "alpha cut off", "Reload effect", "Shader text file"] {
+        assert!(h.query_all_by_label_contains(l).next().is_some(), "{l}");
+    }
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT2") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+}
+
 /// « SDR sur HDR » (600 nits sur un blanc SDR de 300 : ×2) : la correction
 /// des couleurs v2 qui suit est sautée (espace étendu), le rognage dessine
 /// dans l'élément sRGB avec `DrawTonemap` (Reinhard : blanc → 215).

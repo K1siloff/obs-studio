@@ -382,7 +382,7 @@ pub fn base_effect(id: i64) -> Option<Arc<Effect>> {
 }
 
 /// Clé des pipelines d'un effet dans le moteur.
-fn fx_key(id: i64) -> u64 {
+pub(crate) fn fx_key(id: i64) -> u64 {
     (1 << 56) | id as u64
 }
 

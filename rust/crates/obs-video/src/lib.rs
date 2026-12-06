@@ -771,11 +771,19 @@ impl Engine {
         }
     }
 
+    /// Fonctions du GPU que le moteur demande quand la carte les a :
+    /// `AddressU = Border` des effets d'OBS (bord transparent, sinon
+    /// ramené au bord de l'image).
+    pub fn wanted_features(adapter: &wgpu::Adapter) -> wgpu::Features {
+        adapter.features() & wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER
+    }
+
     /// Périphérique à part (rendu OpenGL de l'interface, tests).
     pub fn headless() -> Option<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
+        let desc = wgpu::DeviceDescriptor { required_features: Self::wanted_features(&adapter), ..Default::default() };
+        let (device, queue) = pollster::block_on(adapter.request_device(&desc)).ok()?;
         Some(Self::new(device, queue))
     }
 

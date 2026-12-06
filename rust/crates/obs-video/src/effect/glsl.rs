@@ -651,6 +651,11 @@ impl Writer<'_> {
                 self.out.push_str("fract");
                 true
             }
+            // `dot(float, float)` : accepté par HLSL, pas par naga.
+            "dot" => {
+                self.out.push_str("obs_dot");
+                true
+            }
             "lerp" => {
                 self.out.push_str("mix");
                 true
@@ -778,12 +783,16 @@ impl Writer<'_> {
         if !self.next(i) || !self.is(*i, ",") {
             return false;
         }
+        // Dans un shader de sommets, `Sample` lit le niveau 0 (Direct3D le
+        // refuse sans niveau ; naga n'y accepte pas les dérivées).
+        let lod0 = self.stage == Stage::Vertex && call == "texture";
+        let call = if lod0 { "textureLod" } else { call };
         self.out.push_str(&format!("{call}({}({}, {sampler}), ", sampler_ctor(&var.ty), var.name));
         if !self.next(i) {
             return false;
         }
         self.contents(i, Some(")"));
-        self.out.push(')');
+        self.out.push_str(if lod0 { ", 0.0)" } else { ")" });
         true
     }
 
@@ -839,6 +848,8 @@ pub fn translate(sp: &ShaderParser, stage: Stage, binds: &dyn Bindings) -> Resul
     w.out.push_str("#version 450\n\n");
     w.out.push_str("const bool obs_glsl_compile = false;\n\n");
     for t in ["float", "vec2", "vec3", "vec4"] {
+        let dot = if t == "float" { "a * b" } else { "dot(a, b)" };
+        w.out.push_str(&format!("float obs_dot({t} a, {t} b)\n{{\n\treturn {dot};\n}}\n\n"));
         w.out.push_str(&format!("{t} obs_fmod({t} x, {t} y)\n{{\n\treturn x - y * trunc(x / y);\n}}\n\n"));
         w.out.push_str(&format!("{t} obs_pow({t} x, {t} y)\n{{\n\treturn pow(x, y);\n}}\n\n"));
         if t != "float" {
@@ -956,8 +967,172 @@ pub fn translate(sp: &ShaderParser, stage: Stage, binds: &dyn Bindings) -> Resul
         body.push_str("vec4 obs_load_3d(texture3D t, ivec4 p)\n{\n\treturn texelFetch(sampler3D(t, obs_load_sampler), p.xyz, p.w);\n}\n\n");
     }
     body.push_str(&w.out);
-    tr.glsl = body;
+    tr.glsl = fix_syntax(&body);
     tr.inputs = w.inputs;
     tr.uses_load = w.uses_load;
     Ok(tr)
+}
+
+/// Mots réservés du GLSL 4.50 (lu par naga) qu'un shader HLSL ou GLSL 3.30
+/// peut prendre pour nom : renommés partout.
+const RESERVED: [&str; 14] = [
+    "sample",
+    "patch",
+    "subroutine",
+    "buffer",
+    "shared",
+    "coherent",
+    "volatile",
+    "restrict",
+    "readonly",
+    "writeonly",
+    "precise",
+    "resource",
+    "partition",
+    "active",
+];
+
+/// Types GLSL qu'un transtypage à la C de HLSL peut nommer.
+const CAST_TYPES: [&str; 20] = [
+    "int", "uint", "float", "bool", "vec2", "vec3", "vec4", "ivec2", "ivec3", "ivec4", "uvec2", "uvec3", "uvec4",
+    "bvec2", "bvec3", "bvec4", "mat2", "mat3", "mat4", "double",
+];
+
+fn ident_char(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_'
+}
+
+/// Fin de la parenthèse (ou du crochet) ouverte en `open`.
+fn matching(b: &[u8], open: usize) -> Option<usize> {
+    let (o, c) = (b[open], if b[open] == b'(' { b')' } else { b']' });
+    let mut depth = 0usize;
+    for (k, &x) in b.iter().enumerate().skip(open) {
+        if x == o {
+            depth += 1;
+        } else if x == c {
+            depth -= 1;
+            if depth == 0 {
+                return Some(k);
+            }
+        }
+    }
+    None
+}
+
+/// Écarts de syntaxe entre le HLSL d'OBS et le GLSL que naga lit, réglés
+/// dans le texte produit : mots réservés renommés, transtypages `(int)x`
+/// en `int(x)`, condition d'un `for` entre parenthèses (naga y prend
+/// `float(x) < n` pour une déclaration).
+pub fn fix_syntax(glsl: &str) -> String {
+    let b = glsl.as_bytes();
+    let mut out = String::with_capacity(glsl.len() + 64);
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if ident_char(c) && (i == 0 || !ident_char(b[i - 1])) {
+            let end = (i..b.len()).find(|&k| !ident_char(b[k])).unwrap_or(b.len());
+            let word = &glsl[i..end];
+            if RESERVED.contains(&word) {
+                out.push_str("obs_kw_");
+                out.push_str(word);
+                i = end;
+                continue;
+            }
+            if word == "for" {
+                let open = (end..b.len()).find(|&k| !b[k].is_ascii_whitespace());
+                if let Some(open) = open.filter(|&k| b[k] == b'(')
+                    && let Some(close) = matching(b, open)
+                {
+                    let inner = &glsl[open + 1..close];
+                    let mut parts = Vec::new();
+                    let (mut depth, mut start) = (0i32, 0usize);
+                    for (k, ch) in inner.bytes().enumerate() {
+                        match ch {
+                            b'(' | b'[' => depth += 1,
+                            b')' | b']' => depth -= 1,
+                            b';' if depth == 0 => {
+                                parts.push(&inner[start..k]);
+                                start = k + 1;
+                            }
+                            _ => {}
+                        }
+                    }
+                    parts.push(&inner[start..]);
+                    if parts.len() == 3 && !parts[1].trim().is_empty() {
+                        out.push_str(&glsl[i..=open]);
+                        out.push_str(&fix_syntax(parts[0]));
+                        out.push_str("; (");
+                        out.push_str(&fix_syntax(parts[1].trim()));
+                        out.push_str(");");
+                        out.push_str(&fix_syntax(parts[2]));
+                        out.push(')');
+                        i = close + 1;
+                        continue;
+                    }
+                }
+            }
+            out.push_str(word);
+            i = end;
+            continue;
+        }
+        if c == b'(' {
+            // `(type)opérande` : ni appel (`f(int)`), ni groupe ordinaire.
+            let prev = out.trim_end().bytes().last();
+            let call = prev.is_some_and(|p| ident_char(p) || p == b')' || p == b']');
+            let ty_start = (i + 1..b.len()).find(|&k| !b[k].is_ascii_whitespace()).unwrap_or(b.len());
+            let ty_end = (ty_start..b.len()).find(|&k| !ident_char(b[k])).unwrap_or(b.len());
+            let ty = &glsl[ty_start..ty_end];
+            let close = (ty_end..b.len()).find(|&k| !b[k].is_ascii_whitespace());
+            if !call
+                && CAST_TYPES.contains(&ty)
+                && let Some(close) = close.filter(|&k| b[k] == b')')
+                && let Some(op) = (close + 1..b.len()).find(|&k| !b[k].is_ascii_whitespace())
+                && (ident_char(b[op]) || b[op] == b'(')
+            {
+                // Opérande : groupe, nom ou nombre, puis appels, indices
+                // et membres.
+                let mut k = if b[op] == b'(' {
+                    matching(b, op).map_or(b.len(), |m| m + 1)
+                } else {
+                    (op..b.len()).find(|&k| !(ident_char(b[k]) || b[k] == b'.')).unwrap_or(b.len())
+                };
+                loop {
+                    match b.get(k) {
+                        Some(b'(') | Some(b'[') => k = matching(b, k).map_or(b.len(), |m| m + 1),
+                        Some(b'.') => k = (k + 1..b.len()).find(|&j| !ident_char(b[j])).unwrap_or(b.len()),
+                        _ => break,
+                    }
+                }
+                out.push_str(ty);
+                out.push('(');
+                out.push_str(&fix_syntax(&glsl[op..k]));
+                out.push(')');
+                i = k;
+                continue;
+            }
+        }
+        out.push(c as char);
+        i += 1;
+    }
+    out
+}
+
+#[cfg(test)]
+mod syntax_tests {
+    use super::fix_syntax;
+
+    #[test]
+    fn syntaxe_hlsl_pour_naga() {
+        assert_eq!(fix_syntax("vec4 sample = s; f(sample.x);"), "vec4 obs_kw_sample = s; f(obs_kw_sample.x);");
+        assert_eq!(fix_syntax("sample_average(a)"), "sample_average(a)");
+        assert_eq!(
+            fix_syntax("int p = (int)round(pos.x) + (float)a.b[2];"),
+            "int p = int(round(pos.x)) + float(a.b[2]);"
+        );
+        assert_eq!(fix_syntax("x = (int)(a + b) * 2;"), "x = int((a + b)) * 2;");
+        assert_eq!(fix_syntax("f(int) (x) (a)"), "f(int) (x) (a)");
+        assert_eq!(fix_syntax("for(int x = 1;float(x)<n ;x++){"), "for(int x = 1; (float(x)<n);x++){");
+        assert_eq!(fix_syntax("for(;;){"), "for(;;){");
+        assert_eq!(fix_syntax("for (int i = 0; i < 3; i++)"), "for (int i = 0; (i < 3); i++)");
+    }
 }

@@ -70,9 +70,20 @@ pub const TYPES: &[FilterType] = &[
     t("luma_key_filter", "luma_key_filter_v2", "Incrustation par luminance (Luma Key)", VIDEO, false),
 ];
 
+/// « User-defined shader » d'obs-shaderfilter, réécrit ici
+/// (`shader_filter.rs`).
+const SHADER: FilterType = FilterType {
+    id: crate::shader_filter::ID,
+    versioned: crate::shader_filter::ID,
+    name: crate::shader_filter::NAME,
+    flags: VIDEO,
+    obsolete: false,
+};
+
 /// Filtres d'autres modules qu'une collection peut contenir : reconnus
-/// pour leur nom et leur liste, leurs réglages ne sont pas encore portés.
+/// pour leur nom et leur liste (le filtre shader est rendu et réglable).
 const OTHERS: &[FilterType] = &[
+    SHADER,
     FilterType {
         id: "vst_filter",
         versioned: "vst_filter",
@@ -102,6 +113,12 @@ const OTHERS: &[FilterType] = &[
         obsolete: false,
     },
 ];
+
+/// Types de filtres inscrits (`obs_enum_filter_types`) : obs-filters, puis
+/// le filtre shader.
+pub fn registered() -> impl Iterator<Item = &'static FilterType> {
+    TYPES.iter().chain(std::iter::once(&SHADER))
+}
 
 /// Types de filtres inscrits par les scripts chargés (`obs_register_source`
 /// avec `OBS_SOURCE_TYPE_FILTER`) ; un filtre sans vidéo y devient
@@ -210,6 +227,7 @@ pub fn source_accepts(source: u32, filter: u32) -> bool {
 pub fn addable(async_list: bool, source: u32) -> Vec<&'static FilterType> {
     let mut v: Vec<&FilterType> = TYPES
         .iter()
+        .chain(std::iter::once(&SHADER))
         .chain(script_filters())
         .filter(|t| !t.obsolete && compatible(async_list, source, t.flags))
         .collect();
@@ -235,6 +253,8 @@ pub struct Ctx {
     pub lut_dir: Option<String>,
     /// Filtre VST : `(vstLoaded, isEditorOpen)`.
     pub vst: (bool, bool),
+    /// Sources puis scènes (`obs_enum_sources`, `obs_enum_scenes`).
+    pub sources: Vec<String>,
 }
 
 /// `fill_out_plugins` : relu au plus toutes les 3 s (les propriétés sont
@@ -348,6 +368,7 @@ pub fn defaults(versioned: &str, s: &mut Data) -> bool {
             s.set_default_double("power", 2.4);
         }
         "gpu_delay" | "async_delay_filter" => {}
+        "shader_filter" => crate::shader_filter::defaults(s),
         _ => return false,
     }
     true
@@ -679,6 +700,7 @@ pub fn properties(versioned: &str, s: &Data, ctx: &Ctx) -> Option<Properties> {
             }
             p.add_float("power", "Puissance", 1.8, 2.6, 0.1);
         }
+        "shader_filter" => crate::shader_filter::properties(&mut p, s, &ctx.sources),
         // `vst_properties`, visibilité des boutons comme `vst_changed`.
         "vst_filter" => {
             use crate::vst_filter::{CLOSE, OPEN, OPEN_WHEN_ACTIVE};

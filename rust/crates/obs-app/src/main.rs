@@ -104,6 +104,7 @@ mod settings_general;
 mod settings_hotkeys;
 mod settings_output;
 mod settings_stream;
+mod shader_filter;
 mod slideshow;
 mod source_select;
 mod stinger;
@@ -191,9 +192,25 @@ fn main() -> eframe::Result {
             .with_inner_size([1500.0, 920.0])
             .with_min_inner_size([1100.0, 700.0]),
         renderer: if opengl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
+        wgpu_options: wgpu_options(),
         ..Default::default()
     };
     eframe::run_native("obs-rs-studio", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+}
+
+/// Périphérique wgpu de la fenêtre : celui d'egui, avec les fonctions que
+/// le moteur vidéo demande (`Engine::wanted_features`).
+fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
+    let mut o = eframe::egui_wgpu::WgpuConfiguration::default();
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(c) = &mut o.wgpu_setup {
+        let base = c.device_descriptor.clone();
+        c.device_descriptor = std::sync::Arc::new(move |adapter| {
+            let mut d = base(adapter);
+            d.required_features |= obs_video::Engine::wanted_features(adapter);
+            d
+        });
+    }
+    o
 }
 
 struct Shot {

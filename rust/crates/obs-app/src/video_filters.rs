@@ -21,6 +21,58 @@ pub(super) struct FilterState {
     offset: [f32; 2],
     lut: Option<LutState>,
     delay: Option<Delay>,
+    /// Filtre « User-defined shader » : horloges et aléas du shader.
+    shader: Option<crate::shader_filter::State>,
+    /// Images de ses paramètres texture : fichier et texture du moteur.
+    shader_images: ShaderImages,
+}
+
+type ShaderImages = std::collections::HashMap<String, (String, Option<(TexId, (u32, u32))>)>;
+
+/// Images et sources que lit un filtre shader.
+struct ShaderInputs<'a> {
+    v: &'a mut Video,
+    l: &'a Loaded,
+    images: &'a mut ShaderImages,
+    /// Sources lues (`SOURCE_REF` + rang).
+    refs: Vec<String>,
+}
+
+impl crate::shader_filter::Inputs for ShaderInputs<'_> {
+    /// `gs_image_file_init` (`GS_IMAGE_ALPHA_PREMULTIPLY_SRGB`), relu quand
+    /// le fichier du paramètre change.
+    fn image(&mut self, param: &str, path: &str) -> Option<(TexId, (u32, u32))> {
+        if let Some((p, t)) = self.images.get(param)
+            && p == path
+        {
+            return *t;
+        }
+        if let Some((_, Some((old, _)))) = self.images.remove(param) {
+            self.v.engine.retain_textures(|id| id != old);
+        }
+        let loaded = super::decode_image(path, Alpha::PremultiplySrgb).map(|((w, h), rgba, _)| {
+            let id = self.v.next_id;
+            self.v.next_id += 1;
+            self.v.engine.upload(id, w, h, &rgba);
+            (id, (w, h))
+        });
+        self.images.insert(param.to_owned(), (path.to_owned(), loaded));
+        loaded
+    }
+
+    /// `obs_get_source_by_name`, taille de base à la dernière image.
+    fn source(&mut self, name: &str) -> Option<(usize, (u32, u32))> {
+        let src = self.l.sources.iter().find(|s| s.name == name)?;
+        let size = self.v.base_size(&src.uuid).filter(|s| s.0 != 0 && s.1 != 0)?;
+        let k = match self.refs.iter().position(|r| *r == src.uuid) {
+            Some(k) => k,
+            None => {
+                self.refs.push(src.uuid.clone());
+                self.refs.len() - 1
+            }
+        };
+        Some((k, size))
+    }
 }
 
 impl FilterState {
@@ -33,6 +85,7 @@ impl FilterState {
         if let Some(d) = &self.delay {
             out.extend(d.frames.iter().map(|f| f.0));
         }
+        out.extend(self.shader_images.values().filter_map(|(_, t)| t.map(|t| t.0)));
         out
     }
 }
@@ -843,6 +896,22 @@ impl Video {
                     (None, size, Space::Srgb)
                 } else {
                     (Some(Draw::Delay { uuid: f.uuid.clone(), delay_ms, tick }), size, space)
+                }
+            }
+            // `shader_filter_tick`, `_render` : trois passes dessinées
+            // comme le dessin d'un filtre de script.
+            "shader_filter" => {
+                let mut images = std::mem::take(&mut st.shader_images);
+                let mut shader = st.shader.take().unwrap_or_default();
+                let mut inputs = ShaderInputs { v: self, l, images: &mut images, refs: Vec::new() };
+                let r = crate::shader_filter::render(&mut shader, &s, size, dt, shown, &mut inputs);
+                let refs = inputs.refs;
+                st.shader = Some(shader);
+                st.shader_images = images;
+                self.script_refs.insert(f.uuid.clone(), refs);
+                match r {
+                    Some((out, nodes)) => (Some(Draw::Script(f.uuid.clone(), nodes)), out, Space::Srgb),
+                    None => (None, size, space),
                 }
             }
             // Filtres v2 sur l'espace étendu, filtres d'autres modules.

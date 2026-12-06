@@ -301,6 +301,15 @@ impl App {
             audio_sources: self.sidechain_sources(&d.uuid),
             lut_dir: pf::lut_dir(),
             vst: selected.as_ref().map(|f| crate::vst_filter::state(&f.uuid)).unwrap_or_default(),
+            sources: self
+                .loaded
+                .as_ref()
+                .map(|l| {
+                    let (scenes, others): (Vec<_>, Vec<_>) =
+                        l.sources.iter().partition(|s| s.is_scene() || s.is_group());
+                    others.iter().chain(scenes.iter()).map(|s| s.name.clone()).collect()
+                })
+                .unwrap_or_default(),
         };
         // Filtre d'un script : `get_properties` du script, qui écrit
         // lui-même ses réglages.

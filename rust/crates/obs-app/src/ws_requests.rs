@@ -892,7 +892,7 @@ impl App {
                 }
             }
             "GetSourceFilterKindList" => Ok(Reply::data(json!({
-                "sourceFilterKinds": crate::props_filters::TYPES.iter().map(|t| t.versioned).collect::<Vec<_>>(),
+                "sourceFilterKinds": crate::props_filters::registered().map(|t| t.versioned).collect::<Vec<_>>(),
             }))),
             "GetSourceFilterList" => self.ws_source(req, "canvasUuid", "sourceName", "sourceUuid").map(|s| {
                 let list: Vec<Value> =
@@ -1827,7 +1827,7 @@ impl App {
 
     fn ws_filter_defaults(&self, req: &Request) -> R<Reply> {
         let kind = req.string("filterKind")?;
-        if !crate::props_filters::TYPES.iter().any(|t| t.versioned == kind) {
+        if !crate::props_filters::registered().any(|t| t.versioned == kind) {
             return Err(Reply::code(status::INVALID_FILTER_KIND));
         }
         let mut d = Data::new();
@@ -1842,7 +1842,7 @@ impl App {
         if src.s.filters.iter().any(|f| f.name == name) {
             return Err(Reply::err(status::RESOURCE_ALREADY_EXISTS, "A filter already exists by that name."));
         }
-        let Some(t) = crate::props_filters::TYPES.iter().find(|t| t.versioned == kind) else {
+        let Some(t) = crate::props_filters::registered().find(|t| t.versioned == kind) else {
             return Err(Reply::err(
                 status::INVALID_FILTER_KIND,
                 "Your specified filter kind is not supported by OBS. Check that any necessary plugins are loaded.",
