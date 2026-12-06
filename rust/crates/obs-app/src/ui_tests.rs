@@ -4926,6 +4926,56 @@ fn filtre_shader_image_precedente() {
     assert_eq!(read(&h, 850, 25), [0, 255, 0, 255], "entrée de l'image précédente");
 }
 
+/// Filtre shader écrit pour Direct3D : condition flottante, scalaire
+/// rangé dans un vecteur, `float4 + float3` et `lerp(float3, float4, f)`
+/// tronqués, `clamp` aux tailles mêlées, constante locale en taille de
+/// tableau. Valeurs attendues calculées selon les règles de HLSL (le même
+/// code passe `fxc` avec les avertissements de troncature).
+#[test]
+fn filtre_shader_conversions_hlsl() {
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let shader = "float4 mainImage(VertData v_in) : TARGET\n{\n\
+        \tfloat4 c = image.Sample(textureSampler, v_in.uv);\n\
+        \tfloat k = 0.5;\n\
+        \tfloat4 x;\n\
+        \tx = k * 0.5;\n\
+        \tfloat3 light = float3(0.0, 0.5, 0.0);\n\
+        \tfloat3 m = lerp(light, c, 0.5);\n\
+        \tconst int n = 2;\n\
+        \tfloat t[n];\n\
+        \tt[0] = 0.0;\n\
+        \tt[1] = m.r;\n\
+        \tif (k) { x.b = t[1]; }\n\
+        \tfloat2 u = clamp(float2(0.9, 0.1), float2(0.0, 0.2), 0.5);\n\
+        \tfloat4 r = float4(c + light, 1.0);\n\
+        \treturn float4(r.g * m.r, u.y + m.g, x.b - x.r, 1.0);\n}\n";
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Conversions", "uuid": "00000000-0000-4000-8000-000000000801", "id": "color_source",
+        "versioned_id": "color_source_v3", "settings": {"color": 0xFF00_00FFu32, "width": 100, "height": 50},
+        "filters": [{"name": "Shader", "uuid": "00000000-0000-4000-8000-000000000802",
+            "id": "shader_filter", "versioned_id": "shader_filter", "settings": {"shader_text": shader}}]
+    }));
+    json["sources"][0]["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Conversions", "source_uuid": "00000000-0000-4000-8000-000000000801", "id": 30, "visible": true,
+        "locked": false, "pos": {"x": 600.0, "y": 0.0}}));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    let (w, _, img) = h.state().video.as_ref().unwrap().read(crate::video::Video::OUTPUT).unwrap();
+    let i = ((25 * w + 650) * 4) as usize;
+    let px = [img[i], img[i + 1], img[i + 2], img[i + 3]];
+    // (1·0,5 ; 0,2 + 0,25 ; 0,5 − 0,25 ; 1) = (0,25 ; 0,45 ; 0,25 ; 1).
+    let want = [64u8, 115, 64, 255];
+    assert!(px.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 1), "{px:?} au lieu de {want:?}");
+}
+
 /// Filtre shader qui lit `audio_peak` et `audio_magnitude` : vumètre de la
 /// source choisie dans « Audio source » (niveaux posés à -30 et -45 dB,
 /// sans capter de vrai son), ramenés entre -60 dB et 0 comme le plugin.

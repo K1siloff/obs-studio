@@ -905,7 +905,19 @@ pub fn translate(sp: &ShaderParser, stage: Stage, binds: &dyn Bindings) -> Resul
     w.out.push('\n');
     let out_var =
         SVar { ty: main.ret.clone(), name: "outputval".into(), mapping: main.mapping.clone(), ..Default::default() };
-    w.storage_var(&out_var, false, "");
+    // Pixel qui rend une structure (`SV_TARGET0`, `SV_TARGET1`…) : Direct3D
+    // range ses membres dans les cibles qui suivent la sémantique de la
+    // fonction ; OBS n'en attache qu'une, qui reçoit le premier membre.
+    let target0 = match sp.getstruct(&main.ret) {
+        Some(st) if stage == Stage::Pixel => {
+            st.vars.first().filter(|m| sp.getstruct(&m.ty).is_none()).map(|m| (m.name.clone(), m.ty.clone()))
+        }
+        _ => None,
+    };
+    match &target0 {
+        Some((m, ty)) => w.out.push_str(&format!("layout(location = 0) out {} outputval_{m};\n", gl_type_or(ty))),
+        None => w.storage_var(&out_var, false, ""),
+    }
     w.out.push('\n');
     for st in &sp.structs {
         w.out.push_str(&format!("struct {} {{\n", st.name));
@@ -940,7 +952,7 @@ pub fn translate(sp: &ShaderParser, stage: Stage, binds: &dyn Bindings) -> Resul
     }
     // Sommet qui rend directement `POSITION` : pas de sortie déclarée.
     let vs_pos = stage == Stage::Vertex && main.mapping.as_deref() == Some("POSITION");
-    if main.mapping.is_none() || vs_pos {
+    if main.mapping.is_none() || vs_pos || target0.is_some() {
         w.out.push_str(&format!("\t{} outputval;\n\n", gl_type_or(&main.ret)));
     }
     for p in &main.params {
@@ -954,7 +966,9 @@ pub fn translate(sp: &ShaderParser, stage: Stage, binds: &dyn Bindings) -> Resul
         w.out.push_str(&p.name);
     }
     w.out.push_str(");\n");
-    if main.mapping.is_none() {
+    if let Some((m, _)) = &target0 {
+        w.out.push_str(&format!("\n\toutputval_{m} = outputval.{m};\n"));
+    } else if main.mapping.is_none() {
         w.out.push('\n');
         w.main_assign(&out_var, None, None, false);
     } else if vs_pos {

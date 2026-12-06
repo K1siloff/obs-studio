@@ -3,6 +3,7 @@
 //! traduite en GLSL et compilée par naga pour wgpu.
 
 pub mod glsl;
+pub mod implicit;
 pub mod lexer;
 pub mod parse;
 
@@ -234,17 +235,15 @@ impl Effect {
 /// `gs_preprocessor_name` d'OBS sous Windows.
 pub const PREPROCESSOR_NAME: &str = "_D3D11";
 
-/// GLSL → module naga validé ; `Err` avec le message du compilateur.
-pub fn compile_glsl(glsl: &str, stage: Stage) -> Result<naga::Module, String> {
+/// GLSL → module naga validé, avec les conversions implicites de HLSL
+/// que Direct3D aurait faites, et le texte compilé ; `Err` avec le
+/// message du compilateur.
+pub fn compile_glsl(glsl: &str, stage: Stage) -> Result<(naga::Module, String), String> {
     let st = match stage {
         Stage::Vertex => naga::ShaderStage::Vertex,
         Stage::Pixel => naga::ShaderStage::Fragment,
     };
-    let mut fe = naga::front::glsl::Frontend::default();
-    let module = fe.parse(&naga::front::glsl::Options::from(st), glsl).map_err(|e| e.emit_to_string(glsl))?;
-    let mut v = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all());
-    v.validate(&module).map_err(|e| e.emit_to_string(glsl))?;
-    Ok(module)
+    implicit::compile(glsl, st)
 }
 
 /// `gs_effect_create` : effet compilé, ou le texte des erreurs
@@ -301,8 +300,9 @@ pub fn create(text: &str, file: &str, read: lexer::Reader) -> Result<Effect, Str
                     if sp.cfp.has_errors() {
                         return Err(String::new());
                     }
-                    let tr = glsl::translate(&sp, stage, &binds)?;
-                    let module = compile_glsl(&tr.glsl, stage)?;
+                    let mut tr = glsl::translate(&sp, stage, &binds)?;
+                    let (module, text) = compile_glsl(&tr.glsl, stage)?;
+                    tr.glsl = text;
                     Ok((tr, module))
                 })();
                 match result {

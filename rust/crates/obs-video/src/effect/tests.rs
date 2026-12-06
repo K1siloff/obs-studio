@@ -63,3 +63,21 @@ fn preprocesseur_comme_libobs() {
     assert_eq!(compact, "int x = (( 3 ) + ( 1 )); float d;");
     assert!(cf.errors.is_empty());
 }
+
+/// Pixel qui rend une structure à plusieurs cibles : comme sous Direct3D
+/// avec une seule cible attachée, seul le premier membre sort.
+#[test]
+fn structure_a_plusieurs_cibles() {
+    let src = "uniform float4x4 ViewProj;\nuniform texture2d image;\n\
+        sampler_state s { Filter = Linear; };\n\
+        struct VertData { float4 pos : POSITION; float2 uv : TEXCOORD0; };\n\
+        struct Out { float4 a : SV_TARGET0; float4 b : SV_TARGET1; };\n\
+        VertData vs(VertData v) { v.pos = mul(float4(v.pos.xyz, 1.0), ViewProj); return v; }\n\
+        Out ps(VertData v) : SV_TARGET0 { Out o; o.a = image.Sample(s, v.uv); o.b = float4(1.0, 0.0, 0.0, 1.0); return o; }\n\
+        technique Draw { pass { vertex_shader = vs(v); pixel_shader = ps(v); } }\n";
+    let e = create(src, "mrt.effect", &|_| None).unwrap_or_else(|e| panic!("{e}"));
+    let glsl = &e.techniques[0].passes[0].pixel.tr.glsl;
+    assert!(glsl.contains("layout(location = 0) out vec4 outputval_a;"), "{glsl}");
+    assert!(glsl.contains("\toutputval_a = outputval.a;"), "{glsl}");
+    assert!(!glsl.contains("outputval_b"), "{glsl}");
+}

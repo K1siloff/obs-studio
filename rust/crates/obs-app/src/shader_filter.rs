@@ -1294,16 +1294,6 @@ mod tests {
     /// locale comme taille de tableau.
     #[test]
     fn exemples_compiles() {
-        const KNOWN: [&str; 8] = [
-            "displacement_map_advanced.shader",
-            "displacement_map_advanced_invert.shader",
-            "fireworks2.shader",
-            "gaussian-example.effect",
-            "gradient.shader",
-            "noise.shader",
-            "pixelation-transition.shader",
-            "specular-shine.shader",
-        ];
         let Some(dir) = examples() else { return };
         let mut all: Vec<_> = std::fs::read_dir(dir.join("examples")).unwrap().flatten().map(|e| e.path()).collect();
         all.sort();
@@ -1315,12 +1305,15 @@ mod tests {
             s.set_string("shader_file_name", &file);
             s.set_bool("override_entire_effect", file.ends_with(".effect"));
             let (text, t) = effect_text(&s).unwrap().unwrap();
-            if compile_text(&text, t).is_err() {
+            if let Err(e) = compile_text(&text, t) {
+                if std::env::var_os("OBS_SF_ERRORS").is_some() {
+                    eprintln!("=== {}\n{}", p.display(), e.lines().take(40).collect::<Vec<_>>().join("\n"));
+                }
                 failed.push(p.file_name().unwrap().to_string_lossy().into_owned());
             }
         }
         println!("{} / {} compilés", all.len() - failed.len(), all.len());
         assert!(all.len() >= 160, "{}", all.len());
-        assert_eq!(failed, KNOWN);
+        assert!(failed.is_empty(), "{failed:?}");
     }
 }
