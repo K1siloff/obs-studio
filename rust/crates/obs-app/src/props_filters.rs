@@ -108,6 +108,15 @@ const MOVE_SWAP: FilterType = FilterType {
     flags: VIDEO,
     obsolete: false,
 };
+/// « Move Video Capture Device » de Move (`move_filter/directshow.rs`) :
+/// laisse passer l'image ; fait glisser les réglages d'une caméra.
+const MOVE_DIRECTSHOW: FilterType = FilterType {
+    id: crate::move_filter::DIRECTSHOW_ID,
+    versioned: crate::move_filter::DIRECTSHOW_ID,
+    name: crate::move_filter::DIRECTSHOW_NAME,
+    flags: VIDEO,
+    obsolete: false,
+};
 
 /// « Move Value » de Move (`move_filter/value.rs`) : laisse passer l'image
 /// ou le son et fait glisser un réglage de sa source ou d'un autre de ses
@@ -168,6 +177,7 @@ const OTHERS: &[FilterType] = &[
     AUDIO_MOVE,
     MOVE_ACTION,
     MOVE_AUDIO_ACTION,
+    MOVE_DIRECTSHOW,
     FilterType {
         id: "vst_filter",
         versioned: "vst_filter",
@@ -211,6 +221,7 @@ pub fn registered() -> impl Iterator<Item = &'static FilterType> {
         &AUDIO_MOVE,
         &MOVE_ACTION,
         &MOVE_AUDIO_ACTION,
+        &MOVE_DIRECTSHOW,
     ])
 }
 
@@ -365,6 +376,8 @@ pub struct Ctx {
     pub audio_move: Option<std::sync::Arc<crate::move_filter::AudioMoveCtx>>,
     /// Ce que montrent les listes d'un filtre « Move Source Swap ».
     pub move_swap: Option<std::sync::Arc<crate::move_filter::SwapCtx>>,
+    /// Ce que montrent les listes d'un filtre « Move Video Capture Device ».
+    pub move_directshow: Option<std::sync::Arc<crate::move_filter::DirectshowCtx>>,
 }
 
 /// `fill_out_plugins` : relu au plus toutes les 3 s (les propriétés sont
@@ -485,6 +498,7 @@ pub fn defaults(versioned: &str, s: &mut Data) -> bool {
         crate::move_filter::ACTION_ID | crate::move_filter::AUDIO_ACTION_ID => crate::move_filter::action_defaults(s),
         crate::move_filter::AUDIO_MOVE_ID => crate::move_filter::audio_move_defaults(s),
         crate::move_filter::SWAP_ID => crate::move_filter::swap_defaults(s),
+        crate::move_filter::DIRECTSHOW_ID => crate::move_filter::directshow_defaults(s),
         _ => return false,
     }
     true
@@ -561,6 +575,9 @@ pub fn properties(versioned: &str, s: &Data, ctx: &Ctx) -> Option<Properties> {
     }
     if versioned == crate::move_filter::SWAP_ID {
         return Some(crate::move_filter::swap_properties(ctx.move_swap.clone()));
+    }
+    if versioned == crate::move_filter::DIRECTSHOW_ID {
+        return Some(crate::move_filter::directshow_properties(ctx.move_directshow.clone()));
     }
     let mut p = Properties::new();
     let v2 = versioned.ends_with("_v2");

@@ -10058,3 +10058,65 @@ fn filtre_move_source_swap_reel() {
         assert!(h.query_all_by_label_contains(label).next().is_some(), "{label}");
     }
 }
+
+/// « Move Video Capture Device » dans l'application, avec une caméra
+/// d'essai à la place du périphérique : « Démarrer » amène le zoom à la
+/// valeur choisie ; ses propriétés s'affichent avec les réglages que la
+/// caméra annonce.
+#[test]
+fn filtre_move_directshow_reel() {
+    use obs_platform::dshow_control::{Iface, Range};
+    use std::sync::{Arc, Mutex};
+    struct Cam(Mutex<i32>);
+    impl crate::move_filter::Camera for Cam {
+        fn has(&self, iface: Iface) -> bool {
+            iface == Iface::Camera
+        }
+        fn get(&self, iface: Iface, prop: i32) -> Option<(i32, i32)> {
+            (iface == Iface::Camera && prop == 3).then(|| (*self.0.lock().unwrap(), 2))
+        }
+        fn range(&self, iface: Iface, prop: i32) -> Option<Range> {
+            (iface == Iface::Camera && prop == 3).then_some(Range {
+                min: 100,
+                max: 500,
+                delta: 10,
+                default: 100,
+                caps: 3,
+            })
+        }
+        fn set(&self, _: Iface, _: i32, value: i32, _: i32) {
+            *self.0.lock().unwrap() = value;
+        }
+    }
+    let cam = Arc::new(Cam(Mutex::new(100)));
+    crate::move_filter_app::TEST_CAMERA.with(|c| *c.borrow_mut() = Some(cam.clone()));
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let src = "00000000-0000-4000-8000-000000000d01";
+    let f = "00000000-0000-4000-8000-000000000d02";
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Caméra", "uuid": src, "id": "color_source", "versioned_id": "color_source_v3", "settings": {},
+        "filters": [{"name": "Zoomer", "uuid": f, "id": "move_directshow_filter",
+            "versioned_id": "move_directshow_filter", "enabled": false, "settings": {
+                "device": "Webcam:essai", "setting_name": "camera_control_3", "setting_int": 300,
+                "custom_duration": true, "duration": 0}}]
+    }));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    h.run_steps(2);
+    assert_eq!(*cam.0.lock().unwrap(), 100);
+    let undo = h.state().doc.as_ref().unwrap().undo_label().map(str::to_owned);
+    h.state_mut().move_pending.clicks.push((f.to_owned(), "move_filter_start".to_owned()));
+    h.run_steps(2);
+    assert_eq!(*cam.0.lock().unwrap(), 300);
+    assert_eq!(h.state().doc.as_ref().unwrap().undo_label().map(str::to_owned), undo, "sans étape d'annulation");
+    h.state_mut().open_filters(src);
+    h.run_steps(4);
+    for label in ["Périphérique", "Type de mouvement", "Réglage", "Lire la valeur", "Valeur"] {
+        assert!(h.query_all_by_label_contains(label).next().is_some(), "{label}");
+    }
+    let (_, camera) = h.state().move_filters.directshow_camera(f).unwrap();
+    assert!(camera.is_some(), "interfaces gardées par le filtre");
+    crate::move_filter_app::TEST_CAMERA.with(|c| *c.borrow_mut() = None);
+}

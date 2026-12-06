@@ -331,6 +331,7 @@ impl App {
             move_action: None,
             audio_move: None,
             move_swap: None,
+            move_directshow: None,
         };
         let mut ctx_props = ctx_props;
         if let (Some(f), Ok(l)) = (&selected, &self.loaded)
@@ -361,6 +362,11 @@ impl App {
             && f.id == crate::move_filter::SWAP_ID
         {
             ctx_props.move_swap = Some(std::sync::Arc::new(crate::move_filter::swap_ctx(l, &d.uuid, &f.settings)));
+        }
+        if let Some(f) = &selected
+            && f.id == crate::move_filter::DIRECTSHOW_ID
+        {
+            ctx_props.move_directshow = Some(std::sync::Arc::new(self.directshow_ctx(&d.uuid, f)));
         }
         // Filtre d'un script : `get_properties` du script, qui écrit
         // lui-même ses réglages.

@@ -9,6 +9,7 @@ pub mod capture;
 pub mod cef;
 pub mod crash;
 pub mod dshow;
+pub mod dshow_control;
 pub mod dshow_vendor;
 pub mod dshowcap;
 pub mod encode;

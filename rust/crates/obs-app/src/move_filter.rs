@@ -11,7 +11,9 @@
 //! départ et à la fin du mouvement ; « Audio Move » (`audio-move.c`, dans
 //! [`audio`]) que le niveau du son de sa source fait agir ; « Move Source
 //! Swap » (`move-source-swap-filter.c`, dans [`swap`]) qui échange deux
-//! éléments de la scène.
+//! éléments de la scène ; « Move Video Capture Device »
+//! (`move-directshow-filter.cpp`, dans [`directshow`]) qui fait glisser
+//! les réglages matériels d'une caméra.
 //!
 //! Les filtres agissent sur la collection par [`World`] : l'application
 //! le fournit, les tests aussi.
@@ -28,6 +30,7 @@ pub const SOURCE_NAME: &str = "Move Source";
 
 mod action;
 mod audio;
+mod directshow;
 mod swap;
 mod value;
 mod value_fmt;
@@ -37,6 +40,10 @@ pub use action::{
     rename_in_settings,
 };
 pub use audio::{AUDIO_MOVE_ID, AUDIO_MOVE_NAME, AudioMove, AudioMoveCtx, audio_move_defaults, audio_move_properties};
+pub use directshow::{
+    Camera, DIRECTSHOW_ID, DIRECTSHOW_NAME, DirectshowCtx, DsState, MoveDirectshow, OpenCamera, directshow_defaults,
+    directshow_properties,
+};
 pub use swap::{
     MoveSwap, SWAP_ID, SWAP_NAME, SwapCtx, swap_ctx, swap_defaults, swap_properties, swap_rename_in_settings,
 };
@@ -59,7 +66,11 @@ pub fn is_move_filter(id: &str) -> bool {
 /// Filtres de Move réécrits ici (les autres restent inertes, sans
 /// raccourci ni bouton).
 pub fn is_ported(id: &str) -> bool {
-    id == SOURCE_ID || id == SWAP_ID || value::is_value_filter(id) || action::is_action_filter(id)
+    id == SOURCE_ID
+        || id == SWAP_ID
+        || id == DIRECTSHOW_ID
+        || value::is_value_filter(id)
+        || action::is_action_filter(id)
 }
 
 /// `execute` d'une action de « Move Action » (`move_action_execute`).
@@ -193,6 +204,11 @@ pub trait World {
     /// `obs_source_get_width` / `obs_source_get_height` (0 sans image).
     fn source_size(&self, _uuid: &str) -> (u32, u32) {
         (0, 0)
+    }
+    /// `LoadDevice` : interfaces du périphérique de capture vidéo `device`
+    /// (vide : aucun).
+    fn open_camera(&mut self, _device: &str) -> Option<Arc<dyn Camera>> {
+        None
     }
 }
 
@@ -637,6 +653,7 @@ pub enum Kind {
     Value(Box<MoveValue>),
     Action(Box<MoveAction>),
     Swap(Box<MoveSwap>),
+    DirectShow(Box<MoveDirectshow>),
 }
 
 /// Un filtre de Move de la collection.
@@ -746,6 +763,8 @@ impl MoveFilters {
                         Kind::Action(Box::default())
                     } else if f.id == SWAP_ID {
                         Kind::Swap(Box::default())
+                    } else if f.id == DIRECTSHOW_ID {
+                        Kind::DirectShow(Box::default())
                     } else if value {
                         Kind::Value(Box::default())
                     } else {
@@ -811,6 +830,7 @@ impl MoveFilters {
             Kind::Value(_) => value_defaults(&mut s),
             Kind::Action(_) => action_defaults(&mut s),
             Kind::Swap(_) => swap_defaults(&mut s),
+            Kind::DirectShow(_) => directshow_defaults(&mut s),
         }
         s
     }
@@ -884,6 +904,7 @@ impl MoveFilters {
             Kind::Value(_) => self.value_start(w, i),
             Kind::Action(_) => self.action_start(w, i),
             Kind::Swap(_) => self.swap_start(w, i),
+            Kind::DirectShow(_) => self.ds_start(w, i),
         }
     }
 
@@ -1151,7 +1172,7 @@ impl MoveFilters {
             let (names, media) = match &self.list[i].kind {
                 Kind::Source(ms) => ([ms.source_name.clone(), None], true),
                 Kind::Swap(sw) => ([sw.source_name1.clone(), sw.source_name2.clone()], false),
-                Kind::Value(_) | Kind::Action(_) => ([None, None], false),
+                Kind::Value(_) | Kind::Action(_) | Kind::DirectShow(_) => ([None, None], false),
             };
             let uuids: Vec<String> = names.iter().flatten().filter_map(|n| w.source_named(n).map(|s| s.uuid)).collect();
             let target_uuid = uuids.iter().find(|u| match e {
@@ -1194,6 +1215,7 @@ impl MoveFilters {
         match key {
             "move_source_start" | "move_filter_start" => self.start(w, i),
             "transform_get" => self.get_transform(w, i),
+            "value_get" if matches!(self.list[i].kind, Kind::DirectShow(_)) => self.ds_get_value(w, i),
             "value_get" => self.value_get(w, i),
             "values_get" => self.value_get_all(w, i),
             "setting_refresh" => self.value_setting_refresh(w, i),
@@ -1243,6 +1265,7 @@ impl MoveFilters {
                 Kind::Value(_) => self.value_tick(w, i, seconds),
                 Kind::Action(_) => self.action_tick(w, i, seconds),
                 Kind::Swap(_) => self.swap_tick(w, i, seconds),
+                Kind::DirectShow(_) => self.ds_tick(w, i, seconds),
             }
         }
         for a in &mut self.audio {
@@ -1257,6 +1280,7 @@ impl MoveFilters {
             Kind::Value(_) => self.value_update(w, i),
             Kind::Action(_) => self.action_update(w, i),
             Kind::Swap(_) => self.swap_update(w, i),
+            Kind::DirectShow(_) => self.ds_update(w, i),
         }
     }
 
@@ -1402,7 +1426,7 @@ impl MoveFilters {
         let parent = self.list[i].parent.clone();
         let co = match &self.list[i].kind {
             Kind::Source(ms) => ms.change_order,
-            Kind::Value(_) | Kind::Action(_) | Kind::Swap(_) => return,
+            Kind::Value(_) | Kind::Action(_) | Kind::Swap(_) | Kind::DirectShow(_) => return,
         };
         if co & ORDER_START != 0 {
             self.change_order(w, i);

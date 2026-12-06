@@ -12,6 +12,14 @@ use obs_data::Data;
 use obs_scene::{Canvas, Scene, SceneItem, Source};
 use std::collections::HashSet;
 
+#[cfg(test)]
+thread_local! {
+    /// Caméra rendue aux filtres « Move Video Capture Device » pendant un
+    /// essai, à la place du vrai périphérique.
+    pub(crate) static TEST_CAMERA: std::cell::RefCell<Option<std::sync::Arc<dyn mf::Camera>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// La collection et le moteur vidéo vus des filtres. Les lectures passent
 /// par la vue chargée tant que rien n'a été écrit, puis par la collection.
 pub(crate) struct AppWorld<'a> {
@@ -254,6 +262,17 @@ impl World for AppWorld<'_> {
 
     fn mixers(&self, uuid: &str) -> u32 {
         self.src(uuid).filter(has_audio).map_or(0, |s| s.mixers)
+    }
+
+    fn open_camera(&mut self, device: &str) -> Option<std::sync::Arc<dyn mf::Camera>> {
+        if device.is_empty() {
+            return None;
+        }
+        #[cfg(test)]
+        if let Some(c) = TEST_CAMERA.with(|c| c.borrow().clone()) {
+            return Some(c);
+        }
+        Some(std::sync::Arc::new(obs_platform::dshow_control::DeviceControl::open(device)))
     }
 
     fn source_size(&self, uuid: &str) -> (u32, u32) {
@@ -613,6 +632,35 @@ impl App {
             items,
             filters,
             props,
+        }
+    }
+
+    /// Ce que montrent les propriétés d'un filtre « Move Video Capture
+    /// Device » posé sur `parent` : les périphériques, les mouvements de la
+    /// source, l'état retenu par le filtre.
+    pub(crate) fn directshow_ctx(&self, parent: &str, f: &Source) -> mf::DirectshowCtx {
+        let moves = match &self.loaded {
+            Ok(l) => mf::props_lists(l, parent, "").0,
+            Err(_) => Vec::new(),
+        };
+        let (device, camera) = self.move_filters.directshow_camera(&f.uuid).unwrap_or_default();
+        let open: mf::OpenCamera = std::sync::Arc::new(|device: &str| {
+            #[cfg(test)]
+            if let Some(c) = TEST_CAMERA.with(|c| c.borrow().clone()) {
+                return Some(c);
+            }
+            Some(std::sync::Arc::new(obs_platform::dshow_control::DeviceControl::open(device))
+                as std::sync::Arc<dyn mf::Camera>)
+        });
+        mf::DirectshowCtx {
+            devices: obs_platform::dshow_control::video_devices(),
+            moves,
+            state: std::sync::Arc::new(std::sync::Mutex::new(mf::DsState {
+                device,
+                move_value_type: f.settings.get_int("move_value_type"),
+                camera,
+            })),
+            open,
         }
     }
 
