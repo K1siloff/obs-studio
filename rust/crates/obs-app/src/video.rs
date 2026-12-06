@@ -1252,6 +1252,13 @@ fn needs_texture(item: &SceneItem, bounds_crop: bool, nested_scene: bool) -> boo
 impl Video {
     /// Sur le GPU de l'interface quand elle tourne avec wgpu, sinon sur un
     /// périphérique à part.
+    /// Les images passent à egui par des textures partagées (interface en
+    /// wgpu), sans relecture.
+    #[cfg(test)]
+    pub fn shares_textures(&self) -> bool {
+        self.render_state.is_some()
+    }
+
     pub fn new(render_state: Option<eframe::egui_wgpu::RenderState>) -> Option<Self> {
         let engine = match &render_state {
             Some(rs) => Engine::new(rs.device.clone(), rs.queue.clone()),
@@ -2571,7 +2578,7 @@ impl Video {
         if resized {
             let tex = self.engine.create_target(w, h);
             let egui = self.render_state.as_ref().map(|rs| {
-                rs.renderer.write().register_native_texture(&rs.device, &tex.view, eframe::wgpu::FilterMode::Linear)
+                rs.renderer.write().register_native_texture(&rs.device, &tex.raw_view, eframe::wgpu::FilterMode::Linear)
             });
             if let Some(old) = self.targets.insert(key.to_owned(), Target { tex, egui, handle: None, frame: 0 })
                 && let (Some(id), Some(rs)) = (old.egui, &self.render_state)

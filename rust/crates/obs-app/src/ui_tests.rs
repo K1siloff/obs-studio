@@ -7154,3 +7154,44 @@ fn source_navigateur_reelle() {
     h.state_mut().browser_exit();
     assert!(!h.state().video.as_ref().unwrap().has_browsers());
 }
+
+/// L'aperçu passe par la texture partagée avec egui (interface en wgpu) :
+/// une couleur unie s'affiche à l'écran avec sa vraie valeur, pas
+/// assombrie par une lecture sRGB de plus.
+#[test]
+fn apercu_wgpu_aux_bonnes_couleurs() {
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    for s in json["sources"].as_array_mut().unwrap() {
+        if s["name"] == "Fond" {
+            // Gris 128 (ABGR).
+            s["settings"] = serde_json::json!({"color": 0xFF80_8080u32});
+        }
+    }
+    std::fs::write(&path, json.to_string()).unwrap();
+    let d = dir.clone();
+    let mut h = Harness::builder()
+        .with_size([1500.0, 920.0])
+        .with_step_dt(0.25)
+        .with_max_steps(400)
+        .with_accessibility_check(false)
+        .wgpu()
+        .build_eframe(move |cc| {
+            let mut app = App::build(&cc.egui_ctx, Some(d), true);
+            app.video = crate::video::Video::new(cc.wgpu_render_state.clone());
+            app
+        });
+    if !h.state().video.as_ref().is_some_and(crate::video::Video::shares_textures) {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    }
+    h.run_steps(8);
+    let img = h.render().expect("rendu wgpu");
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        img.save(p).unwrap();
+    }
+    let gray = img.pixels().filter(|p| (0..3).all(|c| p[c].abs_diff(128) <= 2)).count();
+    let dark = img.pixels().filter(|p| (0..3).all(|c| p[c].abs_diff(55) <= 2)).count();
+    assert!(gray > 20_000, "gris 128 à l'écran : {gray} pixels (gris 55 : {dark})");
+}

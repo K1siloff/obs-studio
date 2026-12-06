@@ -450,6 +450,16 @@ const RENDERED: [&str; 7] =
 const AUDIO_ONLY: [&str; 3] = ["wasapi_input_capture", "wasapi_output_capture", "wasapi_process_output_capture"];
 
 impl App {
+    /// La source a une image : le moteur vidéo l'a rendue avec une taille
+    /// (captures, médias, navigateur, webcam…), ou, sans moteur, elle est
+    /// dessinée ici.
+    fn has_image(&self, src: &obs_scene::Source) -> bool {
+        match &self.video {
+            Some(v) => v.sizes().get(&src.uuid).is_some_and(|&(w, h)| w > 0 && h > 0),
+            None => RENDERED.contains(&src.id.as_str()),
+        }
+    }
+
     /// Noms des types de sources visibles de la scène (et de ses scènes
     /// imbriquées) qui n'ont pas encore d'image.
     fn unrendered_sources(&self, scene: &str) -> Option<String> {
@@ -462,7 +472,7 @@ impl App {
                 let Some(src) = l.source(&item.source_uuid) else { continue };
                 if matches!(src.id.as_str(), "scene" | "group") && depth < 16 {
                     stack.push((src.name.clone(), depth + 1));
-                } else if !RENDERED.contains(&src.id.as_str()) && !AUDIO_ONLY.contains(&src.id.as_str()) {
+                } else if !AUDIO_ONLY.contains(&src.id.as_str()) && !self.has_image(src) {
                     let k = crate::model::type_label(&src.id).to_owned();
                     if !kinds.contains(&k) {
                         kinds.push(k);
