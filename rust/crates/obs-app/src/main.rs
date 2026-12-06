@@ -1075,6 +1075,7 @@ impl App {
         v.tick_slideshows(l);
         v.tick_media(l);
         v.tick_screens(l);
+        v.tick_windows(l);
         v.tick_stingers(l, channels);
         // Fondu vers le noir : le programme reste noir.
         if self.ftb.is_some() {

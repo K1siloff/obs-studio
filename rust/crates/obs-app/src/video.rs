@@ -287,6 +287,8 @@ pub struct Video {
     media: HashMap<String, MediaSlot>,
     /// Captures d'écran, par uuid.
     screens: HashMap<String, ScreenSlot>,
+    /// Captures de fenêtre, par source.
+    windows: HashMap<String, WindowSlot>,
     /// Stingers : transitions de la collection (`t\0<nom>`), des éléments
     /// (`i\0<scène>\0<id>\0<affichage>`) et de l'aperçu des propriétés
     /// (`p\0<clé>`).
@@ -467,6 +469,223 @@ impl ScreenSlot {
     /// `duplicator_capture_width` / `_height`
     fn size(&self) -> (u32, u32) {
         if self.rot % 180 == 0 { (self.width, self.height) } else { (self.height, self.width) }
+    }
+}
+
+/// `WC_CHECK_TIMER`, `RESIZE_CHECK_TIME`, `CURSOR_CHECK_TIME` de
+/// `window-capture.c`.
+const WC_CHECK_TIMER: f32 = 1.0;
+const RESIZE_CHECK_TIME: f32 = 0.2;
+const CURSOR_CHECK_TIME: f32 = 0.2;
+
+/// Une capture de fenêtre (`struct window_capture`).
+#[derive(Default)]
+struct WindowSlot {
+    settings: Option<Data>,
+    /// `title`, `class`, `executable` ; `None` pour une valeur illisible
+    /// (`ms_build_window_strings` ne rend alors rien).
+    info: Option<obs_platform::capture::WindowInfo>,
+    method: obs_platform::wincap::Method,
+    priority: i64,
+    cursor: bool,
+    client_area: bool,
+    force_sdr: bool,
+    /// Signal `hooked` émis (fenêtre accrochée).
+    hooked: bool,
+    /// `dc_capture` (BitBlt) : `None` une fois libérée.
+    capture: Option<obs_platform::wincap::DcCapture>,
+    /// Dernière image copiée par BitBlt (`texture_written`).
+    dc_frame: Option<(u64, std::sync::Arc<obs_platform::screen::Frame>)>,
+    previously_failed: bool,
+    wgc: Option<obs_platform::wgc::Wgc>,
+    wgc_frame: Option<(u64, std::sync::Arc<obs_platform::screen::Frame>)>,
+    min_interval_hns: i64,
+    resize_timer: f32,
+    check_window_timer: f32,
+    cursor_check_time: f32,
+    /// `window` (0 : aucune).
+    window: isize,
+    last_rect: (i32, i32),
+    showing: bool,
+    last_tick: Option<std::time::Instant>,
+    tex: Option<(TexId, u64)>,
+    wgc_tex: Option<(TexId, u64)>,
+    /// Dernière image d'interface où elle a été rendue.
+    seen: u64,
+}
+
+impl WindowSlot {
+    /// `update_settings` puis `force_reset`.
+    fn update(&mut self, s: &Data) {
+        use obs_platform::wincap::choose_method;
+        self.info = obs_platform::capture::WindowInfo::decode(s.get_string("window"));
+        let class = self.info.as_ref().map(|i| i.class.as_str());
+        self.method = choose_method(s.get_int("method"), obs_platform::screen::wgc_supported(), class);
+        self.priority = s.get_int("priority");
+        self.cursor = s.get_bool("cursor");
+        self.force_sdr = s.get_bool("force_sdr");
+        self.client_area = s.get_bool("client_area");
+        self.settings = Some(s.clone());
+        self.force_reset();
+    }
+
+    /// `force_reset`
+    fn force_reset(&mut self) {
+        self.window = 0;
+        self.resize_timer = RESIZE_CHECK_TIME;
+        self.check_window_timer = WC_CHECK_TIMER;
+        self.cursor_check_time = CURSOR_CHECK_TIME;
+        self.previously_failed = false;
+    }
+
+    /// `dc_capture_free`
+    fn free_dc(&mut self) {
+        self.capture = None;
+        self.dc_frame = None;
+    }
+
+    fn free_wgc(&mut self) {
+        self.wgc = None;
+        self.wgc_frame = None;
+    }
+
+    /// `wc_hide`
+    fn hide(&mut self) {
+        self.free_wgc();
+        self.last_rect = (0, 0);
+        self.hooked = false;
+    }
+
+    /// `window_normal`
+    fn window_normal(&self) -> bool {
+        use obs_platform::wincap::{is_iconic, is_window};
+        is_window(self.window) && !is_iconic(self.window)
+    }
+
+    /// `wc_tick`
+    fn tick(&mut self, showing: bool, seconds: f32) {
+        use obs_platform::capture::SearchMode;
+        use obs_platform::wincap::{self as wc, DcCapture, Method};
+        if !showing {
+            if self.showing {
+                self.hide();
+                self.showing = false;
+            }
+            return;
+        }
+        self.showing = true;
+        let mut reset_capture = false;
+        if self.window == 0 || !wc::is_window(self.window) {
+            self.hooked = false;
+            let Some(info) = self.info.clone() else {
+                self.free_dc();
+                return;
+            };
+            self.check_window_timer += seconds;
+            if self.check_window_timer < WC_CHECK_TIMER {
+                self.free_dc();
+                return;
+            }
+            self.free_wgc();
+            self.check_window_timer = 0.0;
+            let found = if self.method == Method::Wgc {
+                wc::find_window_top_level(SearchMode::IncludeMinimized, self.priority, &info)
+            } else {
+                wc::find_window(SearchMode::IncludeMinimized, self.priority, &info)
+            };
+            self.window = found.unwrap_or(0);
+            if self.window == 0 {
+                self.free_dc();
+                return;
+            }
+            self.previously_failed = false;
+            reset_capture = true;
+        } else if wc::is_iconic(self.window) || !wc::is_visible(self.window) {
+            // Fenêtre invisible : WGC ne s'ouvrirait pas.
+            return;
+        }
+
+        self.cursor_check_time += seconds;
+        if self.cursor_check_time >= CURSOR_CHECK_TIME {
+            // Par processus : une application peut avoir des fenêtres
+            // enfants au premier plan.
+            let hidden = wc::cursor_hidden(self.window);
+            if let Some(c) = &mut self.capture {
+                c.cursor_hidden = hidden;
+            }
+            if let Some(w) = &self.wgc {
+                w.show_cursor(!hidden);
+            }
+            self.cursor_check_time = 0.0;
+        }
+
+        match self.method {
+            Method::BitBlt => {
+                let rect = wc::client_size(self.window);
+                if !reset_capture {
+                    self.resize_timer += seconds;
+                    if self.resize_timer >= RESIZE_CHECK_TIME {
+                        if rect != self.last_rect {
+                            reset_capture = true;
+                        }
+                        self.resize_timer = 0.0;
+                    }
+                }
+                if reset_capture {
+                    self.resize_timer = 0.0;
+                    self.last_rect = rect;
+                    self.free_dc();
+                    let c = DcCapture::new(rect.0.max(0) as u32, rect.1.max(0) as u32, self.cursor);
+                    if !self.hooked && c.valid {
+                        self.hooked = true;
+                    }
+                    self.capture = Some(c);
+                }
+                if let Some(c) = &mut self.capture
+                    && let Some((serial, f)) = c.capture(self.window)
+                {
+                    self.dc_frame = Some((serial, std::sync::Arc::new(f)));
+                }
+            }
+            Method::Wgc => {
+                use obs_platform::wgc::{Options, Target, Wgc};
+                if self.window != 0 && self.wgc.is_none() && !self.previously_failed {
+                    let opts = Options {
+                        cursor: self.cursor,
+                        force_sdr: self.force_sdr,
+                        client_area: self.client_area,
+                        min_interval_hns: self.min_interval_hns,
+                    };
+                    self.wgc = Wgc::open(&Target::Window(self.window), opts);
+                    if self.wgc.is_none() {
+                        self.previously_failed = true;
+                    } else if !self.hooked {
+                        self.hooked = true;
+                    }
+                }
+                if let Some(w) = &self.wgc {
+                    let (serial, f) = w.frame();
+                    if let Some(f) = f {
+                        self.wgc_frame = Some((serial, f));
+                    }
+                }
+            }
+            Method::Other => {}
+        }
+    }
+
+    /// `wc_width` / `wc_height`
+    fn size(&self) -> (u32, u32) {
+        if !self.window_normal() {
+            return (0, 0);
+        }
+        match self.method {
+            obs_platform::wincap::Method::Wgc => match (&self.wgc, &self.wgc_frame) {
+                (Some(_), Some((_, f))) => (f.width, f.height),
+                _ => (0, 0),
+            },
+            _ => self.capture.as_ref().map_or((0, 0), |c| (c.width, c.height)),
+        }
     }
 }
 
@@ -896,6 +1115,7 @@ impl Video {
             slides: HashMap::new(),
             media: HashMap::new(),
             screens: HashMap::new(),
+            windows: HashMap::new(),
             stingers: HashMap::new(),
             stinger_tex: HashMap::new(),
             audio_channels: 2,
@@ -1140,6 +1360,10 @@ impl Video {
             s.tex = None;
             s.cursor_tex = None;
         }
+        for w in self.windows.values_mut() {
+            w.tex = None;
+            w.wgc_tex = None;
+        }
         self.texts.clear();
         self.images.clear();
         self.filter_states.clear();
@@ -1215,6 +1439,7 @@ impl Video {
                 Some((size, vec![media_node(size, id, Affine2::IDENTITY, true)]))
             }
             "monitor_capture" => Some(self.screen_content(&src.uuid)),
+            "window_capture" => Some(self.window_content(&src.uuid)),
             "slideshow" => {
                 let owner = src.uuid.clone();
                 if !self.slides.contains_key(&owner) {
@@ -2281,6 +2506,108 @@ impl Video {
             let showing = active.contains(&src.uuid) || slot.seen + 1 >= frame;
             slot.tick(showing, seconds);
         }
+    }
+
+    /// Chaque image : chaque capture de fenêtre suit ses réglages et
+    /// `wc_tick` (fenêtre cherchée chaque seconde, taille vérifiée toutes
+    /// les 0,2 s, curseur caché quand un autre processus a le premier
+    /// plan).
+    pub fn tick_windows(&mut self, l: &Loaded) {
+        let list: Vec<&Source> = l.sources.iter().filter(|s| s.id == "window_capture").collect();
+        let gone: Vec<String> = self.windows.keys().filter(|k| !list.iter().any(|s| &s.uuid == *k)).cloned().collect();
+        for k in gone {
+            if let Some(slot) = self.windows.remove(&k) {
+                let ids: Vec<TexId> = [slot.tex, slot.wgc_tex].into_iter().flatten().map(|(id, _)| id).collect();
+                self.engine.retain_textures(|t| !ids.contains(&t));
+            }
+        }
+        if list.is_empty() {
+            return;
+        }
+        let active = self.active_sources(l);
+        let frame = self.frame;
+        let now = std::time::Instant::now();
+        for src in list {
+            let mut s = src.settings.clone();
+            crate::props::defaults("window_capture", (l.base.width, l.base.height), &mut s);
+            let slot = self.windows.entry(src.uuid.clone()).or_default();
+            slot.min_interval_hns = obs_platform::wgc::min_interval_hns(self.fps.0, self.fps.1);
+            let seconds = slot.last_tick.map_or(0.0, |t| now.duration_since(t).as_secs_f32());
+            slot.last_tick = Some(now);
+            if slot.settings.as_ref() != Some(&s) {
+                slot.update(&s);
+            }
+            let showing = active.contains(&src.uuid) || slot.seen + 1 >= frame;
+            slot.tick(showing, seconds);
+        }
+    }
+
+    /// `wc_render` : rien pour une fenêtre réduite ; WGC avec l'alpha de
+    /// la fenêtre (`default.effect`), BitBlt opaque (`opaque.effect`,
+    /// `Draw` sur une sortie sRGB).
+    fn window_content(&mut self, uuid: &str) -> Content {
+        let frame = self.frame;
+        let sdr_white = self.sdr_white;
+        let slot = self.windows.entry(uuid.to_owned()).or_default();
+        slot.seen = frame;
+        let size = slot.size();
+        if !slot.window_normal() {
+            return (size, Vec::new());
+        }
+        if slot.method == obs_platform::wincap::Method::Wgc {
+            let Some(w) = slot.wgc.clone() else { return (size, Vec::new()) };
+            if !w.active() {
+                slot.free_wgc();
+                return (size, Vec::new());
+            }
+            let Some((serial, f)) = slot.wgc_frame.clone() else { return (size, Vec::new()) };
+            let id = Self::screen_texture(&mut self.engine, &mut self.next_id, &mut slot.wgc_tex, serial, &f);
+            let (multiplier, tonemap) =
+                obs_platform::screen::render_params(w.color_space(), slot.force_sdr, 80.0, sdr_white);
+            return (
+                size,
+                vec![Node::Opaque {
+                    xf: Affine2::IDENTITY,
+                    width: f.width as f32,
+                    height: f.height as f32,
+                    tex: id,
+                    multiplier,
+                    tonemap,
+                    opaque: false,
+                }],
+            );
+        }
+        // `dc_capture_render` : capture valide et déjà écrite.
+        let valid = slot.capture.as_ref().is_some_and(|c| c.valid);
+        let Some((serial, f)) = slot.dc_frame.clone().filter(|_| valid) else { return (size, Vec::new()) };
+        let id = Self::screen_texture(&mut self.engine, &mut self.next_id, &mut slot.tex, serial, &f);
+        (
+            size,
+            vec![Node::Opaque {
+                xf: Affine2::IDENTITY,
+                width: f.width as f32,
+                height: f.height as f32,
+                tex: id,
+                multiplier: 1.0,
+                tonemap: false,
+                opaque: true,
+            }],
+        )
+    }
+
+    /// Image d'une capture de fenêtre, la taille de la source et la
+    /// méthode retenue (tests).
+    #[cfg(test)]
+    pub(crate) fn window_frame(
+        &self,
+        uuid: &str,
+    ) -> Option<(std::sync::Arc<obs_platform::screen::Frame>, (u32, u32), obs_platform::wincap::Method)> {
+        let s = self.windows.get(uuid)?;
+        let f = match s.method {
+            obs_platform::wincap::Method::Wgc => s.wgc_frame.as_ref(),
+            _ => s.dc_frame.as_ref(),
+        };
+        Some((f?.1.clone(), s.size(), s.method))
     }
 
     /// Texture d'une image de capture, envoyée quand elle change.

@@ -4056,6 +4056,103 @@ fn screen_capture_check(method: i64) {
     assert_eq!(checked, 6);
 }
 
+/// Processus enfant des captures de fenêtre : ouvre la fenêtre d'essai.
+#[test]
+fn fenetre_d_essai_enfant() {
+    obs_platform::wincap::test_window::run_child();
+}
+
+/// Capture de fenêtre pour de vrai, en BitBlt : une fenêtre d'un autre
+/// processus, retrouvée par ses chaînes, montrée au programme à 1:1.
+#[test]
+fn capture_de_fenetre_reelle() {
+    window_capture_check(1);
+}
+
+/// Même chose par Windows.Graphics.Capture (zone cliente).
+#[test]
+fn capture_de_fenetre_wgc_reelle() {
+    if !obs_platform::screen::wgc_supported() {
+        eprintln!("WGC absent : test sauté");
+        return;
+    }
+    window_capture_check(2);
+}
+
+fn window_capture_check(method: i64) {
+    use obs_platform::wincap::{Method, test_window};
+    if std::env::var(test_window::ENV).is_ok() {
+        return;
+    }
+    obs_platform::screen::per_monitor_dpi();
+    let title = format!("obs-rs essai fenêtre {method} {}", std::process::id());
+    let Ok(mut child) = test_window::spawn("ui_tests::fenetre_d_essai_enfant", &title, 0x1EC850) else {
+        eprintln!("processus enfant impossible : test sauté");
+        return;
+    };
+    let exe = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+    let info = obs_platform::capture::WindowInfo { title, class: test_window::CLASS.into(), exe };
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let uuid = "00000000-0000-4000-8000-0000000000d2";
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Fenêtre", "uuid": uuid, "id": "window_capture", "versioned_id": "window_capture",
+        "settings": {"window": info.encoded(), "cursor": false, "method": method, "priority": 0}
+    }));
+    json["sources"][0]["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!(
+        {"name": "Fenêtre", "source_uuid": uuid, "id": 3, "visible": true, "locked": false}
+    ));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        let _ = child.kill();
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    // La fenêtre est cherchée chaque seconde ; puis peinte et copiée.
+    let start = std::time::Instant::now();
+    let green = |px: &[u8], i: usize| {
+        px[i].abs_diff(0x1E) <= 1 && px[i + 1].abs_diff(0xC8) <= 1 && px[i + 2].abs_diff(0x50) <= 1
+    };
+    loop {
+        h.run_steps(1);
+        let ready = h.state().video.as_ref().unwrap().window_frame(uuid).is_some_and(|(f, _, _)| {
+            let obs_platform::screen::Pixels::Rgba8(px) = &f.pixels else { return false };
+            green(px, ((f.height / 2 * f.width + f.width / 2) * 4) as usize)
+        });
+        if ready {
+            break;
+        }
+        if start.elapsed().as_secs() >= 10 {
+            let _ = child.kill();
+            panic!("fenêtre d'essai jamais capturée");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // Une image de plus : la source est rendue avec sa taille.
+    h.run_steps(1);
+    let v = h.state().video.as_ref().unwrap();
+    let (frame, size, chosen) = v.window_frame(uuid).unwrap();
+    let _ = child.kill();
+    assert_eq!(chosen, if method == 2 { Method::Wgc } else { Method::BitBlt });
+    assert_eq!(size, (frame.width, frame.height), "taille de la zone cliente");
+    let obs_platform::screen::Pixels::Rgba8(px) = &frame.pixels else { panic!("image 8 bits attendue") };
+    let (w, hgt, img) = v.read(crate::video::Video::OUTPUT).unwrap();
+    let (cw, ch) = (w.min(frame.width), hgt.min(frame.height));
+    for &(fx, fy) in &[(0.1, 0.1), (0.5, 0.5), (0.9, 0.2), (0.3, 0.8)] {
+        let (x, y) = ((cw as f32 * fx) as usize, (ch as f32 * fy) as usize);
+        let o = (y * w as usize + x) * 4;
+        let f = (y * frame.width as usize + x) * 4;
+        assert!(green(px, f), "fond de la fenêtre en ({x}, {y})");
+        for c in 0..3 {
+            assert!(img[o + c].abs_diff(px[f + c]) <= 1, "pixel ({x}, {y}) canal {c}");
+        }
+        assert_eq!(img[o + 3], 255, "opaque");
+    }
+}
+
 /// Source média lue pour de vrai : activée au programme, images rouges
 /// puis bleues à leur heure, son dans sa tranche, fin qui efface l'image,
 /// Relancer, Pause par sa touche, Arrêter ; raccourcis de la source.

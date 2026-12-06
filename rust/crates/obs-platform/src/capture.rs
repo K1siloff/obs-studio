@@ -103,7 +103,7 @@ impl MonitorInfo {
 }
 
 #[cfg(windows)]
-mod imp {
+pub(crate) mod imp {
     use super::{MonitorInfo, SearchMode, WindowInfo, is_internal_exe};
     use windows_sys::Win32::Devices::Display::{
         DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, DISPLAYCONFIG_MODE_INFO,
@@ -136,7 +136,7 @@ mod imp {
     }
 
     /// `ms_get_window_exe` : `None` pour une fenêtre de ce processus.
-    fn window_exe(hwnd: HWND) -> Option<String> {
+    pub(crate) fn window_exe(hwnd: HWND) -> Option<String> {
         let mut id = 0u32;
         // SAFETY : `hwnd` vient de l'énumération ; `id` est un u32 valide.
         unsafe { GetWindowThreadProcessId(hwnd, &mut id) };
@@ -162,7 +162,7 @@ mod imp {
     }
 
     /// `ms_get_window_title`
-    fn window_title(hwnd: HWND) -> String {
+    pub(crate) fn window_title(hwnd: HWND) -> String {
         // SAFETY : `hwnd` vient de l'énumération.
         let len = unsafe { GetWindowTextLengthW(hwnd) };
         if len <= 0 {
@@ -175,14 +175,14 @@ mod imp {
     }
 
     /// `ms_get_window_class`
-    fn window_class(hwnd: HWND) -> String {
+    pub(crate) fn window_class(hwnd: HWND) -> String {
         let mut buf = [0u16; 256];
         // SAFETY : tampon de 256 caractères, taille passée.
         let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
         if n > 0 { wide(&buf) } else { String::new() }
     }
 
-    fn cloaked(hwnd: HWND) -> bool {
+    pub(crate) fn cloaked(hwnd: HWND) -> bool {
         let mut c = 0u32;
         // SAFETY : `c` reçoit un DWORD, taille passée.
         let hr = unsafe {
@@ -192,7 +192,7 @@ mod imp {
     }
 
     /// `check_window_valid`
-    fn valid(hwnd: HWND, mode: SearchMode) -> bool {
+    pub(crate) fn valid(hwnd: HWND, mode: SearchMode) -> bool {
         if hwnd.is_null() {
             return false;
         }
@@ -238,10 +238,10 @@ mod imp {
         std::ptr::null_mut()
     }
 
-    struct Walk {
-        mode: SearchMode,
-        parent: HWND,
-        use_findwindowex: bool,
+    pub(crate) struct Walk {
+        pub(crate) mode: SearchMode,
+        pub(crate) parent: HWND,
+        pub(crate) use_findwindowex: bool,
     }
 
     impl Walk {
@@ -257,7 +257,7 @@ mod imp {
         }
 
         /// `next_window`
-        fn next(&mut self, mut window: HWND) -> HWND {
+        pub(crate) fn next(&mut self, mut window: HWND) -> HWND {
             if !self.parent.is_null() {
                 window = self.parent;
                 self.parent = std::ptr::null_mut();
@@ -283,7 +283,7 @@ mod imp {
         }
 
         /// `first_window`
-        fn first(&mut self) -> HWND {
+        pub(crate) fn first(&mut self) -> HWND {
             // SAFETY : énumération de fenêtres du bureau.
             let mut window =
                 unsafe { FindWindowExW(GetDesktopWindow(), std::ptr::null_mut(), std::ptr::null(), std::ptr::null()) };
