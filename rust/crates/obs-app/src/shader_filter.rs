@@ -538,6 +538,22 @@ fn properties_for(p: &mut obs_properties::Properties, s: &Data, sources: &[(Stri
     }
     if let Some(t) = p.add_text("shader_text", "Shader text", TextType::Multiline) {
         t.set_visible(!from_file);
+        // `shader_filter_text_changed` : « Convert Shader » seulement pour un
+        // texte GLSL que le plugin sait réécrire.
+        t.set_modified_callback(|props, _, settings| {
+            let shown = props.get("shader_text").is_some_and(|t| t.visible());
+            let can = crate::shader_convert::can_convert(settings.get_string("shader_text")) && shown;
+            match props.get_mut(crate::shader_convert::BUTTON) {
+                Some(b) if b.visible() != can => {
+                    b.set_visible(can);
+                    true
+                }
+                _ => false,
+            }
+        });
+    }
+    if let Some(b) = p.add_button(crate::shader_convert::BUTTON, "Convert Shader", |_, _| true) {
+        b.set_visible(!from_file && crate::shader_convert::can_convert(s.get_string("shader_text")));
     }
     let examples = data_dir().map(|d| abs_path(&d.join("examples").to_string_lossy()));
     if let Some(f) = p.add_path("shader_file_name", "Shader text file", PathType::File, None, examples.as_deref()) {

@@ -104,6 +104,7 @@ mod settings_general;
 mod settings_hotkeys;
 mod settings_output;
 mod settings_stream;
+mod shader_convert;
 mod shader_filter;
 mod slideshow;
 mod source_select;

@@ -703,6 +703,9 @@ pub enum Edit {
 
 pub fn apply(s: &mut Data, key: &str, e: Edit) {
     match e {
+        // « Convert Shader » d'obs-shaderfilter (filtre et transition) : le
+        // bouton réécrit le texte du shader.
+        Edit::Click if key == crate::shader_convert::BUTTON => crate::shader_convert::apply(s),
         Edit::Click => {}
         Edit::Bool(v) => s.set_bool(key, v),
         Edit::Int(v) => s.set_int(key, v),
