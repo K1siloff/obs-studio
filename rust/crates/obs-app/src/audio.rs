@@ -34,6 +34,8 @@ pub struct Meter {
     pub volmeter: Volmeter,
     /// Niveaux les plus forts reçus depuis le dernier affichage.
     pub pending: Option<Levels>,
+    /// Niveaux du dernier bloc (rappel du vumètre), gardés.
+    pub latest: Option<Levels>,
     pub last_update: Option<Instant>,
     /// Sourdine : le vumètre reçoit le son comme « coupé » (crête et
     /// moyenne à -∞ dB, crête d'entrée toujours mesurée), comme dans OBS.
@@ -118,9 +120,27 @@ pub struct AudioCtl {
     pub hotkeys: Option<StripHotkeys>,
 }
 
+/// Vumètres des sources, par uuid (`obs_volmeter_attach_source` d'un
+/// autre module).
+fn meters() -> &'static Mutex<std::collections::HashMap<String, std::sync::Weak<Mutex<Meter>>>> {
+    static M: std::sync::OnceLock<Mutex<std::collections::HashMap<String, std::sync::Weak<Mutex<Meter>>>>> =
+        std::sync::OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
+/// Niveaux du dernier bloc reçu par la source `uuid`.
+pub fn latest_levels(uuid: &str) -> Option<Levels> {
+    let m = meters().lock().unwrap_or_else(|e| e.into_inner()).get(uuid)?.upgrade()?;
+    m.lock().unwrap_or_else(|e| e.into_inner()).latest
+}
+
 impl AudioCtl {
     pub fn new(source: &Source, true_peak: bool, hk: Option<&Arc<Hotkeys>>) -> Self {
         let meter = Meter::for_source(source, true_peak);
+        let mut all = meters().lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|_, w| w.strong_count() > 0);
+        all.insert(source.uuid.clone(), Arc::downgrade(&meter));
+        drop(all);
         let hotkeys = hk.map(|hk| register_hotkeys(hk, source, &meter));
         Self { uuid: source.uuid.clone(), name: source.name.clone(), meter, hotkeys }
     }
@@ -158,6 +178,7 @@ impl Meter {
         Arc::new(Mutex::new(Meter {
             volmeter,
             pending: None,
+            latest: None,
             last_update: None,
             muted: source.muted,
             balance: source.balance,
@@ -1030,6 +1051,7 @@ impl Sink {
         let silenced = m.push.muted(now_ns(), user_muted);
         let levels = m.volmeter.process(&refs, packet.frames as u32, silenced);
         m.ws_muted = silenced;
+        m.latest = Some(levels);
         m.ws.process(&refs, packet.frames, now_ns());
         m.pending = Some(match m.pending {
             Some(prev) => merge(prev, levels),
@@ -1214,6 +1236,7 @@ mod tests {
         let meter = Arc::new(Mutex::new(Meter {
             volmeter: Volmeter::new(FaderType::Log),
             pending: None,
+            latest: None,
             last_update: None,
             muted: false,
             balance: 0.5,

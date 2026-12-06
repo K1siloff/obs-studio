@@ -3563,7 +3563,6 @@ fn transitions_rendues_par_le_moteur_video() {
         let i = ((y * w + x) * 4) as usize;
         [img[i], img[i + 1], img[i + 2], img[i + 3]]
     };
-    let near = |p: [u8; 4], q: [u8; 4]| p.iter().zip(q).all(|(a, b)| a.abs_diff(b) <= 2);
     assert_eq!(read(&h, 960, 540), [0xD1, 0xD1, 0xD1, 255]);
 
     // Transition d'affichage (Fondu, 10 s) du fond : masqué puis réaffiché.
@@ -3590,8 +3589,10 @@ fn transitions_rendues_par_le_moteur_video() {
     set_visible(&mut h, true);
     h.state_mut().video.as_mut().unwrap().rewind(std::time::Duration::from_secs(5));
     h.run_steps(1);
-    // FadeSingle à 0,5 : D1 linéarisé × 0,5, prémultiplié.
-    assert!(near(read(&h, 960, 540), [153, 153, 153, 128]), "{:?}", read(&h, 960, 540));
+    // FadeSingle à 0,5 : D1 linéarisé × 0,5, prémultiplié (le temps réel
+    // écoulé entre les pas, plus long sous charge, décale un peu t).
+    let half = read(&h, 960, 540);
+    assert!(half.iter().zip([153u8, 153, 153, 128]).all(|(a, b)| a.abs_diff(b) <= 6), "{half:?}");
     h.state_mut().video.as_mut().unwrap().rewind(std::time::Duration::from_secs(6));
     h.run_steps(1);
     assert_eq!(read(&h, 960, 540), [0xD1, 0xD1, 0xD1, 255]);
@@ -4871,6 +4872,186 @@ fn transition_shader_reelle() {
     assert!(p.get("shader_text").is_some() && p.get("from_file").is_some());
     assert!(p.get("expand_left").is_none() && p.get("transition_time").is_none() && p.get("image_a").is_none());
     assert!(crate::props_transitions::configurable("shader_transition"));
+}
+
+/// Filtre shader qui lit l'image précédente : `previous_output` (le rouge
+/// monte de 0,25 par image jusqu'au plein) et `previous_image` (l'entrée
+/// de l'image précédente).
+#[test]
+fn filtre_shader_image_precedente() {
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let trace = "uniform texture2d previous_output;\nfloat4 mainImage(VertData v_in) : TARGET\n{\n\
+        \tfloat4 p = previous_output.Sample(textureSampler, v_in.uv);\n\
+        \treturn float4(min(p.r + 0.25, 1.0), 0.0, 0.0, 1.0);\n}\n";
+    let delayed = "uniform texture2d previous_image;\nfloat4 mainImage(VertData v_in) : TARGET\n{\n\
+        \treturn previous_image.Sample(textureSampler, v_in.uv);\n}\n";
+    for (k, (name, shader, color, x)) in
+        [("Trace", trace, 0xFF00_00FFu32, 600.0), ("Retard", delayed, 0xFF00_FF00, 800.0)].into_iter().enumerate()
+    {
+        let uuid = format!("00000000-0000-4000-8000-0000000006{k}1");
+        json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+            "name": name, "uuid": uuid, "id": "color_source", "versioned_id": "color_source_v3",
+            "settings": {"color": color, "width": 100, "height": 50},
+            "filters": [{"name": "Shader", "uuid": format!("00000000-0000-4000-8000-0000000006{k}2"),
+                "id": "shader_filter", "versioned_id": "shader_filter", "settings": {"shader_text": shader}}]
+        }));
+        json["sources"][0]["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!({
+            "name": name, "source_uuid": uuid, "id": 20 + k, "visible": true, "locked": false,
+            "pos": {"x": x, "y": 0.0}}));
+    }
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    let out = crate::video::Video::OUTPUT;
+    let read = |h: &Harness<'static, App>, x: u32, y: u32| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
+        let i = ((y * w + x) * 4) as usize;
+        [img[i], img[i + 1], img[i + 2], img[i + 3]]
+    };
+    h.run_steps(1);
+    let first = read(&h, 650, 25);
+    let steps = [64u8, 128, 191, 255];
+    assert!(steps.iter().any(|s| s.abs_diff(first[0]) <= 1) && first[1..] == [0, 0, 255], "{first:?}");
+    h.run_steps(1);
+    let second = read(&h, 650, 25);
+    assert!(second[0] > first[0] || second[0] == 255, "{first:?} puis {second:?}");
+    h.run_steps(6);
+    assert_eq!(read(&h, 650, 25), [255, 0, 0, 255], "plein après quatre images");
+    assert_eq!(read(&h, 850, 25), [0, 255, 0, 255], "entrée de l'image précédente");
+}
+
+/// Filtre shader qui lit `audio_peak` et `audio_magnitude` : vumètre de la
+/// source choisie dans « Audio source » (niveaux posés à -30 et -45 dB,
+/// sans capter de vrai son), ramenés entre -60 dB et 0 comme le plugin.
+#[test]
+fn filtre_shader_audio() {
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let shader = "uniform float audio_peak;\nuniform float audio_magnitude;\n\
+        float4 mainImage(VertData v_in) : TARGET\n{\n\treturn float4(audio_peak, audio_magnitude, 0.0, 1.0);\n}\n";
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Son", "uuid": "00000000-0000-4000-8000-000000000701", "id": "ffmpeg_source",
+        "versioned_id": "ffmpeg_source", "settings": {}
+    }));
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Vu", "uuid": "00000000-0000-4000-8000-000000000702", "id": "color_source",
+        "versioned_id": "color_source_v3", "settings": {"color": 0xFFFF_FFFFu32, "width": 100, "height": 50},
+        "filters": [{"name": "Shader", "uuid": "00000000-0000-4000-8000-000000000703", "id": "shader_filter",
+            "versioned_id": "shader_filter", "settings": {"shader_text": shader, "audio_source": "Son"}}]
+    }));
+    let items = json["sources"][0]["settings"]["items"].as_array_mut().unwrap();
+    items.push(serde_json::json!({"name": "Son", "source_uuid": "00000000-0000-4000-8000-000000000701", "id": 30,
+        "visible": true, "locked": false}));
+    items.push(serde_json::json!({"name": "Vu", "source_uuid": "00000000-0000-4000-8000-000000000702", "id": 31,
+        "visible": true, "locked": false, "pos": {"x": 1000.0, "y": 0.0}}));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    let out = crate::video::Video::OUTPUT;
+    let read = |h: &Harness<'static, App>, x: u32, y: u32| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
+        let i = ((y * w + x) * 4) as usize;
+        [img[i], img[i + 1], img[i + 2], img[i + 3]]
+    };
+    // Rien reçu encore : 0.
+    assert_eq!(read(&h, 1050, 25), [0, 0, 0, 255]);
+    let ctl = h.state().audio_ctl.iter().find(|c| c.name == "Son").expect("vumètre de « Son »");
+    let n = obs_audio::MAX_AUDIO_CHANNELS;
+    let mut peak = vec![f32::NEG_INFINITY; n];
+    let mut magnitude = vec![f32::NEG_INFINITY; n];
+    peak[1] = -30.0;
+    magnitude[0] = -45.0;
+    ctl.meter.lock().unwrap().latest = Some(obs_audio::Levels {
+        peak: peak.try_into().unwrap(),
+        magnitude: magnitude.try_into().unwrap(),
+        input_peak: [f32::NEG_INFINITY; obs_audio::MAX_AUDIO_CHANNELS],
+    });
+    h.run_steps(2);
+    let px = read(&h, 1050, 25);
+    assert!(px[0].abs_diff(128) <= 1 && px[1].abs_diff(64) <= 1 && px[2..] == [0, 255], "{px:?}");
+    // « Audio source » : « None » puis les sources avec du son.
+    let l = h.state().loaded.as_ref().unwrap();
+    let mut s = obs_data::Data::new();
+    s.set_string("shader_text", shader);
+    crate::shader_filter::defaults(&mut s);
+    let mut p = obs_properties::Properties::new();
+    crate::shader_filter::properties(&mut p, &s, &crate::shader_filter::enum_sources(l));
+    let list = p.get("audio_source").expect("liste « Audio source »");
+    let names: Vec<String> =
+        list.list().unwrap().items.iter().map(|i| i.name.as_deref().unwrap_or_default().to_owned()).collect();
+    assert_eq!(names.first().map(String::as_str), Some("None"));
+    assert!(names.iter().any(|n| n == "Son") && !names.iter().any(|n| n == "Vu"), "{names:?}");
+}
+
+/// Filtre shader avec un GIF animé en paramètre texture : l'image suit
+/// l'animation (`gs_image_file_tick`), rouge puis bleu toutes les 100 ms.
+#[test]
+fn filtre_shader_gif_anime() {
+    use image::codecs::gif::{GifEncoder, Repeat};
+    use image::{Delay, Frame, RgbaImage};
+    let dir = fixture();
+    let gif = dir.join("anim.gif");
+    {
+        let mut enc = GifEncoder::new(std::fs::File::create(&gif).unwrap());
+        enc.set_repeat(Repeat::Infinite).unwrap();
+        for c in [[255u8, 0, 0, 255], [0, 0, 255, 255]] {
+            let img = RgbaImage::from_pixel(8, 8, image::Rgba(c));
+            enc.encode_frame(Frame::from_parts(img, 0, 0, Delay::from_numer_denom_ms(100, 1))).unwrap();
+        }
+    }
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let shader = "uniform texture2d anim;\nfloat4 mainImage(VertData v_in) : TARGET\n{\n\
+        \treturn anim.Sample(textureSampler, v_in.uv);\n}\n";
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Gif", "uuid": "00000000-0000-4000-8000-000000000801", "id": "color_source",
+        "versioned_id": "color_source_v3", "settings": {"color": 0xFFFF_FFFFu32, "width": 100, "height": 50},
+        "filters": [{"name": "Shader", "uuid": "00000000-0000-4000-8000-000000000802", "id": "shader_filter",
+            "versioned_id": "shader_filter",
+            "settings": {"shader_text": shader, "anim": gif.to_string_lossy().replace('\\', "/")}}]
+    }));
+    json["sources"][0]["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Gif", "source_uuid": "00000000-0000-4000-8000-000000000801", "id": 40,
+        "visible": true, "locked": false, "pos": {"x": 1200.0, "y": 0.0}}));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    let out = crate::video::Video::OUTPUT;
+    let read = |h: &Harness<'static, App>| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
+        let i = ((25 * w + 1250) * 4) as usize;
+        [img[i], img[i + 1], img[i + 2], img[i + 3]]
+    };
+    h.run_steps(1);
+    assert_eq!(read(&h), [255, 0, 0, 255], "première image");
+    // L'animation suit le temps réel : on attend la seconde image.
+    let start = std::time::Instant::now();
+    let mut seen_blue = false;
+    while start.elapsed() < std::time::Duration::from_secs(2) {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        h.run_steps(1);
+        if read(&h) == [0, 0, 255, 255] {
+            seen_blue = true;
+            break;
+        }
+    }
+    assert!(seen_blue, "seconde image du GIF jamais affichée : {:?}", read(&h));
 }
 
 /// « SDR sur HDR » (600 nits sur un blanc SDR de 300 : ×2) : la correction

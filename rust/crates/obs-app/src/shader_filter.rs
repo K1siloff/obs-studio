@@ -46,19 +46,30 @@ fn user_params(c: &Compiled, transition: bool) -> impl Iterator<Item = &Param> {
     c.params.iter().filter(move |p| !(transition && TRANSITION_PARAMS.contains(&p.name.as_str())))
 }
 
-/// Noms des sources puis des scènes de la collection chargée
-/// (`obs_enum_sources`, `obs_enum_scenes`) : listes des textures de la
-/// transition, dont les réglages s'ouvrent hors de la fenêtre des filtres.
-fn source_names() -> &'static Mutex<Vec<String>> {
-    static N: std::sync::OnceLock<Mutex<Vec<String>>> = std::sync::OnceLock::new();
+/// Noms des sources (avec ou sans son) de la collection chargée, pour les
+/// réglages de la transition, qui s'ouvrent hors de la fenêtre des filtres.
+fn source_names() -> &'static Mutex<Vec<(String, bool)>> {
+    static N: std::sync::OnceLock<Mutex<Vec<(String, bool)>>> = std::sync::OnceLock::new();
     N.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Sources de `obs_enum_sources` (sources globales d'abord, `OBS_SOURCE_AUDIO`
+/// ou non) puis scènes de `obs_enum_scenes`.
+pub fn enum_sources(l: &crate::model::Loaded) -> Vec<(String, bool)> {
+    use crate::props_filters::{AUDIO, source_flags};
+    let (scenes, others): (Vec<_>, Vec<_>) = l.sources.iter().partition(|s| s.is_scene() || s.is_group());
+    l.globals
+        .iter()
+        .map(|(_, g)| g)
+        .chain(others)
+        .map(|s| (s.name.clone(), source_flags(&s.id) & AUDIO != 0))
+        .chain(scenes.iter().map(|s| (s.name.clone(), false)))
+        .collect()
 }
 
 /// Collection (re)chargée : noms relus.
 pub fn sync_sources(l: &crate::model::Loaded) {
-    let (scenes, others): (Vec<_>, Vec<_>) = l.sources.iter().partition(|s| s.is_scene() || s.is_group());
-    *source_names().lock().unwrap_or_else(|e| e.into_inner()) =
-        others.iter().chain(scenes.iter()).map(|s| s.name.clone()).collect();
+    *source_names().lock().unwrap_or_else(|e| e.into_inner()) = enum_sources(l);
 }
 
 /// `shader_filter_properties` d'une transition.
@@ -493,12 +504,12 @@ pub fn load(s: &Data) -> Loaded {
 const TEXTURE_FILTER: &str = "Textures (*.bmp *.tga *.png *.jpeg *.jpg *.gif);;";
 
 /// `shader_filter_properties` (filtre, pas transition) ; `sources` :
-/// sources puis scènes (`obs_enum_sources`, `obs_enum_scenes`).
-pub fn properties(p: &mut obs_properties::Properties, s: &Data, sources: &[String]) {
+/// [`enum_sources`].
+pub fn properties(p: &mut obs_properties::Properties, s: &Data, sources: &[(String, bool)]) {
     properties_for(p, s, sources, false);
 }
 
-fn properties_for(p: &mut obs_properties::Properties, s: &Data, sources: &[String], transition: bool) {
+fn properties_for(p: &mut obs_properties::Properties, s: &Data, sources: &[(String, bool)], transition: bool) {
     use obs_properties::{ComboFormat, ComboType, GroupType, PathType, PropertyContainer, TextInfoType, TextType};
     if !transition {
         for (k, d) in [
@@ -557,6 +568,14 @@ fn properties_for(p: &mut obs_properties::Properties, s: &Data, sources: &[Strin
         p.add_text("plugin_info", "obs-shaderfilter (2.6.1) by Exeldro", TextType::Info);
         return;
     };
+    if (c.has("audio_peak") || c.has("audio_magnitude"))
+        && let Some(l) = p.add_list("audio_source", "Audio source", ComboType::List, ComboFormat::String)
+    {
+        l.list_add_string("None", "");
+        for (n, _) in sources.iter().filter(|(_, audio)| *audio) {
+            l.list_add_string(n, n);
+        }
+    }
     // Ordre de premier niveau : paramètres et groupes à la place de leur
     // premier paramètre.
     enum Slot {
@@ -656,11 +675,14 @@ fn properties_for(p: &mut obs_properties::Properties, s: &Data, sources: &[Strin
             }
             ParamType::Texture => {
                 let list = format!("{name}_source");
+                // `add_source_to_list` : rangées par `strcmp`.
+                let mut names: Vec<&str> = sources.iter().map(|(n, _)| n.as_str()).collect();
+                names.sort_unstable();
                 let fill = |l: &mut obs_properties::Property, first: bool| {
                     if first {
                         l.list_add_string("", "");
                     }
-                    for n in sources {
+                    for n in &names {
                         l.list_add_string(n, n);
                     }
                 };
@@ -903,6 +925,41 @@ fn output_effect() -> Option<Arc<Effect>> {
 pub(crate) trait Inputs {
     fn image(&mut self, param: &str, path: &str) -> Option<(obs_video::TexId, (u32, u32))>;
     fn source(&mut self, name: &str) -> Option<(usize, (u32, u32))>;
+    /// Textures gardées d'une image à l'autre (`which` : 0 l'entrée, 1 la
+    /// sortie) : celle de l'image précédente (`None` tant qu'aucune n'a été
+    /// rendue) et celle où rendre l'image en cours (`previous_input_texrender`
+    /// / `input_texrender` échangées à chaque image).
+    fn previous(&mut self, which: usize, size: (u32, u32)) -> Option<(Option<obs_video::TexId>, obs_video::TexId)>;
+    /// Derniers niveaux du vumètre de la source audio nommée, sinon de la
+    /// source du filtre (`None` : pas de source avec du son).
+    fn audio(&mut self, name: &str) -> Option<obs_audio::Levels>;
+}
+
+const MIN_AUDIO_THRESHOLD: f32 = -60.0;
+
+/// `convert_db_to_linear` du plugin.
+fn db_to_linear(db: f32) -> f32 {
+    if db <= MIN_AUDIO_THRESHOLD || db > 0.0 {
+        return 0.0;
+    }
+    ((db - MIN_AUDIO_THRESHOLD) / -MIN_AUDIO_THRESHOLD).clamp(0.0, 1.0)
+}
+
+/// `shader_filter_audio_callback` : canal le plus fort (0 dB exact ignoré).
+fn loudest(v: &[f32]) -> f32 {
+    db_to_linear(v.iter().fold(MIN_AUDIO_THRESHOLD, |m, &x| if x > m && x != 0.0 { x } else { m }))
+}
+
+/// Dessins à rendre dans une texture gardée avant ceux du filtre : texture,
+/// taille, dessins (la cible du filtre y est encore `FILTER_INPUT`).
+pub(crate) type Capture = (obs_video::TexId, (u32, u32), Vec<obs_video::Node>);
+
+/// Rendu d'un filtre : taille de sortie, dessins et textures à rendre
+/// d'abord, dans l'ordre.
+pub(crate) struct Rendered {
+    pub size: (u32, u32),
+    pub nodes: Vec<obs_video::Node>,
+    pub captures: Vec<Capture>,
 }
 
 /// Mélange coupé, ONE / ZERO (`gs_enable_blending(false)`).
@@ -1004,9 +1061,15 @@ fn shader_values(
     // `os_gettime_ns() / 1e9` : horloge monotone, pas l'heure Unix (qu'un
     // `float` ne tiendrait qu'à la minute près).
     set("local_time", f32s(&[(crate::scripting_lua::gettime_ns() as f64 / 1e9) as f32]));
-    // Pas de vumètre branché : le plugin donne 0 sans source audio.
-    set("audio_peak", f32s(&[0.0]));
-    set("audio_magnitude", f32s(&[0.0]));
+    // Vumètre (`OBS_FADER_LOG`) de « Audio source » ou de la source du
+    // filtre, seulement si l'effet en lit les valeurs.
+    let (peak, magnitude) = if c.has("audio_peak") || c.has("audio_magnitude") {
+        inputs.audio(s.get_string("audio_source")).map_or((0.0, 0.0), |l| (loudest(&l.peak), loudest(&l.magnitude)))
+    } else {
+        (0.0, 0.0)
+    };
+    set("audio_peak", f32s(&[peak]));
+    set("audio_magnitude", f32s(&[magnitude]));
     set("loops", i32b(st.loops));
     set("loop_second", f32s(&[st.elapsed_time_loop]));
     set("rand_f", f32s(&[st.rand_f]));
@@ -1074,7 +1137,7 @@ pub(crate) fn render(
     seconds: f32,
     shown: bool,
     inputs: &mut dyn Inputs,
-) -> Option<((u32, u32), Vec<obs_video::Node>)> {
+) -> Option<Rendered> {
     use crate::scripting_lua::gfx::FILTER_INPUT;
     use obs_video::FxTex;
     let Loaded::Ok(c) = load(s) else { return None };
@@ -1109,22 +1172,38 @@ pub(crate) fn render(
         NO_BLEND,
         true,
     );
-    textures.insert(0, ("image".into(), FxTex::Nodes { width: total.0, height: total.1, nodes: input }, false));
+    // `previous_image`, `previous_output` : entrée et sortie rendues dans
+    // des textures gardées, celles de l'image précédente lues par le shader
+    // (aucune encore : texture vide).
+    let empty = || FxTex::Nodes { width: total.0, height: total.1, nodes: Vec::new() };
+    let mut captures = Vec::new();
+    let image = match c.has("previous_image").then(|| inputs.previous(0, total)).flatten() {
+        Some((read, write)) => {
+            captures.push((write, total, input));
+            textures.push(("previous_image".into(), read.map_or_else(empty, FxTex::Tex), false));
+            FxTex::Tex(write)
+        }
+        None => FxTex::Nodes { width: total.0, height: total.1, nodes: input },
+    };
+    textures.insert(0, ("image".into(), image, false));
+    let prev_out = c.has("previous_output").then(|| inputs.previous(1, total)).flatten();
+    if let Some((read, _)) = prev_out {
+        textures.push(("previous_output".into(), read.map_or_else(empty, FxTex::Tex), false));
+    }
     // Le shader (`render_shader`).
     let shaded = passes(&c.effect, c.key, "Draw", &values, &textures, total, NO_BLEND, false);
+    let output = match prev_out {
+        Some((_, write)) => {
+            captures.push((write, total, shaded));
+            FxTex::Tex(write)
+        }
+        None => FxTex::Nodes { width: total.0, height: total.1, nodes: shaded },
+    };
     // Sortie (`draw_output`) : `render_output.effect`.
     let out = output_effect()?;
-    let nodes = passes(
-        &out,
-        OUTPUT_KEY,
-        "Draw",
-        &[],
-        &[("output_image".into(), FxTex::Nodes { width: total.0, height: total.1, nodes: shaded }, false)],
-        total,
-        RESET_BLEND,
-        true,
-    );
-    Some((total, nodes))
+    let nodes =
+        passes(&out, OUTPUT_KEY, "Draw", &[], &[("output_image".into(), output, false)], total, RESET_BLEND, true);
+    Some(Rendered { size: total, nodes, captures })
 }
 
 /// Mélange d'`obs_transition_video_render2` : ONE, INVSRCALPHA.

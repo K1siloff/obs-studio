@@ -254,7 +254,7 @@ pub struct Ctx {
     /// Filtre VST : `(vstLoaded, isEditorOpen)`.
     pub vst: (bool, bool),
     /// Sources puis scènes (`obs_enum_sources`, `obs_enum_scenes`).
-    pub sources: Vec<String>,
+    pub sources: Vec<(String, bool)>,
 }
 
 /// `fill_out_plugins` : relu au plus toutes les 3 s (les propriétés sont
