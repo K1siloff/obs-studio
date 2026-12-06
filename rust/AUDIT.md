@@ -125,7 +125,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Audio d'une application | Absent | |
 | Audio des médias, du navigateur, des captures de jeu | Partiel | médias : le son décodé passe par la même chaîne que les périphériques (`audio.rs`, `Sink` : balance et mono, filtres audio de la source, vumètre, pistes des sorties, écoute), à la fréquence × vitesse comme `mp_media_next_audio` ; la tranche du mixeur passe à « Mesuré en direct » au premier paquet (vérifié en test : 48 kHz, 2 canaux). Restent le navigateur et la capture de jeu, avec leurs moteurs (lignes plus bas) |
 | Filtres audio : gain, polarité, noise gate, compresseur, limiteur, expandeur, compresseur ascendant, égaliseur, RNNoise | Fait | |
-| Chaîne latérale du compresseur | Absent | |
+| Chaîne latérale du compresseur | Fait | Source cherchée par son nom toutes les 3 s (`compressor_tick`), audio filtré avant volume (silence si coupée) ; au bit près contre le C (banc : captures, coupures, changements de source). Écart : chaque source garde sa fréquence (libobs les ramène à celle de la sortie) et un canal absent reprend le premier |
 | Suppression du bruit Speex, NVIDIA Broadcast | Absent | |
 | VST 2 / VST 3 | Absent | |
 | Rééchantillonnage (hors 48 kHz) | Fait | `audio-resampler-ffmpeg.c` repris avec le swresample d'OBS (dispositions d'OBS, matrice mono de libobs) : sources vers la fréquence et les canaux du profil pour les sorties ; RNNoise hors de 48 kHz passe par 48 kHz et revient comme `process_rnnoise` (testé à 44,1 kHz) |
@@ -315,7 +315,7 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 2. Bloc Scènes | 10 | 0 | 0 | 10 |
 | 3. Bloc Sources | 15 | 1 | 1 | 17 |
 | 4. Aperçu et éditeur | 15 | 0 | 1 | 16 |
-| 5. Audio | 12 | 1 | 4 | 17 |
+| 5. Audio | 13 | 1 | 3 | 17 |
 | 6. Transitions | 5 | 0 | 0 | 5 |
 | 7. Commandes et sorties | 7 | 2 | 1 | 10 |
 | 8. Paramètres | 10 | 0 | 0 | 10 |
@@ -325,9 +325,9 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 7 | 0 | 4 | 11 |
 | 14. Motion design | 18 | 0 | 0 | 18 |
-| **Ensemble** | **149** | **14** | **43** | **206** |
+| **Ensemble** | **150** | **14** | **42** | **206** |
 
-Sur 206 fonctions : 149 faites (72 %), 14 partielles (7 %), 43 absentes (21 %).
+Sur 206 fonctions : 150 faites (73 %), 14 partielles (7 %), 42 absentes (20 %).
 
 ## Ordre de travail
 

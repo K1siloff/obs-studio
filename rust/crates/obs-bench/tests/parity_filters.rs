@@ -8,7 +8,9 @@
 //! passer par les valeurs par défaut), une fréquence et un nombre de
 //! canaux, puis une suite de blocs audio (tailles variables, réglages
 //! changés en cours de route) ; les échantillons sont comparés au bit près
-//! après chaque bloc.
+//! après chaque bloc. Le compresseur écoute aussi « Micro » par sa chaîne
+//! latérale : recherches par nom et paquets capturés (coupés ou non) entre
+//! les blocs.
 //!
 //! `PARITY_FILTERS` : nombre de scénarios par filtre (300 par défaut).
 
@@ -67,7 +69,13 @@ fn settings(rng: &mut Rng, id: &str) -> String {
             put("attack_time", rng.int(1, 500).to_string());
             put("release_time", rng.int(1, 1000).to_string());
             put("output_gain", format!("{}", rng.range(-32.0, 32.0)));
-            put("sidechain_source", "\"none\"".into());
+            let sc = match rng.below(5) {
+                0 | 1 => "Micro",
+                2 => "Absent",
+                3 => "",
+                _ => "none",
+            };
+            put("sidechain_source", format!("\"{sc}\""));
         }
         "limiter_filter" => {
             put("threshold", format!("{}", rng.range(-60.0, 0.0)));
@@ -149,6 +157,9 @@ fn filtres_audio_au_bit_pres() {
     let mut rng = Rng(0xF117_E25E);
     let mut total_blocks = 0usize;
     let mut total_samples = 0usize;
+    let mut sidechain_blocks = 0usize;
+    // Chaîne latérale : « Micro » est la seule source trouvée par son nom.
+    filters::set_source_names([("Micro".to_owned(), "parite-micro".to_owned())]);
     for id in FILTER_IDS {
         for scenario in 0..n {
             let rate = [48000u32, 44100, 32000, 22050, 96000][rng.below(5) as usize];
@@ -164,6 +175,27 @@ fn filtres_audio_au_bit_pres() {
                     json_now = settings(&mut rng, id);
                     c.update(&json_now);
                     r.update(&mut rust_settings(id, &json_now));
+                }
+                if id == "compressor_filter" {
+                    // `video_tick` puis des paquets de « Micro », coupé ou
+                    // non, en nombre et en taille variables.
+                    if rng.chance(500) {
+                        c.compressor_tick();
+                        r.video_tick();
+                    }
+                    for _ in 0..rng.below(4) {
+                        let n = match rng.below(4) {
+                            0 => rng.below(2048) as usize,
+                            1 => 480,
+                            _ => 1024,
+                        };
+                        let muted = rng.chance(150);
+                        let sc: Vec<Vec<f32>> = (0..channels).map(|_| block(&mut rng, n)).collect();
+                        let refs: Vec<&[f32]> = sc.iter().map(|p| p.as_slice()).collect();
+                        obs_bench::c::c_sidechain_capture(&refs, n as u32, muted);
+                        filters::capture_audio("parite-micro", &refs, n, muted);
+                        sidechain_blocks += 1;
+                    }
                 }
                 let frames = match rng.below(6) {
                     0 => rng.below(4) as usize,
@@ -193,7 +225,8 @@ fn filtres_audio_au_bit_pres() {
         }
     }
     eprintln!(
-        "filtres audio : {} scénarios, {total_blocks} blocs, {total_samples} échantillons identiques au bit près",
+        "filtres audio : {} scénarios, {total_blocks} blocs, {total_samples} échantillons identiques au bit près \
+         ({sidechain_blocks} paquets de chaîne latérale)",
         n * FILTER_IDS.len()
     );
 }

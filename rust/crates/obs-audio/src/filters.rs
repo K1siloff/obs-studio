@@ -9,10 +9,12 @@
 //!
 //! Le format du moteur (fréquence, nombre de canaux) est celui que les
 //! filtres lisent dans `audio_output_get_*` : il est passé à la création.
-//! La chaîne latérale (« sidechain ») du compresseur n'est pas encore
-//! branchée : elle demande l'audio d'une autre source. La suppression du
-//! bruit n'est portée qu'avec RNNoise à 48 kHz (Speex et le
-//! rééchantillonnage des autres fréquences restent à faire).
+//! La chaîne latérale (« sidechain ») du compresseur écoute l'audio filtré
+//! d'une autre source : les sources le déposent par [`capture_audio`]
+//! (`source_signal_audio_data`), le compresseur s'y branche par son nom
+//! (`compressor_tick`, [`set_source_names`]). La suppression du bruit
+//! n'est portée qu'avec RNNoise à 48 kHz (Speex et le rééchantillonnage
+//! des autres fréquences restent à faire).
 
 mod noise_suppress;
 pub use noise_suppress::{NoiseSuppress, Resample, ResamplerFactory, set_resampler_factory};
@@ -20,6 +22,90 @@ pub use noise_suppress::{NoiseSuppress, Resample, ResamplerFactory, set_resample
 use crate::MAX_AUDIO_CHANNELS;
 use crate::format::{db_to_mul, mul_to_db};
 use obs_data::Data;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant};
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Son d'une source écoutée par la chaîne latérale d'un compresseur
+/// (`sidechain_data`, rempli par `sidechain_capture`).
+#[derive(Default)]
+pub struct Sidechain(Mutex<SideData>);
+
+#[derive(Default)]
+struct SideData {
+    data: [VecDeque<f32>; MAX_AUDIO_CHANNELS],
+    max_frames: usize,
+    /// `num_channels` du compresseur.
+    channels: usize,
+}
+
+impl Sidechain {
+    /// `sidechain_capture` : un paquet filtré de la source écoutée, du
+    /// silence si elle est coupée ; un canal absent reprend le premier.
+    pub fn capture(&self, planes: &[&[f32]], frames: usize, muted: bool) {
+        let mut d = lock(&self.0);
+        if d.max_frames < frames {
+            d.max_frames = frames;
+        }
+        let expected = d.max_frames;
+        if expected == 0 {
+            return;
+        }
+        let ch = d.channels.min(MAX_AUDIO_CHANNELS);
+        if d.data[0].len() > expected * 2 {
+            for q in d.data.iter_mut().take(ch) {
+                let n = expected.min(q.len());
+                q.drain(..n);
+            }
+        }
+        for (i, q) in d.data.iter_mut().take(ch).enumerate() {
+            match planes.get(i).or(planes.first()) {
+                Some(p) if !muted => q.extend(&p[..frames.min(p.len())]),
+                _ => q.extend(std::iter::repeat_n(0.0, frames)),
+            }
+        }
+    }
+}
+
+/// Rappels de capture audio des sources
+/// (`obs_source_add_audio_capture_callback`), par identifiant de source.
+static CAPTURES: LazyLock<Mutex<HashMap<String, Vec<Weak<Sidechain>>>>> = LazyLock::new(Default::default);
+/// Sources par nom (`obs_get_source_by_name`), données par l'application.
+static NAMES: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+
+/// Noms et identifiants des sources que la chaîne latérale peut écouter.
+pub fn set_source_names(names: impl IntoIterator<Item = (String, String)>) {
+    let new: HashMap<String, String> = names.into_iter().collect();
+    let mut cur = lock(&NAMES);
+    if *cur != new {
+        *cur = new;
+    }
+}
+
+/// `source_signal_audio_data` : l'audio filtré de la source `id` (avant
+/// son volume) vers les compresseurs qui l'écoutent.
+pub fn capture_audio(id: &str, planes: &[&[f32]], frames: usize, muted: bool) {
+    let list: Vec<Arc<Sidechain>> = {
+        let mut caps = lock(&CAPTURES);
+        let Some(v) = caps.get_mut(id) else { return };
+        v.retain(|w| w.strong_count() > 0);
+        v.iter().filter_map(Weak::upgrade).collect()
+    };
+    for sc in list {
+        sc.capture(planes, frames, muted);
+    }
+}
+
+/// `obs_source_remove_audio_capture_callback`.
+fn remove_capture(sc: &Arc<Sidechain>) {
+    for v in lock(&CAPTURES).values_mut() {
+        v.retain(|w| w.strong_count() > 0 && !std::ptr::eq(w.as_ptr(), Arc::as_ptr(sc)));
+    }
+}
 
 /// Format de la sortie audio, tel que les filtres le lisent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +130,9 @@ pub trait AudioFilter: Send {
     /// Traite `frames` échantillons de chaque plan présent, en place
     /// (`filter_audio` des filtres qui rendent le paquet reçu).
     fn filter_audio(&mut self, planes: &mut [&mut [f32]], frames: usize);
+    /// `video_tick` du filtre (la chaîne latérale du compresseur y cherche
+    /// sa source).
+    fn video_tick(&mut self) {}
     /// `filter_audio` du C pour un paquet entier : un filtre peut retenir
     /// l'audio (`false`, le C renvoie NULL et la source ne sort rien pour
     /// ce paquet) ou rendre un paquet d'une autre taille et d'un autre
@@ -327,6 +416,23 @@ pub struct Compressor {
     num_channels: usize,
     envelope: f32,
     slope: f32,
+    /// Chaîne latérale : nom de la source voulue (`sidechain_name`), son
+    /// tampon, branchée (`weak_sidechain`), dernier essai
+    /// (`sidechain_check_time`, `None` : tout de suite).
+    sidechain_name: Option<String>,
+    sidechain: Arc<Sidechain>,
+    attached: bool,
+    sidechain_check: Option<Instant>,
+    sidechain_buf: Vec<Vec<f32>>,
+}
+
+impl Drop for Compressor {
+    /// `compressor_destroy` : le rappel de capture est retiré.
+    fn drop(&mut self) {
+        if self.attached {
+            remove_capture(&self.sidechain);
+        }
+    }
 }
 
 /// `gain_coefficient` du compresseur et du limiteur (exponentielle en
@@ -351,12 +457,87 @@ impl Compressor {
             num_channels: 0,
             envelope: 0.0,
             slope: 0.0,
+            sidechain_name: None,
+            sidechain: Arc::new(Sidechain::default()),
+            attached: false,
+            sidechain_check: None,
+            sidechain_buf: Vec::new(),
         }
+    }
+
+    /// `resize_env_buffer` : l'enveloppe et les tampons de la chaîne
+    /// latérale.
+    fn resize_env_buffer(&mut self, len: usize) {
+        self.envelope_buf.resize(len, 0.0);
+        if self.sidechain_buf.len() < self.num_channels {
+            self.sidechain_buf.resize(self.num_channels, Vec::new());
+        }
+        for b in self.sidechain_buf.iter_mut().take(self.num_channels) {
+            b.resize(len, 0.0);
+        }
+    }
+
+    /// `get_sidechain_data` : `envelope_buf_len` échantillons retirés par
+    /// canal, ou du silence s'il n'y en a pas assez.
+    fn get_sidechain_data(&mut self, num_samples: usize) {
+        let data_size = self.envelope_buf.len();
+        if data_size == 0 {
+            return;
+        }
+        let ch = self.num_channels.min(MAX_AUDIO_CHANNELS);
+        {
+            let mut d = lock(&self.sidechain.0);
+            if d.max_frames < num_samples {
+                d.max_frames = num_samples;
+            }
+            if d.data[0].len() >= data_size {
+                // Un canal sans tampon perd quand même ses échantillons
+                // (`deque_pop_front` vers NULL).
+                for (i, q) in d.data.iter_mut().take(ch).enumerate() {
+                    let n = data_size.min(q.len());
+                    let drained = q.drain(..n);
+                    if let Some(b) = self.sidechain_buf.get_mut(i) {
+                        for (dst, v) in b.iter_mut().zip(drained) {
+                            *dst = v;
+                        }
+                    }
+                }
+                return;
+            }
+        }
+        for b in self.sidechain_buf.iter_mut().take(ch) {
+            b[..data_size].fill(0.0);
+        }
+    }
+
+    /// `analyze_sidechain` : l'enveloppe suit la source écoutée.
+    fn analyze_sidechain(&mut self, num_samples: usize) {
+        if self.envelope_buf.len() < num_samples {
+            self.resize_env_buffer(num_samples);
+        }
+        self.get_sidechain_data(num_samples);
+        let attack_gain = self.attack_gain;
+        let release_gain = self.release_gain;
+        let buf = &mut self.envelope_buf[..num_samples];
+        buf.fill(0.0);
+        for plane in self.sidechain_buf.iter().take(self.num_channels) {
+            let mut env = self.envelope;
+            for (e, x) in buf.iter_mut().zip(plane.iter()) {
+                let env_in = x.abs();
+                if env < env_in {
+                    env = env_in + attack_gain * (env - env_in);
+                } else {
+                    env = env_in + release_gain * (env - env_in);
+                }
+                *e = e.max(env);
+            }
+        }
+        self.envelope = buf[num_samples - 1];
     }
 
     fn analyze_envelope(&mut self, planes: &[&mut [f32]], num_samples: usize) {
         if self.envelope_buf.len() < num_samples {
-            self.envelope_buf.resize(num_samples, 0.0);
+            self.resize_env_buffer(num_samples);
         }
         let attack_gain = self.attack_gain;
         let release_gain = self.release_gain;
@@ -425,6 +606,26 @@ impl AudioFilter for Compressor {
             self.slope = 1.0 - (1.0 / self.ratio);
         }
         self.num_channels = self.info.channels;
+        if !self.limiter {
+            // `compressor_update` : source de la chaîne latérale.
+            let name = s.get_string("sidechain_source");
+            let valid = !name.is_empty() && name != "none";
+            if !valid {
+                if self.attached {
+                    remove_capture(&self.sidechain);
+                    self.attached = false;
+                }
+                self.sidechain_name = None;
+            } else if self.sidechain_name.as_deref() != Some(name) {
+                if self.attached {
+                    remove_capture(&self.sidechain);
+                    self.attached = false;
+                }
+                self.sidechain_name = Some(name.to_owned());
+                self.sidechain_check = None;
+            }
+            lock(&self.sidechain.0).channels = self.num_channels;
+        }
         // Raccourci de `process_compression` : avec une pente positive ou
         // nulle, une enveloppe à plus de 0,001 dB sous le seuil donne un gain
         // positif ou nul, donc 1 ; la marge dépasse de loin l'erreur de
@@ -436,7 +637,7 @@ impl AudioFilter for Compressor {
         };
         // Tampon de 10 ms à la première mise à jour (`resize_env_buffer`).
         if self.envelope_buf.is_empty() {
-            self.envelope_buf.resize(sample_rate as usize * 10 / 1000, 0.0);
+            self.resize_env_buffer(sample_rate as usize * 10 / 1000);
         }
     }
 
@@ -444,8 +645,26 @@ impl AudioFilter for Compressor {
         if frames == 0 {
             return;
         }
-        self.analyze_envelope(planes, frames);
+        if self.attached {
+            self.analyze_sidechain(frames);
+        } else {
+            self.analyze_envelope(planes, frames);
+        }
         self.process_compression(planes, frames);
+    }
+
+    /// `compressor_tick` : la source de la chaîne latérale cherchée par son
+    /// nom toutes les 3 s tant qu'elle n'est pas branchée.
+    fn video_tick(&mut self) {
+        let Some(name) = self.sidechain_name.as_ref().filter(|_| !self.attached) else { return };
+        let now = Instant::now();
+        if self.sidechain_check.is_some_and(|t| now.duration_since(t) <= Duration::from_secs(3)) {
+            return;
+        }
+        self.sidechain_check = Some(now);
+        let Some(id) = lock(&NAMES).get(name).cloned() else { return };
+        lock(&CAPTURES).entry(id).or_default().push(Arc::downgrade(&self.sidechain));
+        self.attached = true;
     }
 }
 
@@ -762,5 +981,49 @@ impl AudioFilter for Eq {
                 *x = l * lg + m * mg + h * hg;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Chaîne latérale : branchée par le nom de la source, l'enveloppe suit
+    /// l'audio capturé (fort : le son filtré baisse), puis du silence quand
+    /// la source se tait ; débranchée avec « none ».
+    #[test]
+    fn chaine_laterale_du_compresseur() {
+        set_source_names([("Voix".to_owned(), "essai-chaine-laterale".to_owned())]);
+        let info = AudioInfo { sample_rate: 48000, channels: 1 };
+        let mut d = Data::new();
+        d.set_string("sidechain_source", "Voix");
+        d.set_double("threshold", -30.0);
+        d.set_double("ratio", 20.0);
+        let mut f = create("compressor_filter", &mut d, info).unwrap();
+        let quiet = vec![0.01f32; 480];
+        let run = |f: &mut Box<dyn AudioFilter>| {
+            let mut p = quiet.clone();
+            f.filter_audio(&mut [p.as_mut_slice()], 480);
+            p[479]
+        };
+        // Pas encore branché : le son faible passe tel quel.
+        assert_eq!(run(&mut f), 0.01);
+        f.video_tick();
+        let loud = vec![0.9f32; 480];
+        for _ in 0..4 {
+            capture_audio("essai-chaine-laterale", &[loud.as_slice()], 480, false);
+        }
+        let ducked = run(&mut f);
+        assert!(ducked < 0.001, "son baissé par la source écoutée : {ducked}");
+        // Source coupée : du silence, le son remonte.
+        for _ in 0..200 {
+            capture_audio("essai-chaine-laterale", &[loud.as_slice()], 480, true);
+            run(&mut f);
+        }
+        assert_eq!(run(&mut f), 0.01);
+        // Débranchée : plus de capture vers ce compresseur.
+        d.set_string("sidechain_source", "none");
+        f.update(&mut d);
+        assert!(lock(&CAPTURES).get("essai-chaine-laterale").is_none_or(|v| v.iter().all(|w| w.strong_count() == 0)));
     }
 }

@@ -167,6 +167,25 @@ impl Monitor {
 }
 
 impl App {
+    /// `video_tick` des filtres audio : la chaîne latérale d'un compresseur
+    /// cherche sa source par son nom (`obs_get_source_by_name`).
+    pub(crate) fn audio_filters_tick(&mut self) {
+        let names: Vec<(String, String)> = match &self.loaded {
+            Ok(l) => l
+                .sources
+                .iter()
+                .chain(l.scenes.iter().map(|(s, _)| s))
+                .chain(l.globals.iter().map(|(_, s)| s))
+                .map(|s| (s.name.clone(), s.uuid.clone()))
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        obs_audio::filters::set_source_names(names);
+        for s in &self.strips {
+            s.chain.lock().unwrap_or_else(|e| e.into_inner()).video_tick();
+        }
+    }
+
     pub(crate) fn monitor_tick(&mut self) {
         let id = self.profile.as_ref().map_or("default", |p| p.monitor_id.as_str()).to_owned();
         let extra: Vec<String> = self

@@ -1129,6 +1129,8 @@ mod flt_ffi {
         flt_c_ns_new flt_c_ns_update flt_c_ns_filter flt_c_ns_free;
     }
     unsafe extern "C" {
+        pub fn flt_c_compressor_tick(f: *mut c_void);
+        pub fn flt_c_sidechain_capture(planes: *const *const f32, nplanes: usize, frames: u32, muted: bool);
         #[allow(clippy::too_many_arguments)]
         pub fn flt_c_ns_packet(
             f: *mut c_void,
@@ -1234,6 +1236,21 @@ impl CFilter {
             .collect();
         Some((planes, out_ts))
     }
+}
+
+impl CFilter {
+    /// Compresseur seulement : `compressor_tick` (recherche de la source
+    /// de la chaîne latérale).
+    pub fn compressor_tick(&mut self) {
+        unsafe { flt_ffi::flt_c_compressor_tick(self.ptr) }
+    }
+}
+
+/// Audio de la source « Micro » vers le compresseur C qui l'écoute.
+pub fn c_sidechain_capture(planes: &[&[f32]], frames: u32, muted: bool) {
+    assert!(planes.len() <= 8 && planes.iter().all(|p| p.len() >= frames as usize));
+    let ptrs: Vec<*const f32> = planes.iter().map(|p| p.as_ptr()).collect();
+    unsafe { flt_ffi::flt_c_sidechain_capture(ptrs.as_ptr(), ptrs.len(), frames, muted) }
 }
 
 impl Drop for CFilter {

@@ -1,7 +1,7 @@
 /* Filtres audio d'obs-filters : chaque fichier C d'OBS est inclus tel quel
  * après ces en-têtes. Seuls les appels au reste du moteur sont remplacés :
  * le format de la sortie audio (passé à la création), le texte traduit et
- * les sources de la chaîne latérale (aucune ici). Les réglages passent par
+ * la source de la chaîne latérale (« Micro », nourrie à la main). Les réglages passent par
  * le vrai obs-data.c. */
 
 #include <stdint.h>
@@ -27,11 +27,23 @@ static size_t flt_channels = 2;
 #define audio_output_get_channels(a) ((void)(a), flt_channels)
 #define obs_module_text(x) (x)
 #define obs_source_get_name(s) ((void)(s), "filtre")
-#define obs_weak_source_get_source(w) ((void)(w), (obs_source_t *)NULL)
-#define obs_source_get_weak_source(s) ((void)(s), (obs_weak_source_t *)NULL)
-#define obs_get_source_by_name(n) ((void)(n), (obs_source_t *)NULL)
-#define obs_source_remove_audio_capture_callback(s, c, p) ((void)(s), (void)(p))
-#define obs_source_add_audio_capture_callback(s, c, p) ((void)(s), (void)(p))
+/* Chaîne latérale : une seule source, « Micro », dont le rappel de capture
+ * est gardé ici ; `flt_c_sidechain_capture` lui donne de l'audio. */
+static obs_source_audio_capture_t flt_sc_cb;
+static void *flt_sc_param;
+static obs_source_t *flt_sc_source = (obs_source_t *)&flt_sc_cb;
+static inline void flt_sc_remove(obs_source_audio_capture_t cb, void *param)
+{
+	if (flt_sc_cb == cb && flt_sc_param == param) {
+		flt_sc_cb = NULL;
+		flt_sc_param = NULL;
+	}
+}
+#define obs_weak_source_get_source(w) ((obs_source_t *)(w))
+#define obs_source_get_weak_source(s) ((obs_weak_source_t *)(s))
+#define obs_get_source_by_name(n) (strcmp((n), "Micro") == 0 ? flt_sc_source : (obs_source_t *)NULL)
+#define obs_source_remove_audio_capture_callback(s, c, p) ((void)(s), flt_sc_remove((c), (p)))
+#define obs_source_add_audio_capture_callback(s, c, p) ((void)(s), flt_sc_cb = (c), flt_sc_param = (p))
 #define obs_source_release(s) ((void)(s))
 #define obs_weak_source_release(w) ((void)(w))
 #define obs_filter_get_parent(f) ((void)(f), (obs_source_t *)NULL)

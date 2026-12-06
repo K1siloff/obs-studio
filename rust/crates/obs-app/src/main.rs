@@ -1298,6 +1298,7 @@ impl eframe::App for App {
         self.follow_program_video();
         let decay = self.profile.as_ref().map_or(DECAY_FAST, |p| p.meter_decay);
         self.follow_program_mix();
+        self.audio_filters_tick();
         self.monitor_tick();
         if self.recording_active() || self.streaming_active() || self.replay_active() {
             self.sync_output_inputs();

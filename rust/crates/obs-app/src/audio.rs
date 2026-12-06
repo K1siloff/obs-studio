@@ -513,6 +513,14 @@ impl Chain {
         }
     }
 
+    /// `video_tick` de chaque filtre, actif ou non (la chaîne latérale du
+    /// compresseur y cherche sa source).
+    pub fn video_tick(&mut self) {
+        for f in self.slots.iter_mut().filter_map(|s| s.filter.as_mut()) {
+            f.video_tick();
+        }
+    }
+
     /// Passe un paquet par les filtres actifs ; `false` quand l'un d'eux
     /// le retient.
     pub fn process(&mut self, packet: &mut AudioPacket) -> bool {
@@ -870,6 +878,9 @@ impl Sink {
         });
         m.last_update = Some(Instant::now());
         drop(m);
+        // `source_signal_audio_data` : l'audio filtré, avant le volume, vers
+        // les compresseurs qui écoutent cette source.
+        filters::capture_audio(&self.uuid, &refs, packet.frames, silenced);
         // Vers les pistes des sorties (enregistrement, diffusion).
         crate::mixbus::global().push(&self.uuid, planes, packet.frames, rate, silenced);
         // Écoute : la sourdine n'y change rien (`on_audio_playback`).
