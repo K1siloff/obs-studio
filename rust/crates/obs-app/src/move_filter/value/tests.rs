@@ -116,6 +116,10 @@ impl World for Fake {
     fn set_balance(&mut self, _: &str, balance: f32) {
         self.src.balance = balance;
     }
+    fn mixers(&self, _: &str) -> u32 {
+        0
+    }
+    fn set_mixers(&mut self, _: &str, _: u32) {}
 }
 
 /// Filtres suivis, puis « Démarrer » cliqué.

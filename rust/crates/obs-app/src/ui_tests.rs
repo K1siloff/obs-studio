@@ -650,7 +650,10 @@ ProfileDir=Essai
             "Sauvegarder la relecture",
             "Activer le mode studio",
             "Désactiver le mode studio",
-            "Transition"
+            "Transition",
+            "Réinitialiser les statistiques",
+            "Capture d'écran de la sortie",
+            "Capture d'écran de la source sélectionnée"
         ]
     );
     let order: Vec<(&str, &str)> =
@@ -4985,9 +4988,7 @@ fn filtre_move_source_reel() {
     assert!(names.iter().any(|n| n == "Glisser") && names.iter().any(|n| n == "Glisser Hold"), "{names:?}");
     let undo = h.state().doc.as_ref().unwrap().undo_label().map(str::to_owned);
     let id = hk.hotkeys().iter().find(|i| i.name == "Glisser").unwrap().id;
-    hk.enable_callback_rerouting(true);
     hk.trigger_routed_callback(id, true);
-    hk.enable_callback_rerouting(false);
     h.run_steps(2);
     assert!(enabled(&h), "activé pendant le mouvement");
     h.state_mut().move_filters_tick(5.0);
@@ -5059,9 +5060,7 @@ fn filtre_move_value_reel() {
     assert!(h.state().source_hk.iter().any(|s| s.name == "Carré" && s.ids.len() == 2));
     let undo = h.state().doc.as_ref().unwrap().undo_label().map(str::to_owned);
     let id = hk.hotkeys().iter().find(|i| i.name == "Teinte").unwrap().id;
-    hk.enable_callback_rerouting(true);
     hk.trigger_routed_callback(id, true);
-    hk.enable_callback_rerouting(false);
     h.run_steps(2);
     assert!(carre(&h).filters[0].enabled, "activé pendant le mouvement");
     h.state_mut().move_filters_tick(5.0);
@@ -5079,6 +5078,141 @@ fn filtre_move_value_reel() {
     assert_eq!(read(&h, 150, 750), [0, 255, 0, 255], "arrivé au vert");
     assert_eq!(carre(&h).settings.get_int("color"), 0xFF00_FF00);
     assert!(!carre(&h).filters[0].enabled, "désactivé à la fin");
+    assert_eq!(h.state().doc.as_ref().unwrap().undo_label().map(str::to_owned), undo, "sans étape d'annulation");
+}
+
+/// Filtres « Move Action » sur la scène A. « Action », lancé par son
+/// raccourci, met Carré au vert au départ et prend une capture d'écran de
+/// la sortie à la fin (PNG dans le dossier des enregistrements, message
+/// et dernière capture). « Cacher », lancé par une vraie touche (routée
+/// comme dans OBS), cache Carré. Rien ne crée d'étape d'annulation.
+#[test]
+fn filtre_move_action_reel() {
+    use obs_hotkey::{Key, KeyCombination};
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    let shots = dir.join("captures");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::create_dir_all(&shots).unwrap();
+    std::fs::write(
+        prof.join("basic.ini"),
+        format!(
+            "[General]
+Name=Essai
+
+[Output]
+Mode=Simple
+FilenameFormatting=Sortie
+
+[SimpleOutput]
+FilePath={}
+",
+            shots.to_string_lossy().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]
+SceneCollection=Essai
+SceneCollectionFile=Essai
+Profile=Essai
+ProfileDir=Essai
+",
+    )
+    .unwrap();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Carré", "uuid": "00000000-0000-4000-8000-000000000901", "id": "color_source",
+        "versioned_id": "color_source_v3", "settings": {"color": 0xFF00_00FFu32, "width": 100, "height": 100}
+    }));
+    let sc = json["sources"].as_array_mut().unwrap().iter_mut().find(|s| s["name"] == "A").unwrap();
+    sc["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Carré", "source_uuid": "00000000-0000-4000-8000-000000000901", "id": 3, "visible": true,
+        "locked": false, "pos": {"x": 100.0, "y": 700.0}}));
+    sc["settings"]["id_counter"] = 3.into();
+    sc["filters"] = serde_json::json!([
+        {"name": "Action", "uuid": "00000000-0000-4000-8000-000000000a01", "id": "move_action_filter",
+         "versioned_id": "move_action_filter", "enabled": false, "settings": {
+            "duration": 1000, "action": 8, "source": "Carré", "setting": "color", "setting_type": 7,
+            "value_color": 0xFF00_FF00u32, "end_action": 1, "end_frontend_action": 14}},
+        {"name": "Cacher", "uuid": "00000000-0000-4000-8000-000000000a02", "id": "move_action_filter",
+         "versioned_id": "move_action_filter", "enabled": false, "settings": {
+            "duration": 0, "action": 3, "scene": "A", "sceneitem": "Carré", "enable": 1}}
+    ]);
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    let out = crate::video::Video::OUTPUT;
+    let read = |h: &Harness<'static, App>, x: u32, y: u32| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
+        let i = ((y * w + x) * 4) as usize;
+        [img[i], img[i + 1], img[i + 2], img[i + 3]]
+    };
+    assert_eq!(read(&h, 150, 750), [255, 0, 0, 255]);
+    let undo = h.state().doc.as_ref().unwrap().undo_label().map(str::to_owned);
+    let hk = h.state().hotkeys.clone();
+    let id = |n: &str| hk.hotkeys().iter().find(|i| i.name == n).unwrap().id;
+    hk.trigger_routed_callback(id("Action"), true);
+    h.run_steps(2);
+    assert_eq!(read(&h, 150, 750), [0, 255, 0, 255], "vert dès le départ");
+    assert!(h.state().move_filters.list.iter().any(|f| f.base.filter_name == "Action" && f.base.moving));
+    h.state_mut().move_filters_tick(1.0);
+    let shot = shots.join("Screenshot Sortie.png");
+    for _ in 0..40 {
+        if h.state().last_screenshot.is_some() {
+            break;
+        }
+        h.run_steps(1);
+    }
+    assert_eq!(h.state().last_screenshot.as_deref().map(std::path::Path::new), Some(shot.as_path()));
+    let img = image::open(&shot).unwrap().to_rgb8();
+    assert_eq!((img.width(), img.height()), (1920, 1080));
+    assert_eq!(img.get_pixel(150, 750).0, [0, 255, 0], "la capture montre le programme");
+    // « Cacher » : sa touche passe par le fil des raccourcis, routée vers
+    // l'interface (`HotkeyTriggered`, `ProcessHotkey`).
+    let f13 = KeyCombination::new(0, Key::from_name("OBS_KEY_F13"));
+    hk.load_bindings(id("Cacher"), &[f13]);
+    hk.inject_event(f13, true);
+    assert!(!h.state().hk_routed.lock().unwrap().is_empty(), "routé, pas appelé sur ce fil");
+    h.run_steps(3);
+    hk.inject_event(f13, false);
+    let l = h.state().loaded.as_ref().unwrap();
+    let a = l.scenes.iter().find(|(s, _)| s.name == "A").unwrap();
+    assert!(!a.1.items.iter().find(|i| i.id == 3).unwrap().visible);
+    assert_ne!(read(&h, 150, 750), [0, 255, 0, 255], "caché");
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        std::fs::copy(&shot, p).unwrap();
+    }
+    // « Capture d'écran de la source sélectionnée » : Carré seul, à sa
+    // taille, même caché dans la scène ; puis la scène B par son menu.
+    h.state_mut().selected = Some("00000000-0000-4000-8000-000000000901".into());
+    hk.trigger_routed_callback(id("OBSBasic.SelectedSourceScreenshot"), true);
+    let wait = |h: &mut Harness<'static, App>, before: &std::path::Path| {
+        for _ in 0..40 {
+            if h.state().last_screenshot.as_deref().is_some_and(|p| std::path::Path::new(p) != before) {
+                break;
+            }
+            h.run_steps(1);
+        }
+        std::path::PathBuf::from(h.state().last_screenshot.clone().unwrap())
+    };
+    let source_shot = wait(&mut h, &shot);
+    assert_ne!(source_shot, shot, "nouveau fichier, l'ancien n'est pas écrasé");
+    let img = image::open(&source_shot).unwrap().to_rgb8();
+    assert_eq!((img.width(), img.height()), (100, 100));
+    assert_eq!(img.get_pixel(50, 50).0, [0, 255, 0]);
+    let b = h.state().loaded.as_ref().unwrap().scenes.iter().find(|(s, _)| s.name == "B").unwrap().0.uuid.clone();
+    h.state_mut().run(crate::edit::Cmd::Screenshot(Some(b)));
+    let scene_shot = wait(&mut h, &source_shot);
+    let img = image::open(&scene_shot).unwrap().to_rgb8();
+    assert_eq!((img.width(), img.height()), (1920, 1080));
     assert_eq!(h.state().doc.as_ref().unwrap().undo_label().map(str::to_owned), undo, "sans étape d'annulation");
 }
 
@@ -9777,4 +9911,19 @@ obs.timer_add(lire, 100)
     for line in ["title=Mon film", "artist=Moi", "album=Essais", "track_number=3", "track_total=12", "genre=nil"] {
         assert!(log.contains(line), "{line} : {log}");
     }
+}
+
+/// Page Statistiques : « Réinitialiser » remet les compteurs à zéro
+/// (`OBSBasicStats::Reset`), comme le raccourci du même nom.
+#[test]
+fn statistiques_reinitialisees() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    h.set_size(egui::vec2(1400.0, 1400.0));
+    h.state_mut().page = crate::Page::Stats;
+    h.run_steps(4);
+    assert!(h.state().stats_base.frames.is_some());
+    h.get_by_label_contains("Réinitialiser").click();
+    h.run_steps(2);
+    assert!(h.state().stats_base.frames.is_none(), "repris à la mesure suivante");
 }

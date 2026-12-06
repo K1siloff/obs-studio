@@ -1860,7 +1860,7 @@ impl App {
 
     /// Un bouton des propriétés : son action sur la source en marche, et
     /// le réglage qu'il écrit s'il en écrit un.
-    fn property_button(&mut self, uuid: &str, key: &str) -> Option<(String, Edit)> {
+    pub(crate) fn property_button(&mut self, uuid: &str, key: &str) -> Option<(String, Edit)> {
         let src = self.doc.as_ref()?.source_by_uuid(uuid)?;
         // `BrowserSource::Refresh`
         if src.id == "browser_source" && key == "refreshnocache" {

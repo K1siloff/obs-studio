@@ -341,7 +341,7 @@ impl MoveFilters {
         }
     }
 
-    fn write_settings(&mut self, w: &mut dyn World, i: usize, s: &Data) {
+    pub(super) fn write_settings(&mut self, w: &mut dyn World, i: usize, s: &Data) {
         self.list[i].settings = s.clone();
         let (p, u) = (self.list[i].parent.clone(), self.list[i].uuid.clone());
         w.set_filter_settings(&p, &u, s);

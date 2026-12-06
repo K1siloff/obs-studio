@@ -237,6 +237,10 @@ impl App {
                     crate::projector::ProjKind::Program,
                     &mut pcmd,
                 );
+                ui.separator();
+                if ui.button(format!("{}  Capture d'écran (programme)", icon::CAMERA)).clicked() {
+                    pcmd = Some(crate::edit::Cmd::Screenshot(None));
+                }
             });
             if let Some(c) = pcmd {
                 self.run(c);
@@ -449,6 +453,15 @@ impl App {
             crate::projector::ProjKind::Preview,
             &mut cmd,
         );
+        ui.separator();
+        // `ScreenshotScene` : la scène courante (l'aperçu en mode studio).
+        let scene_uuid = self.loaded.as_ref().ok().and_then(|l| l.scene(&self.scene)).map(|(s, _)| s.uuid.clone());
+        if ui
+            .add_enabled(scene_uuid.is_some(), egui::Button::new(format!("{}  Capture d'écran (aperçu)", icon::CAMERA)))
+            .clicked()
+        {
+            cmd = Some(crate::edit::Cmd::Screenshot(scene_uuid));
+        }
         if self.can_edit()
             && let Some((scene, id, _)) = self.selected_item()
             && let Some((item, _)) = self.item_at(&scene, id)

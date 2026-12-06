@@ -52,6 +52,49 @@ pub(crate) fn kv(ui: &mut egui::Ui, k: &str, v: impl Into<String>) {
     ui.end_row();
 }
 
+/// Points de départ des compteurs de `OBSBasicStats` : trames de la
+/// diffusion (`first_total`, `first_dropped`), puis images encodées,
+/// ignorées, rendues et manquées (`first_encoded`…).
+pub(crate) struct StatsBase {
+    pub(crate) stream: [u64; 2],
+    /// `None` : remis à `0xFFFFFFFF` par Reset, repris à la mesure suivante.
+    pub(crate) frames: Option<[u64; 4]>,
+}
+
+impl Default for StatsBase {
+    /// `InitializeValues` au lancement : les compteurs partent de zéro.
+    fn default() -> Self {
+        Self { stream: [0; 2], frames: Some([0; 4]) }
+    }
+}
+
+impl StatsBase {
+    /// `OutputLabels::Update` : une nouvelle sortie (compteurs plus bas)
+    /// repart de zéro.
+    pub(crate) fn stream_counts(&mut self, total: u64, dropped: u64) -> (u64, u64) {
+        if total < self.stream[0] || dropped < self.stream[1] {
+            self.stream = [0, 0];
+        }
+        (total - self.stream[0], dropped - self.stream[1])
+    }
+
+    /// `OBSBasicStats::Update` : après Reset, les compteurs repartent de
+    /// leur valeur actuelle. Ils sont comptés ici par sortie (OBS les
+    /// prend à la vidéo) : une paire (encodées / ignorées, rendues /
+    /// manquées) plus basse que son point de départ vient d'une nouvelle
+    /// sortie, qui compte depuis zéro.
+    pub(crate) fn frame_counts(&mut self, now: [u64; 4]) -> [u64; 4] {
+        let base = self.frames.get_or_insert(now);
+        for p in [0, 2] {
+            if now[p] < base[p] || now[p + 1] < base[p + 1] {
+                base[p] = 0;
+                base[p + 1] = 0;
+            }
+        }
+        std::array::from_fn(|i| now[i] - base[i])
+    }
+}
+
 fn size_text(bytes: u64) -> String {
     let gb = bytes as f64 / (1024.0 * 1024.0 * 1024.0);
     if gb >= 1.0 { format!("{gb:.1} Go").replace('.', ",") } else { format!("{} Mo", bytes / (1024 * 1024)) }
@@ -175,6 +218,7 @@ impl App {
                             };
                             ui.label(RichText::new(t).color(c));
                             let (total, dropped) = (s.stats.frames.load(Relaxed), s.stats.dropped.load(Relaxed));
+                            let (total, dropped) = self.stats_base.stream_counts(total, dropped);
                             let pct = if total > 0 { dropped as f64 * 100.0 / total as f64 } else { 0.0 };
                             ui.label(
                                 RichText::new(format!("{dropped} / {total} ({pct:.1}%)").replace('.', ","))
@@ -234,10 +278,11 @@ impl App {
                 };
                 if let Some((skipped, lag, total)) = counts {
                     ui.add_space(8.0);
+                    let [encoded, skipped, rendered, lag] = self.stats_base.frame_counts([total, skipped, total, lag]);
                     // Les images répétées sont encodées ; les ignorées non.
                     for (label, n, all) in [
-                        ("Images ignorées (à cause d'un retard d'encodage)", skipped, total + skipped),
-                        ("Images manquées (à cause d'un retard de rendu)", lag, total),
+                        ("Images ignorées (à cause d'un retard d'encodage)", skipped, encoded + skipped),
+                        ("Images manquées (à cause d'un retard de rendu)", lag, rendered),
                     ] {
                         let pct = if all > 0 { n as f64 * 100.0 / all as f64 } else { 0.0 };
                         ui.label(
@@ -304,7 +349,23 @@ impl App {
                     }
                 });
             });
+            ui.add_space(12.0);
+            // Bouton « Réinitialiser » du bas de `OBSBasicStats`.
+            if ui.button(format!("{}  Réinitialiser", icon::ARROW_COUNTER_CLOCKWISE)).clicked() {
+                self.reset_stats();
+            }
         });
+    }
+
+    /// `OBSBasicStats::Reset` (bouton et raccourci « Réinitialiser les
+    /// statistiques ») : les compteurs repartent de leur valeur actuelle.
+    pub(crate) fn reset_stats(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.stats_base.frames = None;
+        // `OutputLabels::Reset` : rien sans sortie de diffusion.
+        if let Some(s) = &self.stream_ui.stream {
+            self.stats_base.stream = [s.stats.frames.load(Relaxed), s.stats.dropped.load(Relaxed)];
+        }
     }
 
     pub(crate) fn settings_page(&mut self, ui: &mut egui::Ui) {
@@ -369,5 +430,28 @@ impl App {
                 }
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod stats_tests {
+    use super::StatsBase;
+
+    /// Depuis le lancement, puis depuis « Réinitialiser » ; une nouvelle
+    /// sortie (compteurs plus bas) compte depuis zéro.
+    #[test]
+    fn reinitialiser_les_statistiques() {
+        let mut b = StatsBase::default();
+        assert_eq!(b.stream_counts(100, 4), (100, 4));
+        assert_eq!(b.frame_counts([100, 2, 100, 3]), [100, 2, 100, 3]);
+        // Reset avec la diffusion à 100 trames dont 4 perdues.
+        b.stream = [100, 4];
+        b.frames = None;
+        assert_eq!(b.frame_counts([100, 2, 100, 3]), [0, 0, 0, 0]);
+        assert_eq!(b.stream_counts(160, 5), (60, 1));
+        assert_eq!(b.frame_counts([160, 2, 160, 7]), [60, 0, 60, 4]);
+        // Nouvelle sortie.
+        assert_eq!(b.stream_counts(10, 0), (10, 0));
+        assert_eq!(b.frame_counts([10, 0, 10, 1]), [10, 0, 10, 1]);
     }
 }

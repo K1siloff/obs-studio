@@ -971,6 +971,25 @@ impl Doc {
                 }
             });
         }
+        // `move_action_source_rename` : scène, élément et source des deux
+        // actions de « Move Action ».
+        let is_action =
+            |f: &Source| f.id == crate::move_filter::ACTION_ID || f.id == crate::move_filter::AUDIO_ACTION_ID;
+        let parents: Vec<String> = self
+            .coll
+            .sources()
+            .into_iter()
+            .chain(self.coll.groups())
+            .filter(|s| s.filters.iter().any(is_action))
+            .map(|s| s.uuid)
+            .collect();
+        for parent in parents {
+            self.edit_source_quiet(&parent, |s| {
+                for f in s.filters.iter_mut().filter(|f| is_action(f)) {
+                    crate::move_filter::rename_in_settings(&mut f.settings, &old, new_name);
+                }
+            });
+        }
         for key in ["current_scene", "current_program_scene"] {
             if self.coll.data.get_string(key) == old {
                 self.set_top(key, new_name);

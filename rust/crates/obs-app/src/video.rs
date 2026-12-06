@@ -1364,10 +1364,13 @@ impl Video {
         self.filter_outputs.get(uuid).or_else(|| self.base_sizes.get(uuid)).copied()
     }
 
-    /// Une source rendue avec ses filtres et relue (tests).
-    #[cfg(test)]
+    /// Une source (ou une scène) rendue seule avec ses filtres et relue, à
+    /// sa taille (`obs_source_video_render` de `ScreenshotObj`).
     pub(crate) fn source_rgba(&mut self, l: &Loaded, uuid: &str) -> Option<(u32, u32, Vec<u8>)> {
-        let src = l.source(uuid)?.clone();
+        let src = match l.source(uuid) {
+            Some(s) => s.clone(),
+            None => l.scenes.iter().find(|(s, _)| s.uuid == uuid)?.0.clone(),
+        };
         let ((w, h), nodes) = self.content(l, &src, 0)?;
         if w == 0 || h == 0 {
             return Some((w, h, Vec::new()));
@@ -2011,6 +2014,15 @@ impl Video {
         let size = (l.base.width, l.base.height);
         let nodes = self.program_nodes(l);
         self.draw(ctx, KEY, size, &nodes)
+    }
+
+    /// `ScreenshotObj` de la sortie : le programme rendu à la taille du
+    /// canevas sur un fond transparent, relu en RGBA (valeurs sRGB).
+    pub fn program_image(&mut self, l: &Loaded) -> Vec<u8> {
+        let nodes = self.program_nodes(l);
+        let t = self.engine.create_target(l.base.width.max(1), l.base.height.max(1));
+        self.engine.render(&t, &nodes);
+        self.engine.read(&t)
     }
 
     /// Image du programme pour les sorties (`render_output_texture`) :

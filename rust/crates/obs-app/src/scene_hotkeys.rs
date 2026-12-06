@@ -59,6 +59,10 @@ pub(crate) enum Action {
     SaveReplay,
     /// `StartVirtualCam` / `StopVirtualCam`.
     VirtualCam(bool),
+    /// `Screenshot` (sortie) ou `ScreenshotSelectedSource` (vrai).
+    Screenshot(bool),
+    /// `ResetStatsHotkey`.
+    ResetStats,
 }
 
 /// Actions média (`obs_source_media_*`).
@@ -535,6 +539,9 @@ const SPLIT: &str = "OBSBasic.SplitFile";
 const REPLAY: [&str; 2] = ["OBSBasic.StartReplayBuffer", "OBSBasic.StopReplayBuffer"];
 const SAVE_REPLAY: &str = "OBSBasic.SaveReplayBuffer";
 const VCAM: [&str; 2] = ["OBSBasic.StartVirtualCam", "OBSBasic.StopVirtualCam"];
+const RESET_STATS: &str = "OBSBasic.ResetStats";
+const SCREENSHOT: &str = "OBSBasic.Screenshot";
+const SOURCE_SCREENSHOT: &str = "OBSBasic.SelectedSourceScreenshot";
 /// `QuickTransitions.HotkeyName` (`%1` : texte du bouton).
 const QUICK: &str = "Transition rapide : %1";
 
@@ -551,6 +558,9 @@ pub(crate) struct FrontendHotkeys {
     hotkeys: Arc<Hotkeys>,
     studio: PairId,
     transition: HotkeyId,
+    reset_stats: HotkeyId,
+    /// « Capture d'écran de la sortie », « … de la source sélectionnée ».
+    screenshot: [HotkeyId; 2],
     stream: PairId,
     force_stop: HotkeyId,
     /// État de la diffusion vu par le fil des raccourcis : active, en
@@ -734,10 +744,37 @@ impl FrontendHotkeys {
         if let Some(a) = ini_bindings(ini, TRANSITION) {
             hk.load(transition, &a);
         }
+        let q = queue.clone();
+        let reset_stats = hk.register_frontend(RESET_STATS, "Réinitialiser les statistiques", move |_, _, pressed| {
+            if pressed {
+                push(&q, Action::ResetStats);
+            }
+        });
+        if let Some(a) = ini_bindings(ini, RESET_STATS) {
+            hk.load(reset_stats, &a);
+        }
+        let screenshot = [
+            (SCREENSHOT, "Capture d'écran de la sortie", false),
+            (SOURCE_SCREENSHOT, "Capture d'écran de la source sélectionnée", true),
+        ]
+        .map(|(name, text, source)| {
+            let q = queue.clone();
+            let id = hk.register_frontend(name, text, move |_, _, pressed| {
+                if pressed {
+                    push(&q, Action::Screenshot(source));
+                }
+            });
+            if let Some(a) = ini_bindings(ini, name) {
+                hk.load(id, &a);
+            }
+            id
+        });
         Self {
             hotkeys: hk.clone(),
             studio,
             transition,
+            reset_stats,
+            screenshot,
             stream,
             force_stop,
             stream_state,
@@ -817,6 +854,8 @@ impl FrontendHotkeys {
         }
         ids.extend(self.hotkeys.pair(self.studio).map(|p| p.id.to_vec()).unwrap_or_default());
         ids.push(self.transition);
+        ids.push(self.reset_stats);
+        ids.extend(self.screenshot);
         ids.extend(self.quick.iter().map(|(_, i)| *i));
         ids.retain(|&i| i != obs_hotkey::INVALID_HOTKEY_ID);
         ids
@@ -844,6 +883,10 @@ impl Drop for FrontendHotkeys {
     fn drop(&mut self) {
         self.hotkeys.unregister_pair(self.studio);
         self.hotkeys.unregister(self.transition);
+        self.hotkeys.unregister(self.reset_stats);
+        for id in self.screenshot {
+            self.hotkeys.unregister(id);
+        }
         self.hotkeys.unregister_pair(self.stream);
         self.hotkeys.unregister(self.force_stop);
         self.hotkeys.unregister_pair(self.record);
@@ -955,7 +998,10 @@ OBSBasic.Transition={\"bindings\":[{\"key\":\"OBS_KEY_F6\"}]}
                 "Sauvegarder la relecture",
                 "Activer le mode studio",
                 "Désactiver le mode studio",
-                "Transition"
+                "Transition",
+                "Réinitialiser les statistiques",
+                "Capture d'écran de la sortie",
+                "Capture d'écran de la source sélectionnée"
             ]
         );
         // Caméra virtuelle installée : sa paire suit la sauvegarde de la

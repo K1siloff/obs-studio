@@ -6,7 +6,9 @@
 //! filtre vers une autre position, taille, rotation, cadre et rognage, et
 //! change en route sa visibilité, son ordre, son média et son son ; « Move
 //! Value » (`move-value-filter.c`, dans [`value`]) qui fait glisser un
-//! réglage d'une source ou d'un filtre.
+//! réglage d'une source ou d'un filtre ; « Move Action »
+//! (`move-action-filter.c`, dans [`action`]) qui lance une action au
+//! départ et à la fin du mouvement.
 //!
 //! Les filtres agissent sur la collection par [`World`] : l'application
 //! le fournit, les tests aussi.
@@ -21,8 +23,14 @@ use std::sync::{Arc, mpsc};
 pub const SOURCE_ID: &str = "move_source_filter";
 pub const SOURCE_NAME: &str = "Move Source";
 
+mod action;
 mod value;
 mod value_fmt;
+pub use action::{
+    ACTION_FRONTEND_HOTKEY, ACTION_ID, ACTION_NAME, ACTION_SETTING, ACTION_SOURCE_HOTKEY, AUDIO_ACTION_ID, Action,
+    ActionCtx, ActionSide, External, MoveAction, Queued, action_defaults, action_properties, hotkey_end,
+    rename_in_settings,
+};
 pub use value::{AUDIO_VALUE_ID, MoveValue, VALUE_ID, VALUE_NAME, ValueCtx, value_defaults, value_properties};
 
 /// `is_move_filter`
@@ -42,7 +50,12 @@ pub fn is_move_filter(id: &str) -> bool {
 /// Filtres de Move réécrits ici (les autres restent inertes, sans
 /// raccourci ni bouton).
 pub fn is_ported(id: &str) -> bool {
-    id == SOURCE_ID || value::is_value_filter(id)
+    id == SOURCE_ID || value::is_value_filter(id) || action::is_action_filter(id)
+}
+
+/// `execute` d'une action de « Move Action » (`move_action_execute`).
+pub fn execute_action(w: &mut dyn World, a: &Action, reverse: bool) -> Option<External> {
+    action::execute(w, a, reverse)
 }
 
 const PLUGIN_INFO: &str = "<a href=\"https://obsproject.com/forum/resources/move-transition.913/\">Move Transition</a> (3.2.2) by <a href=\"https://www.exeldro.com\">Exeldro</a>";
@@ -164,6 +177,10 @@ pub trait World {
     /// (`obs_source_update`), sans étape d'annulation.
     fn edit_value_target(&mut self, parent: &str, filter: Option<&str>, f: &mut dyn FnMut(&mut Data));
     fn set_balance(&mut self, uuid: &str, balance: f32);
+    /// `obs_source_get_audio_mixers` : 0 pour une source sans son.
+    fn mixers(&self, uuid: &str) -> u32;
+    /// `obs_source_set_audio_mixers` (sans effet sur une source sans son).
+    fn set_mixers(&mut self, uuid: &str, mixers: u32);
 }
 
 /// Source ou filtre dont « Move Value » fait glisser un réglage.
@@ -600,6 +617,7 @@ pub fn relative_settings(s: &mut Data, bounds: Option<bool>) {
 pub enum Kind {
     Source(Box<MoveSource>),
     Value(Box<MoveValue>),
+    Action(Box<MoveAction>),
 }
 
 /// Un filtre de Move de la collection.
@@ -668,6 +686,8 @@ fn udp_listen(port: u16) -> Option<Udp> {
 pub struct MoveFilters {
     pub list: Vec<Inst>,
     udp: Vec<Udp>,
+    /// Actions de « Move Action » à jouer (`obs_queue_task`).
+    actions: Vec<Queued>,
 }
 
 impl MoveFilters {
@@ -700,6 +720,13 @@ impl MoveFilters {
                 }
                 None => {
                     let value = f.id != SOURCE_ID;
+                    let kind = if action::is_action_filter(&f.id) {
+                        Kind::Action(Box::default())
+                    } else if value {
+                        Kind::Value(Box::default())
+                    } else {
+                        Kind::Source(Box::default())
+                    };
                     self.list.push(Inst {
                         uuid: f.uuid.clone(),
                         parent: parent.clone(),
@@ -707,12 +734,13 @@ impl MoveFilters {
                         // `enabled` part faux (`bzalloc`) : le premier tick voit le
                         // filtre s'activer.
                         base: Base { filter_name: f.name.clone(), ..Base::default() },
-                        kind: if value { Kind::Value(Box::default()) } else { Kind::Source(Box::default()) },
+                        kind,
                     });
                     let i = self.list.len() - 1;
                     self.update(w, i);
                     if value {
-                        // `move_value_create` puis `load` : `update` deux fois.
+                        // `move_value_create` (`move_action_create`) puis
+                        // `load` : `update` deux fois.
                         self.update(w, i);
                         continue;
                     }
@@ -756,6 +784,7 @@ impl MoveFilters {
         match self.list[i].kind {
             Kind::Source(_) => source_defaults(&mut s),
             Kind::Value(_) => value_defaults(&mut s),
+            Kind::Action(_) => action_defaults(&mut s),
         }
         s
     }
@@ -827,6 +856,7 @@ impl MoveFilters {
         match self.list[i].kind {
             Kind::Source(_) => self.source_start(w, i),
             Kind::Value(_) => self.value_start(w, i),
+            Kind::Action(_) => self.action_start(w, i),
         }
     }
 
@@ -1088,7 +1118,7 @@ impl MoveFilters {
             let parent = self.list[i].parent.clone();
             let target = || match &self.list[i].kind {
                 Kind::Source(ms) => ms.source_name.clone().unwrap_or_default(),
-                Kind::Value(_) => String::new(),
+                Kind::Value(_) | Kind::Action(_) => String::new(),
             };
             let target_uuid = w.source_named(&target()).map(|s| s.uuid);
             let trig = match e {
@@ -1170,6 +1200,7 @@ impl MoveFilters {
             match self.list[i].kind {
                 Kind::Source(_) => self.source_tick(w, i, seconds),
                 Kind::Value(_) => self.value_tick(w, i, seconds),
+                Kind::Action(_) => self.action_tick(w, i, seconds),
             }
         }
     }
@@ -1179,6 +1210,7 @@ impl MoveFilters {
         match self.list[i].kind {
             Kind::Source(_) => self.source_update(w, i),
             Kind::Value(_) => self.value_update(w, i),
+            Kind::Action(_) => self.action_update(w, i),
         }
     }
 
@@ -1324,7 +1356,7 @@ impl MoveFilters {
         let parent = self.list[i].parent.clone();
         let co = match &self.list[i].kind {
             Kind::Source(ms) => ms.change_order,
-            Kind::Value(_) => return,
+            Kind::Value(_) | Kind::Action(_) => return,
         };
         if co & ORDER_START != 0 {
             self.change_order(w, i);
@@ -1827,6 +1859,12 @@ fn filter_properties(ppts: &mut Properties, moves: &[String]) {
     {
         add_easing_functions(p);
     }
+    trigger_properties(ppts, moves);
+}
+
+/// La fin de `move_filter_properties` : déclencheurs, mouvements
+/// simultané et suivant, bouton « Démarrer ».
+fn trigger_properties(ppts: &mut Properties, moves: &[String]) {
     ppts.add_bool("enabled_match_moving", "Filtre activé seulement pendant le mouvement");
     if let Some(p) = ppts.add_list("start_trigger", "Déclencheur de départ", ComboType::List, ComboFormat::Int) {
         add_triggers(p, false, false);

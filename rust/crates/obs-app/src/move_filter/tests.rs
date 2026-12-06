@@ -152,6 +152,14 @@ impl World for Fake {
     }
     fn edit_value_target(&mut self, _: &str, _: Option<&str>, _: &mut dyn FnMut(&mut Data)) {}
     fn set_balance(&mut self, _: &str, _: f32) {}
+    fn mixers(&self, uuid: &str) -> u32 {
+        self.source(uuid).map_or(0, |s| s.mixers)
+    }
+    fn set_mixers(&mut self, uuid: &str, mixers: u32) {
+        for (_, s) in self.items.iter_mut().filter(|(_, s)| s.uuid == uuid) {
+            s.mixers = mixers;
+        }
+    }
     fn media(&mut self, _: &str, cmd: MediaCmd) {
         self.media.push(cmd);
     }

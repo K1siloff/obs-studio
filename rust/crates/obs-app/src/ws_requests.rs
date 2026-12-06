@@ -1135,16 +1135,19 @@ impl App {
         Ok(Reply::ok())
     }
 
-    /// `CallVendorRequest` : seul obs-browser (`emit_event`) enregistre
-    /// un vendeur, quand son moteur est là (`obs_module_post_load`).
+    /// `CallVendorRequest` : obs-browser (`emit_event`) enregistre un
+    /// vendeur quand son moteur est là (`obs_module_post_load`) ; Move
+    /// enregistre « move », sans requête, pour les événements de « Move
+    /// Action ».
     fn ws_vendor_request(&mut self, req: &Request) -> R<Reply> {
         let vendor = req.string("vendorName")?;
         let kind = req.string("requestType")?;
         let data = if req.contains("requestData") { req.opt_object("requestData", true)? } else { Map::new() };
-        if vendor != "obs-browser" || crate::browser_source::init_config(self.dir.as_deref()).is_none() {
+        let browser = vendor == "obs-browser" && crate::browser_source::init_config(self.dir.as_deref()).is_some();
+        if !browser && vendor != "move" {
             return Err(Reply::err(status::RESOURCE_NOT_FOUND, "No vendor was found by that name."));
         }
-        if kind != "emit_event" {
+        if !browser || kind != "emit_event" {
             return Err(Reply::err(status::RESOURCE_NOT_FOUND, "No request was found by that name."));
         }
         // `emit_event_request_cb` : `obs_data_get_json` de « event_data »,

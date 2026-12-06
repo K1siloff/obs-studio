@@ -328,6 +328,7 @@ impl App {
             move_filters: Vec::new(),
             move_target: None,
             move_value: None,
+            move_action: None,
         };
         let mut ctx_props = ctx_props;
         if let (Some(f), Ok(l)) = (&selected, &self.loaded)
@@ -342,6 +343,12 @@ impl App {
         {
             ctx_props.move_filters = crate::move_filter::props_lists(l, &d.uuid, "").0;
             ctx_props.move_value = Some(std::sync::Arc::new(crate::move_filter_app::value_ctx(src, f, ctx_props.base)));
+        }
+        if let (Some(f), Ok(l)) = (&selected, &self.loaded)
+            && (f.id == crate::move_filter::ACTION_ID || f.id == crate::move_filter::AUDIO_ACTION_ID)
+        {
+            ctx_props.move_filters = crate::move_filter::props_lists(l, &d.uuid, "").0;
+            ctx_props.move_action = Some(std::sync::Arc::new(self.action_ctx(f)));
         }
         // Filtre d'un script : `get_properties` du script, qui écrit
         // lui-même ses réglages.

@@ -175,6 +175,9 @@ pub enum Cmd {
     },
     CopyFilters(String),
     PasteFilters(String),
+    /// Capture d'écran : programme (`None`), ou une source ou une scène
+    /// par son identifiant.
+    Screenshot(Option<String>),
     /// Fenêtre « Propriétés » d'une source.
     Properties(String),
     /// Fenêtre « Filtres » d'une source ou d'une scène.
@@ -262,6 +265,7 @@ impl App {
                 self.copied_filters = Some(uuid);
                 return;
             }
+            Cmd::Screenshot(target) => return self.screenshot_of(target.as_deref()),
             Cmd::Properties(uuid) => return self.open_properties(&uuid),
             Cmd::AddSourceDialog => return self.open_add_source(),
             Cmd::Filters(uuid) => return self.open_filters(&uuid),
@@ -516,6 +520,7 @@ impl App {
             | Cmd::EditTransform
             | Cmd::CopySource { .. }
             | Cmd::CopyFilters(_)
+            | Cmd::Screenshot(_)
             | Cmd::CustomColor { .. }
             | Cmd::CopyTransition(_)
             | Cmd::TransitionProps { .. }
@@ -899,6 +904,11 @@ impl App {
     /// Scène choisie ou élément affiché / caché par un raccourci : appliqué
     /// sans étape d'annulation, comme `obs_sceneitem_set_visible`.
     pub(crate) fn run_hotkey_actions(&mut self) {
+        // `OBSBasic::ProcessHotkey` : `obs_hotkey_trigger_routed_callback`.
+        let routed = std::mem::take(&mut *self.hk_routed.lock().unwrap_or_else(|e| e.into_inner()));
+        for (id, pressed) in routed {
+            self.hotkeys.trigger_routed_callback(id, pressed);
+        }
         let actions = std::mem::take(&mut *self.hk_queue.lock().unwrap_or_else(|e| e.into_inner()));
         if actions.is_empty() {
             return;
@@ -957,6 +967,9 @@ impl App {
                         self.stop_vcam()
                     }
                 }
+                crate::scene_hotkeys::Action::Screenshot(false) => self.screenshot(),
+                crate::scene_hotkeys::Action::Screenshot(true) => self.screenshot_selected(),
+                crate::scene_hotkeys::Action::ResetStats => self.reset_stats(),
                 crate::scene_hotkeys::Action::Transition => {
                     if self.studio {
                         self.transition();
@@ -1186,6 +1199,10 @@ pub fn scene_menu(
         cmd,
     );
     ui.separator();
+    if ui.button(format!("{}  Capture d'écran (scène)", icon::CAMERA)).clicked() {
+        *cmd = Some(Cmd::Screenshot(Some(uuid.to_owned())));
+    }
+    ui.separator();
     crate::scene_transition::menu(ui, uuid, extras, cmd);
 }
 
@@ -1263,6 +1280,14 @@ pub fn item_menu(
         crate::item_color::color_menu(ui, scene, id, color, cmd)
     });
     ui.separator();
+    if let Some((_, src, _)) = render
+        && crate::item_render::has_video(&src.id)
+    {
+        if ui.button(format!("{}  Capture d'écran (source)", icon::CAMERA)).clicked() {
+            *cmd = Some(Cmd::Screenshot(Some(uuid.to_owned())));
+        }
+        ui.separator();
+    }
     if let Some((item, src, ms)) = render
         && crate::item_render::has_video(&src.id)
     {

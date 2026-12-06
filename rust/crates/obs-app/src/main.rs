@@ -92,6 +92,7 @@ mod scene_hotkeys;
 mod scene_mix;
 mod scene_switcher;
 mod scene_transition;
+mod screenshot;
 mod scripting;
 mod scripting_lua;
 mod scripting_python;
@@ -524,6 +525,15 @@ struct App {
     /// Raccourcis propres aux sources (diaporamas).
     source_hk: Vec<scene_hotkeys::SourceHotkeys>,
     hk_queue: scene_hotkeys::Queue,
+    /// Raccourcis déclenchés, joués par le fil de l'interface
+    /// (`OBSBasic::HotkeyTriggered`, `ProcessHotkey`).
+    hk_routed: std::sync::Arc<std::sync::Mutex<Vec<(obs_hotkey::HotkeyId, bool)>>>,
+    /// Capture d'écran en cours d'écriture, et la dernière enregistrée
+    /// (`lastScreenshot`).
+    shot_job: Option<screenshot::ShotJob>,
+    last_screenshot: Option<String>,
+    /// Points de départ des statistiques (« Réinitialiser »).
+    stats_base: crate::pages::StatsBase,
     /// Raccourcis de l'interface, lus dans le profil.
     frontend_hk: Option<scene_hotkeys::FrontendHotkeys>,
     /// Fondus du mixeur lié à la scène, et scène au programme qu'ils suivent.
@@ -858,6 +868,10 @@ impl App {
             move_pending: Default::default(),
             source_hk: Vec::new(),
             hk_queue: Default::default(),
+            hk_routed: Default::default(),
+            shot_job: None,
+            last_screenshot: None,
+            stats_base: Default::default(),
             frontend_hk: None,
             fades: Vec::new(),
             mix_program: String::new(),
@@ -946,6 +960,13 @@ impl App {
             let key = obs_hotkey::Key(obs_hotkey::Key::MOUSE1.0 + n);
             app.hotkeys.set_key_translation(key, Some(&format!("Souris {}", n + 1)));
         }
+        // `OBSBasic::InitHotkeys` : les rappels des raccourcis passent par le
+        // fil de l'interface.
+        let routed = app.hk_routed.clone();
+        app.hotkeys.set_callback_routing_func(Some(std::sync::Arc::new(move |id, pressed| {
+            routed.lock().unwrap_or_else(|e| e.into_inner()).push((id, pressed));
+        })));
+        app.hotkeys.enable_callback_rerouting(true);
         app.load_frontend_hotkeys();
         // Le clavier est lu toutes les 25 ms (pas pendant une capture ni un
         // test : les touches de la machine ne doivent pas s'en mêler).
@@ -1840,6 +1861,7 @@ impl eframe::App for App {
         self.vcam_dialogs(&ctx);
         self.sync_audio();
         self.run_hotkey_actions();
+        self.poll_screenshot();
         // Requêtes et événements d'obs-websocket.
         self.ws_frame();
         // `save_script_data` avant chaque enregistrement de la collection.
