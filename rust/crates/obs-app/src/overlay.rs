@@ -467,7 +467,10 @@ fn serve(stream: TcpStream, subs: &Subscribers, settings: &RwLock<Settings>, sta
                 None => respond(&mut s, "404 Not Found", "text/plain", b""),
             }
         }
-        p => match p.strip_prefix('/').and_then(crate::overlay_widgets::html) {
+        p => match p
+            .strip_prefix('/')
+            .and_then(|p| crate::overlay_widgets::html(p).or_else(|| crate::overlay_themes::html(p)))
+        {
             Some(page) => respond(&mut s, "200 OK", "text/html; charset=utf-8", page.as_bytes()),
             None => respond(&mut s, "404 Not Found", "text/plain", b""),
         },

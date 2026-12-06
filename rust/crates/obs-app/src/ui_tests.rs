@@ -8353,3 +8353,157 @@ fn widgets_reels() {
         h.render().expect("rendu wgpu").save(d.join("fenetre.png")).unwrap();
     }
 }
+
+/// Thème réel : « Appliquer le thème Néon » ajoute quatre scènes habillées
+/// en une étape d'annulation ; CEF dessine le fond (sombre, titre clair,
+/// compte à rebours de la seconde couleur) et l'habillage du direct (cadre
+/// en dégradé, intérieur transparent).
+#[test]
+fn theme_reel() {
+    use egui::accesskit::Role;
+    use obs_platform::screen::Pixels;
+    let _cef = CEF.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(files) = crate::video::browser_files_dir() else {
+        eprintln!("OBS absent : test sauté");
+        return;
+    };
+    if !obs_platform::cef::files_present(&files) {
+        eprintln!("CEF d'OBS absent : test sauté");
+        return;
+    }
+    let dir = fixture();
+    let srv = crate::overlay::Server::start(0, crate::overlay::Settings::default()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    {
+        let app = h.state_mut();
+        app.video = Some(v);
+        app.alerts_ui.server = Some(srv);
+        app.alerts_ui.open = true;
+        app.alerts_ui.theme.name = "Zoé".into();
+    }
+    h.run_steps(2);
+    let scenes_before = h.state().loaded.as_ref().unwrap().order.len();
+    h.get_by_role_and_label(Role::Tab, "Onglet Thèmes").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Appliquer le thème Néon").click();
+    h.run_steps(2);
+    let names = ["Démarrage (Néon)", "En direct (Néon)", "Pause (Néon)", "Fin (Néon)"];
+    {
+        let app = h.state();
+        assert_eq!(app.loaded.as_ref().unwrap().order.len(), scenes_before + 4);
+        for n in names {
+            assert!(app.loaded.as_ref().unwrap().order.iter().any(|o| o == n), "{n}");
+        }
+        assert_eq!(app.scene, "Démarrage (Néon)");
+        assert_eq!(app.alerts_ui.settings.accent, "#a855f7");
+        let doc = app.doc.as_ref().unwrap();
+        assert_eq!(doc.undo_label(), Some("Appliquer le thème Néon"));
+        let srcs = doc.coll.sources();
+        let fond = srcs.iter().find(|s| s.name == "Fond (Néon)").expect("fond");
+        assert!(fond.settings.get_string("url").ends_with("/theme/neon/demarrage?nom=Zo%C3%A9&min=5"));
+        assert!(srcs.iter().any(|s| s.name == "Boîte d'alertes (Néon)"));
+        assert!(srcs.iter().any(|s| s.name == "Générique de fin (Néon)"));
+    }
+    // Un seul « Annuler » retire tout, « Rétablir » le remet.
+    assert!(h.state_mut().doc.as_mut().unwrap().undo());
+    h.state_mut().refresh();
+    assert_eq!(h.state().loaded.as_ref().unwrap().order.len(), scenes_before);
+    assert!(h.state_mut().doc.as_mut().unwrap().redo());
+    h.state_mut().refresh();
+    assert_eq!(h.state().loaded.as_ref().unwrap().order.len(), scenes_before + 4);
+    h.state_mut().pick_scene("Démarrage (Néon)".into());
+    h.state_mut().alerts_ui.open = false;
+    let uuid_of = |h: &Harness<'static, App>, name: &str| {
+        h.state().doc.as_ref().unwrap().coll.sources().into_iter().find(|s| s.name == name).unwrap().uuid
+    };
+    let frame = |h: &Harness<'static, App>, uuid: &str| -> Option<(usize, usize, Vec<u8>)> {
+        let f = h.state().video.as_ref().unwrap().browser_frame(uuid)?;
+        let Pixels::Rgba8(px) = &f.pixels else { return None };
+        Some((f.width as usize, f.height as usize, px.to_vec()))
+    };
+    let wait = |h: &mut Harness<'static, App>, uuid: &str, what: &str, ok: &dyn Fn(usize, usize, &[u8]) -> bool| {
+        let start = std::time::Instant::now();
+        loop {
+            h.run_steps(1);
+            if let Some((w, hh, px)) = frame(h, uuid)
+                && ok(w, hh, &px)
+            {
+                return;
+            }
+            if start.elapsed().as_secs() >= 30 {
+                if let Some(d) = std::env::var_os("OBS_RS_TEST_SHOT_DIR")
+                    && let Some((w, hh, px)) = frame(h, uuid)
+                {
+                    let p = std::path::PathBuf::from(d).join("theme-echec.png");
+                    image::RgbaImage::from_raw(w as u32, hh as u32, px).unwrap().save(p).unwrap();
+                }
+                panic!("jamais vu : {what}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    let at = |w: usize, px: &[u8], x: usize, y: usize| -> [u8; 4] { px[(y * w + x) * 4..][..4].try_into().unwrap() };
+    let fond = uuid_of(&h, "Fond (Néon)");
+    // Coin sombre et opaque, titre clair au centre, compte à rebours cyan.
+    wait(&mut h, &fond, "fond du démarrage", &|w, hh, px| {
+        let c = at(w, px, 4, hh / 2);
+        let titre = (0..w)
+            .flat_map(|x| (hh * 35 / 100..hh / 2).map(move |y| (x, y)))
+            .filter(|&(x, y)| at(w, px, x, y)[..3].iter().all(|&v| v > 235))
+            .count();
+        let sous = (0..w)
+            .flat_map(|x| (hh / 2..hh * 65 / 100).map(move |y| (x, y)))
+            .filter(|&(x, y)| {
+                let p = at(w, px, x, y);
+                p[0] < 90 && p[1] > 180 && p[2] > 200
+            })
+            .count();
+        c[3] == 255 && c[..3].iter().all(|&v| v < 120) && titre > 2000 && sous > 300
+    });
+    let shot = |h: &Harness<'static, App>, uuid: &str, kind: &str| {
+        if let Some(d) = std::env::var_os("OBS_RS_TEST_SHOT_DIR")
+            && let Some((w, hh, px)) = frame(h, uuid)
+        {
+            let p = std::path::PathBuf::from(d).join(format!("theme-{kind}.png"));
+            image::RgbaImage::from_raw(w as u32, hh as u32, px).unwrap().save(p).unwrap();
+        }
+    };
+    let settle = |h: &mut Harness<'static, App>| {
+        if std::env::var_os("OBS_RS_TEST_SHOT_DIR").is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            h.run_steps(2);
+        }
+    };
+    settle(&mut h);
+    shot(&h, &fond, "demarrage");
+    h.state_mut().pick_scene("En direct (Néon)".into());
+    let habillage = uuid_of(&h, "Habillage (Néon)");
+    wait(&mut h, &habillage, "cadre de la caméra", &|w, _, px| {
+        let bord = at(w, px, 43, 850);
+        let dedans = at(w, px, 320, 850);
+        bord[3] > 240 && bord[0] > 100 && dedans[3] == 0
+    });
+    settle(&mut h);
+    shot(&h, &habillage, "direct");
+    if std::env::var_os("OBS_RS_TEST_SHOT_DIR").is_some() {
+        for (scene, name, kind) in [("Pause (Néon)", "Fond (Néon) 2", "pause"), ("Fin (Néon)", "Fond (Néon) 3", "fin")]
+        {
+            h.state_mut().pick_scene(scene.into());
+            let u = uuid_of(&h, name);
+            wait(&mut h, &u, scene, &|_, _, px| px[3] == 255);
+            settle(&mut h);
+            shot(&h, &u, kind);
+        }
+        for (i, t) in [(1, "Minuit"), (2, "Braise")] {
+            h.state_mut().apply_theme(i);
+            let u = uuid_of(&h, &format!("Fond ({t})"));
+            wait(&mut h, &u, t, &|_, _, px| px[3] == 255);
+            settle(&mut h);
+            shot(&h, &u, t);
+        }
+    }
+}

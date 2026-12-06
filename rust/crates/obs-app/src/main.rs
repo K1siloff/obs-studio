@@ -65,6 +65,7 @@ mod multiview;
 mod output_timer;
 mod outputs;
 mod overlay;
+mod overlay_themes;
 mod overlay_widgets;
 mod pages;
 mod plugin_manager;

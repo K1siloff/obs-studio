@@ -169,6 +169,26 @@ impl Doc {
         true
     }
 
+    /// Plusieurs modifications en une seule étape d'annulation `label`
+    /// (un thème qui ajoute ses scènes et ses sources).
+    pub fn batch<R>(&mut self, label: &str, f: impl FnOnce(&mut Self) -> R) -> R {
+        // Pile mise de côté : une pile pleine ne perd rien pendant `f`.
+        let saved = std::mem::take(&mut self.undo);
+        let before = self.coll.data.clone();
+        self.last_label.clear();
+        let r = f(self);
+        let changed = !self.undo.is_empty();
+        self.undo = saved;
+        if changed {
+            self.undo.push((label.to_owned(), before));
+            if self.undo.len() > UNDO_MAX {
+                self.undo.remove(0);
+            }
+            self.last_label = label.to_owned();
+        }
+        r
+    }
+
     /// Garde l'étape en cours ouverte (glisser qui dure) : les
     /// modifications suivantes s'y ajoutent et l'écriture attend la fin.
     pub fn hold(&mut self) {

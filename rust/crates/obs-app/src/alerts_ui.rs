@@ -33,6 +33,8 @@ pub(crate) struct AlertsUi {
     /// Listes (événements, générique) déjà données au serveur.
     published: bool,
     pub last_spin: Option<String>,
+    /// Onglet « Thèmes ».
+    pub theme: crate::overlay_themes::ThemeForm,
 }
 
 impl AlertsUi {
@@ -53,6 +55,7 @@ impl AlertsUi {
             was_live: false,
             published: false,
             last_spin: None,
+            theme: Default::default(),
         };
         if start {
             ui.restart();
@@ -163,6 +166,7 @@ struct Asks {
     test: Option<&'static str>,
     spin: bool,
     restart_credits: bool,
+    theme: Option<usize>,
 }
 
 impl App {
@@ -251,6 +255,7 @@ impl App {
         let live = self.streaming_active();
         let last_spin = self.alerts_ui.last_spin.clone();
         let mut asks = Asks::default();
+        let mut theme = std::mem::take(&mut self.alerts_ui.theme);
         egui::Window::new("Alertes et widgets")
             .open(&mut open)
             .collapsible(false)
@@ -302,8 +307,20 @@ impl App {
                             tab = i;
                         }
                     }
+                    let i = PAGES.len();
+                    let r = ui.selectable_label(tab == i, "Thèmes");
+                    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, tab == i, "Onglet Thèmes"));
+                    if r.clicked() {
+                        tab = i;
+                    }
                 });
                 ui.separator();
+                if tab >= PAGES.len() {
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        asks.theme = crate::overlay_themes::themes_tab(ui, &mut theme, base.is_some(), editable);
+                    });
+                    return;
+                }
                 let page = &PAGES[tab];
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     ui.label(RichText::new(page.help).small().color(ICON()));
@@ -341,6 +358,7 @@ impl App {
             ctx.copy_text(u);
         }
         let ui = &mut self.alerts_ui;
+        ui.theme = theme;
         ui.tab = tab;
         ui.settings = s;
         if asks.restart_credits {
@@ -362,6 +380,13 @@ impl App {
         }
         if let Some(p) = asks.add {
             self.add_overlay_source(p);
+        }
+        if let Some(t) = asks.theme {
+            let n = self.apply_theme(t).len();
+            if n > 0 {
+                let name = crate::overlay_themes::THEMES[t].name;
+                self.notify(format!("Thème {name} : {n} scènes ajoutées à la collection."));
+            }
         }
         if !open {
             self.alerts_ui.open = false;
