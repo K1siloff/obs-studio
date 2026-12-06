@@ -10,6 +10,11 @@
 //! d'abord rendu dans une texture intermédiaire, puis dessinée avec l'effet
 //! de mise à l'échelle choisi.
 
+pub mod effect;
+pub mod fx;
+
+pub use fx::{EffectNode, FxTex};
+
 use obs_scene::{Affine2, BlendType, ScaleFilter};
 use std::collections::HashMap;
 
@@ -98,6 +103,10 @@ pub enum Blend {
     /// Curseur monochrome de `cursor_draw` : INVDSTCOLOR, INVSRCALPHA /
     /// ONE, INVSRCALPHA (inverse ce qui est dessous).
     InvDstColor,
+    /// `gs_blend_function_separate` et `gs_blend_op` d'un script ou d'un
+    /// filtre (codes de `gs_blend_type` et `gs_blend_op_type`), ou
+    /// mélange coupé (`gs_enable_blending(false)`).
+    Funcs { enabled: bool, src_c: u8, dst_c: u8, src_a: u8, dst_a: u8, op: u8 },
 }
 
 /// Effet du dessin d'une texture.
@@ -152,12 +161,15 @@ enum Shader {
     /// `format_conversion.effect` : techniques « _Reverse » vers une
     /// texture étendue.
     Yuv,
+    /// Effet compilé (`Node::Effect`).
+    Effect,
 }
 
 impl Shader {
     fn entry(self) -> &'static str {
         match self {
             Shader::Solid => "fs_solid",
+            Shader::Effect => "main",
             Shader::Draw => "fs_draw",
             Shader::Bicubic => "fs_bicubic",
             Shader::Lanczos => "fs_lanczos",
@@ -279,6 +291,8 @@ pub enum Node {
     Transition(Box<Transition>),
     /// Filtre vidéo (`obs_source_process_filter_begin` / `_end`).
     Filter(Box<Filter>),
+    /// Dessin avec un effet compilé (scripts, filtres de shaders).
+    Effect(Box<fx::EffectNode>),
 }
 
 /// Effet de base d'un filtre de mise à l'échelle.
@@ -476,6 +490,39 @@ fn blend_state(b: Blend) -> wgpu::BlendState {
     use wgpu::{BlendComponent as C, BlendFactor as F, BlendOperation as O};
     let comp = |src, dst, op| C { src_factor: src, dst_factor: dst, operation: op };
     match b {
+        Blend::Funcs { enabled: false, .. } => wgpu::BlendState::REPLACE,
+        Blend::Funcs { src_c, dst_c, src_a, dst_a, op, .. } => {
+            // `gs_blend_type` : ZERO, ONE, SRCCOLOR, INVSRCCOLOR, SRCALPHA,
+            // INVSRCALPHA, DSTCOLOR, INVDSTCOLOR, DSTALPHA, INVDSTALPHA,
+            // SRCALPHASAT.
+            let f = |c: u8| match c {
+                0 => F::Zero,
+                1 => F::One,
+                2 => F::Src,
+                3 => F::OneMinusSrc,
+                4 => F::SrcAlpha,
+                5 => F::OneMinusSrcAlpha,
+                6 => F::Dst,
+                7 => F::OneMinusDst,
+                8 => F::DstAlpha,
+                9 => F::OneMinusDstAlpha,
+                _ => F::SrcAlphaSaturated,
+            };
+            let o = match op {
+                1 => O::Subtract,
+                2 => O::ReverseSubtract,
+                3 => O::Min,
+                4 => O::Max,
+                _ => O::Add,
+            };
+            // `Min` / `Max` : facteurs ONE imposés par wgpu (ignorés par D3D).
+            let (sc, dc, sa, da) = if matches!(o, O::Min | O::Max) {
+                (F::One, F::One, F::One, F::One)
+            } else {
+                (f(src_c), f(dst_c), f(src_a), f(dst_a))
+            };
+            wgpu::BlendState { color: comp(sc, dc, o), alpha: comp(sa, da, o) }
+        }
         Blend::Straight => wgpu::BlendState {
             color: comp(F::SrcAlpha, F::OneMinusSrcAlpha, O::Add),
             alpha: comp(F::One, F::OneMinusSrcAlpha, O::Add),
@@ -607,6 +654,7 @@ pub struct Engine {
     /// Textures intermédiaires réutilisées d'une image à l'autre.
     pool: Vec<Texture>,
     blank: Texture,
+    fx: fx::FxCache,
 }
 
 impl Engine {
@@ -719,6 +767,7 @@ impl Engine {
             blank_3d,
             pool: Vec::new(),
             blank,
+            fx: Default::default(),
         }
     }
 
@@ -1053,7 +1102,17 @@ impl Engine {
         let mut passes: Vec<Pass> = Vec::new();
         let mut uniforms: Vec<Uniforms> = Vec::new();
         let mut layers: Vec<(u32, u32, bool)> = Vec::new();
-        record(nodes, None, (target.width, target.height), target.hdr, &mut passes, &mut uniforms, &mut layers);
+        let mut fxd: Vec<fx::FxDraw> = Vec::new();
+        record(
+            nodes,
+            None,
+            (target.width, target.height),
+            target.hdr,
+            &mut passes,
+            &mut uniforms,
+            &mut layers,
+            &mut fxd,
+        );
 
         // Textures intermédiaires : une par calque de cette image.
         while self.pool.len() < layers.len() {
@@ -1080,9 +1139,14 @@ impl Engine {
         // Pipelines d'abord (emprunt mutable), puis l'encodage.
         for p in &passes {
             for d in &p.draws {
-                self.pipeline(d.shader, d.blend, d.srgb, p.hdr);
+                if d.shader == Shader::Effect {
+                    self.fx_prepare(&fxd[d.uniform], d.blend, d.srgb, p.hdr);
+                } else {
+                    self.pipeline(d.shader, d.blend, d.srgb, p.hdr);
+                }
             }
         }
+        let fx_res: Vec<Option<fx::FxRes>> = fxd.iter().map(|d| self.fx_resources(d)).collect();
         let blank_lut = self.blank.view(false);
         let mut encoder =
             self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("obs-video") });
@@ -1091,7 +1155,7 @@ impl Engine {
                 None => target.view(p.srgb),
                 Some(i) => self.pool[i].view(p.srgb),
             };
-            let groups: Vec<wgpu::BindGroup> = p
+            let groups: Vec<Option<wgpu::BindGroup>> = p
                 .draws
                 .iter()
                 .map(|d| {
@@ -1111,7 +1175,11 @@ impl Engine {
                         },
                         _ => &self.blank_3d,
                     };
-                    self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    if d.shader == Shader::Effect {
+                        let res = fx_res[d.uniform].as_ref()?;
+                        return self.fx_bind_group(&fxd[d.uniform], res, &of);
+                    }
+                    Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: None,
                         layout: &self.layout,
                         entries: &[
@@ -1145,7 +1213,7 @@ impl Engine {
                                 }),
                             },
                         ],
-                    })
+                    }))
                 })
                 .collect();
             let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1162,6 +1230,13 @@ impl Engine {
                 ..Default::default()
             });
             for (d, g) in p.draws.iter().zip(&groups) {
+                let Some(g) = g else { continue };
+                if d.shader == Shader::Effect {
+                    if let Some(res) = &fx_res[d.uniform] {
+                        self.fx_draw(&mut rp, &fxd[d.uniform], res, g, d.blend, d.srgb, p.hdr);
+                    }
+                    continue;
+                }
                 rp.set_pipeline(&self.pipelines[&(d.shader, d.blend, d.srgb && !p.hdr, p.hdr)]);
                 rp.set_bind_group(0, g, &[(d.uniform as u64 * UNIFORM_STRIDE) as u32]);
                 rp.draw(0..4, 0..1);
@@ -1280,6 +1355,7 @@ pub struct Readback {
 
 /// Parcourt l'arbre : les calques sont enregistrés (et rendus) avant la
 /// passe qui les dessine.
+#[allow(clippy::too_many_arguments)]
 fn record(
     nodes: &[Node],
     target: Option<usize>,
@@ -1288,23 +1364,51 @@ fn record(
     passes: &mut Vec<Pass>,
     uniforms: &mut Vec<Uniforms>,
     layers: &mut Vec<(u32, u32, bool)>,
+    fx: &mut Vec<fx::FxDraw>,
 ) {
     // Calques d'abord.
     let mut layer_index: Vec<Option<usize>> = Vec::with_capacity(nodes.len());
     // Transitions : textures de A, de B et du cache.
     let mut trans_index: Vec<(Src, Src, Src)> = Vec::with_capacity(nodes.len());
+    // Effets : textures de chaque paramètre (rendus à part d'abord).
+    let mut fx_srcs: Vec<Vec<(String, Src)>> = Vec::with_capacity(nodes.len());
     for n in nodes {
+        let mut srcs = Vec::new();
+        if let Node::Effect(e) = n {
+            for (name, t, _) in &e.textures {
+                let s = match t {
+                    FxTex::Tex(id) => Src::Tex(*id),
+                    FxTex::Nodes { width, height, nodes: children } => {
+                        let i = layers.len();
+                        layers.push((*width, *height, false));
+                        record(
+                            children,
+                            Some(i),
+                            ((*width).max(1), (*height).max(1)),
+                            false,
+                            passes,
+                            uniforms,
+                            layers,
+                            fx,
+                        );
+                        Src::Layer(i)
+                    }
+                };
+                srcs.push((name.clone(), s));
+            }
+        }
+        fx_srcs.push(srcs);
         if let Node::Layer(l) = n {
             let i = layers.len();
             layers.push((l.width, l.height, false));
-            record(&l.children, Some(i), (l.width.max(1), l.height.max(1)), false, passes, uniforms, layers);
+            record(&l.children, Some(i), (l.width.max(1), l.height.max(1)), false, passes, uniforms, layers, fx);
             layer_index.push(Some(i));
             trans_index.push((Src::None, Src::None, Src::None));
         } else if let Node::Filter(f) = n {
             let i = layers.len();
             layers.push((f.in_width, f.in_height, f.hdr_in));
             let in_size = (f.in_width.max(1), f.in_height.max(1));
-            record(&f.input, Some(i), in_size, f.hdr_in, passes, uniforms, layers);
+            record(&f.input, Some(i), in_size, f.hdr_in, passes, uniforms, layers, fx);
             // Mappage tonal en sortie (`DrawTonemap`) : l'effet est d'abord
             // dessiné tel quel dans une texture étendue de sa taille.
             if f.tonemap {
@@ -1324,7 +1428,7 @@ fn record(
                 Some(children) => {
                     let i = layers.len();
                     layers.push((tr.width, tr.height, false));
-                    record(children, Some(i), (tr.width.max(1), tr.height.max(1)), false, passes, uniforms, layers);
+                    record(children, Some(i), (tr.width.max(1), tr.height.max(1)), false, passes, uniforms, layers, fx);
                     Src::Layer(i)
                 }
                 None => Src::None,
@@ -1354,8 +1458,25 @@ fn record(
         uv: [0.0, 0.0, 1.0, 1.0],
         ..Default::default()
     };
-    for ((n, li), (ta, tb, tm)) in nodes.iter().zip(layer_index).zip(trans_index) {
+    for (((n, li), (ta, tb, tm)), srcs) in nodes.iter().zip(layer_index).zip(trans_index).zip(fx_srcs) {
         match n {
+            Node::Effect(e) => {
+                fx.push(fx::FxDraw { node: (**e).clone(), srcs, view_proj: fx::view_proj(&e.xf, size) });
+                let d = DrawCmd {
+                    shader: Shader::Effect,
+                    blend: e.blend,
+                    srgb: e.srgb,
+                    samp: Samp::Linear,
+                    src: Src::None,
+                    uniform: fx.len() - 1,
+                    tex_srgb: e.srgb,
+                    src_b: Src::None,
+                    src_l: Src::None,
+                    src_v: Src::None,
+                    b_srgb: false,
+                };
+                push(passes, e.srgb, d);
+            }
             Node::Solid { xf, width, height, color, blend, srgb } => {
                 let mut u = base(xf, *width, *height);
                 u.color = *color;

@@ -1136,6 +1136,10 @@ fn transformed(nodes: Vec<Node>, m: &Affine2) -> Vec<Node> {
                 f.xf = f.xf.then(m);
                 Node::Filter(f)
             }
+            Node::Effect(mut e) => {
+                e.xf = e.xf.then(m);
+                Node::Effect(e)
+            }
         })
         .collect()
 }

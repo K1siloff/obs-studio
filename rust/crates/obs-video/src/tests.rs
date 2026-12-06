@@ -924,3 +924,123 @@ fn effet_opaque_et_curseur_inverse() {
     let img = e.read(&t2);
     assert_eq!((px(&img, 2, 0, 0)[3], px(&img, 2, 1, 0)[3]), (128, 0), "alpha de WGC");
 }
+
+fn obs_effect(rel: &str) -> std::sync::Arc<crate::effect::Effect> {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").join(rel);
+    std::sync::Arc::new(crate::effect::create_from_file(&p.to_string_lossy()).unwrap())
+}
+
+fn fx_node(
+    effect: &std::sync::Arc<crate::effect::Effect>,
+    key: u64,
+    tech: &str,
+    xf: Affine2,
+    w: f32,
+    h: f32,
+) -> crate::EffectNode {
+    let technique = effect.techniques.iter().position(|t| t.name == tech).unwrap();
+    crate::EffectNode {
+        effect: effect.clone(),
+        key,
+        technique,
+        pass: 0,
+        values: Vec::new(),
+        textures: Vec::new(),
+        xf,
+        width: w,
+        height: h,
+        flip: 0,
+        blend: Blend::Straight,
+        srgb: false,
+    }
+}
+
+/// Image de test 4×4 aux couleurs variées, alpha compris.
+fn motif() -> Vec<u8> {
+    (0..16u32)
+        .flat_map(|i| [(i * 16) as u8, (255 - i * 9) as u8, (i * 37 % 256) as u8, if i % 5 == 0 { 128 } else { 255 }])
+        .collect()
+}
+
+#[test]
+fn effet_default_comme_le_dessin_natif() {
+    let Some(mut e) = engine() else { return };
+    let fx = obs_effect("libobs/data/default.effect");
+    e.upload(7, 4, 4, &motif());
+    let xf = translate(3.0, 2.0);
+    let native = e.create_target(10, 8);
+    e.render(
+        &native,
+        &[Node::Texture { xf, width: 4.0, height: 4.0, tex: 7, blend: Blend::Straight, srgb: false, point: false }],
+    );
+    let mut n = fx_node(&fx, 1, "Draw", xf, 4.0, 4.0);
+    n.textures.push(("image".into(), crate::FxTex::Tex(7), false));
+    let custom = e.create_target(10, 8);
+    e.render(&custom, &[Node::Effect(Box::new(n))]);
+    assert_eq!(e.read(&custom), e.read(&native));
+}
+
+#[test]
+fn effet_solid_et_valeurs() {
+    let Some(mut e) = engine() else { return };
+    let fx = obs_effect("libobs/data/solid.effect");
+    let mut n = fx_node(&fx, 2, "Solid", translate(2.0, 1.0), 3.0, 2.0);
+    let color: Vec<u8> = [1.0f32, 0.0, 0.0, 1.0].iter().flat_map(|f| f.to_le_bytes()).collect();
+    n.values.push(("color".into(), color));
+    let t = e.create_target(8, 4);
+    e.render(&t, &[Node::Effect(Box::new(n))]);
+    let img = e.read(&t);
+    assert_eq!(px(&img, 8, 1, 1), [0, 0, 0, 0]);
+    assert_eq!(px(&img, 8, 2, 1), [255, 0, 0, 255]);
+    assert_eq!(px(&img, 8, 4, 2), [255, 0, 0, 255]);
+    assert_eq!(px(&img, 8, 5, 2), [0, 0, 0, 0]);
+    assert_eq!(px(&img, 8, 4, 3), [0, 0, 0, 0]);
+}
+
+#[test]
+fn effet_ecrit_par_un_script() {
+    let Some(mut e) = engine() else { return };
+    // HLSL d'OBS : mul, lerp, saturate, fmod, sincos, bool, tableau.
+    let src = r#"
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float amount = 0.5;
+uniform bool invert;
+uniform float4 tint = {1.0, 0.5, 0.25, 1.0};
+sampler_state pt { Filter = Point; AddressU = Clamp; AddressV = Clamp; };
+struct VertData { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+VertData VSMain(VertData v)
+{
+	VertData o;
+	o.pos = mul(float4(v.pos.xyz, 1.0), ViewProj);
+	o.uv = v.uv;
+	return o;
+}
+float4 PSMain(VertData v) : TARGET
+{
+	float4 c = image.Sample(pt, v.uv);
+	float s, k;
+	sincos(0.0, s, k);
+	float3 rgb = invert ? (1.0 - c.rgb) : c.rgb;
+	rgb = lerp(rgb, rgb * tint.rgb, amount * k + s);
+	return float4(saturate(rgb + fmod(-0.5, 1.0) + 0.5), c.a);
+}
+technique Draw { pass { vertex_shader = VSMain(v); pixel_shader = PSMain(v); } }
+"#;
+    let fx = std::sync::Arc::new(crate::effect::create(src, "script", &|_| None).unwrap());
+    e.upload(9, 2, 1, &[200, 100, 40, 255, 0, 255, 0, 255]);
+    let mut n = fx_node(&fx, 3, "Draw", Affine2::IDENTITY, 2.0, 1.0);
+    n.textures.push(("image".into(), crate::FxTex::Tex(9), false));
+    n.values.push(("invert".into(), 1i32.to_le_bytes().to_vec()));
+    let t = e.create_target(2, 1);
+    e.render(&t, &[Node::Effect(Box::new(n))]);
+    let img = e.read(&t);
+    // inverse (55, 155, 215) puis mélange à 50 % avec ×(1, 0,5, 0,25) ;
+    // fmod(-0,5, 1) = -0,5 (HLSL) annulé par + 0,5.
+    let f = |c: f32, k: f32| ((c / 255.0) * (1.0 - 0.5 + 0.5 * k) * 255.0).round() as u8;
+    let want = [f(55.0, 1.0), f(155.0, 0.5), f(215.0, 0.25), 255];
+    let got = px(&img, 2, 0, 0);
+    for i in 0..4 {
+        assert!((got[i] as i32 - want[i] as i32).abs() <= 1, "{got:?} / {want:?}");
+    }
+}
