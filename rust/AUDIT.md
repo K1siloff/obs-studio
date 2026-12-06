@@ -237,7 +237,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Widgets : objectifs, liste d'événements, chat à l'écran, compteur, crédits, roue, mur d'emotes | Fait | Outils > « Alertes et widgets », un onglet par page servie en local (`overlay_widgets.rs`), ajoutée en un clic comme source Navigateur ; les pages reçoivent le direct par WebSocket (pas de flux SSE : Chromium n'en garde que 6 par hôte). Chat à l'écran (couleurs des pseudos, emotes Twitch, Kick, 7TV, BTTV, FFZ, messages supprimés ou chat vidé retirés, disparition réglable) ; liste des derniers événements ; objectif d'abonnements (offerts compris) ou de bits qui avance tout seul ; compteur changé dans la fenêtre ou par une commande du chat (streamer et modérateurs) ; générique de fin qui défile les abonnés, réabonnés, offerts, raids et bits depuis le début du direct ; roue tirée au hasard par le logiciel (la page tourne jusqu'à la case tirée) ; mur d'emotes. Taille du texte et couleurs communes, réglages dans `alertes.json`. Essayé avec le vrai CEF d'OBS, les 7 pages ouvertes ensemble et vérifiées pixel par pixel. Les follows et les dons viendront avec le compte du site |
 | Thèmes / overlays prêts à l'emploi | Fait | Onglet « Thèmes » d'Alertes et widgets (`overlay_themes.rs`) : Néon (lueurs), Minuit (ciel étoilé), Braise (étincelles). Un thème ajoute quatre scènes en une seule étape d'annulation : Démarrage (titre, compte à rebours relancé quand la scène passe à l'antenne, pseudo, chat), En direct (habillage transparent : pastille « En direct », cadre de la caméra en dégradé, plaque du pseudo, alertes et objectif), Pause (et chat), Fin (générique). Pages animées servies en local, à l'échelle du canevas ; couleurs des alertes et widgets prises au thème si on le veut. Essayé avec le vrai CEF d'OBS : scènes, sources, annuler / rétablir, rendu des quatre pages vérifié |
 | Tableau de bord, mode performance | Fait | Page « Tableau de bord » de la barre latérale (`dashboard.rs`) : durée du direct et de l'enregistrement, débit envoyé, images perdues, boutons direct et enregistrement, bilan du direct (nouveaux abonnés, réabonnements, offerts, bits, raids, objectif), activité et chat. Mode performance (Afficher, ou case du tableau de bord ; `ObsRsPerformanceMode` dans user.ini) : plus aucun aperçu (éditeur, mode studio, vertical), le direct, l'enregistrement et les projecteurs continuent ; vérifié par le moteur (plus aucune cible rendue), et « Quitter le mode performance » le rallume. Les spectateurs et follows viendront avec le compte du site |
-| Moments forts (highlighter), clips | Absent | |
+| Moments forts (highlighter), clips | Fait | Page « Moments forts » de la barre latérale (`highlights.rs`) : chaque sauvegarde du tampon de relecture s'ajoute à la liste (et « Ajouter des clips… » pour d'autres vidéos), gardée dans `moments.json`. Chaque clip a sa vignette, sa durée, une case pour le garder, son début et sa fin, et se range plus haut ou plus bas. « Assembler la vidéo » décode les morceaux gardés et les réencode en un seul MP4 (H.264 et AAC), placés à l'image près, son rééchantillonné si besoin ; progression et arrêt. Essayé : deux clips coupés puis assemblés, vidéo relue image par image (couleurs, durée, nombre d'images, son) |
 | Collab Cam | Absent | |
 | Mixeur par scène (demandé) | Fait | bouton « lier » sur chaque tranche : la scène au programme retient le volume de la source (rangé dans « private_settings » de la scène, qu'OBS garde sans le lire) ; quand une autre scène passe au programme (clic, raccourci, transition du mode studio), ses sources liées glissent vers leur volume en fondu (courbe du curseur, accélère puis ralentit), sans étape d'annulation ; durée du fondu par scène dans Options du mixeur (par défaut celle de la transition) ; toucher le curseur pendant un fondu l'arrête, et une source liée garde le nouveau volume |
 
@@ -322,13 +322,13 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 8. Paramètres | 10 | 0 | 0 | 10 |
 | 9. Fenêtres et dialogues d'OBS | 16 | 0 | 1 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 14 | 0 | 2 | 16 |
-| 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 11 | 0 | 2 | 13 |
+| 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 12 | 0 | 1 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 3 | 3 | 10 | 16 |
 | 13. Fond (fiabilité, distribution) | 8 | 0 | 3 | 11 |
 | 14. Motion design | 18 | 0 | 0 | 18 |
-| **Ensemble** | **181** | **6** | **20** | **207** |
+| **Ensemble** | **182** | **6** | **19** | **207** |
 
-Sur 207 fonctions : 181 faites (87 %), 6 partielles (3 %), 20 absentes (10 %).
+Sur 207 fonctions : 182 faites (88 %), 6 partielles (3 %), 19 absentes (9 %).
 
 ## Ordre de travail
 

@@ -45,6 +45,7 @@ mod filters_dialog;
 mod filters_ui;
 mod golive;
 mod help;
+mod highlights;
 mod importers;
 mod interaction;
 mod item_color;
@@ -308,6 +309,8 @@ pub(crate) enum Page {
     Account,
     /// Tableau de bord du direct.
     Dashboard,
+    /// Moments forts (clips du tampon de relecture).
+    Highlights,
 }
 
 struct App {
@@ -583,6 +586,8 @@ struct App {
     vertical: vertical::VerticalUi,
     /// Boîte d'alertes et son serveur local d'overlays.
     alerts_ui: alerts_ui::AlertsUi,
+    /// Moments forts.
+    highlights: highlights::Highlights,
     replay_ui: replay_ui::ReplayUi,
     vcam_ui: vcam_ui::VcamUi,
     media_ctl: media_ui::MediaCtl,
@@ -625,6 +630,7 @@ impl App {
             app.ws_load();
             // Overlays (boîte d'alertes) servis en local.
             app.alerts_ui = alerts_ui::AlertsUi::new(true);
+            app.highlights = highlights::Highlights::new(true);
         }
         app
     }
@@ -870,6 +876,7 @@ impl App {
             stream_ui: streaming_ui::StreamUi::default(),
             vertical: vertical::VerticalUi::default(),
             alerts_ui: alerts_ui::AlertsUi::new(false),
+            highlights: highlights::Highlights::new(false),
             replay_ui: replay_ui::ReplayUi::default(),
             vcam_ui: vcam_ui::VcamUi::default(),
             media_ctl: media_ui::MediaCtl::default(),
@@ -1382,6 +1389,11 @@ impl App {
         {
             self.page = Page::Dashboard;
         }
+        if nav_item(ui, open, icon::FILM_STRIP, "Moments forts", self.page == Page::Highlights, "Moments forts")
+            .clicked()
+        {
+            self.page = Page::Highlights;
+        }
         if nav_item(ui, open, icon::CHART_LINE, "Statistiques", self.page == Page::Stats, "Statistiques").clicked() {
             self.page = Page::Stats;
         }
@@ -1577,6 +1589,7 @@ impl eframe::App for App {
         self.streaming_tick(&ctx);
         self.vertical_tick(&ctx);
         self.alerts_tick();
+        self.highlights_tick(&ctx);
         self.replay_tick(&ctx);
         self.vcam_tick(&ctx);
         self.media_tick();
@@ -1707,6 +1720,11 @@ impl eframe::App for App {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::same(24)))
                     .show(ui, |ui| self.settings_page(ui));
+            }
+            Page::Highlights => {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::same(24)))
+                    .show(ui, |ui| self.highlights_page(ui));
             }
             Page::Dashboard => {
                 egui::CentralPanel::default()

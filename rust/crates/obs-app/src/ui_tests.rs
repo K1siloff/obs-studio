@@ -8586,3 +8586,122 @@ fn mode_performance_et_tableau_de_bord() {
     h.run_steps(3);
     assert!(rendered(&h) > before, "l'aperçu repart");
 }
+
+/// Moments forts réels : deux clips de 2 s (rouge puis bleu, avec un son)
+/// listés avec leur vignette et leur durée ; on garde 0,5 à 1,5 s du
+/// premier et 0 à 1 s du second, « Assembler la vidéo » écrit un MP4 de
+/// 2 s, relu image par image : rouge pendant 1 s, puis bleu, son compris.
+#[test]
+fn moments_forts_reels() {
+    use egui::accesskit::Role;
+    use obs_platform::encode::{AudioSpec, ColorSpace, MediaFrame, MediaReader, Spec, VideoSpec, Writer};
+    let Some(bin) = crate::replay::bin_dir() else {
+        eprintln!("FFmpeg d'OBS absent : test sauté");
+        return;
+    };
+    let dir = fixture();
+    let clip = |name: &str, rgb: [u8; 3]| {
+        let path = dir.join(name);
+        let spec = Spec {
+            url: path.to_string_lossy().into_owned(),
+            format: None,
+            muxer: String::new(),
+            video: Some(VideoSpec {
+                codec: "libx264".into(),
+                width: 128,
+                height: 72,
+                fps: (30, 1),
+                options: vec![("preset".into(), "veryfast".into()), ("g".into(), "60".into())],
+                color: ColorSpace::Bt709,
+                full_range: false,
+                pix_fmt: "yuv420p".into(),
+            }),
+            audio: vec![AudioSpec {
+                codec: "aac".into(),
+                sample_rate: 48000,
+                channels: 2,
+                bitrate: 160,
+                title: String::new(),
+                options: Vec::new(),
+            }],
+        };
+        let mut w = Writer::open(&bin, &spec).unwrap();
+        for f in 0..60 {
+            w.video(&[rgb[0], rgb[1], rgb[2], 255].repeat(128 * 72), 128, 72, f).unwrap();
+        }
+        let tone: Vec<f32> =
+            (0..96000).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 48000.0).sin() * 0.5).collect();
+        for k in 0..20 {
+            let part = &tone[k * 4800..(k + 1) * 4800];
+            w.audio(0, &[part, part], (k * 4800) as i64).unwrap();
+        }
+        w.finish().unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let (a, b) = (clip("rouge.mkv", [255, 0, 0]), clip("bleu.mkv", [0, 0, 255]));
+    let out = dir.join("moments.mp4");
+    let mut h = harness(&dir);
+    {
+        let hl = &mut h.state_mut().highlights;
+        hl.add(&a);
+        hl.add(&b);
+        hl.add(&a);
+        hl.out = out.to_string_lossy().into_owned();
+    }
+    assert_eq!(h.state().highlights.clips.len(), 2, "un clip n'est ajouté qu'une fois");
+    h.get_by_role_and_label(Role::Button, "Moments forts").click();
+    let start = std::time::Instant::now();
+    while h.state().highlights.clips.iter().any(|c| c.duration <= 0.0) {
+        h.run_steps(1);
+        assert!(start.elapsed().as_secs() < 20, "durées jamais lues");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    for c in &h.state().highlights.clips {
+        assert!((c.duration - 2.0).abs() < 0.1, "durée {}", c.duration);
+    }
+    {
+        let c = &mut h.state_mut().highlights.clips;
+        (c[0].start, c[0].end) = (0.5, 1.5);
+        (c[1].start, c[1].end) = (0.0, 1.0);
+    }
+    h.run_steps(3);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        h.run_steps(2);
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_role_and_label(Role::Button, "Assembler la vidéo").click();
+    let start = std::time::Instant::now();
+    while h.state().highlights.result.is_none() {
+        h.run_steps(1);
+        assert!(start.elapsed().as_secs() < 60, "assemblage jamais fini");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(h.state().highlights.result, Some(Ok(out.to_string_lossy().into_owned())));
+    let mut r = MediaReader::open(&bin, &out.to_string_lossy(), "", "", None).unwrap();
+    let d = r.duration_us() as f64 / 1e6;
+    assert!((d - 2.0).abs() < 0.15, "durée {d}");
+    let mut frames = Vec::new();
+    while let Some(f) = r.next(true) {
+        if let MediaFrame::Video { rgba, pts, .. } = f {
+            frames.push((pts.unwrap_or(0) as f64 / 1e9, [rgba[0], rgba[1], rgba[2]]));
+        }
+    }
+    assert!((58..=62).contains(&frames.len()), "{} images", frames.len());
+    let red = |c: [u8; 3]| c[0] > 200 && c[2] < 60;
+    let blue = |c: [u8; 3]| c[2] > 200 && c[0] < 60;
+    for (t, c) in &frames {
+        if *t < 0.95 {
+            assert!(red(*c), "rouge attendu à {t:.2} s : {c:?}");
+        } else if *t > 1.05 {
+            assert!(blue(*c), "bleu attendu à {t:.2} s : {c:?}");
+        }
+    }
+    let mut samples = 0usize;
+    while let Some(f) = r.next(false) {
+        if let MediaFrame::Audio { planes, .. } = f {
+            samples += planes[0].len();
+        }
+    }
+    assert!((90_000..=100_000).contains(&samples), "{samples} échantillons");
+}

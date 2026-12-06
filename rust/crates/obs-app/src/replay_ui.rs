@@ -129,6 +129,8 @@ impl App {
     fn announce_replay(&mut self, path: &str, p: &replay::ReplayPlan) {
         self.notify(format!("Tampon de relecture sauvegardé dans '{path}'"));
         self.replay_ui.last = Some(path.to_owned());
+        // Le clip rejoint les moments forts.
+        self.highlights.add(path);
         // `OBS_FRONTEND_EVENT_REPLAY_BUFFER_SAVED`.
         self.ws_output("ReplayBufferSaved", serde_json::json!({"savedReplayPath": path}));
         // `AutoRemux` : conteneur gardé pour un fMP4 / fMOV, MOV pour
