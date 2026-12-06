@@ -55,6 +55,7 @@ mod multiview;
 mod output_timer;
 mod outputs;
 mod pages;
+mod plugin_manager;
 mod preview;
 mod preview_guides;
 mod preview_zoom;
@@ -488,6 +489,13 @@ struct App {
     tray: Option<tray::Tray>,
     /// Fenêtre « Convertir des enregistrements ».
     remux: Option<remux::RemuxDialog>,
+    /// Outils > Gestionnaire de plugins ouvert.
+    plugins: Option<plugin_manager::PluginWindow>,
+    /// Emplacements des plugins (ceux de l'ordinateur si `None` ; un dossier
+    /// de test dans les tests).
+    plugin_locations: Option<plugin_manager::Locations>,
+    /// OBS à relancer dès qu'il sera fermé (plugins changés).
+    restart_obs: bool,
     /// « Ajouter une Source » ouvert.
     add_source: Option<source_select::SourceSelect>,
     /// Vignettes des sources (`ThumbnailManager`).
@@ -754,6 +762,9 @@ impl App {
             },
             remux: None,
             add_source: None,
+            plugins: None,
+            plugin_locations: None,
+            restart_obs: false,
             thumbs: source_select::Thumbs::default(),
             missing: None,
             ctx_cache: None,
@@ -1527,6 +1538,7 @@ impl eframe::App for App {
         }
         self.missing_window(&ctx);
         self.add_source_window(&ctx);
+        self.plugin_manager_window(&ctx);
         self.context_dialogs(&ctx);
         self.recording_dialogs(&ctx);
         self.streaming_dialogs(&ctx);
@@ -1547,6 +1559,13 @@ impl eframe::App for App {
             // OBS fermé : il a réécrit ses fichiers, tout est relu.
             if was && !self.obs_open {
                 self.reload_from_disk();
+                // Gestionnaire de plugins : OBS redémarre avec ses plugins.
+                if std::mem::take(&mut self.restart_obs) {
+                    match switch::launch_obs(&[]) {
+                        Ok(()) => log::info!("OBS restarted to apply plugin changes"),
+                        Err(e) => self.notify(format!("OBS n'a pas pu être relancé : {e}")),
+                    }
+                }
             }
         }
         // Blocs détachés : chacun dans sa fenêtre, quelle que soit la page.

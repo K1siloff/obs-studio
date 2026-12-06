@@ -5580,3 +5580,82 @@ fn glisser_une_source_du_dialogue() {
     assert!(h.state().add_source.is_some());
     assert_eq!(items(&saved(&mut h, &dir), "A"), ["Fond", "Titre", "Fond"]);
 }
+
+/// Outils > Gestionnaire de plugins : plugins installés (dont un ancien
+/// emplacement), en erreur au dernier lancement d'OBS, manquants ; un
+/// plugin désactivé et un manquant retiré, puis « Enregistrer » écrit
+/// `modules.json` comme OBS.
+#[test]
+fn gestionnaire_de_plugins() {
+    use crate::plugin_manager::{Locations, ModuleInfo, config_path, file_text, load};
+    let dir = fixture();
+    let m = |name: &str, display: &str, version: &str, enabled: bool| ModuleInfo {
+        display_name: display.into(),
+        module_name: name.into(),
+        id: String::new(),
+        version: version.into(),
+        enabled,
+        enabled_at_launch: enabled,
+        sources: vec![format!("{name}_source")],
+        outputs: Vec::new(),
+        encoders: Vec::new(),
+        services: Vec::new(),
+    };
+    let modules = vec![
+        m("obs-shaderfilter", "obs-shaderfilter", "2.6.1", true),
+        m("StreamDeckPlugin", "Stream Deck", "", true),
+        m("ancien-plugin", "", "", false),
+        m("plugin-perdu", "Plugin perdu", "1.0", true),
+    ];
+    let path = config_path(&dir);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, file_text(&modules)).unwrap();
+    std::fs::create_dir_all(dir.join("logs")).unwrap();
+    std::fs::write(
+        dir.join("logs/2026-12-06 10-00-00.txt"),
+        "10:00:00.000: ---------------------------------\n\
+         10:00:00.001: Module 'C:/ProgramData/obs-studio/plugins/casse/bin/64bit/casse.dll' not loaded\n\
+         10:00:00.002: ---------------------------------\n\
+         10:00:00.003:   Loaded Modules:\n",
+    )
+    .unwrap();
+    let pd = dir.join("ProgramData/obs-studio/plugins");
+    let inst = dir.join("obs-studio/obs-plugins/64bit");
+    std::fs::create_dir_all(pd.join("StreamDeckPlugin/bin/64bit")).unwrap();
+    std::fs::create_dir_all(&inst).unwrap();
+    std::fs::write(pd.join("StreamDeckPlugin/bin/64bit/StreamDeckPlugin.dll"), b"").unwrap();
+    std::fs::write(inst.join("obs-shaderfilter.dll"), b"").unwrap();
+    std::fs::write(inst.join("ancien-plugin.dll"), b"").unwrap();
+    let mut h = harness_dt(&dir, 0.05);
+    h.state_mut().plugin_locations =
+        Some(Locations { program_data: Some(pd), legacy_install: Some(inst), ..Default::default() });
+    h.get_by_label("Outils").click();
+    h.run_steps(2);
+    h.get_by_label("Gestionnaire de plugins").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Erreurs").is_some());
+    assert!(h.query_by_label("Manquants").is_some());
+    assert!(h.query_by_label("casse").is_some(), "échec du dernier lancement d'OBS");
+    assert_eq!(h.query_all_by_label("Ancien").count(), 3);
+    // Désactiver Stream Deck : OBS devra redémarrer.
+    h.get_by_label("Activer le plugin Stream Deck").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("doit être redémarré").is_some());
+    // La corbeille du plugin manquant, au bas de la liste.
+    h.get_by_label("Supprimer").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Supprimer").click();
+    h.run_steps(2);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.run_steps(2);
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Enregistrer").click();
+    h.run_steps(3);
+    assert!(h.state().plugins.is_none());
+    let saved = load(&path);
+    let names: Vec<(&str, bool)> = saved.iter().map(|m| (m.module_name.as_str(), m.enabled)).collect();
+    assert_eq!(names, [("obs-shaderfilter", true), ("StreamDeckPlugin", false), ("ancien-plugin", false)]);
+    assert_eq!(saved[1].sources, ["StreamDeckPlugin_source"]);
+    assert!(h.state().notice.as_ref().is_some_and(|(t, _)| t.contains("prochain lancement d'OBS")));
+}
