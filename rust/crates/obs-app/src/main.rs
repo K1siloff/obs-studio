@@ -41,6 +41,7 @@ mod encoder_props;
 mod encoders;
 mod filters_dialog;
 mod filters_ui;
+mod golive;
 mod help;
 mod importers;
 mod interaction;
@@ -359,6 +360,8 @@ struct App {
     chat: chat::Chat,
     /// Compte du site (liaison des chaînes).
     account: account::Account,
+    /// Fenêtre « Passer en direct » ouverte.
+    golive: Option<golive::GoLive>,
     /// Propriétaire des filtres VST de cette application.
     vst_owner: u64,
     /// Collection en cours de modification (`None` si illisible).
@@ -731,6 +734,7 @@ impl App {
             open_filters_for: env("OBS_RS_FILTERS"),
             chat: chat::Chat::new(ephemeral, env("OBS_RS_CHAT")),
             account: account::Account::new(ephemeral),
+            golive: None,
             vst_owner: vst_filter::new_owner(),
             doc: None,
             renaming: None,
@@ -1728,6 +1732,7 @@ impl eframe::App for App {
         self.context_dialogs(&ctx);
         self.recording_dialogs(&ctx);
         self.streaming_dialogs(&ctx);
+        self.golive_window(&ctx);
         self.replay_dialogs(&ctx);
         self.vcam_dialogs(&ctx);
         self.sync_audio();

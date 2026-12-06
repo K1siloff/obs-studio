@@ -121,7 +121,7 @@ impl App {
 
     /// Questions d'OBS avant de commencer, à partir de l'étape `step` :
     /// sources, réglages du service, confirmation, puis démarrage.
-    fn stream_steps(&mut self, mut step: u8) {
+    pub(crate) fn stream_steps(&mut self, mut step: u8) {
         loop {
             match step {
                 0 if self.video_source_count() == 0 => {
@@ -148,7 +148,12 @@ impl App {
                         return;
                     }
                 }
-                3.. => {
+                // « Passer en direct » : destinations, titre, catégorie.
+                3 if self.golive_wanted() => {
+                    self.open_golive();
+                    return;
+                }
+                4.. => {
                     self.start_streaming();
                     return;
                 }

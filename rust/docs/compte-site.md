@@ -95,7 +95,44 @@ Le logiciel rafraîchit dans deux cas : quand le jeton d'accès expire dans moin
 
 La page Compte du logiciel affiche le nom et les chaînes liées. Son bouton « Gérer sur le site » ouvre l'adresse de base.
 
-## 3. À venir (pas encore dans le logiciel)
+## 3. Infos du direct (fenêtre « Passer en direct »)
+
+Avant chaque direct, le logiciel montre le titre et la catégorie de chaque chaîne liée, et les change si la personne les modifie. Tous ces appels portent l'en-tête `Authorization: Bearer <access_token>` ; un 401 déclenche un rafraîchissement puis un seul nouvel essai.
+
+### 3.1 Lecture
+
+`GET /api/v1/channels`
+
+```json
+{
+  "channels": [
+    {"platform": "twitch", "title": "Soirée Minecraft", "category": {"id": "27471", "name": "Minecraft"}},
+    {"platform": "tiktok", "title": "", "category": null}
+  ]
+}
+```
+
+Une entrée par chaîne liée qui a un titre ou une catégorie. `category` peut manquer ou valoir `null`.
+
+### 3.2 Recherche de catégorie
+
+`GET /api/v1/categories?platform=twitch&query=mine`
+
+```json
+{"categories": [{"id": "27471", "name": "Minecraft"}]}
+```
+
+Le logiciel envoie la recherche 300 ms après la dernière frappe, une à la fois. `id` est celui que la plateforme attend (`game_id` de Twitch, par exemple).
+
+### 3.3 Mise à jour
+
+`POST /api/v1/channels/{platform}`, corps `application/x-www-form-urlencoded` :
+- `title` ;
+- `category_id`, absent si aucune catégorie n'est choisie.
+
+Réponse 200 ou 204 si la plateforme a accepté. Sinon, un statut d'erreur avec `{"error", "error_description"}` : le logiciel affiche `error_description` sous la chaîne concernée et propose de passer en direct quand même. Il n'envoie que les chaînes modifiées.
+
+## 4. À venir (pas encore dans le logiciel)
 
 Les points suivants sont prévus. Ils seront écrits quand le site pourra les servir :
 

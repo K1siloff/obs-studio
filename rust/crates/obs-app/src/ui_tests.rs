@@ -5040,6 +5040,12 @@ fn diffusion_reelle() {
         h.get_by_label("Oui").click();
         h.run_steps(1);
     }
+    // Fenêtre « Passer en direct » (destinations du multistream).
+    if h.state().golive.is_some() {
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Passer en direct").click();
+        h.run_steps(1);
+    }
     assert_eq!(h.state().stream_ui.ask, Some(crate::streaming_ui::Ask::Start));
     h.run_steps(2);
     assert!(h.query_by_label("Êtes-vous sûr de vouloir démarrer le stream ?").is_some());
@@ -7459,6 +7465,12 @@ fn multistream_reel() {
         h.get_by_label("Oui").click();
         h.run_steps(1);
     }
+    // Fenêtre « Passer en direct » (destinations du multistream).
+    if h.state().golive.is_some() {
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Passer en direct").click();
+        h.run_steps(1);
+    }
     let live = |h: &Harness<'static, App>| {
         h.state().stream_ui.stream.as_ref().is_some_and(|s| {
             s.stats.was_live.load(Ordering::Acquire)
@@ -7813,6 +7825,12 @@ fn canevas_vertical_reel() {
         h.get_by_label("Oui").click();
         h.run_steps(1);
     }
+    // Fenêtre « Passer en direct » (destinations du multistream).
+    if h.state().golive.is_some() {
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Passer en direct").click();
+        h.run_steps(1);
+    }
     let live = |h: &Harness<'static, App>| {
         h.state().stream_ui.stream.as_ref().is_some_and(|s| s.stats.was_live.load(Ordering::Acquire))
             && h.state().vertical.stream.as_ref().is_some_and(|(_, s)| s.stats.was_live.load(Ordering::Acquire))
@@ -7875,3 +7893,161 @@ fn canevas_vertical_reel() {
     assert!(l.source(u2).is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// « Passer en direct » contre le site d'essai : la fenêtre s'ouvre avant
+/// le stream, lit le titre et la catégorie des chaînes liées, cherche une
+/// catégorie pendant la frappe, décoche une destination du multistream
+/// (gardé dans le profil) ; la mise à jour part au site, une plateforme
+/// qui refuse est dite et on peut partir quand même ; le stream démarre
+/// pour de vrai. La case du bas coupe la fenêtre pour les fois suivantes.
+#[test]
+fn passer_en_direct() {
+    let Some(bin) = crate::outputs::bin_dir() else {
+        eprintln!("OBS introuvable : test sauté");
+        return;
+    };
+    let site = crate::account::tests::FakeSite::start();
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(
+        prof.join("basic.ini"),
+        "[General]\nName=Essai\n\n[Video]\nBaseCX=320\nBaseCY=180\nOutputCX=160\nOutputCY=90\nFPSCommon=30\n\n\
+         [Output]\nMode=Simple\n\n[SimpleOutput]\nStreamEncoder=x264\nVBitrate=600\nABitrate=128\n",
+    )
+    .unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let main = format!("rtmp://127.0.0.1:{port}/live");
+    std::fs::write(
+        prof.join("service.json"),
+        format!(r#"{{"type":"rtmp_custom","settings":{{"server":"{main}","key":"cle"}}}}"#),
+    )
+    .unwrap();
+    use crate::multistream::{CUSTOM, Destination};
+    crate::multistream::save(
+        &prof,
+        &[Destination {
+            name: "YouTube".into(),
+            enabled: true,
+            service: CUSTOM.into(),
+            server: "rtmp://127.0.0.1:1/live2".into(),
+            key: "k".into(),
+            vertical: false,
+        }],
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n",
+    )
+    .unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    // Compte du site connecté (code d'appareil accepté par le site d'essai).
+    h.state_mut().account.site_edit = site.url.clone();
+    h.state_mut().account.sign_in();
+    let t0 = std::time::Instant::now();
+    while h.state().account.profile().is_none() {
+        assert!(t0.elapsed().as_secs() < 15, "{:?}", h.state().account.state);
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        h.run_steps(1);
+    }
+    let wait_until = |h: &mut Harness<'static, App>, what: &str, ok: &dyn Fn(&Harness<'static, App>) -> bool| {
+        let t0 = std::time::Instant::now();
+        while !ok(h) {
+            assert!(t0.elapsed().as_secs() < 15, "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            h.run_steps(1);
+        }
+    };
+    h.get_by_label("Commencer le streaming").click();
+    h.run_steps(1);
+    if h.state().stream_ui.ask == Some(crate::streaming_ui::Ask::NoSources) {
+        h.get_by_label("Oui").click();
+        h.run_steps(1);
+    }
+    assert!(h.state().golive.is_some(), "fenêtre ouverte avant le stream");
+    assert!(!h.state().streaming_active());
+    wait_until(&mut h, "chaînes lues", &|h| h.query_by_label("Titre Twitch").is_some());
+    assert!(h.query_by_label_contains("Personnalisé (127.0.0.1:").is_some(), "service principal");
+    assert_eq!(h.get_by_label("Titre Twitch").value().as_deref(), Some("Ancien titre"));
+    assert_eq!(h.get_by_label("Catégorie Twitch").value().as_deref(), Some("Just Chatting"));
+    // Nouveau titre, catégorie cherchée puis choisie.
+    let replace = |h: &mut Harness<'static, App>, field: &str, text: &str| {
+        h.get_by_label(field).click();
+        h.run_steps(1);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
+        h.get_by_label(field).type_text(text);
+        h.run_steps(1);
+    };
+    replace(&mut h, "Titre Twitch", "Nouveau titre");
+    replace(&mut h, "Catégorie Twitch", "Mine");
+    std::thread::sleep(SEARCH_PAUSE);
+    wait_until(&mut h, "catégorie trouvée", &|h| h.query_by_label("Minecraft").is_some());
+    h.get_by_label("Minecraft").click();
+    h.run_steps(2);
+    assert_eq!(h.get_by_label("Catégorie Twitch").value().as_deref(), Some("Minecraft"));
+    replace(&mut h, "Titre TikTok", "refus");
+    // Le YouTube du multistream décoché pour ce direct et les suivants.
+    h.get_by_label("Diffuser sur YouTube").click();
+    h.run_steps(1);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Passer en direct").click();
+    h.run_steps(1);
+    let t0 = std::time::Instant::now();
+    while h.query_by_label_contains("titre refusé par TikTok").is_none() {
+        assert!(
+            t0.elapsed().as_secs() < 15,
+            "refus de TikTok : {:?} ; direct {} ; fenêtre {}",
+            site.calls.lock().unwrap(),
+            h.state().streaming_active(),
+            h.state().golive.is_some()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        h.run_steps(1);
+    }
+    assert!(!h.state().streaming_active(), "pas de direct sans accord");
+    assert_eq!(
+        site.titles.lock().unwrap().get("twitch").cloned(),
+        Some(("Nouveau titre".to_owned(), "27471".to_owned())),
+        "Twitch mis à jour"
+    );
+    // Partir quand même, et ne plus montrer la fenêtre.
+    h.get_by_label("Montrer cette fenêtre avant chaque direct").click();
+    h.run_steps(1);
+    let b = bin.clone();
+    let url = format!("{main}/cle");
+    let rx =
+        std::thread::spawn(move || obs_platform::encode::probe_with(&b, &url, &[("listen", "1"), ("timeout", "20")]));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    h.get_by_label("Passer en direct quand même").click();
+    h.run_steps(1);
+    assert!(h.state().golive.is_none());
+    wait_until(&mut h, "en direct", &|h| {
+        h.state().stream_ui.stream.as_ref().is_some_and(|s| s.stats.was_live.load(Ordering::Acquire))
+    });
+    assert!(h.state().stream_ui.stream.as_ref().unwrap().plan.extras.is_empty(), "YouTube décoché");
+    assert!(!crate::multistream::load(&prof)[0].enabled);
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        h.run_steps(1);
+    }
+    h.get_by_label("Arrêter le streaming").click();
+    h.run_steps(1);
+    wait_until(&mut h, "arrêt", &|h| !h.state().streaming_active());
+    let (fmt, _) = rx.join().unwrap().expect("réception");
+    assert_eq!(fmt, "flv");
+    // La fois suivante, pas de fenêtre.
+    assert!(!h.state().golive_wanted());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Un peu plus que l'attente de la recherche de catégorie.
+const SEARCH_PAUSE: std::time::Duration = std::time::Duration::from_millis(350);

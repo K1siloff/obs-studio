@@ -246,6 +246,108 @@ fn load_profile(a: &ureq::Agent, site: &str, mut t: Tokens, tx: &Sender<Msg>) {
     }
 }
 
+/// Une catégorie d'une plateforme (jeu de Twitch, catégorie de Kick…).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Category {
+    pub id: String,
+    pub name: String,
+}
+
+/// Infos du direct d'une chaîne liée (`GET /api/v1/channels`).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Channel {
+    pub platform: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub category: Option<Category>,
+}
+
+/// Accès à l'API du site depuis un fil à part : jetons rafraîchis au
+/// besoin (une fois sur un 401), rendus au compte par [`Account::adopt`].
+#[derive(Clone)]
+pub struct Api {
+    site: String,
+    tokens: Tokens,
+    refreshed: bool,
+}
+
+impl Api {
+    fn renew(&mut self, a: &ureq::Agent) -> Result<(), String> {
+        match refresh(a, &self.site, &self.tokens) {
+            Ok(n) => {
+                self.tokens = n;
+                self.refreshed = true;
+                Ok(())
+            }
+            Err(None) => Err("la connexion au site a expiré : reconnectez le compte".into()),
+            Err(Some(e)) => Err(e),
+        }
+    }
+
+    /// Appel authentifié : statut et corps JSON.
+    fn call(
+        &mut self,
+        req: impl Fn(&ureq::Agent, &str, &str) -> Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+    ) -> Result<(u16, serde_json::Value), String> {
+        let a = agent();
+        if self.tokens.expires_at != 0 && self.tokens.expires_at <= now_secs() + 30 {
+            self.renew(&a)?;
+        }
+        let bearer = |t: &Tokens| format!("Bearer {}", t.access);
+        let r = json(req(&a, &self.site, &bearer(&self.tokens)))?;
+        if r.0 != 401 {
+            return Ok(r);
+        }
+        self.renew(&a)?;
+        json(req(&a, &self.site, &bearer(&self.tokens)))
+    }
+
+    fn failed(v: &serde_json::Value, status: u16) -> String {
+        oauth_error(v, status).replacen("refus du site : ", "", 1)
+    }
+
+    /// `GET /api/v1/channels` : titre et catégorie de chaque chaîne liée.
+    pub fn channels(&mut self) -> Result<Vec<Channel>, String> {
+        let (status, v) =
+            self.call(|a, site, auth| a.get(format!("{site}/api/v1/channels")).header("Authorization", auth).call())?;
+        if status != 200 {
+            return Err(Self::failed(&v, status));
+        }
+        serde_json::from_value(v["channels"].clone()).map_err(|e| format!("réponse illisible : {e}"))
+    }
+
+    /// `GET /api/v1/categories?platform=…&query=…`.
+    pub fn categories(&mut self, platform: &str, query: &str) -> Result<Vec<Category>, String> {
+        let (status, v) = self.call(|a, site, auth| {
+            a.get(format!("{site}/api/v1/categories"))
+                .query("platform", platform)
+                .query("query", query)
+                .header("Authorization", auth)
+                .call()
+        })?;
+        if status != 200 {
+            return Err(Self::failed(&v, status));
+        }
+        serde_json::from_value(v["categories"].clone()).map_err(|e| format!("réponse illisible : {e}"))
+    }
+
+    /// `POST /api/v1/channels/{platform}` : nouveau titre et catégorie.
+    pub fn update(&mut self, platform: &str, title: &str, category: Option<&str>) -> Result<(), String> {
+        let (status, v) = self.call(|a, site, auth| {
+            let mut form = vec![("title", title)];
+            if let Some(c) = category {
+                form.push(("category_id", c));
+            }
+            a.post(format!("{site}/api/v1/channels/{platform}")).header("Authorization", auth).send_form(form)
+        })?;
+        match status {
+            200 | 204 => Ok(()),
+            s => Err(Self::failed(&v, s)),
+        }
+    }
+}
+
 /// Connexion par code d'appareil, jusqu'au profil.
 fn device_flow(site: &str, tx: &Sender<Msg>, cancel: &AtomicBool) {
     let a = agent();
@@ -430,6 +532,20 @@ impl Account {
         self.save();
     }
 
+    /// Accès à l'API pour un fil à part, si le compte est connecté.
+    pub fn api(&self) -> Option<Api> {
+        self.profile()?;
+        Some(Api { site: self.site.clone(), tokens: self.tokens.clone()?, refreshed: false })
+    }
+
+    /// Reprend les jetons rafraîchis par un fil à part.
+    pub fn adopt(&mut self, api: &Api) {
+        if api.refreshed && self.tokens.is_some() && api.site == self.site {
+            self.tokens = Some(api.tokens.clone());
+            self.save();
+        }
+    }
+
     /// Plateformes liées, si le compte est connecté.
     pub fn profile(&self) -> Option<&Profile> {
         match &self.state {
@@ -598,7 +714,7 @@ impl Account {
     }
 }
 
-fn platform_label(p: &str) -> &str {
+pub(crate) fn platform_label(p: &str) -> &str {
     match p {
         "twitch" => "Twitch",
         "youtube" => "YouTube",
@@ -608,7 +724,7 @@ fn platform_label(p: &str) -> &str {
     }
 }
 
-fn platform_glyph(p: &str) -> &'static str {
+pub(crate) fn platform_glyph(p: &str) -> &'static str {
     match p {
         "twitch" => icon::TWITCH_LOGO,
         "youtube" => icon::YOUTUBE_LOGO,
@@ -620,6 +736,7 @@ fn platform_glyph(p: &str) -> &'static str {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::Mutex;
@@ -629,6 +746,8 @@ pub(crate) mod tests {
     pub(crate) struct FakeSite {
         pub url: String,
         pub calls: Arc<Mutex<Vec<String>>>,
+        /// Titre et catégorie de chaque chaîne, tels que le site les garde.
+        pub titles: Arc<Mutex<HashMap<String, (String, String)>>>,
     }
 
     impl FakeSite {
@@ -637,7 +756,13 @@ pub(crate) mod tests {
             let url = format!("http://{}", l.local_addr().unwrap());
             let calls = Arc::new(Mutex::new(Vec::new()));
             let c = calls.clone();
+            let titles: Arc<Mutex<HashMap<String, (String, String)>>> = Arc::new(Mutex::new(HashMap::from([(
+                "twitch".to_owned(),
+                ("Ancien titre".to_owned(), "509658".to_owned()),
+            )])));
+            let t2 = titles.clone();
             std::thread::spawn(move || {
+                let titles = t2;
                 let mut pending = 1;
                 for s in l.incoming().flatten() {
                     let mut r = BufReader::new(s);
@@ -683,6 +808,51 @@ pub(crate) mod tests {
                             r#"{"id":"u1","name":"Kisiloff","platforms":[{"platform":"tiktok","login":"moi","display_name":"Moi"},{"platform":"twitch","login":"moi_tv","display_name":""}]}"#.to_owned(),
                         ),
                         "/api/v1/me" => (401, r#"{"error":"invalid_token"}"#.to_owned()),
+                        "/api/v1/channels" if auth == "Bearer acces-secret" => {
+                            let t = titles.lock().unwrap();
+                            let list: Vec<serde_json::Value> = ["twitch", "tiktok"]
+                                .iter()
+                                .map(|p| {
+                                    let (title, cat) = t.get(*p).cloned().unwrap_or_default();
+                                    let cat = (!cat.is_empty()).then(|| {
+                                        let name = if cat == "27471" { "Minecraft" } else { "Just Chatting" };
+                                        serde_json::json!({"id": cat, "name": name})
+                                    });
+                                    serde_json::json!({"platform": p, "title": title, "category": cat})
+                                })
+                                .collect();
+                            (200, serde_json::json!({ "channels": list }).to_string())
+                        }
+                        p if p.starts_with("/api/v1/categories?") && auth == "Bearer acces-secret" => {
+                            let all = [("27471", "Minecraft"), ("509658", "Just Chatting"), ("33214", "Fortnite")];
+                            let q = p.split("query=").nth(1).unwrap_or("").to_ascii_lowercase();
+                            let hits: Vec<serde_json::Value> = all
+                                .iter()
+                                .filter(|(_, n)| n.to_ascii_lowercase().starts_with(&q))
+                                .map(|(id, n)| serde_json::json!({"id": id, "name": n}))
+                                .collect();
+                            (200, serde_json::json!({ "categories": hits }).to_string())
+                        }
+                        p if p.starts_with("/api/v1/channels/") && auth == "Bearer acces-secret" => {
+                            let platform = &p["/api/v1/channels/".len()..];
+                            if platform == "tiktok" && body.contains("title=refus") {
+                                (400, r#"{"error":"invalid_request","error_description":"titre refusé par TikTok"}"#.to_owned())
+                            } else {
+                                let form: HashMap<String, String> = body
+                                    .split('&')
+                                    .filter_map(|kv| kv.split_once('='))
+                                    .map(|(k, v)| (k.to_owned(), decode(v)))
+                                    .collect();
+                                titles.lock().unwrap().insert(
+                                    platform.to_owned(),
+                                    (
+                                        form.get("title").cloned().unwrap_or_default(),
+                                        form.get("category_id").cloned().unwrap_or_default(),
+                                    ),
+                                );
+                                (204, String::new())
+                            }
+                        }
                         "/oauth/revoke" => (200, "{}".to_owned()),
                         _ => (404, "{}".to_owned()),
                     };
@@ -694,8 +864,29 @@ pub(crate) mod tests {
                     );
                 }
             });
-            Self { url, calls }
+            Self { url, calls, titles }
         }
+    }
+
+    /// `application/x-www-form-urlencoded` décodé.
+    fn decode(v: &str) -> String {
+        let v = v.replace('+', " ");
+        let b = v.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'%'
+                && i + 2 < b.len()
+                && let Ok(x) = u8::from_str_radix(&v[i + 1..i + 3], 16)
+            {
+                out.push(x);
+                i += 3;
+                continue;
+            }
+            out.push(b[i]);
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).into_owned()
     }
 
     fn wait(a: &mut Account, ctx: &egui::Context, done: impl Fn(&State) -> bool) {
