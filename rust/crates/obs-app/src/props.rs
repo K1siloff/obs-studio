@@ -1879,8 +1879,11 @@ impl App {
             self.open_properties(&u);
         }
         let Some(w) = self.props_win.as_ref() else {
-            // Fenêtre fermée : la liste d'une source de script est à refaire.
-            self.scripts.source_props = None;
+            // Fenêtre fermée : la liste d'une source de script est à refaire
+            // (celle d'un filtre suit la fenêtre des filtres).
+            if self.scripts.source_props.as_ref().is_some_and(|(u, _)| !self.is_script_filter(u)) {
+                self.scripts.source_props = None;
+            }
             return;
         };
         let uuid = w.uuid.clone();

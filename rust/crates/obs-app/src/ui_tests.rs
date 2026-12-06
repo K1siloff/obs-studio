@@ -6041,6 +6041,250 @@ obs.obs_register_source(src)
     assert!(h.state().scripts.insts.is_empty());
 }
 
+/// Effet HLSL du script : couleurs permutées (b, g, r) puis `gain`.
+const SWAP_EFFECT: &str = "uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float gain = 1.0;
+sampler_state def_sampler { Filter = Point; AddressU = Clamp; AddressV = Clamp; };
+struct VertData { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+VertData VSDefault(VertData v_in)
+{
+    VertData v_out;
+    v_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+    v_out.uv = v_in.uv;
+    return v_out;
+}
+float4 PSSwap(VertData v_in) : TARGET
+{
+    float4 c = image.Sample(def_sampler, v_in.uv);
+    return float4(c.b, c.g, c.r, c.a) * float4(gain, gain, gain, 1.0);
+}
+technique Draw { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSSwap(v_in); } }
+";
+
+/// Effet HLSL d'un filtre : couleurs inversées selon `amount`.
+const INVERT_EFFECT: &str = "uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float amount = 0.0;
+sampler_state def_sampler { Filter = Point; AddressU = Clamp; AddressV = Clamp; };
+struct VertData { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+VertData VSDefault(VertData v_in)
+{
+    VertData v_out;
+    v_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+    v_out.uv = v_in.uv;
+    return v_out;
+}
+float4 PSInvert(VertData v_in) : TARGET
+{
+    float4 c = image.Sample(def_sampler, v_in.uv);
+    return float4(lerp(c.rgb, 1.0 - c.rgb, amount), c.a);
+}
+technique Draw { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSInvert(v_in); } }
+";
+
+fn rgba_at(rgba: &[u8], w: u32, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * w + x) * 4) as usize;
+    [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+}
+
+fn near(a: [u8; 4], b: [u8; 4]) -> bool {
+    a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 1)
+}
+
+#[test]
+fn script_source_effet_hlsl_et_texture_de_rendu() {
+    use obs_video::{FxTex, Node};
+    let dir = fixture();
+    let mut h = harness(&dir);
+    h.state_mut().video = crate::video::Video::new(None);
+    std::fs::write(dir.join("swap.effect"), SWAP_EFFECT).unwrap();
+    let file = dir.join("swap.effect").to_string_lossy().replace('\\', "/");
+    let code = r#"obs = obslua
+bit = require("bit")
+src = { id = "fx_lua", output_flags = bit.bor(obs.OBS_SOURCE_VIDEO, obs.OBS_SOURCE_CUSTOM_DRAW) }
+src.get_name = function() return "Effet Lua" end
+src.create = function(settings, source)
+    local d = {}
+    obs.obs_enter_graphics()
+    d.effect = obs.gs_effect_create_from_file("FICHIER", nil)
+    d.tr = obs.gs_texrender_create(obs.GS_RGBA, obs.GS_ZS_NONE)
+    local bad = obs.gs_effect_create("technique Draw { pass { vertex_shader = Nope(v_in); } }", nil, nil)
+    obs.obs_leave_graphics()
+    print("mauvais effet : " .. tostring(bad))
+    print("paramètres : " .. obs.gs_effect_get_num_params(d.effect))
+    d.image = obs.gs_effect_get_param_by_name(d.effect, "image")
+    d.gain = obs.gs_effect_get_param_by_name(d.effect, "gain")
+    return d
+end
+src.get_width = function(d) return 64 end
+src.get_height = function(d) return 32 end
+src.video_render = function(d, effect)
+    obs.gs_texrender_reset(d.tr)
+    if obs.gs_texrender_begin(d.tr, 64, 32) then
+        local c = obs.vec4()
+        obs.vec4_set(c, 0, 0, 1, 1)
+        obs.gs_clear(obs.GS_CLEAR_COLOR, c, 0, 0)
+        obs.gs_ortho(0, 64, 0, 32, -100, 100)
+        local solid = obs.obs_get_base_effect(obs.OBS_EFFECT_SOLID)
+        obs.gs_effect_set_color(obs.gs_effect_get_param_by_name(solid, "color"), 0xff0000ff)
+        while obs.gs_effect_loop(solid, "Solid") do
+            obs.gs_draw_sprite(nil, 0, 32, 32)
+        end
+        obs.gs_texrender_end(d.tr)
+    end
+    local tex = obs.gs_texrender_get_texture(d.tr)
+    obs.gs_effect_set_texture(d.image, tex)
+    obs.gs_effect_set_float(d.gain, 0.5)
+    local tech = obs.gs_effect_get_technique(d.effect, "Draw")
+    local n = obs.gs_technique_begin(tech)
+    for i = 0, n - 1 do
+        if obs.gs_technique_begin_pass(tech, i) then
+            obs.gs_draw_sprite(tex, 0, 64, 32)
+            obs.gs_technique_end_pass(tech)
+        end
+    end
+    obs.gs_technique_end(tech)
+end
+obs.obs_register_source(src)
+"#
+    .replace("FICHIER", &file);
+    let path = own_script(&dir, "effet.lua", &code);
+    h.state_mut().script_add(&path).expect("script chargé");
+    let uuid = add_script_source(&mut h, "fx_lua", "Effet");
+    let log = script_log(&h);
+    assert!(log.contains("mauvais effet : nil"), "{log}");
+    assert!(log.contains("paramètres : 3"), "{log}");
+    let ((w, hh), nodes) = h.state_mut().script_source_render(&uuid).expect("rendu");
+    assert_eq!((w, hh), (64, 32));
+    // Un dessin avec l'effet du script ; sa texture est la texture de
+    // rendu : le fond effacé en bleu puis le carré rouge.
+    let [Node::Effect(e)] = nodes.as_slice() else { panic!("{nodes:?}") };
+    assert_eq!(e.effect.techniques[e.technique].name, "Draw");
+    assert!(e.values.iter().any(|(k, v)| k == "gain" && v.as_slice() == 0.5f32.to_le_bytes()));
+    let [(name, FxTex::Nodes { width: 64, height: 32, nodes: inner }, false)] = e.textures.as_slice() else {
+        panic!("{:?}", e.textures)
+    };
+    assert_eq!(name, "image");
+    assert_eq!(inner.len(), 2);
+    let Some((w, hh, rgba)) = h.state_mut().video.as_mut().and_then(|v| v.script_frame_rgba(&uuid)) else {
+        return;
+    };
+    // Rouge permuté en bleu, bleu en rouge, divisés par deux.
+    assert!(near(rgba_at(&rgba, w, 8, 16), [0, 0, 128, 255]), "{:?}", rgba_at(&rgba, w, 8, 16));
+    assert!(near(rgba_at(&rgba, w, 56, 16), [128, 0, 0, 255]), "{:?}", rgba_at(&rgba, w, 56, 16));
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        image::RgbaImage::from_raw(w, hh, rgba).unwrap().save(p).unwrap();
+    }
+}
+
+/// Source rendue avec ses filtres, puis une image de l'application.
+fn source_shot(h: &mut Harness<'static, App>, uuid: &str) -> Option<(u32, u32, Vec<u8>)> {
+    let app = h.state_mut();
+    let l = app.loaded.as_ref().ok()?;
+    let r = app.video.as_mut().and_then(|v| v.source_rgba(l, uuid));
+    h.run_steps(1);
+    r
+}
+
+#[test]
+fn script_filtre_qui_inverse_les_couleurs() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    h.state_mut().video = crate::video::Video::new(None);
+    let code = r#"obs = obslua
+bit = require("bit")
+bloc = { id = "bloc_lua", output_flags = bit.bor(obs.OBS_SOURCE_VIDEO, obs.OBS_SOURCE_CUSTOM_DRAW) }
+bloc.get_name = function() return "Bloc Lua" end
+bloc.create = function(settings, source) return {} end
+bloc.get_width = function(d) return 40 end
+bloc.get_height = function(d) return 20 end
+bloc.video_render = function(d, effect)
+    local solid = obs.obs_get_base_effect(obs.OBS_EFFECT_SOLID)
+    obs.gs_effect_set_color(obs.gs_effect_get_param_by_name(solid, "color"), 0xff336699)
+    while obs.gs_effect_loop(solid, "Solid") do
+        obs.gs_draw_sprite(nil, 0, 20, 20)
+    end
+end
+obs.obs_register_source(bloc)
+
+f = { id = "inverse_lua", type = obs.OBS_SOURCE_TYPE_FILTER, output_flags = obs.OBS_SOURCE_VIDEO }
+f.get_name = function() return "Inverser (Lua)" end
+f.create = function(settings, source)
+    local d = { source = source }
+    obs.obs_enter_graphics()
+    d.effect = obs.gs_effect_create([[INVERT]], nil, nil)
+    obs.obs_leave_graphics()
+    d.amount = obs.gs_effect_get_param_by_name(d.effect, "amount")
+    d.skip = obs.obs_data_get_bool(settings, "passer")
+    return d
+end
+f.update = function(d, settings) d.skip = obs.obs_data_get_bool(settings, "passer") end
+f.get_properties = function(d)
+    local p = obs.obs_properties_create()
+    obs.obs_properties_add_bool(p, "passer", "Laisser passer l'image")
+    return p
+end
+f.get_width = function(d) return obs.obs_source_get_base_width(obs.obs_filter_get_target(d.source)) end
+f.get_height = function(d) return obs.obs_source_get_base_height(obs.obs_filter_get_target(d.source)) end
+f.video_render = function(d, effect)
+    if d.skip then
+        obs.obs_source_skip_video_filter(d.source)
+        return
+    end
+    if not obs.obs_source_process_filter_begin(d.source, obs.GS_RGBA, obs.OBS_NO_DIRECT_RENDERING) then
+        return
+    end
+    obs.gs_effect_set_float(d.amount, 1.0)
+    local t = obs.obs_filter_get_target(d.source)
+    obs.obs_source_process_filter_end(d.source, d.effect, obs.obs_source_get_base_width(t), obs.obs_source_get_base_height(t))
+end
+obs.obs_register_source(f)
+"#
+    .replace("INVERT", INVERT_EFFECT);
+    let path = own_script(&dir, "filtre.lua", &code);
+    let uid = h.state_mut().script_add(&path).expect("script chargé");
+    // Le type de filtre est proposé dans « Filtres d'effets ».
+    let types = crate::props_filters::addable(false, crate::props_filters::VIDEO);
+    assert!(types.iter().any(|t| t.id == "inverse_lua" && t.name == "Inverser (Lua)"));
+    assert_eq!(crate::props_filters::display_name("inverse_lua"), "Inverser (Lua)");
+    let uuid = add_script_source(&mut h, "bloc_lua", "Bloc");
+    let filter =
+        h.state_mut().doc.as_mut().unwrap().add_filter(&uuid, "inverse_lua", "inverse_lua", "Inverser").unwrap();
+    h.state_mut().refresh();
+    h.run_steps(2);
+    assert!(h.state().scripts.insts.contains_key(&filter), "create du filtre");
+    // La taille de la cible vient de l'image précédente.
+    for _ in 0..3 {
+        source_shot(&mut h, &uuid);
+    }
+    let Some((w, hh, rgba)) = source_shot(&mut h, &uuid) else { return };
+    assert_eq!((w, hh), (40, 20));
+    // 0xff336699 : rouge 0x99, vert 0x66, bleu 0x33 ; inversé.
+    assert!(near(rgba_at(&rgba, w, 10, 10), [0x66, 0x99, 0xCC, 255]), "{:?}", rgba_at(&rgba, w, 10, 10));
+    // Hors du carré : transparent, il le reste.
+    assert_eq!(rgba_at(&rgba, w, 30, 10)[3], 0);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        image::RgbaImage::from_raw(w, hh, rgba.clone()).unwrap().save(p).unwrap();
+    }
+    // `obs_source_skip_video_filter` : l'image passe telle quelle.
+    h.state_mut().doc.as_mut().unwrap().edit_filter(&uuid, &filter, |s| s.set_bool("passer", true));
+    h.state_mut().refresh();
+    h.run_steps(2);
+    let (w, _, rgba) = (0..3).map(|_| source_shot(&mut h, &uuid)).last().flatten().unwrap();
+    assert!(near(rgba_at(&rgba, w, 10, 10), [0x99, 0x66, 0x33, 255]), "{:?}", rgba_at(&rgba, w, 10, 10));
+    // Filtre masqué : l'image aussi.
+    h.state_mut().doc.as_mut().unwrap().edit_filter(&uuid, &filter, |s| s.set_bool("passer", false));
+    h.state_mut().doc.as_mut().unwrap().set_filter_enabled(&uuid, &filter, false);
+    h.state_mut().refresh();
+    h.run_steps(2);
+    let (w, _, rgba) = (0..3).map(|_| source_shot(&mut h, &uuid)).last().flatten().unwrap();
+    assert!(near(rgba_at(&rgba, w, 10, 10), [0x99, 0x66, 0x33, 255]), "{:?}", rgba_at(&rgba, w, 10, 10));
+    // Script retiré : le filtre est détruit.
+    h.state_mut().script_remove(uid);
+    assert!(h.state().scripts.insts.is_empty());
+}
+
 #[test]
 fn script_compte_a_rebours_d_obs() {
     use crate::props::Edit;

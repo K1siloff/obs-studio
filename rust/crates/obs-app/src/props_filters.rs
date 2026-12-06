@@ -103,14 +103,49 @@ const OTHERS: &[FilterType] = &[
     },
 ];
 
+/// Types de filtres inscrits par les scripts chargés (`obs_register_source`
+/// avec `OBS_SOURCE_TYPE_FILTER`) ; un filtre sans vidéo y devient
+/// asynchrone, `OBS_SOURCE_DEPRECATED` le retire du menu.
+pub fn script_filters() -> Vec<&'static FilterType> {
+    static CACHE: std::sync::Mutex<Vec<&'static FilterType>> = std::sync::Mutex::new(Vec::new());
+    const DEPRECATED: u32 = 1 << 8;
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    crate::scripting_lua::gfx::script_types()
+        .into_iter()
+        .filter(|t| t.kind == 1)
+        .map(|t| {
+            let mut flags = t.flags & (VIDEO | AUDIO | ASYNC);
+            if flags & VIDEO == 0 {
+                flags |= ASYNC;
+            }
+            let ft = FilterType { id: t.id, versioned: t.id, name: t.name, flags, obsolete: t.flags & DEPRECATED != 0 };
+            match cache.iter().find(|c| (c.id, c.name, c.flags, c.obsolete) == (ft.id, ft.name, ft.flags, ft.obsolete))
+            {
+                Some(c) => *c,
+                None => {
+                    let c: &'static FilterType = Box::leak(Box::new(ft));
+                    cache.push(c);
+                    c
+                }
+            }
+        })
+        .collect()
+}
+
 /// Le type d'un filtre de la collection (versionné d'abord, comme
-/// `get_source_info2`).
+/// `get_source_info2`), types des scripts compris.
 pub fn info(versioned_or_id: &str) -> Option<&'static FilterType> {
     TYPES
         .iter()
         .chain(OTHERS)
         .find(|t| t.versioned == versioned_or_id)
         .or_else(|| TYPES.iter().chain(OTHERS).find(|t| t.id == versioned_or_id))
+        .or_else(|| script_filters().into_iter().find(|t| t.id == versioned_or_id))
+}
+
+/// Le filtre vient-il d'un script ?
+pub fn is_script(versioned_or_id: &str) -> bool {
+    script_filters().iter().any(|t| t.id == versioned_or_id)
 }
 
 /// Nom affiché d'un type de filtre (`obs_source_get_display_name`).
@@ -168,8 +203,11 @@ pub fn source_accepts(source: u32, filter: u32) -> bool {
 /// Menu « Ajouter » d'une liste : types actuels compatibles, triés par nom
 /// (`std::string` compare les octets, comme `str` ici).
 pub fn addable(async_list: bool, source: u32) -> Vec<&'static FilterType> {
-    let mut v: Vec<&FilterType> =
-        TYPES.iter().filter(|t| !t.obsolete && compatible(async_list, source, t.flags)).collect();
+    let mut v: Vec<&FilterType> = TYPES
+        .iter()
+        .chain(script_filters())
+        .filter(|t| !t.obsolete && compatible(async_list, source, t.flags))
+        .collect();
     v.sort_by(|a, b| a.name.cmp(b.name));
     v
 }

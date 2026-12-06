@@ -8,12 +8,19 @@
 //! Les réglages passés au script sont ceux de la source au-dessus des
 //! valeurs par défaut du type (`get_defaults`) ; ce que le script y écrit
 //! est gardé dans la collection, comme l'objet de réglages d'OBS.
+//!
+//! Les filtres d'un type de script (`OBS_SOURCE_TYPE_FILTER`) vivent de
+//! même, actifs et affichés avec leur source ; leur `video_render` est
+//! appelé avec la taille de leur cible à l'image précédente, et ce qu'il
+//! dessine remplace la cible dans la chaîne de filtres
+//! (`video_filters.rs`).
 
 use crate::App;
 use crate::scripting_lua::gfx::{self as sg, LEffect, SrcDef};
 use crate::scripting_lua::{self as sl, LData, LProps, LSource, St};
 use obs_data::Data;
 use obs_platform::lua::mlua::{IntoLuaMulti, Lua, Value};
+use obs_scene::Source;
 use std::collections::HashMap;
 
 const CUSTOM_DRAW: u32 = 1 << 3;
@@ -29,6 +36,18 @@ pub(crate) struct Inst {
     user: String,
     active: bool,
     showing: bool,
+    /// Source d'un filtre.
+    parent: Option<String>,
+}
+
+/// Une source ou un filtre de la collection d'un type de script.
+pub(crate) struct Obj {
+    pub uuid: String,
+    pub id: String,
+    pub settings: Data,
+    pub enabled: bool,
+    /// Source d'un filtre.
+    pub parent: Option<String>,
 }
 
 /// `lua_tointeger` converti en `uint32_t`.
@@ -78,12 +97,69 @@ impl App {
         Some(self.source_settings(&lua, &def, &Data::new()).get())
     }
 
+    /// Sources et filtres de la collection dont le type vient d'un script.
+    pub(crate) fn script_objects(&self) -> Vec<Obj> {
+        let Ok(l) = &self.loaded else { return Vec::new() };
+        let types = sg::script_types();
+        let is = |id: &str| types.iter().any(|t| t.id == id);
+        let mut out: Vec<Obj> = Vec::new();
+        let all = l.sources.iter().chain(l.scenes.iter().map(|(s, _)| s)).chain(l.globals.iter().map(|(_, s)| s));
+        let mut seen = std::collections::HashSet::new();
+        for s in all {
+            if !seen.insert(s.uuid.as_str()) {
+                continue;
+            }
+            if is(&s.id) {
+                out.push(Obj {
+                    uuid: s.uuid.clone(),
+                    id: s.id.clone(),
+                    settings: s.settings.clone(),
+                    enabled: s.enabled,
+                    parent: None,
+                });
+            }
+            for f in s.filters.iter().filter(|f| is(&f.id)) {
+                out.push(Obj {
+                    uuid: f.uuid.clone(),
+                    id: f.id.clone(),
+                    settings: f.settings.clone(),
+                    enabled: f.enabled,
+                    parent: Some(s.uuid.clone()),
+                });
+            }
+        }
+        out
+    }
+
+    /// Source ou filtre de la collection, et la source d'un filtre.
+    fn script_object(&self, uuid: &str) -> Option<(Source, Option<String>)> {
+        let l = self.loaded.as_ref().ok()?;
+        let all = l.sources.iter().chain(l.scenes.iter().map(|(s, _)| s)).chain(l.globals.iter().map(|(_, s)| s));
+        for s in all {
+            if s.uuid == uuid {
+                return Some((s.clone(), None));
+            }
+            if let Some(f) = s.filters.iter().find(|f| f.uuid == uuid) {
+                return Some((f.clone(), Some(s.uuid.clone())));
+            }
+        }
+        None
+    }
+
+    /// Filtre d'un type de script de la collection ?
+    pub(crate) fn is_script_filter(&self, uuid: &str) -> bool {
+        self.script_object(uuid).is_some_and(|(_, parent)| parent.is_some())
+    }
+
     /// Ce que le script a écrit dans les réglages part dans la collection.
-    fn source_write_back(&mut self, uuid: &str, before: &Data, settings: &LData) -> Data {
+    fn source_write_back(&mut self, uuid: &str, parent: Option<&str>, before: &Data, settings: &LData) -> Data {
         let after = user_values(&settings.get());
         if after != *before
             && let Some(doc) = self.doc.as_mut()
-            && doc.edit_source_quiet(uuid, |s| s.settings = after.clone())
+            && match parent {
+                Some(p) => doc.edit_filter_quiet(p, uuid, |s| *s = after.clone()),
+                None => doc.edit_source_quiet(uuid, |s| s.settings = after.clone()),
+            }
         {
             self.refresh();
         }
@@ -114,18 +190,26 @@ impl App {
 
     /// `obs_source_create` d'une source d'un type de script ; `load` :
     /// source lue avec la collection (`obs_source_load2`).
-    fn script_source_create(&mut self, uuid: &str, id: &str, user: &Data, load: bool) {
-        let Some((uid, lua, def)) = self.source_def(id) else { return };
-        let settings = self.source_settings(&lua, &def, user);
+    fn script_source_create(&mut self, o: &Obj, load: bool) {
+        let Some((uid, lua, def)) = self.source_def(&o.id) else { return };
+        let settings = self.source_settings(&lua, &def, &o.settings);
         let data =
-            self.src_call(&lua, &def, "create", (settings.clone(), LSource(uuid.to_owned()))).filter(|v| !v.is_nil());
+            self.src_call(&lua, &def, "create", (settings.clone(), LSource(o.uuid.clone()))).filter(|v| !v.is_nil());
         if load && let Some(d) = &data {
             self.src_call(&lua, &def, "load", (d.clone(), settings.clone()));
         }
-        let after = self.source_write_back(uuid, user, &settings);
+        let after = self.source_write_back(&o.uuid, o.parent.as_deref(), &o.settings, &settings);
         self.scripts.insts.insert(
-            uuid.to_owned(),
-            Inst { uid, id: def.id, data, user: after.to_json(), active: false, showing: false },
+            o.uuid.clone(),
+            Inst {
+                uid,
+                id: def.id,
+                data,
+                user: after.to_json(),
+                active: false,
+                showing: false,
+                parent: o.parent.clone(),
+            },
         );
     }
 
@@ -136,14 +220,14 @@ impl App {
         if i.user == json {
             return;
         }
-        let (id, data) = (i.id, i.data.clone());
+        let (id, data, parent) = (i.id, i.data.clone(), i.parent.clone());
         if let Some(i) = self.scripts.insts.get_mut(uuid) {
             i.user = json;
         }
         let (Some(data), Some((_, lua, def))) = (data, self.source_def(id)) else { return };
         let settings = self.source_settings(&lua, &def, user);
         self.src_call(&lua, &def, "update", (data, settings.clone()));
-        let after = self.source_write_back(uuid, user, &settings);
+        let after = self.source_write_back(uuid, parent.as_deref(), user, &settings);
         if let Some(i) = self.scripts.insts.get_mut(uuid) {
             i.user = after.to_json();
         }
@@ -169,19 +253,28 @@ impl App {
     }
 
     /// `obs_source_video_render` : taille (`get_width`, `get_height`) et
-    /// dessins de `video_render`.
+    /// dessins de `video_render` ; un filtre dessine avec la taille de sa
+    /// cible.
     pub(crate) fn script_source_render(&mut self, uuid: &str) -> Option<((u32, u32), Vec<obs_video::Node>)> {
         let i = self.scripts.insts.get(uuid)?;
         let data = i.data.clone()?;
+        let filter = i.parent.is_some();
         let (_, lua, def) = self.source_def(i.id)?;
         let w = lua_u32(self.src_call(&lua, &def, "get_width", data.clone()));
         let h = lua_u32(self.src_call(&lua, &def, "get_height", data.clone()));
+        let input =
+            filter.then(|| self.video.as_ref().and_then(|v| v.filter_inputs.get(uuid).copied()).unwrap_or((0, 0)));
         let Some(f) = def.f("video_render") else { return Some(((w, h), Vec::new())) };
         let custom = def.flags & CUSTOM_DRAW != 0;
         // Sans `OBS_SOURCE_CUSTOM_DRAW`, l'effet par défaut est déjà ouvert
-        // (`obs_source_default_render`) et passé au script.
-        lua.app_data_mut::<St>()?.gfx.begin(def.flags & SRGB != 0, (!custom).then_some(sg::EFFECT_DEFAULT));
-        let effect = if custom { Value::Nil } else { Value::UserData(lua.create_userdata(LEffect(0)).ok()?) };
+        // (`obs_source_default_render`) et passé au script ; un filtre
+        // reçoit `gs_get_effect()`, aucun à ce moment.
+        let pre = (!custom && !filter).then_some(sg::EFFECT_DEFAULT);
+        lua.app_data_mut::<St>()?.gfx.begin(def.flags & SRGB != 0, pre, (w, h), input);
+        let effect = match pre {
+            Some(e) => Value::UserData(lua.create_userdata(LEffect(e)).ok()?),
+            None => Value::Nil,
+        };
         self.in_scope(&lua, |l| sl::call::<()>(l, &f, (data, effect), "video_render", def.name));
         let nodes = lua.app_data_mut::<St>()?.gfx.end();
         Some(((w, h), nodes))
@@ -192,22 +285,16 @@ impl App {
     /// `video_tick` et `video_render`.
     pub(crate) fn script_sources_frame(&mut self, seconds: f32) {
         self.script_gfx_flush();
-        let types = sg::script_types();
-        let srcs: Vec<(String, String, Data)> = match &self.loaded {
-            Ok(l) => l
-                .sources
-                .iter()
-                .filter(|s| types.iter().any(|t| t.id == s.id))
-                .map(|s| (s.uuid.clone(), s.id.clone(), s.settings.clone()))
-                .collect(),
-            Err(_) => Vec::new(),
-        };
+        let srcs = self.script_objects();
         if srcs.is_empty() && self.scripts.insts.is_empty() {
             self.scripts.loading_sources = false;
-            if let Some(v) = self.video.as_mut()
-                && !v.script_frames.is_empty()
-            {
-                v.script_frames.clear();
+            if let Some(v) = self.video.as_mut() {
+                if !v.script_frames.is_empty() {
+                    v.script_frames.clear();
+                }
+                if !v.script_filter_frames.is_empty() {
+                    v.script_filter_frames.clear();
+                }
             }
             return;
         }
@@ -217,7 +304,7 @@ impl App {
             .insts
             .iter()
             .filter(|(u, i)| {
-                !srcs.iter().any(|(su, id, _)| su == *u && id == i.id)
+                !srcs.iter().any(|o| o.uuid == **u && o.id == i.id)
                     || sg::script_type(i.id).and_then(|t| t.owner) != Some(i.uid)
             })
             .map(|(u, _)| u.clone())
@@ -226,21 +313,23 @@ impl App {
             self.script_source_destroy(&u);
         }
         let loading = std::mem::take(&mut self.scripts.loading_sources);
-        for (uuid, id, user) in &srcs {
-            if self.scripts.insts.contains_key(uuid) {
-                self.script_source_update_if_changed(uuid, user);
+        for o in &srcs {
+            if self.scripts.insts.contains_key(&o.uuid) {
+                self.script_source_update_if_changed(&o.uuid, &o.settings);
             } else {
-                self.script_source_create(uuid, id, user, loading);
+                self.script_source_create(o, loading);
             }
         }
-        // `show` puis `activate`, `deactivate` puis `hide`.
+        // `show` puis `activate`, `deactivate` puis `hide` ; un filtre suit
+        // sa source.
         let (active, showing) = self.active_sets();
         let mut uuids: Vec<String> = self.scripts.insts.keys().cloned().collect();
         uuids.sort();
         for u in &uuids {
             let Some(i) = self.scripts.insts.get(u) else { continue };
             let (was_sh, was_ac) = (i.showing, i.active);
-            let (sh, ac) = (showing.contains(u), active.contains(u));
+            let of = i.parent.as_ref().unwrap_or(u);
+            let (sh, ac) = (showing.contains(of), active.contains(of));
             if let Some(i) = self.scripts.insts.get_mut(u) {
                 (i.showing, i.active) = (sh, ac);
             }
@@ -263,37 +352,43 @@ impl App {
             self.src_call(&lua, &def, "video_tick", (data, f64::from(seconds)));
         }
         let mut frames = HashMap::new();
+        let mut filter_frames = HashMap::new();
         for u in &uuids {
+            let Some(i) = self.scripts.insts.get(u) else { continue };
+            if i.parent.is_none() {
+                if let Some(f) = self.script_source_render(u) {
+                    frames.insert(u.clone(), f);
+                }
+                continue;
+            }
+            // Filtre actif d'une source affichée.
+            if !i.showing || !srcs.iter().any(|o| o.uuid == *u && o.enabled) {
+                continue;
+            }
             if let Some(f) = self.script_source_render(u) {
-                frames.insert(u.clone(), f);
+                filter_frames.insert(u.clone(), f);
             }
         }
         self.script_gfx_flush();
         if let Some(v) = self.video.as_mut() {
             v.script_frames = frames;
+            v.script_filter_frames = filter_frames;
         }
     }
 
     /// `obs_source_save` des sources de scripts avant l'enregistrement.
     pub(crate) fn script_sources_save(&mut self) {
-        let list: Vec<(String, Data)> = match &self.loaded {
-            Ok(l) => l
-                .sources
-                .iter()
-                .filter(|s| self.scripts.insts.contains_key(&s.uuid))
-                .map(|s| (s.uuid.clone(), s.settings.clone()))
-                .collect(),
-            Err(_) => return,
-        };
-        for (uuid, user) in list {
-            let Some(i) = self.scripts.insts.get(&uuid) else { continue };
+        let list = self.script_objects();
+        for o in list {
+            let Some(i) = self.scripts.insts.get(&o.uuid) else { continue };
             let (Some(data), Some((_, lua, def))) = (i.data.clone(), self.source_def(i.id)) else { continue };
             if def.f("save").is_none() {
                 continue;
             }
+            let (uuid, user) = (o.uuid, o.settings);
             let settings = self.source_settings(&lua, &def, &user);
             self.src_call(&lua, &def, "save", (data, settings.clone()));
-            let after = self.source_write_back(&uuid, &user, &settings);
+            let after = self.source_write_back(&uuid, o.parent.as_deref(), &user, &settings);
             if let Some(i) = self.scripts.insts.get_mut(&uuid) {
                 i.user = after.to_json();
             }
@@ -337,7 +432,7 @@ impl App {
     /// `get_properties` une fois à l'ouverture (et après un rappel qui
     /// demande de les refaire), réglages effectifs à chaque image.
     pub(crate) fn script_source_props(&mut self, uuid: &str) -> Option<(obs_properties::Properties, Data)> {
-        let src = self.loaded.as_ref().ok()?.source(uuid)?.clone();
+        let (src, _) = self.script_object(uuid)?;
         let (uid, lua, def) = self.source_def(&src.id)?;
         let settings = self.source_settings(&lua, &def, &src.settings);
         if !matches!(&self.scripts.source_props, Some((u, _)) if u == uuid) {
@@ -365,7 +460,7 @@ impl App {
     /// fait refaire la liste.
     pub(crate) fn script_source_edited(&mut self, uuid: &str, keys: &[(String, bool)]) {
         let Some((_, props)) = self.scripts.source_props.clone().filter(|(u, _)| u == uuid) else { return };
-        let Some(src) = self.loaded.as_ref().ok().and_then(|l| l.source(uuid)).cloned() else { return };
+        let Some((src, parent)) = self.script_object(uuid) else { return };
         let Some((uid, lua, def)) = self.source_def(&src.id) else { return };
         let mut refresh = false;
         for (key, click) in keys {
@@ -376,7 +471,7 @@ impl App {
             self.script_source_update_if_changed(uuid, &src.settings);
             let settings = self.source_settings(&lua, &def, &src.settings);
             refresh |= self.script_modified_with(uid, &props, key, settings.clone());
-            self.source_write_back(uuid, &src.settings, &settings);
+            self.source_write_back(uuid, parent.as_deref(), &src.settings, &settings);
         }
         if refresh {
             self.scripts.source_props = None;

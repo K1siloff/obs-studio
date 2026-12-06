@@ -1513,6 +1513,27 @@ impl App {
                 let (w, h) = self.sizes.get(&s.0).copied().unwrap_or((0, 0));
                 ret!(if op == "obs_source_get_width" { w } else { h })
             }
+            "obs_source_get_base_width" | "obs_source_get_base_height" => {
+                let Some(s) = a.ud::<LSource>(0, ST)? else { ret!(0) };
+                let (w, h) = self.video.as_ref().and_then(|v| v.base_size(&s.0)).unwrap_or((0, 0));
+                ret!(if op == "obs_source_get_base_width" { w } else { h })
+            }
+            "obs_filter_get_parent" => ret!(source(self, &a)?.and_then(|s| match s.kind {
+                SKind::Filter(p) => Some(LSource(p)),
+                _ => None,
+            })),
+            // `filter_target` : le filtre d'avant dans la chaîne, sinon la
+            // source.
+            "obs_filter_get_target" => {
+                let Some(s) = source(self, &a)? else { return none() };
+                let SKind::Filter(p) = &s.kind else { return none() };
+                let target =
+                    self.script_source(p).map(|ps| match ps.s.filters.iter().position(|f| f.uuid == s.s.uuid) {
+                        Some(i) if i > 0 => LSource(ps.s.filters[i - 1].uuid.clone()),
+                        _ => LSource(ps.s.uuid.clone()),
+                    });
+                ret!(target)
+            }
             "obs_source_enabled" => ret!(source(self, &a)?.is_some_and(|s| s.s.enabled)),
             "obs_source_muted" => ret!(source(self, &a)?.is_some_and(|s| s.s.muted)),
             "obs_source_get_volume" => ret!(source(self, &a)?.map_or(0.0, |s| f64::from(s.s.volume))),

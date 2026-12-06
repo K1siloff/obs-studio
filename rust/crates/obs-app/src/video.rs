@@ -320,6 +320,15 @@ pub struct Video {
     /// Sources écrites en Lua : taille et dessins de `video_render` pour
     /// l'image en cours, par source.
     pub script_frames: HashMap<String, ((u32, u32), Vec<Node>)>,
+    /// Filtres écrits en Lua : taille et dessins de `video_render`, où la
+    /// texture `FILTER_INPUT` est leur cible.
+    pub script_filter_frames: HashMap<String, ((u32, u32), Vec<Node>)>,
+    /// Taille de la cible de chaque filtre de script à la dernière image.
+    pub filter_inputs: HashMap<String, (u32, u32)>,
+    /// Taille de sortie de chaque filtre vidéo à la dernière image.
+    filter_outputs: HashMap<String, (u32, u32)>,
+    /// Taille propre de chaque source rendue, sans ses filtres.
+    base_sizes: HashMap<String, (u32, u32)>,
     /// Textures créées par les scripts (`gs_image_file_ex_init_texture`).
     script_tex: std::collections::HashSet<TexId>,
 }
@@ -1193,6 +1202,10 @@ impl Video {
             hdr_peak: 1000.0,
             sizes: HashMap::new(),
             script_frames: HashMap::new(),
+            script_filter_frames: HashMap::new(),
+            filter_inputs: HashMap::new(),
+            filter_outputs: HashMap::new(),
+            base_sizes: HashMap::new(),
             script_tex: std::collections::HashSet::new(),
         })
     }
@@ -1205,6 +1218,25 @@ impl Video {
         }
         self.engine.upload(id, width, height, rgba);
         self.script_tex.insert(id);
+    }
+
+    /// `obs_source_get_base_width` / `_height` à la dernière image : taille
+    /// propre d'une source (sans ses filtres), ou sortie d'un filtre.
+    pub fn base_size(&self, uuid: &str) -> Option<(u32, u32)> {
+        self.filter_outputs.get(uuid).or_else(|| self.base_sizes.get(uuid)).copied()
+    }
+
+    /// Une source rendue avec ses filtres et relue (tests).
+    #[cfg(test)]
+    pub(crate) fn source_rgba(&mut self, l: &Loaded, uuid: &str) -> Option<(u32, u32, Vec<u8>)> {
+        let src = l.source(uuid)?.clone();
+        let ((w, h), nodes) = self.content(l, &src, 0)?;
+        if w == 0 || h == 0 {
+            return Some((w, h, Vec::new()));
+        }
+        let t = self.engine.create_target(w, h);
+        self.engine.render(&t, &nodes);
+        Some((w, h, self.engine.read(&t)))
     }
 
     /// Image d'une source de script rendue et relue (tests).
@@ -1475,6 +1507,7 @@ impl Video {
     /// filtres vidéo compris.
     fn content(&mut self, l: &Loaded, src: &Source, depth: usize) -> Option<Content> {
         let raw = self.source_content(l, src, depth)?;
+        self.base_sizes.insert(src.uuid.clone(), raw.0);
         let c = self.apply_filters(l, src, raw);
         self.sizes.insert(src.uuid.clone(), c.0);
         Some(c)

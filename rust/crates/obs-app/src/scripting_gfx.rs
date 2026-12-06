@@ -8,16 +8,26 @@
 //! les scènes. Les textures des images partent au moteur au début de
 //! l'image suivante (`App::script_gfx_flush`).
 //!
-//! Effets de base rendus : `OBS_EFFECT_DEFAULT` (« Draw »),
-//! `OBS_EFFECT_OPAQUE` (« Draw »), `OBS_EFFECT_SOLID` (« Solid ») et
-//! `OBS_EFFECT_PREMULTIPLIED_ALPHA` (« Draw ») ; une autre technique est
-//! refusée avec un avertissement au journal du script.
+//! Effets : ceux de base sont les fichiers de libobs compilés
+//! (`libobs/data/*.effect`), ceux du script viennent de `gs_effect_create`
+//! ou `gs_effect_create_from_file` ; chaque `gs_draw_sprite` devient un
+//! nœud [`obs_video::EffectNode`] avec la technique, la passe et les
+//! valeurs posées à ce moment. `Draw` des effets par défaut, opaque et
+//! prémultiplié et `Solid` de l'effet uni restent des nœuds natifs du
+//! moteur, au résultat identique.
+//!
+//! `gs_texrender_*` : ce qui est dessiné entre `begin` et `end` est gardé
+//! comme nœuds, rendus à part quand la texture sert à un dessin. Les
+//! filtres (`obs_source_process_filter_begin` / `_end`) dessinent la
+//! texture [`FILTER_INPUT`], remplacée par leur cible au rendu.
 
 use super::*;
 use obs_scene::Affine2;
-use obs_video::{Blend, Node as VNode, TexId};
+use obs_video::effect::{self as fxc, Effect, ParamType};
+use obs_video::{Blend, EffectNode, FxTex, Node as VNode, TexId};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 // ------------------------------------------------------------ types de sources
 
@@ -40,6 +50,27 @@ thread_local! {
     static TYPES: RefCell<Vec<ScriptType>> = const { RefCell::new(Vec::new()) };
     /// Identifiants des textures des scripts, à part de ceux du moteur.
     static NEXT_TEX: Cell<TexId> = const { Cell::new(1 << 48) };
+    /// Identifiants des effets et textures de rendu des scripts (après
+    /// ceux des effets de base).
+    static NEXT_FX: Cell<i64> = const { Cell::new(100) };
+    /// Effets de base compilés une fois (`obs_init_graphics`).
+    static BASE: RefCell<HashMap<i64, Option<Arc<Effect>>>> = RefCell::new(HashMap::new());
+}
+
+fn next_fx() -> i64 {
+    NEXT_FX.with(|n| {
+        let id = n.get();
+        n.set(id + 1);
+        id
+    })
+}
+
+fn next_tex() -> TexId {
+    NEXT_TEX.with(|n| {
+        let id = n.get();
+        n.set(id + 1);
+        id
+    })
 }
 
 /// `cstrcache_get` : les textes gardés jusqu'à la fin du programme.
@@ -197,36 +228,109 @@ pub struct LTex {
     pub h: u32,
 }
 
-/// `gs_effect_t *` : un effet de base (`enum obs_base_effect`).
+/// `gs_effect_t *` : un effet de base (`enum obs_base_effect`, 0 à 9) ou
+/// un effet du script (`gs_effect_create`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LEffect(pub i64);
 
-/// `gs_eparam_t *` : paramètre d'un effet de base.
+/// `gs_eparam_t *` : effet et nom du paramètre.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LParam(pub i64, pub &'static str);
 
-handle!(LTex, LEffect, LParam);
+/// `gs_technique_t *` : effet et rang de la technique.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LTech(pub i64, pub usize);
+
+/// `gs_texrender_t *`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LTexRender(pub i64);
+
+handle!(LTex, LEffect, LParam, LTech, LTexRender);
 
 pub const EFFECT_DEFAULT: i64 = 0;
 const EFFECT_OPAQUE: i64 = 2;
 const EFFECT_SOLID: i64 = 3;
 const EFFECT_PREMULTIPLIED: i64 = 7;
 
-/// Paramètres des effets de base (`default.effect`, `opaque.effect`,
-/// `solid.effect`, `premultiplied_alpha.effect`…).
-fn effect_param(effect: i64, name: &str) -> Option<&'static str> {
-    let params: &[&'static str] = match effect {
-        EFFECT_SOLID => &["ViewProj", "color", "randomvals1", "randomvals2", "randomvals3"],
-        EFFECT_PREMULTIPLIED => &["ViewProj", "image"],
-        0..=9 => &["ViewProj", "image", "multiplier"],
-        _ => &[],
-    };
-    params.iter().find(|p| **p == name).copied()
+/// Texture de la cible d'un filtre de script
+/// (`obs_source_process_filter_begin`) : remplacée par le rendu de la
+/// cible quand la chaîne de filtres est dessinée.
+pub const FILTER_INPUT: TexId = (1 << 48) - 1;
+
+/// Fichiers des effets de base (`obs_init_graphics`), dans l'ordre de
+/// `enum obs_base_effect`.
+const BASE_FILES: [&str; 10] = [
+    "default.effect",
+    "default_rect.effect",
+    "opaque.effect",
+    "solid.effect",
+    "bicubic_scale.effect",
+    "lanczos_scale.effect",
+    "bilinear_lowres_scale.effect",
+    "premultiplied_alpha.effect",
+    "repeat.effect",
+    "area.effect",
+];
+
+/// Texte d'un fichier de `libobs/data` (effets de base et leur
+/// `color.effect`).
+fn base_text(name: &str) -> Option<&'static str> {
+    macro_rules! files {
+        ($($f:literal),*) => {
+            match name {
+                $($f => Some(include_str!(concat!("../../../../libobs/data/", $f))),)*
+                _ => None,
+            }
+        };
+    }
+    files!(
+        "default.effect",
+        "default_rect.effect",
+        "opaque.effect",
+        "solid.effect",
+        "bicubic_scale.effect",
+        "lanczos_scale.effect",
+        "bilinear_lowres_scale.effect",
+        "premultiplied_alpha.effect",
+        "repeat.effect",
+        "area.effect",
+        "color.effect"
+    )
+    .map(|t| t.trim_start_matches('\u{feff}'))
 }
 
-/// Technique rendue par le moteur (une passe chacune).
-fn technique_rendered(effect: i64, name: &str) -> bool {
-    matches!((effect, name), (EFFECT_DEFAULT | EFFECT_OPAQUE | EFFECT_PREMULTIPLIED, "Draw") | (EFFECT_SOLID, "Solid"))
+fn compile_base(id: i64) -> Option<Arc<Effect>> {
+    let file = *BASE_FILES.get(usize::try_from(id).ok()?)?;
+    let read = |p: &str| base_text(p).map(str::to_owned);
+    match fxc::create(base_text(file)?, file, &read) {
+        Ok(e) => Some(Arc::new(e)),
+        Err(e) => {
+            log::error!("{file} : {e}");
+            None
+        }
+    }
+}
+
+/// Effet de base compilé (`obs_get_base_effect`).
+pub fn base_effect(id: i64) -> Option<Arc<Effect>> {
+    if !(0..=9).contains(&id) {
+        return None;
+    }
+    BASE.with(|b| b.borrow_mut().entry(id).or_insert_with(|| compile_base(id)).clone())
+}
+
+/// Clé des pipelines d'un effet dans le moteur.
+fn fx_key(id: i64) -> u64 {
+    (1 << 56) | id as u64
+}
+
+/// Octets d'un paramètre lus en flottants.
+fn floats<const N: usize>(v: &[u8]) -> Option<[f32; N]> {
+    let mut out = [0.0; N];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = f32::from_le_bytes(v.get(i * 4..i * 4 + 4)?.try_into().ok()?);
+    }
+    Some(out)
 }
 
 /// `struct vec3`
@@ -354,6 +458,8 @@ struct BlendState {
     dst_c: i64,
     src_a: i64,
     dst_a: i64,
+    /// `enum gs_blend_op_type`
+    op: i64,
 }
 
 /// `gs_reset_blend_state`
@@ -363,14 +469,68 @@ const BLEND_RESET: BlendState = BlendState {
     dst_c: BLEND_INVSRCALPHA,
     src_a: BLEND_ONE,
     dst_a: BLEND_INVSRCALPHA,
+    op: 0,
 };
 
-/// Dessins d'un `video_render` et textures du script.
+/// `struct gs_effect` : valeurs posées (`cur_val`), technique en cours,
+/// passe de `gs_effect_loop`.
+struct FxState {
+    effect: Arc<Effect>,
+    key: u64,
+    values: HashMap<String, Vec<u8>>,
+    /// Textures posées, lues en sRGB ou brutes.
+    textures: HashMap<String, (LTex, bool)>,
+    /// `cur_technique`
+    technique: Option<usize>,
+    looping: bool,
+    loop_pass: usize,
+    /// Valeurs déjà envoyées aux shaders : un paramètre sans valeur ni
+    /// défaut garde celle du dessin précédent (`upload_shader_params`).
+    last: HashMap<String, Vec<u8>>,
+    /// Créé avec un nom de fichier : gardé jusqu'à la fin (`cached`).
+    cached: bool,
+}
+
+impl FxState {
+    fn new(effect: Arc<Effect>, id: i64) -> Self {
+        FxState {
+            effect,
+            key: fx_key(id),
+            values: HashMap::new(),
+            textures: HashMap::new(),
+            technique: None,
+            looping: false,
+            loop_pass: 0,
+            last: HashMap::new(),
+            cached: false,
+        }
+    }
+}
+
+/// `gs_texrender_t` : sa texture et ce qui y est dessiné.
+struct TexRender {
+    tex: TexId,
+    size: (u32, u32),
+    nodes: Vec<VNode>,
+    rendered: bool,
+}
+
+/// Cible quittée par `gs_texrender_begin`.
+struct Saved {
+    nodes: Vec<VNode>,
+    target: (u32, u32),
+    render: i64,
+    drawing: bool,
+}
+
+/// Dessins d'un `video_render` et objets graphiques du script.
 #[derive(Default)]
 pub struct Gfx {
     drawing: bool,
     /// `gs_get_linear_srgb` pendant le rendu (`OBS_SOURCE_SRGB`).
     srgb: bool,
+    /// `gs_framebuffer_srgb_enabled`
+    fb_srgb: bool,
     nodes: Vec<VNode>,
     mat: Option<M4>,
     stack: Vec<M4>,
@@ -378,12 +538,28 @@ pub struct Gfx {
     blends: Vec<BlendState>,
     /// `gs_get_effect`
     effect: Option<i64>,
-    /// Effets dont la passe est ouverte par `gs_effect_loop`.
-    looping: HashSet<i64>,
-    /// Paramètre « image » de chaque effet.
-    images: HashMap<i64, LTex>,
-    /// Paramètre « color » de l'effet uni.
-    color: [f32; 4],
+    /// Shaders chargés par `gs_technique_begin_pass` : effet, technique,
+    /// passe.
+    shaders: Option<(i64, usize, usize)>,
+    /// Effet ouvert par l'appelant, fermé à la fin du rendu.
+    pre_opened: Option<i64>,
+    fx: HashMap<i64, FxState>,
+    /// Effets créés avec un nom de fichier, du plus récent au plus ancien.
+    fx_files: Vec<(String, i64)>,
+    renders: HashMap<i64, TexRender>,
+    /// Texture de chaque `gs_texrender`.
+    render_tex: HashMap<TexId, i64>,
+    saved: Vec<Saved>,
+    /// `gs_ortho` : gauche, droite, haut, bas.
+    proj: [f32; 4],
+    projs: Vec<[f32; 4]>,
+    /// `gs_set_viewport` : x, y, largeur, hauteur.
+    viewport: [f32; 4],
+    viewports: Vec<[f32; 4]>,
+    /// Taille de la cible de rendu.
+    target: (u32, u32),
+    /// Filtre en cours de rendu : taille de sa cible.
+    filter_input: Option<(u32, u32)>,
     /// Textures à envoyer au moteur et à détruire.
     pub uploads: Vec<(TexId, u32, u32, Vec<u8>)>,
     pub frees: Vec<TexId>,
@@ -392,27 +568,52 @@ pub struct Gfx {
 }
 
 impl Gfx {
-    /// Début d'un `video_render` : matrice et mélange de départ ;
-    /// `effect` : effet déjà ouvert par l'appelant (source sans
-    /// `OBS_SOURCE_CUSTOM_DRAW`, `obs_source_default_render`).
-    pub fn begin(&mut self, srgb: bool, effect: Option<i64>) {
+    /// Début d'un `video_render` dans une cible de `size` : matrice,
+    /// projection et mélange de départ ; `effect` : effet déjà ouvert par
+    /// l'appelant (`obs_source_default_render`) ; `filter` : taille de la
+    /// cible du filtre rendu.
+    pub fn begin(&mut self, srgb: bool, effect: Option<i64>, size: (u32, u32), filter: Option<(u32, u32)>) {
         self.drawing = true;
         self.srgb = srgb;
+        self.fb_srgb = srgb;
         self.nodes.clear();
         self.mat = Some(IDENT);
         self.stack.clear();
         self.blend = Some(BLEND_RESET);
         self.blends.clear();
-        self.effect = effect;
-        self.looping.clear();
-        self.images.clear();
-        self.color = [1.0; 4];
+        self.effect = None;
+        self.shaders = None;
+        self.saved.clear();
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        self.proj = [0.0, w, 0.0, h];
+        self.projs.clear();
+        self.viewport = [0.0, 0.0, w, h];
+        self.viewports.clear();
+        self.target = size;
+        self.filter_input = filter;
+        self.pre_opened = None;
+        if let Some(e) = effect
+            && let Some(t) = self.technique(e, "Draw")
+        {
+            self.technique_begin(e, t);
+            self.begin_pass(e, t, 0);
+            self.pre_opened = Some(e);
+        }
     }
 
     pub fn end(&mut self) -> Vec<VNode> {
+        if let Some(e) = self.pre_opened.take() {
+            self.technique_end(e);
+        }
+        // `gs_texrender_begin` sans `end` : retour à la cible du rendu.
+        if !self.saved.is_empty() {
+            self.nodes = self.saved.swap_remove(0).nodes;
+            self.saved.clear();
+        }
         self.drawing = false;
         self.effect = None;
-        self.looping.clear();
+        self.shaders = None;
+        self.filter_input = None;
         std::mem::take(&mut self.nodes)
     }
 
@@ -420,12 +621,17 @@ impl Gfx {
         self.mat.get_or_insert(IDENT)
     }
 
+    /// Projection et fenêtre en cours : unités → pixels de la cible.
+    fn to_pixels(&self) -> Affine2 {
+        let [l, r, t, b] = self.proj;
+        let [vx, vy, vw, vh] = self.viewport;
+        let sx = if r != l { vw / (r - l) } else { 1.0 };
+        let sy = if b != t { vh / (b - t) } else { 1.0 };
+        Affine2 { a: sx, d: sy, tx: vx - l * sx, ty: vy - t * sy, ..Affine2::IDENTITY }
+    }
+
     fn new_texture(&mut self, w: u32, h: u32, rgba: Vec<u8>) -> LTex {
-        let id = NEXT_TEX.with(|n| {
-            let id = n.get();
-            n.set(id + 1);
-            id
-        });
+        let id = next_tex();
         self.uploads.push((id, w, h, rgba));
         self.textures.insert(id);
         LTex { id, w, h }
@@ -438,12 +644,172 @@ impl Gfx {
         }
     }
 
-    fn node_blend(&self) -> Blend {
-        let b = self.blend.unwrap_or(BLEND_RESET);
-        if b.src_c == BLEND_ONE && b.dst_c == BLEND_INVSRCALPHA { Blend::Premultiplied } else { Blend::Straight }
+    /// État d'un effet ; ceux de base sont compilés au premier usage.
+    fn state(&mut self, e: i64) -> Option<&mut FxState> {
+        match self.fx.entry(e) {
+            std::collections::hash_map::Entry::Occupied(o) => Some(o.into_mut()),
+            std::collections::hash_map::Entry::Vacant(v) => Some(v.insert(FxState::new(base_effect(e)?, e))),
+        }
     }
 
-    /// `gs_draw_sprite` avec l'effet ouvert.
+    fn add_effect(&mut self, effect: Effect, file: Option<&str>) -> LEffect {
+        let id = next_fx();
+        let mut st = FxState::new(Arc::new(effect), id);
+        if let Some(f) = file {
+            st.cached = true;
+            self.fx_files.insert(0, (f.to_owned(), id));
+        }
+        self.fx.insert(id, st);
+        LEffect(id)
+    }
+
+    /// `gs_effect_get_technique`
+    fn technique(&mut self, e: i64, name: &str) -> Option<usize> {
+        self.state(e)?.effect.techniques.iter().position(|t| t.name == name)
+    }
+
+    /// `gs_technique_begin` : nombre de passes.
+    fn technique_begin(&mut self, e: i64, t: usize) -> usize {
+        let Some(st) = self.state(e) else { return 0 };
+        let Some(n) = st.effect.techniques.get(t).map(|t| t.passes.len()) else { return 0 };
+        st.technique = Some(t);
+        self.effect = Some(e);
+        n
+    }
+
+    /// `gs_technique_end` : shaders retirés, valeurs posées oubliées.
+    fn technique_end(&mut self, e: i64) {
+        self.shaders = None;
+        self.effect = None;
+        if let Some(st) = self.fx.get_mut(&e) {
+            st.technique = None;
+            st.values.clear();
+            st.textures.clear();
+        }
+    }
+
+    /// `gs_technique_begin_pass`
+    fn begin_pass(&mut self, e: i64, t: usize, pass: usize) -> bool {
+        let Some(st) = self.state(e) else { return false };
+        if st.effect.techniques.get(t).is_none_or(|x| pass >= x.passes.len()) {
+            return false;
+        }
+        self.shaders = Some((e, t, pass));
+        true
+    }
+
+    /// `gs_effect_loop`
+    fn effect_loop(&mut self, e: i64, name: &str) -> bool {
+        let Some(looping) = self.state(e).map(|s| s.looping) else { return false };
+        if !looping {
+            if self.effect.is_some() {
+                log::warn!("gs_effect_loop: An effect is already active");
+                return false;
+            }
+            let Some(t) = self.technique(e, name) else {
+                log::warn!("gs_effect_loop: Technique '{name}' not found.");
+                return false;
+            };
+            self.technique_begin(e, t);
+            if let Some(st) = self.fx.get_mut(&e) {
+                st.looping = true;
+            }
+        }
+        // `gs_technique_end_pass` : les shaders restent chargés.
+        let Some(st) = self.fx.get_mut(&e) else { return false };
+        let (tech, pass) = (st.technique, st.loop_pass);
+        st.loop_pass += 1;
+        if !tech.is_some_and(|t| self.begin_pass(e, t, pass)) {
+            if tech.is_some() {
+                self.technique_end(e);
+            }
+            if let Some(st) = self.fx.get_mut(&e) {
+                st.looping = false;
+                st.loop_pass = 0;
+            }
+            return false;
+        }
+        true
+    }
+
+    /// `effect_setval_inline`
+    fn set_val(&mut self, p: Option<LParam>, v: Option<Vec<u8>>) {
+        let Some(p) = p else {
+            log::error!("effect_setval_inline: invalid param");
+            return;
+        };
+        let Some(v) = v else {
+            log::error!("effect_setval_inline: invalid data");
+            return;
+        };
+        if let Some(st) = self.state(p.0) {
+            st.values.insert(p.1.to_owned(), v);
+        }
+    }
+
+    /// `effect_settexture_internal`
+    fn set_tex(&mut self, p: Option<LParam>, t: Option<LTex>, srgb: bool) {
+        let Some(p) = p else {
+            log::error!("effect_settexture_internal: invalid param");
+            return;
+        };
+        if let Some(st) = self.state(p.0) {
+            match t {
+                Some(t) => st.textures.insert(p.1.to_owned(), (t, srgb)),
+                None => st.textures.remove(p.1),
+            };
+        }
+    }
+
+    fn blend_state(&self) -> BlendState {
+        self.blend.unwrap_or(BLEND_RESET)
+    }
+
+    /// Mélange d'un nœud natif : celui de `gs_reset_blend_state`, ou ONE /
+    /// INVSRCALPHA ; un autre passe par l'effet compilé.
+    fn node_blend(&self) -> Option<Blend> {
+        let b = self.blend_state();
+        if !b.enabled
+            || b.op != 0
+            || b.dst_c != BLEND_INVSRCALPHA
+            || b.src_a != BLEND_ONE
+            || b.dst_a != BLEND_INVSRCALPHA
+        {
+            return None;
+        }
+        match b.src_c {
+            BLEND_SRCALPHA => Some(Blend::Straight),
+            BLEND_ONE => Some(Blend::Premultiplied),
+            _ => None,
+        }
+    }
+
+    fn effect_blend(&self) -> Blend {
+        let b = self.blend_state();
+        Blend::Funcs {
+            enabled: b.enabled,
+            src_c: b.src_c as u8,
+            dst_c: b.dst_c as u8,
+            src_a: b.src_a as u8,
+            dst_a: b.dst_a as u8,
+            op: b.op as u8,
+        }
+    }
+
+    /// Texture du moteur, ou rendu d'un `gs_texrender`.
+    fn fx_tex(&self, t: LTex) -> FxTex {
+        match self.render_tex.get(&t.id).and_then(|r| self.renders.get(r)) {
+            Some(r) => FxTex::Nodes { width: r.size.0, height: r.size.1, nodes: r.nodes.clone() },
+            None => FxTex::Tex(t.id),
+        }
+    }
+
+    /// Texture que le moteur a telle quelle.
+    fn plain(&self, t: &LTex) -> bool {
+        t.id != FILTER_INPUT && !self.render_tex.contains_key(&t.id)
+    }
+
+    /// `gs_draw_sprite` avec les shaders chargés.
     fn sprite(&mut self, tex: Option<LTex>, flip: u32, width: u32, height: u32) {
         if !self.drawing {
             return;
@@ -454,46 +820,218 @@ impl Gfx {
         }
         let w = if width != 0 { width as f32 } else { tex.map_or(0.0, |t| t.w as f32) };
         let h = if height != 0 { height as f32 } else { tex.map_or(0.0, |t| t.h as f32) };
-        let Some(effect) = self.effect else { return };
-        let mut local = Affine2::IDENTITY;
-        if flip & 1 != 0 {
-            local = Affine2 { a: -1.0, tx: w, ..Affine2::IDENTITY };
+        let Some((e, ti, pi)) = self.shaders else { return };
+        let view = affine(self.top()).then(&self.to_pixels());
+        let node_blend = self.node_blend();
+        let Some(st) = self.fx.get(&e) else { return };
+        let tech = st.effect.techniques.get(ti).map_or("", |t| t.name.as_str());
+        let img = st.textures.get("image").copied();
+        let same_srgb = self.fb_srgb == self.srgb && pi == 0;
+        let native = match (node_blend, e, tech) {
+            (Some(_), EFFECT_SOLID, "Solid") => same_srgb,
+            (Some(_), EFFECT_DEFAULT | EFFECT_OPAQUE | EFFECT_PREMULTIPLIED, "Draw") => {
+                same_srgb && img.is_some_and(|(t, s)| self.plain(&t) && s == self.srgb)
+            }
+            _ => false,
+        };
+        if let (true, Some(blend)) = (native, node_blend) {
+            let mut local = Affine2::IDENTITY;
+            if flip & 1 != 0 {
+                local = Affine2 { a: -1.0, tx: w, ..Affine2::IDENTITY };
+            }
+            if flip & 2 != 0 {
+                local = local.then(&Affine2 { d: -1.0, ty: h, ..Affine2::IDENTITY });
+            }
+            let xf = local.then(&view);
+            let srgb = self.srgb;
+            let node = match (e, img) {
+                (EFFECT_SOLID, _) => {
+                    let color = st
+                        .values
+                        .get("color")
+                        .or_else(|| st.effect.param("color").map(|i| &st.effect.params[i].default))
+                        .and_then(|v| floats::<4>(v))
+                        .unwrap_or([1.0; 4]);
+                    VNode::Solid { xf, width: w, height: h, color, blend, srgb }
+                }
+                (EFFECT_OPAQUE, Some((img, _))) => VNode::Opaque {
+                    xf,
+                    width: w,
+                    height: h,
+                    tex: img.id,
+                    multiplier: 1.0,
+                    tonemap: false,
+                    opaque: true,
+                },
+                // Couleur multipliée par l'alpha puis ONE / INVSRCALPHA :
+                // le mélange d'une texture à alpha droit.
+                (EFFECT_PREMULTIPLIED, Some((img, _))) if blend == Blend::Premultiplied => {
+                    VNode::Texture { xf, width: w, height: h, tex: img.id, blend: Blend::Straight, srgb, point: false }
+                }
+                (_, Some((img, _))) => {
+                    VNode::Texture { xf, width: w, height: h, tex: img.id, blend, srgb, point: false }
+                }
+                _ => return,
+            };
+            self.nodes.push(node);
+            return;
         }
-        if flip & 2 != 0 {
-            local = local.then(&Affine2 { d: -1.0, ty: h, ..Affine2::IDENTITY });
+        let textures: Vec<(String, FxTex, bool)> =
+            st.textures.iter().map(|(k, (t, s))| (k.clone(), self.fx_tex(*t), *s)).collect();
+        let (blend, srgb) = (self.effect_blend(), self.fb_srgb);
+        let Some(st) = self.fx.get_mut(&e) else { return };
+        let mut values = Vec::new();
+        for p in st.effect.params.iter().filter(|p| p.ty != ParamType::Texture) {
+            let v = st
+                .values
+                .get(&p.name)
+                .cloned()
+                .or_else(|| (!p.default.is_empty()).then(|| p.default.clone()))
+                .or_else(|| st.last.get(&p.name).cloned());
+            if let Some(v) = v {
+                st.last.insert(p.name.clone(), v.clone());
+                values.push((p.name.clone(), v));
+            }
         }
-        let xf = local.then(&affine(self.top()));
-        let blend = self.node_blend();
-        let node = match effect {
-            EFFECT_SOLID => VNode::Solid { xf, width: w, height: h, color: self.color, blend, srgb: self.srgb },
-            _ => {
-                let Some(img) = self.images.get(&effect).copied() else { return };
-                match effect {
-                    EFFECT_OPAQUE => VNode::Opaque {
-                        xf,
-                        width: w,
-                        height: h,
-                        tex: img.id,
-                        multiplier: 1.0,
-                        tonemap: false,
-                        opaque: true,
-                    },
-                    // Couleur multipliée par l'alpha puis ONE / INVSRCALPHA :
-                    // le mélange d'une texture à alpha droit.
-                    EFFECT_PREMULTIPLIED if blend == Blend::Premultiplied => VNode::Texture {
-                        xf,
-                        width: w,
-                        height: h,
-                        tex: img.id,
-                        blend: Blend::Straight,
-                        srgb: self.srgb,
-                        point: false,
-                    },
-                    _ => VNode::Texture { xf, width: w, height: h, tex: img.id, blend, srgb: self.srgb, point: false },
+        let node = EffectNode {
+            effect: st.effect.clone(),
+            key: st.key,
+            technique: ti,
+            pass: pi,
+            values,
+            textures,
+            xf: view,
+            width: w,
+            height: h,
+            flip,
+            blend,
+            srgb,
+        };
+        self.nodes.push(VNode::Effect(Box::new(node)));
+    }
+
+    /// `gs_texrender_begin` : les dessins suivants vont dans sa texture.
+    fn texrender_begin(&mut self, tr: i64, cx: u32, cy: u32) -> bool {
+        let Some(r) = self.renders.get_mut(&tr) else { return false };
+        if r.rendered || cx == 0 || cy == 0 {
+            return false;
+        }
+        // Nouvelle taille : nouvelle texture, vide ; sinon la cible garde
+        // ce qui y était jusqu'à `gs_clear`.
+        if r.size != (cx, cy) {
+            r.size = (cx, cy);
+            r.nodes.clear();
+        }
+        let mut prev = std::mem::take(&mut r.nodes);
+        if prev.len() > 1024 {
+            prev.drain(..prev.len() - 1024);
+        }
+        let outer = std::mem::replace(&mut self.nodes, prev);
+        self.saved.push(Saved { nodes: outer, target: self.target, render: tr, drawing: self.drawing });
+        self.drawing = true;
+        self.viewports.push(self.viewport);
+        self.projs.push(self.proj);
+        let m = *self.top();
+        self.stack.push(m);
+        *self.top() = IDENT;
+        self.target = (cx, cy);
+        self.viewport = [0.0, 0.0, cx as f32, cy as f32];
+        true
+    }
+
+    /// `gs_texrender_end`
+    fn texrender_end(&mut self, tr: i64) {
+        let Some(r) = self.renders.get_mut(&tr) else { return };
+        r.rendered = true;
+        match self.stack.pop() {
+            Some(m) => self.mat = Some(m),
+            None => log::error!("Tried to pop last matrix on stack"),
+        }
+        if let Some(p) = self.projs.pop() {
+            self.proj = p;
+        }
+        if let Some(v) = self.viewports.pop() {
+            self.viewport = v;
+        }
+        if let Some(s) = self.saved.pop() {
+            let inner = std::mem::replace(&mut self.nodes, s.nodes);
+            self.target = s.target;
+            self.drawing = s.drawing;
+            if let Some(r) = self.renders.get_mut(&s.render) {
+                r.nodes = inner;
+            }
+        }
+    }
+
+    /// `gs_clear` de la couleur : la cible est remplie (ou vidée).
+    fn clear(&mut self, color: [f32; 4]) {
+        self.nodes.clear();
+        if color != [0.0; 4] {
+            self.nodes.push(VNode::Solid {
+                xf: Affine2::IDENTITY,
+                width: self.target.0 as f32,
+                height: self.target.1 as f32,
+                color,
+                blend: Blend::Funcs { enabled: false, src_c: 1, dst_c: 0, src_a: 1, dst_a: 0, op: 0 },
+                srgb: false,
+            });
+        }
+    }
+
+    /// `obs_source_process_filter_begin` : la cible du filtre est rendue à
+    /// part ; une cible vide fait passer le filtre.
+    fn filter_begin(&mut self) -> bool {
+        let Some((w, h)) = self.filter_input else { return false };
+        if w == 0 || h == 0 {
+            self.skip_filter();
+            return false;
+        }
+        true
+    }
+
+    /// `obs_source_process_filter_tech_end` (`render_filter_tex`).
+    fn filter_end(&mut self, e: Option<i64>, width: u32, height: u32, tech: &str) {
+        let Some((w, h)) = self.filter_input.filter(|s| s.0 != 0 && s.1 != 0) else { return };
+        let Some(e) = e else { return };
+        let tex = LTex { id: FILTER_INPUT, w, h };
+        let t = self.technique(e, tech);
+        let prev = self.fb_srgb;
+        self.fb_srgb = self.srgb;
+        let srgb = self.srgb;
+        let has_image = self.state(e).is_some_and(|st| st.effect.param("image").is_some());
+        if has_image {
+            self.set_tex(Some(LParam(e, "image")), Some(tex), srgb);
+        } else {
+            log::error!("effect_settexture_internal: invalid param");
+        }
+        if let Some(t) = t {
+            let passes = self.technique_begin(e, t);
+            for i in 0..passes {
+                if self.begin_pass(e, t, i) {
+                    self.sprite(Some(tex), 0, width, height);
                 }
             }
-        };
-        self.nodes.push(node);
+            self.technique_end(e);
+        }
+        self.fb_srgb = prev;
+    }
+
+    /// `obs_source_skip_video_filter` : la cible dessinée telle quelle.
+    fn skip_filter(&mut self) {
+        let Some((w, h)) = self.filter_input else { return };
+        if !self.drawing || w == 0 || h == 0 {
+            return;
+        }
+        let xf = affine(self.top()).then(&self.to_pixels());
+        self.nodes.push(VNode::Texture {
+            xf,
+            width: w as f32,
+            height: h as f32,
+            tex: FILTER_INPUT,
+            blend: Blend::Straight,
+            srgb: self.srgb,
+            point: false,
+        });
     }
 }
 
@@ -510,6 +1048,8 @@ const IT: &str = "gs_image_file_ex_t *";
 const TT: &str = "gs_texture_t *";
 const ET: &str = "gs_effect_t *";
 const PT_: &str = "gs_eparam_t *";
+const TQ: &str = "gs_technique_t *";
+const RT: &str = "gs_texrender_t *";
 
 fn image_mut(a: &A, i: usize) -> Result<Option<AnyUserData>> {
     match a.at(i) {
@@ -569,6 +1109,44 @@ pub fn gfx_fns(lua: &Lua, t: &Table) -> Result<()> {
         ("GS_IMAGE_ALPHA_STRAIGHT", 0.0),
         ("GS_IMAGE_ALPHA_PREMULTIPLY_SRGB", 1.0),
         ("GS_IMAGE_ALPHA_PREMULTIPLY", 2.0),
+        ("GS_BLEND_OP_ADD", 0.0),
+        ("GS_BLEND_OP_SUBTRACT", 1.0),
+        ("GS_BLEND_OP_REVERSE_SUBTRACT", 2.0),
+        ("GS_BLEND_OP_MIN", 3.0),
+        ("GS_BLEND_OP_MAX", 4.0),
+        ("GS_UNKNOWN", 0.0),
+        ("GS_A8", 1.0),
+        ("GS_R8", 2.0),
+        ("GS_RGBA", 3.0),
+        ("GS_BGRX", 4.0),
+        ("GS_BGRA", 5.0),
+        ("GS_R10G10B10A2", 6.0),
+        ("GS_RGBA16", 7.0),
+        ("GS_R16", 8.0),
+        ("GS_RGBA16F", 9.0),
+        ("GS_RGBA32F", 10.0),
+        ("GS_RG16F", 11.0),
+        ("GS_RG32F", 12.0),
+        ("GS_R16F", 13.0),
+        ("GS_R32F", 14.0),
+        ("GS_ZS_NONE", 0.0),
+        ("GS_Z16", 1.0),
+        ("GS_Z24_S8", 2.0),
+        ("GS_Z32F", 3.0),
+        ("GS_Z32F_S8X24", 4.0),
+        ("GS_CLEAR_COLOR", 1.0),
+        ("GS_CLEAR_DEPTH", 2.0),
+        ("GS_CLEAR_STENCIL", 4.0),
+        ("GS_CS_SRGB", 0.0),
+        ("GS_CS_SRGB_16F", 1.0),
+        ("GS_CS_709_EXTENDED", 2.0),
+        ("GS_CS_709_SCRGB", 3.0),
+        ("OBS_SOURCE_TYPE_INPUT", 0.0),
+        ("OBS_SOURCE_TYPE_FILTER", 1.0),
+        ("OBS_SOURCE_TYPE_TRANSITION", 2.0),
+        ("OBS_SOURCE_TYPE_SCENE", 3.0),
+        ("OBS_NO_DIRECT_RENDERING", 0.0),
+        ("OBS_ALLOW_DIRECT_RENDERING", 1.0),
     ] {
         t.raw_set(k, v)?;
     }
@@ -644,68 +1222,209 @@ pub fn gfx_fns(lua: &Lua, t: &Table) -> Result<()> {
         ok((0..=9).contains(&n).then_some(LEffect(n)))
     });
     def!(lua, t, "gs_get_effect", 0, |l, a| ok(gfx(l).gfx.effect.map(LEffect)));
-    def!(lua, t, "gs_effect_get_param_by_name", 2, |l, a| {
+    def!(lua, t, "gs_effect_create", 3, |l, a| {
+        let (text, file) = (a.s(0)?, a.s(1)?);
+        let Some(text) = text else {
+            log::debug!("gs_effect_create: Null 'effect_string' parameter");
+            return nil();
+        };
+        let read = |p: &str| {
+            std::fs::read(p)
+                .ok()
+                .map(|b| String::from_utf8_lossy(b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&b)).into_owned())
+        };
+        let name = file.as_deref().unwrap_or("").replace(char::from(92), "/");
+        match fxc::create(&text, &name, &read) {
+            Ok(e) => ok(Some(gfx(l).gfx.add_effect(e, file.as_deref()))),
+            Err(e) => {
+                if !e.is_empty() {
+                    log::warn!("gs_effect_create : {e}");
+                }
+                ok(None)
+            }
+        }
+    });
+    def!(lua, t, "gs_effect_create_from_file", 2, |l, a| {
+        let Some(file) = a.s(0)? else {
+            log::debug!("gs_effect_create_from_file: Null 'file' parameter");
+            return nil();
+        };
+        let cached = gfx(l).gfx.fx_files.iter().find(|(f, _)| *f == file).map(|x| x.1);
+        if let Some(id) = cached {
+            return Some(LEffect(id)).into_lua_multi(l);
+        }
+        match fxc::create_from_file(&file) {
+            Ok(e) => ok(Some(gfx(l).gfx.add_effect(e, Some(&file)))),
+            Err(e) if e.starts_with("Could not open") => {
+                log::error!("Could not load effect file '{file}'");
+                ok(None)
+            }
+            Err(e) => {
+                if !e.is_empty() {
+                    log::warn!("gs_effect_create : {e}");
+                }
+                ok(None)
+            }
+        }
+    });
+    def!(lua, t, "gs_effect_destroy", 1, |l, a| {
+        if let Some(LEffect(e)) = a.ud::<LEffect>(0, ET)? {
+            let g = &mut gfx(l).gfx;
+            if e >= 100 && g.fx.get(&e).is_some_and(|s| !s.cached) {
+                g.fx.remove(&e);
+            }
+        }
+        none()
+    });
+    def!(lua, t, "gs_effect_get_num_params", 1, |l, a| {
+        let e = a.ud::<LEffect>(0, ET)?;
+        ok(e.and_then(|e| gfx(l).gfx.state(e.0).map(|s| s.effect.params.len())).unwrap_or(0))
+    });
+    def!(lua, t, "gs_effect_get_param_by_idx", 2, |l, a| {
+        let (e, i) = (a.ud::<LEffect>(0, ET)?, a.i(1)?);
+        let name = e.and_then(|e| {
+            let mut s = gfx(l);
+            let st = s.gfx.state(e.0)?;
+            let p = st.effect.params.get(usize::try_from(i).ok()?)?;
+            Some(LParam(e.0, intern(&p.name)))
+        });
+        ok(name)
+    });
+    for (name, fixed) in [
+        ("gs_effect_get_param_by_name", None),
+        ("gs_effect_get_viewproj_matrix", Some("ViewProj")),
+        ("gs_effect_get_world_matrix", Some("World")),
+    ] {
+        reg(
+            lua,
+            t,
+            name,
+            Some(if fixed.is_some() { (1, 1) } else { (2, 2) }),
+            Box::new(move |l, a| {
+                let e = a.ud::<LEffect>(0, ET)?;
+                let want = match fixed {
+                    Some(f) => f.to_owned(),
+                    None => a.str(1)?,
+                };
+                let p = e.and_then(|e| {
+                    let mut s = gfx(l);
+                    let st = s.gfx.state(e.0)?;
+                    st.effect.param(&want).map(|i| LParam(e.0, intern(&st.effect.params[i].name)))
+                });
+                p.into_lua_multi(l)
+            }),
+        )?;
+    }
+    def!(lua, t, "gs_effect_get_technique", 2, |l, a| {
         let (e, name) = (a.ud::<LEffect>(0, ET)?, a.str(1)?);
-        ok(e.and_then(|e| effect_param(e.0, &name).map(|p| LParam(e.0, p))))
+        ok(e.and_then(|e| gfx(l).gfx.technique(e.0, &name).map(|t| LTech(e.0, t))))
+    });
+    def!(lua, t, "gs_effect_get_current_technique", 1, |l, a| {
+        let e = a.ud::<LEffect>(0, ET)?;
+        ok(e.and_then(|e| gfx(l).gfx.fx.get(&e.0).and_then(|s| s.technique).map(|t| LTech(e.0, t))))
+    });
+    def!(lua, t, "gs_technique_begin", 1, |l, a| {
+        let t = a.ud::<LTech>(0, TQ)?;
+        ok(t.map_or(0, |t| gfx(l).gfx.technique_begin(t.0, t.1)))
+    });
+    def!(lua, t, "gs_technique_end", 1, |l, a| {
+        if let Some(t) = a.ud::<LTech>(0, TQ)? {
+            gfx(l).gfx.technique_end(t.0);
+        }
+        none()
+    });
+    def!(lua, t, "gs_technique_begin_pass", 2, |l, a| {
+        let (t, i) = (a.ud::<LTech>(0, TQ)?, a.i(1)?);
+        let Some(t) = t else { return no() };
+        ok(usize::try_from(i).is_ok_and(|i| gfx(l).gfx.begin_pass(t.0, t.1, i)))
+    });
+    def!(lua, t, "gs_technique_begin_pass_by_name", 2, |l, a| {
+        let (t, name) = (a.ud::<LTech>(0, TQ)?, a.str(1)?);
+        let Some(t) = t else { return no() };
+        let mut s = gfx(l);
+        let g = &mut s.gfx;
+        let pass = g.state(t.0).and_then(|st| {
+            st.effect.techniques.get(t.1)?.passes.iter().position(|p| p.name.as_deref() == Some(name.as_str()))
+        });
+        ok(pass.is_some_and(|p| g.begin_pass(t.0, t.1, p)))
+    });
+    // `gs_technique_end_pass` : les shaders restent chargés jusqu'à
+    // `gs_technique_end`.
+    def!(lua, t, "gs_technique_end_pass", 1, |l, a| {
+        let _ = a.ud::<LTech>(0, TQ)?;
+        none()
     });
     def!(lua, t, "gs_effect_loop", 2, |l, a| {
         let (e, name) = (a.ud::<LEffect>(0, ET)?, a.str(1)?);
         let Some(LEffect(e)) = e else { return no() };
+        ok(gfx(l).gfx.effect_loop(e, &name))
+    });
+    def!(lua, t, "gs_effect_set_bool", 2, |l, a| {
+        let (p, v) = (a.ud::<LParam>(0, PT_)?, a.b(1)?);
+        gfx(l).gfx.set_val(p, Some(i32::from(v).to_le_bytes().to_vec()));
+        none()
+    });
+    def!(lua, t, "gs_effect_set_float", 2, |l, a| {
+        let (p, v) = (a.ud::<LParam>(0, PT_)?, a.n(1)? as f32);
+        gfx(l).gfx.set_val(p, Some(v.to_le_bytes().to_vec()));
+        none()
+    });
+    def!(lua, t, "gs_effect_set_int", 2, |l, a| {
+        let (p, v) = (a.ud::<LParam>(0, PT_)?, a.i(1)? as i32);
+        gfx(l).gfx.set_val(p, Some(v.to_le_bytes().to_vec()));
+        none()
+    });
+    def!(lua, t, "gs_effect_set_vec2", 2, |l, a| {
+        let (p, v) = (a.ud::<LParam>(0, PT_)?, a.ud::<LVec2>(1, "struct vec2 *")?);
+        let bytes = v.map(|v| [v.x, v.y].iter().flat_map(|f| f.to_le_bytes()).collect());
+        gfx(l).gfx.set_val(p, bytes);
+        none()
+    });
+    def!(lua, t, "gs_effect_set_vec3", 2, |l, a| {
+        let (p, v) = (a.ud::<LParam>(0, PT_)?, a.ud::<LVec3>(1, "struct vec3 *")?);
+        let bytes = v.map(|v| [v.x, v.y, v.z].iter().flat_map(|f| f.to_le_bytes()).collect());
+        gfx(l).gfx.set_val(p, bytes);
+        none()
+    });
+    def!(lua, t, "gs_effect_set_vec4", 2, |l, a| {
+        let (p, v) = (a.ud::<LParam>(0, PT_)?, a.ud::<LVec4>(1, "struct vec4 *")?);
+        let bytes = v.map(|v| [v.x, v.y, v.z, v.w].iter().flat_map(|f| f.to_le_bytes()).collect());
+        gfx(l).gfx.set_val(p, bytes);
+        none()
+    });
+    def!(lua, t, "gs_effect_set_color", 2, |l, a| {
+        let (p, c) = (a.ud::<LParam>(0, PT_)?, a.n(1)? as u32);
+        // `vec4_from_rgba` : octets R, V, B, A du plus faible au plus fort.
+        let ch = |s: u32| ((c >> s) & 0xFF) as f32 / 255.0;
+        let bytes = [ch(0), ch(8), ch(16), ch(24)].iter().flat_map(|f| f.to_le_bytes()).collect();
+        gfx(l).gfx.set_val(p, Some(bytes));
+        none()
+    });
+    def!(lua, t, "gs_effect_set_default", 1, |l, a| {
+        let p = a.ud::<LParam>(0, PT_)?;
         let mut s = gfx(l);
         let g = &mut s.gfx;
-        // Passe unique : le deuxième appel la ferme.
-        if g.looping.remove(&e) {
-            g.effect = None;
-            return no();
-        }
-        if g.effect.is_some() {
-            log::warn!("gs_effect_loop: An effect is already active");
-            return no();
-        }
-        if !technique_rendered(e, &name) {
-            drop(s);
-            log_from(l, LOG_WARNING, &format!("gs_effect_loop : technique « {name} » de cet effet pas encore rendue"));
-            return no();
-        }
-        g.looping.insert(e);
-        g.effect = Some(e);
-        ok(true)
+        let default = p.and_then(|p| {
+            let st = g.state(p.0)?;
+            let d = &st.effect.params[st.effect.param(p.1)?].default;
+            (!d.is_empty()).then(|| d.clone())
+        });
+        g.set_val(p, default);
+        none()
     });
-    for name in ["gs_effect_set_texture", "gs_effect_set_texture_srgb"] {
+    for (name, srgb) in [("gs_effect_set_texture", false), ("gs_effect_set_texture_srgb", true)] {
         reg(
             lua,
             t,
             name,
             Some((2, 2)),
-            Box::new(|l, a| {
+            Box::new(move |l, a| {
                 let (p, tex) = (a.ud::<LParam>(0, PT_)?, a.ud::<LTex>(1, TT)?);
-                if let Some(LParam(e, "image")) = p {
-                    let g = &mut gfx(l).gfx;
-                    match tex {
-                        Some(t) => g.images.insert(e, t),
-                        None => g.images.remove(&e),
-                    };
-                }
+                gfx(l).gfx.set_tex(p, tex, srgb);
                 none()
             }),
         )?;
     }
-    def!(lua, t, "gs_effect_set_vec4", 2, |l, a| {
-        let (p, v) = (a.ud::<LParam>(0, PT_)?, a.ud::<LVec4>(1, "struct vec4 *")?);
-        if let (Some(LParam(EFFECT_SOLID, "color")), Some(v)) = (p, v) {
-            gfx(l).gfx.color = [v.x, v.y, v.z, v.w];
-        }
-        none()
-    });
-    def!(lua, t, "gs_effect_set_color", 2, |l, a| {
-        let (p, c) = (a.ud::<LParam>(0, PT_)?, a.n(1)? as u32);
-        if let Some(LParam(EFFECT_SOLID, "color")) = p {
-            // `vec4_from_rgba` : octets R, V, B, A du plus faible au plus fort.
-            let ch = |s: u32| ((c >> s) & 0xFF) as f32 / 255.0;
-            gfx(l).gfx.color = [ch(0), ch(8), ch(16), ch(24)];
-        }
-        none()
-    });
 
     // Dessins.
     def!(lua, t, "gs_draw_sprite", 4, |l, a| {
@@ -726,9 +1445,11 @@ pub fn gfx_fns(lua: &Lua, t: &Table) -> Result<()> {
             log::warn!("obs_source_draw: no active effect!");
             return none();
         };
-        if effect_param(effect, "image").is_some() {
-            g.images.insert(effect, tex);
-        }
+        let srgb = g.srgb;
+        let previous = g.fb_srgb;
+        g.fb_srgb = srgb;
+        let image = g.state(effect).and_then(|st| st.effect.param("image")).map(|_| LParam(effect, "image"));
+        g.set_tex(image, Some(tex), srgb);
         let moved = x != 0 || y != 0;
         if moved {
             let m = *g.top();
@@ -739,6 +1460,135 @@ pub fn gfx_fns(lua: &Lua, t: &Table) -> Result<()> {
         if moved && let Some(m) = g.stack.pop() {
             g.mat = Some(m);
         }
+        g.fb_srgb = previous;
+        none()
+    });
+
+    // Textures de rendu.
+    def!(lua, t, "gs_texrender_create", 2, |l, a| {
+        let _ = (a.i(0)?, a.i(1)?);
+        let id = next_fx();
+        let tex = next_tex();
+        let g = &mut gfx(l).gfx;
+        g.renders.insert(id, TexRender { tex, size: (0, 0), nodes: Vec::new(), rendered: false });
+        g.render_tex.insert(tex, id);
+        ok(LTexRender(id))
+    });
+    def!(lua, t, "gs_texrender_destroy", 1, |l, a| {
+        if let Some(LTexRender(id)) = a.ud::<LTexRender>(0, RT)? {
+            let g = &mut gfx(l).gfx;
+            if let Some(r) = g.renders.remove(&id) {
+                g.render_tex.remove(&r.tex);
+            }
+        }
+        none()
+    });
+    def!(lua, t, "gs_texrender_reset", 1, |l, a| {
+        if let Some(LTexRender(id)) = a.ud::<LTexRender>(0, RT)?
+            && let Some(r) = gfx(l).gfx.renders.get_mut(&id)
+        {
+            r.rendered = false;
+        }
+        none()
+    });
+    def!(lua, t, "gs_texrender_begin", 3, |l, a| {
+        let (r, cx, cy) = (a.ud::<LTexRender>(0, RT)?, a.n(1)? as u32, a.n(2)? as u32);
+        ok(r.is_some_and(|r| gfx(l).gfx.texrender_begin(r.0, cx, cy)))
+    });
+    def!(lua, t, "gs_texrender_begin_with_color_space", 4, |l, a| {
+        let (r, cx, cy) = (a.ud::<LTexRender>(0, RT)?, a.n(1)? as u32, a.n(2)? as u32);
+        ok(r.is_some_and(|r| gfx(l).gfx.texrender_begin(r.0, cx, cy)))
+    });
+    def!(lua, t, "gs_texrender_end", 1, |l, a| {
+        if let Some(r) = a.ud::<LTexRender>(0, RT)? {
+            gfx(l).gfx.texrender_end(r.0);
+        }
+        none()
+    });
+    def!(lua, t, "gs_texrender_get_texture", 1, |l, a| {
+        let r = a.ud::<LTexRender>(0, RT)?;
+        let s = gfx(l);
+        ok(r.and_then(|r| s.gfx.renders.get(&r.0)).filter(|r| r.size != (0, 0)).map(|r| LTex {
+            id: r.tex,
+            w: r.size.0,
+            h: r.size.1,
+        }))
+    });
+    def!(lua, t, "gs_clear", 4, |l, a| {
+        let (flags, color) = (a.i(0)?, a.ud::<LVec4>(1, "struct vec4 *")?);
+        if flags & 1 != 0 {
+            let c = color.map_or([0.0; 4], |c| [c.x, c.y, c.z, c.w]);
+            gfx(l).gfx.clear(c);
+        }
+        none()
+    });
+    def!(lua, t, "gs_ortho", 6, |l, a| {
+        let v = [a.n(0)? as f32, a.n(1)? as f32, a.n(2)? as f32, a.n(3)? as f32];
+        gfx(l).gfx.proj = v;
+        none()
+    });
+    def!(lua, t, "gs_projection_push", 0, |l, a| {
+        let g = &mut gfx(l).gfx;
+        g.projs.push(g.proj);
+        none()
+    });
+    def!(lua, t, "gs_projection_pop", 0, |l, a| {
+        let g = &mut gfx(l).gfx;
+        if let Some(p) = g.projs.pop() {
+            g.proj = p;
+        }
+        none()
+    });
+    def!(lua, t, "gs_viewport_push", 0, |l, a| {
+        let g = &mut gfx(l).gfx;
+        g.viewports.push(g.viewport);
+        none()
+    });
+    def!(lua, t, "gs_viewport_pop", 0, |l, a| {
+        let g = &mut gfx(l).gfx;
+        if let Some(v) = g.viewports.pop() {
+            g.viewport = v;
+        }
+        none()
+    });
+    def!(lua, t, "gs_set_viewport", 4, |l, a| {
+        let v = [a.n(0)? as f32, a.n(1)? as f32, a.n(2)? as f32, a.n(3)? as f32];
+        gfx(l).gfx.viewport = v;
+        none()
+    });
+    def!(lua, t, "gs_enable_framebuffer_srgb", 1, |l, a| {
+        let on = a.b(0)?;
+        gfx(l).gfx.fb_srgb = on;
+        none()
+    });
+    def!(lua, t, "gs_framebuffer_srgb_enabled", 0, |l, a| ok(gfx(l).gfx.fb_srgb));
+    def!(lua, t, "gs_get_linear_srgb", 0, |l, a| ok(gfx(l).gfx.srgb));
+    def!(lua, t, "gs_set_linear_srgb", 1, |l, a| {
+        let on = a.b(0)?;
+        gfx(l).gfx.srgb = on;
+        none()
+    });
+
+    // Filtres.
+    def!(lua, t, "obs_source_process_filter_begin", 3, |l, a| {
+        let _ = (a.ud::<LSource>(0, "obs_source_t *")?, a.i(1)?, a.i(2)?);
+        ok(gfx(l).gfx.filter_begin())
+    });
+    def!(lua, t, "obs_source_process_filter_end", 4, |l, a| {
+        let (_, e) = (a.ud::<LSource>(0, "obs_source_t *")?, a.ud::<LEffect>(1, ET)?);
+        let (w, h) = (a.n(2)? as u32, a.n(3)? as u32);
+        gfx(l).gfx.filter_end(e.map(|e| e.0), w, h, "Draw");
+        none()
+    });
+    def!(lua, t, "obs_source_process_filter_tech_end", 5, |l, a| {
+        let (_, e) = (a.ud::<LSource>(0, "obs_source_t *")?, a.ud::<LEffect>(1, ET)?);
+        let (w, h, tech) = (a.n(2)? as u32, a.n(3)? as u32, a.s(4)?);
+        gfx(l).gfx.filter_end(e.map(|e| e.0), w, h, tech.as_deref().unwrap_or("Draw"));
+        none()
+    });
+    def!(lua, t, "obs_source_skip_video_filter", 1, |l, a| {
+        let _ = a.ud::<LSource>(0, "obs_source_t *")?;
+        gfx(l).gfx.skip_filter();
         none()
     });
 
@@ -813,8 +1663,20 @@ pub fn gfx_fns(lua: &Lua, t: &Table) -> Result<()> {
         }
         none()
     });
+    // `gs_reset_blend_state` : l'opération ne revient à ADD que si les
+    // facteurs changent.
     def!(lua, t, "gs_reset_blend_state", 0, |l, a| {
-        gfx(l).gfx.blend = Some(BLEND_RESET);
+        let g = &mut gfx(l).gfx;
+        let b = g.blend.get_or_insert(BLEND_RESET);
+        b.enabled = true;
+        if (b.src_c, b.dst_c, b.src_a, b.dst_a) != (BLEND_SRCALPHA, BLEND_INVSRCALPHA, BLEND_ONE, BLEND_INVSRCALPHA) {
+            *b = BLEND_RESET;
+        }
+        none()
+    });
+    def!(lua, t, "gs_blend_op", 1, |l, a| {
+        let op = a.i(0)?;
+        gfx(l).gfx.blend.get_or_insert(BLEND_RESET).op = op;
         none()
     });
     def!(lua, t, "gs_enable_blending", 1, |l, a| {

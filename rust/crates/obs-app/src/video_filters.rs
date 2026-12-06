@@ -7,7 +7,7 @@ use super::{Alpha, Content, Video};
 use crate::model::Loaded;
 use obs_data::Data;
 use obs_scene::{Affine2, Source};
-use obs_video::{Blend, Filter, FilterFx, Node, ScaleKind, TexId};
+use obs_video::{Blend, Filter, FilterFx, FxTex, Node, ScaleKind, TexId};
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -492,6 +492,8 @@ enum Draw {
         delay_ms: i64,
         tick: bool,
     },
+    /// Filtre écrit en Lua : ses dessins de cette image.
+    Script(Vec<Node>),
 }
 
 /// Un filtre de la chaîne, avant que ses cibles soient connues.
@@ -502,6 +504,44 @@ struct Step {
     layer: Space,
     in_space: Space,
     draw: Option<Draw>,
+}
+
+/// Dessins d'un filtre de script où sa cible remplace `FILTER_INPUT` :
+/// texture d'un effet, ou cible dessinée telle quelle
+/// (`obs_source_skip_video_filter`).
+fn resolve_input(nodes: Vec<Node>, input: &[Node], size: (u32, u32)) -> Vec<Node> {
+    use crate::scripting_lua::gfx::FILTER_INPUT;
+    fn fix(t: &mut FxTex, input: &[Node], size: (u32, u32)) {
+        match t {
+            FxTex::Tex(id) if *id == FILTER_INPUT => {
+                *t = FxTex::Nodes { width: size.0, height: size.1, nodes: input.to_vec() };
+            }
+            FxTex::Nodes { nodes, .. } => *nodes = resolve_input(std::mem::take(nodes), input, size),
+            FxTex::Tex(_) => {}
+        }
+    }
+    let mut out = Vec::with_capacity(nodes.len());
+    for n in nodes {
+        match n {
+            Node::Texture { xf, width, height, tex, .. } if tex == FILTER_INPUT => {
+                let s =
+                    Affine2 { a: width / size.0.max(1) as f32, d: height / size.1.max(1) as f32, ..Affine2::IDENTITY };
+                out.extend(super::transformed(input.to_vec(), &s.then(&xf)));
+            }
+            Node::Effect(mut e) => {
+                for t in &mut e.textures {
+                    fix(&mut t.1, input, size);
+                }
+                out.push(Node::Effect(e));
+            }
+            Node::Layer(mut l) => {
+                l.children = resolve_input(std::mem::take(&mut l.children), input, size);
+                out.push(Node::Layer(l));
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// Cible de rendu de `Filter` : sa cible, son effet, sa sortie.
@@ -535,11 +575,28 @@ impl Video {
             if !f.enabled {
                 continue;
             }
+            // Filtre d'un type de script : ses dessins, sa taille
+            // (`get_width`, `get_height`) ; sans image encore, il passe.
+            if let Some(t) = crate::scripting_lua::gfx::script_type(&f.id) {
+                if t.kind != 1 || t.flags & VIDEO == 0 || t.flags & ASYNC != 0 {
+                    continue;
+                }
+                self.filter_inputs.insert(f.uuid.clone(), size);
+                let frame = self.script_filter_frames.get(&f.uuid).cloned();
+                let draw = frame.as_ref().map(|(_, n)| Draw::Script(n.clone()));
+                let out = frame.map_or(size, |(s, _)| s);
+                self.filter_outputs.insert(f.uuid.clone(), out);
+                steps.push((Step { in_size: size, layer: space, in_space: space, draw }, out));
+                size = out;
+                space = Space::Srgb;
+                continue;
+            }
             let Some(info) = crate::props_filters::info(&f.versioned_id) else { continue };
             if info.flags & VIDEO == 0 || info.flags & ASYNC != 0 {
                 continue;
             }
             let (step, out_size, out_space) = self.plan(l, f, size, space);
+            self.filter_outputs.insert(f.uuid.clone(), out_size);
             steps.push((step, out_size));
             size = out_size;
             space = out_space;
@@ -556,6 +613,7 @@ impl Video {
                     vec![filter_node(nodes, step, *out_size, fx.clone(), (*srgb, *premul, tonemap))]
                 }
                 Draw::Delay { uuid, delay_ms, tick } => self.gpu_delay(uuid, *delay_ms, *tick, step, nodes, current),
+                Draw::Script(out) => resolve_input(out.clone(), &nodes, step.in_size),
             };
         }
         (size, nodes)

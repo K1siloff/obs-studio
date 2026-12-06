@@ -174,6 +174,19 @@ impl App {
     /// Applique une demande ; vrai pour fermer la fenêtre.
     fn filter_act(&mut self, d: &mut Dialog, src: &Source, a: Act) -> bool {
         let parent = d.uuid.clone();
+        // Changements d'un filtre de script : son `update` et ses rappels.
+        let script_keys = match &a {
+            Act::Edits(f, edits) if src.filters.iter().any(|x| &x.uuid == f && pf::is_script(&x.id)) => Some((
+                f.clone(),
+                edits.iter().map(|(k, e)| (k.clone(), matches!(e, Edit::Click))).collect::<Vec<(String, bool)>>(),
+            )),
+            _ => None,
+        };
+        if matches!(a, Act::Close)
+            && self.scripts.source_props.as_ref().is_some_and(|(u, _)| src.filters.iter().any(|f| &f.uuid == u))
+        {
+            self.scripts.source_props = None;
+        }
         let Some(doc) = self.doc.as_mut() else { return matches!(a, Act::Close) };
         let changed = match a {
             Act::Close => return true,
@@ -242,6 +255,9 @@ impl App {
         if changed {
             self.refresh();
         }
+        if let Some((f, keys)) = script_keys {
+            self.script_source_edited(&f, &keys);
+        }
         false
     }
 
@@ -275,8 +291,15 @@ impl App {
             audio_sources: self.sidechain_sources(&d.uuid),
             lut_dir: pf::lut_dir(),
         };
-        let built = selected.as_ref().and_then(|f| pf::build(crate::doc::filter_type(f), &f.settings, &ctx_props));
-        if let (Some(f), Some((_, eff))) = (&selected, &built) {
+        // Filtre d'un script : `get_properties` du script, qui écrit
+        // lui-même ses réglages.
+        let script = selected.as_ref().is_some_and(|f| pf::is_script(&f.id));
+        let built = match &selected {
+            Some(f) if script => self.script_source_props(&f.uuid),
+            Some(f) => pf::build(crate::doc::filter_type(f), &f.settings, &ctx_props),
+            None => None,
+        };
+        if let (Some(f), Some((_, eff)), false) = (&selected, &built, script) {
             let w = callback_writes(&f.settings, eff);
             if !w.is_empty() {
                 acts.push(Act::Writes(f.uuid.clone(), w));
