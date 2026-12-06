@@ -1666,4 +1666,256 @@ ABitrate=128
         );
         assert!(srt.contains("Deuxième ligne"), "{srt}");
     }
+
+    /// Offre WHIP réelle : le multiplexeur WHIP du FFmpeg d'OBS envoie au
+    /// serveur du service « WHIP » (`whip_custom`) un POST `application/sdp`
+    /// avec le jeton porteur, et l'offre annonce H.264 et Opus. Le serveur
+    /// local de l'essai lit la requête puis refuse : la diffusion s'arrête
+    /// sur une erreur.
+    #[test]
+    fn whip_offre_reelle() {
+        use std::io::{Read, Write};
+        let Some(bin) = crate::outputs::bin_dir() else { return };
+        let dir = std::env::temp_dir().join(format!("obs-rs-whip-offre-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let got = Arc::new(Mutex::new(None::<String>));
+        let seen = got.clone();
+        std::thread::spawn(move || {
+            let Ok((mut c, _)) = server.accept() else { return };
+            let _ = c.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut req = Vec::new();
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = c.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&req);
+                if let Some(h) = text.find("\r\n\r\n") {
+                    let len = text[..h]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().to_owned())
+                        })
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if req.len() >= h + 4 + len {
+                        break;
+                    }
+                }
+            }
+            *seen.lock().unwrap() = Some(String::from_utf8_lossy(&req).into_owned());
+            let _ = c.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        });
+        std::fs::write(
+            dir.join("basic.ini"),
+            "[Video]\nBaseCX=320\nBaseCY=180\nOutputCX=320\nOutputCY=180\nFPSCommon=30\n\n\
+             [Output]\nMode=Simple\n\n[SimpleOutput]\nStreamEncoder=x264\nVBitrate=800\nABitrate=128\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("service.json"),
+            format!(
+                r#"{{"type":"whip_custom","settings":{{"server":"http://127.0.0.1:{port}/direct/whip","bearer_token":"jeton-essai"}}}}"#
+            ),
+        )
+        .unwrap();
+        let c = obs_config::Config::open(dir.join("basic.ini"), obs_config::OpenType::Existing).unwrap();
+        let p = plan(&c, &dir, None, (30, 1)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((p.target.protocol.as_str(), p.target.format), ("WHIP", "whip"));
+        assert_eq!(p.spec.audio[0].codec, "libopus");
+        let (rate, channels) = (p.canvas.sample_rate, p.canvas.channels as usize);
+        let mut s = Streaming::start_test(p, &bin).unwrap();
+        let img = Arc::new(vec![90u8; 320 * 180 * 4]);
+        let block = AUDIO_BLOCK as i64;
+        let start = Instant::now();
+        let (mut v, mut a) = (0i64, 0i64);
+        while got.lock().unwrap().is_none() && !s.finished() && start.elapsed() < Duration::from_secs(10) {
+            let el = start.elapsed().as_secs_f64();
+            while v <= (el * 30.0) as i64 {
+                s.send_video(img.clone(), v);
+                v += 1;
+            }
+            while a + block <= (el * f64::from(rate)) as i64 {
+                s.send_audio(vec![vec![0.0; block as usize]; channels], a);
+                a += block;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let t0 = Instant::now();
+        while !s.finished() && t0.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        s.request_stop(|_, _| None, false);
+        while !s.finished() {
+            assert!(t0.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let live = s.stats.was_live.load(Ordering::Acquire);
+        let err = s.join();
+        assert!(!live, "aucun direct quand le serveur refuse");
+        let req = got.lock().unwrap().clone().expect("requête WHIP reçue");
+        let (head, body) = req.split_once("\r\n\r\n").unwrap();
+        let lower = head.to_ascii_lowercase();
+        assert!(head.starts_with("POST /direct/whip HTTP/1.1\r\n"), "{head}");
+        assert!(lower.contains("\r\ncontent-type: application/sdp"), "{head}");
+        assert!(head.contains("\r\nAuthorization: Bearer jeton-essai"), "{head}");
+        assert!(body.starts_with("v=0"), "{body}");
+        let video = body.split("m=").find(|m| m.starts_with("video")).expect("piste vidéo");
+        let audio = body.split("m=").find(|m| m.starts_with("audio")).expect("piste audio");
+        assert!(video.contains("H264/90000"), "{body}");
+        assert!(audio.contains("opus/48000/2"), "{body}");
+        assert!(body.contains("a=fingerprint:sha-256") && body.contains("a=ice-ufrag:"), "{body}");
+        assert!(err.is_some(), "le refus du serveur arrête la diffusion");
+    }
+
+    /// WHIP réel : service « WHIP » (`whip_custom`) vers un serveur MediaMTX
+    /// local (`OBS_RS_MEDIAMTX` = chemin de `mediamtx.exe`). Le serveur
+    /// demande l'avis d'un petit serveur d'authentification HTTP, qui voit
+    /// passer le jeton porteur ; le flux reçu en WebRTC est relu en RTSP :
+    /// images H.264 et son Opus.
+    #[test]
+    #[ignore = "demande MediaMTX (OBS_RS_MEDIAMTX)"]
+    fn whip_reel() {
+        use std::io::{Read, Write};
+        let Some(bin) = crate::outputs::bin_dir() else { return };
+        let exe = std::env::var_os("OBS_RS_MEDIAMTX").expect("OBS_RS_MEDIAMTX : chemin de mediamtx.exe");
+        let dir = std::env::temp_dir().join(format!("obs-rs-whip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let (rtsp, web) = (free(), free());
+        let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        // Authentification HTTP : chaque demande est notée et acceptée.
+        let auth = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let aport = auth.local_addr().unwrap().port();
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = asked.clone();
+        std::thread::spawn(move || {
+            for c in auth.incoming() {
+                let Ok(mut c) = c else { break };
+                let mut req = Vec::new();
+                let mut buf = [0u8; 4096];
+                let _ = c.set_read_timeout(Some(Duration::from_secs(2)));
+                while let Ok(n) = c.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    req.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&req);
+                    if let Some(h) = text.find("\r\n\r\n") {
+                        let len = text[..h]
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().to_owned())
+                            })
+                            .and_then(|v| v.parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if req.len() >= h + 4 + len {
+                            break;
+                        }
+                    }
+                }
+                let text = String::from_utf8_lossy(&req).into_owned();
+                seen.lock().unwrap().push(text.split("\r\n\r\n").nth(1).unwrap_or("").to_owned());
+                let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        std::fs::write(
+            dir.join("mediamtx.yml"),
+            format!(
+                "logLevel: warn\nlogDestinations: [file]\nlogFile: {log}\napi: false\nmetrics: false\npprof: false\nplayback: false\n\
+                 rtmp: false\nhls: false\nsrt: false\nrtsp: true\nrtspTransports: [tcp]\nrtspAddress: 127.0.0.1:{rtsp}\n\
+                 webrtc: true\nwebrtcAddress: 127.0.0.1:{web}\nwebrtcLocalUDPAddress: 127.0.0.1:{udp}\n\
+                 webrtcIPsFromInterfaces: false\nwebrtcAdditionalHosts: [127.0.0.1]\n\
+                 authMethod: http\nauthHTTPAddress: http://127.0.0.1:{aport}/auth\npaths:\n  all_others:\n",
+                log = dir.join("mediamtx.log").to_string_lossy().replace('\\', "/"),
+            ),
+        )
+        .unwrap();
+        let mut server = std::process::Command::new(&exe)
+            .arg(dir.join("mediamtx.yml"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let t0 = Instant::now();
+        while std::net::TcpStream::connect(("127.0.0.1", web)).is_err() {
+            assert!(t0.elapsed() < Duration::from_secs(10), "MediaMTX ne répond pas");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::fs::write(
+            dir.join("basic.ini"),
+            "[Video]\nBaseCX=320\nBaseCY=180\nOutputCX=320\nOutputCY=180\nFPSCommon=30\n\n\
+             [Output]\nMode=Simple\n\n[SimpleOutput]\nStreamEncoder=x264\nVBitrate=800\nABitrate=128\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("service.json"),
+            format!(
+                r#"{{"type":"whip_custom","settings":{{"server":"http://127.0.0.1:{web}/direct/whip","bearer_token":"jeton-essai"}}}}"#
+            ),
+        )
+        .unwrap();
+        let c = obs_config::Config::open(dir.join("basic.ini"), obs_config::OpenType::Existing).unwrap();
+        let p = plan(&c, &dir, None, (30, 1)).unwrap();
+        assert_eq!((p.target.protocol.as_str(), p.target.format), ("WHIP", "whip"));
+        assert_eq!(p.spec.audio[0].codec, "libopus");
+        let (rate, channels) = (p.canvas.sample_rate, p.canvas.channels as usize);
+        let s = Streaming::start_test(p, &bin).unwrap();
+        let img = Arc::new(vec![90u8; 320 * 180 * 4]);
+        let block = AUDIO_BLOCK as i64;
+        let start = Instant::now();
+        let (mut v, mut a) = (0i64, 0i64);
+        let mut reader = None;
+        while start.elapsed() < Duration::from_secs(9) {
+            let el = start.elapsed().as_secs_f64();
+            while v <= (el * 30.0) as i64 {
+                s.send_video(img.clone(), v);
+                v += 1;
+            }
+            while a + block <= (el * f64::from(rate)) as i64 {
+                let tone: Vec<f32> = (a..a + block)
+                    .map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin() * 0.3)
+                    .collect();
+                s.send_audio(vec![tone; channels], a);
+                a += block;
+            }
+            // Lecteur RTSP branché une fois le direct établi.
+            if reader.is_none() && s.stats.was_live.load(Ordering::Acquire) && el > 2.0 {
+                let b = bin.clone();
+                let url = format!("rtsp://127.0.0.1:{rtsp}/direct");
+                reader = Some(std::thread::spawn(move || {
+                    obs_platform::encode::probe_with(&b, &url, &[("rtsp_transport", "tcp"), ("timeout", "5000000")])
+                }));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(s.stats.was_live.load(Ordering::Acquire), "pas de direct");
+        let mut s = s;
+        s.request_stop(|_, _| None, false);
+        let t0 = Instant::now();
+        while !s.finished() {
+            assert!(t0.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let err = s.join();
+        let got = reader.expect("lecteur RTSP").join().unwrap();
+        let _ = server.kill();
+        let _ = server.wait();
+        let log = std::fs::read_to_string(dir.join("mediamtx.log")).unwrap_or_default();
+        let asked = asked.lock().unwrap().clone();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(err.is_none(), "{err:?}\n{log}");
+        let publish = asked.iter().find(|b| b.contains(r#""action":"publish""#)).unwrap_or_else(|| panic!("{asked:?}"));
+        assert!(publish.contains(r#""protocol":"webrtc""#) && publish.contains("jeton-essai"), "{publish}");
+        let (format, streams) = got.unwrap_or_else(|| panic!("flux RTSP illisible\n{log}"));
+        let count = |codec: &str| streams.iter().find(|(n, _)| n == codec).map_or(0, |s| s.1);
+        assert_eq!(format, "rtsp");
+        assert!(count("h264") > 60 && count("opus") > 60, "{streams:?}\n{log}");
+    }
 }
