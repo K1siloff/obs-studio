@@ -2172,6 +2172,26 @@ impl App {
                         }
                         true
                     }
+                    // `javascript_event` d'une source navigateur.
+                    (LProc::Source(uuid), "javascript_event") => {
+                        let is_browser = self
+                            .loaded
+                            .as_ref()
+                            .ok()
+                            .and_then(|l| l.source(&uuid))
+                            .is_some_and(|s| s.id == "browser_source");
+                        let s = |k: &str| match cd.as_ref().and_then(|c| c.get(k)) {
+                            Some(CdVal::Str(Some(v))) => Some(v),
+                            _ => None,
+                        };
+                        if is_browser
+                            && let Some(ev) = s("eventName")
+                            && let Some(v) = &self.video
+                        {
+                            v.browser_dispatch(&uuid, &ev, &s("jsonString").unwrap_or_else(|| "null".into()));
+                        }
+                        is_browser
+                    }
                     // `game_capture_get_hooked`
                     (LProc::Source(uuid), "get_hooked") => {
                         let is_game = self

@@ -6,6 +6,7 @@
 
 pub mod appaudio;
 pub mod capture;
+pub mod cef;
 pub mod crash;
 pub mod dshow;
 pub mod dshow_vendor;

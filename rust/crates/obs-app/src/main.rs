@@ -26,6 +26,7 @@ mod audio;
 mod autoconfig;
 mod autoconfig_calc;
 mod browser_docks;
+mod browser_source;
 mod caption_sei;
 mod captions;
 mod chat;
@@ -41,6 +42,7 @@ mod filters_dialog;
 mod filters_ui;
 mod help;
 mod importers;
+mod interaction;
 mod item_color;
 mod item_render;
 mod item_transition;
@@ -325,6 +327,10 @@ struct App {
     dshow_audio: u64,
     /// `audio::game_audio_generation` vue à la dernière image.
     game_audio: u64,
+    /// Scène et transitions vues par les pages à l'image précédente.
+    browser_seen: Option<browser_source::Seen>,
+    /// Fenêtre « Intéragir avec '…' ».
+    interaction: Option<interaction::Interaction>,
     textures: preview::Textures,
     output_channels: usize,
     last_frame: Instant,
@@ -696,6 +702,8 @@ impl App {
             strips: Vec::new(),
             dshow_audio: 0,
             game_audio: 0,
+            browser_seen: None,
+            interaction: None,
             textures: preview::Textures::default(),
             output_channels,
             last_frame: Instant::now(),
@@ -1061,7 +1069,7 @@ impl App {
         let shows: Vec<&obs_scene::Source> = l
             .sources
             .iter()
-            .filter(|s| matches!(s.id.as_str(), "slideshow" | "ffmpeg_source" | "game_capture"))
+            .filter(|s| matches!(s.id.as_str(), "slideshow" | "ffmpeg_source" | "game_capture" | "browser_source"))
             .collect();
         self.source_hk.retain(|h| shows.iter().any(|s| s.uuid == h.uuid));
         for s in &shows {
@@ -1072,6 +1080,9 @@ impl App {
                 }
                 None if s.id == "game_capture" => {
                     self.source_hk.push(scene_hotkeys::SourceHotkeys::game(&self.hotkeys, &self.hk_queue, s))
+                }
+                None if s.id == "browser_source" => {
+                    self.source_hk.push(scene_hotkeys::SourceHotkeys::browser(&self.hotkeys, &self.hk_queue, s))
                 }
                 None => self.source_hk.push(scene_hotkeys::SourceHotkeys::media(&self.hotkeys, &self.hk_queue, s)),
             }
@@ -1204,6 +1215,13 @@ impl App {
     fn follow_program_video(&mut self) {
         let levels = self.profile.as_ref().map(|p| (p.fps_frac, p.sdr_white, p.hdr_peak));
         let channels = self.output_channels;
+        let browser_init = browser_source::init_config(self.dir.as_deref());
+        if browser_init.is_some() {
+            obs_platform::cef::set_audio_output(
+                channels as u32,
+                self.profile.as_ref().map_or(48000, |p| p.sample_rate),
+            );
+        }
         let Some(v) = self.video.as_mut() else { return };
         if let Some((fps, sdr_white, hdr_peak)) = levels {
             v.fps = fps;
@@ -1221,6 +1239,9 @@ impl App {
         v.tick_windows(l);
         v.tick_games(l);
         v.tick_dshow(l);
+        if let Some(init) = browser_init {
+            v.tick_browsers(l, init);
+        }
         v.tick_stingers(l, channels);
         // Fondu vers le noir : le programme reste noir.
         if self.ftb.is_some() {
@@ -1430,6 +1451,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.scripts_exit();
         self.ws_exit();
+        self.browser_exit();
         log::info!("==== Shutting down ==================================================");
         log::logger().flush();
         // Fermeture normale : plus de témoin de lancement.
@@ -1457,6 +1479,7 @@ impl eframe::App for App {
             v.begin_frame();
         }
         self.follow_program_video();
+        self.browser_tick();
         // Scripts : minuteurs, rappels d'image, sources de scripts (avant
         // le rendu des sorties de cette image).
         self.scripts_tick(&ctx);
@@ -1698,6 +1721,7 @@ impl eframe::App for App {
         self.browser_end_frame(&ctx);
         // Propriétés audio avancées (roue du mixeur).
         self.advanced_window(&ctx);
+        self.interaction_window(&ctx);
         self.layout.save_if_changed(self.mixer_vertical, self.nav_open);
 
         // Capture de vérification (OBS_RS_SCREENSHOT).

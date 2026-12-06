@@ -298,6 +298,8 @@ pub struct Video {
     games: HashMap<String, GameSlot>,
     /// Périphériques de capture vidéo, par source.
     dshow: HashMap<String, crate::dshow_source::Slot>,
+    /// Sources navigateur, par source.
+    browsers: HashMap<String, BrowserSlot>,
     /// Stingers : transitions de la collection (`t\0<nom>`), des éléments
     /// (`i\0<scène>\0<id>\0<affichage>`) et de l'aperçu des propriétés
     /// (`p\0<clé>`).
@@ -754,6 +756,38 @@ struct GameSlot {
     tex: Option<(TexId, u64)>,
     cursor_tex: Option<(TexId, u64)>,
     seen: u64,
+}
+
+/// Une source navigateur (`BrowserSource`) et sa texture.
+struct BrowserSlot {
+    src: obs_platform::cef::BrowserSource,
+    settings: Option<Data>,
+    tex: Option<(TexId, u64)>,
+    seen: u64,
+}
+
+/// Réglages lus par `BrowserSource::Update`.
+fn browser_config(s: &Data) -> obs_platform::cef::Config {
+    let is_local = s.get_bool("is_local_file");
+    obs_platform::cef::Config {
+        is_local,
+        url: s.get_string(if is_local { "local_file" } else { "url" }).to_owned(),
+        width: s.get_int("width") as i32,
+        height: s.get_int("height") as i32,
+        fps_custom: s.get_bool("fps_custom"),
+        fps: s.get_int("fps") as i32,
+        shutdown: s.get_bool("shutdown"),
+        restart: s.get_bool("restart_when_active"),
+        css: s.get_string("css").to_owned(),
+        reroute_audio: s.get_bool("reroute_audio"),
+        control_level: s.get_int("webpage_control_level") as i32,
+    }
+}
+
+/// `obs-plugins/64bit` d'OBS : libcef.dll et obs-browser-page.exe.
+pub(crate) fn browser_files_dir() -> Option<std::path::PathBuf> {
+    let root = crate::encoder_props::obs_bin_dir()?.parent()?.parent()?.to_path_buf();
+    Some(root.join("obs-plugins").join("64bit"))
 }
 
 /// `data/obs-plugins/win-capture` d'OBS (crochet, aides d'injection).
@@ -1245,6 +1279,7 @@ impl Video {
             windows: HashMap::new(),
             games: HashMap::new(),
             dshow: HashMap::new(),
+            browsers: HashMap::new(),
             stingers: HashMap::new(),
             stinger_tex: HashMap::new(),
             audio_channels: 2,
@@ -1640,6 +1675,7 @@ impl Video {
             "monitor_capture" => Some(self.screen_content(&src.uuid)),
             "window_capture" => Some(self.window_content(&src.uuid)),
             "game_capture" => Some(self.game_content(&src.uuid)),
+            "browser_source" => Some(self.browser_content(&src.uuid)),
             "dshow_input" => Some(self.dshow_content(&src.uuid)),
             "slideshow" => {
                 let owner = src.uuid.clone();
@@ -2908,6 +2944,163 @@ impl Video {
             });
         }
         (size, nodes)
+    }
+
+    /// Chaque image : chaque source navigateur suit ses réglages
+    /// (`Update`), son affichage et son activité (`show` / `hide`,
+    /// `activate` / `deactivate`), puis `Tick`. Le moteur démarre avec la
+    /// première source (`obs_browser_initialize`).
+    pub fn tick_browsers(&mut self, l: &Loaded, init: &obs_platform::cef::InitConfig) {
+        let list: Vec<&Source> = l.sources.iter().filter(|s| s.id == "browser_source").collect();
+        let gone: Vec<String> = self.browsers.keys().filter(|k| !list.iter().any(|s| &s.uuid == *k)).cloned().collect();
+        for k in gone {
+            if let Some(slot) = self.browsers.remove(&k)
+                && let Some((id, _)) = slot.tex
+            {
+                self.engine.retain_textures(|t| t != id);
+            }
+        }
+        if list.is_empty() || !obs_platform::cef::initialize(init) {
+            return;
+        }
+        let active = self.active_sources(l);
+        let frame = self.frame;
+        let fps = f64::from(self.fps.0) / f64::from(self.fps.1.max(1));
+        for src in list {
+            let mut s = src.settings.clone();
+            crate::props::defaults("browser_source", (l.base.width, l.base.height), &mut s);
+            let slot = self.browsers.entry(src.uuid.clone()).or_insert_with(|| {
+                let b = obs_platform::cef::BrowserSource::new(&src.name);
+                let uuid = src.uuid.clone();
+                b.set_audio_sink(Some(Box::new(move |planes, rate| {
+                    if let Some(feed) = crate::audio::feed(&uuid) {
+                        feed.push(planes, rate);
+                    }
+                })));
+                BrowserSlot { src: b, settings: None, tex: None, seen: 0 }
+            });
+            slot.src.set_name(&src.name);
+            let showing = active.contains(&src.uuid) || slot.seen + 1 >= frame;
+            if slot.settings.as_ref() != Some(&s) {
+                slot.src.update(browser_config(&s), showing);
+                slot.settings = Some(s);
+            }
+            slot.src.tick(showing, active.contains(&src.uuid), fps);
+        }
+    }
+
+    /// `BrowserSource::Render` : la page, alpha prémultiplié
+    /// (`GS_BLEND_ONE, GS_BLEND_INVSRCALPHA`), texture sRGB.
+    fn browser_content(&mut self, uuid: &str) -> Content {
+        let frame = self.frame;
+        let Some(slot) = self.browsers.get_mut(uuid) else { return ((0, 0), Vec::new()) };
+        slot.seen = frame;
+        let size = slot.src.size();
+        let Some((serial, f)) = slot.src.frame() else { return (size, Vec::new()) };
+        let id = Self::screen_texture(&mut self.engine, &mut self.next_id, &mut slot.tex, serial, &f);
+        let node = Node::Texture {
+            xf: Affine2::IDENTITY,
+            width: f.width as f32,
+            height: f.height as f32,
+            tex: id,
+            blend: Blend::Premultiplied,
+            srgb: true,
+            point: false,
+        };
+        (size, vec![node])
+    }
+
+    /// Appels de `window.obsstudio` reçus des pages : nom de la source et
+    /// demande.
+    pub(crate) fn take_browser_requests(&self) -> Vec<(String, obs_platform::cef::Request)> {
+        let mut v = Vec::new();
+        for slot in self.browsers.values() {
+            for r in slot.src.take_requests() {
+                v.push((slot.src.name(), r));
+            }
+        }
+        v
+    }
+
+    /// `DispatchJSEvent` vers toutes les pages.
+    pub(crate) fn browser_dispatch_all(&self, name: &str, json: &str) {
+        for slot in self.browsers.values() {
+            slot.src.dispatch_js_event(name, json);
+        }
+    }
+
+    /// `DispatchJSEvent` vers une page (`javascript_event`).
+    pub(crate) fn browser_dispatch(&self, uuid: &str, name: &str, json: &str) {
+        if let Some(slot) = self.browsers.get(uuid) {
+            slot.src.dispatch_js_event(name, json);
+        }
+    }
+
+    /// `Refresh` : « Rafraîchir le cache de cette page ».
+    pub(crate) fn browser_refresh(&self, uuid: &str) {
+        if let Some(slot) = self.browsers.get(uuid) {
+            slot.src.refresh();
+        }
+    }
+
+    pub(crate) fn has_browsers(&self) -> bool {
+        !self.browsers.is_empty()
+    }
+
+    /// `obs_source_send_mouse_click` (fenêtre Interagir).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn browser_mouse_click(
+        &self,
+        uuid: &str,
+        x: i32,
+        y: i32,
+        modifiers: u32,
+        button: i32,
+        up: bool,
+        count: u32,
+    ) {
+        if let Some(slot) = self.browsers.get(uuid) {
+            slot.src.mouse_click(x, y, modifiers, button, up, count);
+        }
+    }
+
+    /// `obs_source_send_mouse_move`
+    pub(crate) fn browser_mouse_move(&self, uuid: &str, x: i32, y: i32, modifiers: u32, leave: bool) {
+        if let Some(slot) = self.browsers.get(uuid) {
+            slot.src.mouse_move(x, y, modifiers, leave);
+        }
+    }
+
+    /// `obs_source_send_mouse_wheel`
+    pub(crate) fn browser_mouse_wheel(&self, uuid: &str, x: i32, y: i32, modifiers: u32, dx: i32, dy: i32) {
+        if let Some(slot) = self.browsers.get(uuid) {
+            slot.src.mouse_wheel(x, y, modifiers, dx, dy);
+        }
+    }
+
+    /// `obs_source_send_focus`
+    pub(crate) fn browser_focus(&self, uuid: &str, focus: bool) {
+        if let Some(slot) = self.browsers.get(uuid) {
+            slot.src.focus(focus);
+        }
+    }
+
+    /// `obs_source_send_key_click`
+    pub(crate) fn browser_key(&self, uuid: &str, vkey: u32, modifiers: u32, text: &str, up: bool) {
+        if let Some(slot) = self.browsers.get(uuid) {
+            slot.src.key_click(vkey, modifiers, text, up);
+        }
+    }
+
+    /// Ferme toutes les pages (fermeture du programme).
+    pub(crate) fn close_browsers(&mut self) {
+        self.browsers.clear();
+    }
+
+    /// Image d'une source navigateur (tests).
+    #[cfg(test)]
+    pub(crate) fn browser_frame(&self, uuid: &str) -> Option<std::sync::Arc<obs_platform::screen::Frame>> {
+        Some(self.browsers.get(uuid)?.src.frame()?.1)
     }
 
     /// Image d'une capture de jeu et la taille de la source (tests).

@@ -773,18 +773,21 @@ impl Strip {
                 feed = Some(f);
                 (None, Capture::Waiting("audio d'une application"), output_channels)
             }
-            "ffmpeg_source" | "dshow_input" => {
+            "ffmpeg_source" | "dshow_input" | "browser_source" => {
                 let f = Arc::new(Feed {
                     sink: Mutex::new(Sink::new(&source.uuid, &meter, &chain, output_channels, None)),
                     format: Mutex::new(None),
                 });
                 feeds().insert(source.uuid.clone(), Arc::downgrade(&f));
                 feed = Some(f);
-                let what = if source.id == "dshow_input" { "périphérique de capture" } else { "lecture de médias" };
+                let what = match source.id.as_str() {
+                    "dshow_input" => "périphérique de capture",
+                    "browser_source" => "navigateur",
+                    _ => "lecture de médias",
+                };
                 (None, Capture::Waiting(what), output_channels)
             }
             "vlc_source" => (None, Capture::NotPorted("lecture de médias VLC"), output_channels),
-            "browser_source" => (None, Capture::NotPorted("navigateur"), output_channels),
             _ => (None, Capture::NotPorted("capture vidéo"), output_channels),
         };
         Self {

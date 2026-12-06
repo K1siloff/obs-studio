@@ -29,6 +29,7 @@ pub const REQUESTS: &[&str] = &[
     "GetVersion",
     "GetStats",
     "BroadcastCustomEvent",
+    "CallVendorRequest",
     "Sleep",
     // Configuration
     "GetPersistentData",
@@ -780,6 +781,7 @@ impl App {
             "GetVersion" => Ok(self.ws_get_version()),
             "GetStats" => Ok(self.ws_get_stats(session)),
             "BroadcastCustomEvent" => self.ws_custom_event(req),
+            "CallVendorRequest" => self.ws_vendor_request(req),
             "Sleep" => Ok(ws::sleep_request(req)),
             "GetPersistentData" => self.ws_get_persistent(req),
             "SetPersistentData" => self.ws_set_persistent(req),
@@ -1130,6 +1132,31 @@ impl App {
         };
         s.broadcast(sub::GENERAL, "CustomEvent", Some(Value::Object(data)));
         Ok(Reply::ok())
+    }
+
+    /// `CallVendorRequest` : seul obs-browser (`emit_event`) enregistre
+    /// un vendeur, quand son moteur est là (`obs_module_post_load`).
+    fn ws_vendor_request(&mut self, req: &Request) -> R<Reply> {
+        let vendor = req.string("vendorName")?;
+        let kind = req.string("requestType")?;
+        let data = if req.contains("requestData") { req.opt_object("requestData", true)? } else { Map::new() };
+        if vendor != "obs-browser" || crate::browser_source::init_config(self.dir.as_deref()).is_none() {
+            return Err(Reply::err(status::RESOURCE_NOT_FOUND, "No vendor was found by that name."));
+        }
+        if kind != "emit_event" {
+            return Err(Reply::err(status::RESOURCE_NOT_FOUND, "No request was found by that name."));
+        }
+        // `emit_event_request_cb` : `obs_data_get_json` de « event_data »,
+        // « {} » sans lui.
+        let name = data.get("event_name").and_then(Value::as_str).unwrap_or("");
+        let event = match data.get("event_data") {
+            Some(Value::Object(o)) => {
+                Data::from_json(&Value::Object(o.clone()).to_string()).unwrap_or_default().to_json()
+            }
+            _ => "{}".to_owned(),
+        };
+        self.browser_event(name, &event);
+        Ok(Reply::data(json!({"vendorName": vendor, "requestType": kind, "responseData": {}})))
     }
 
     // -------------------------------------------------------- configuration
@@ -2267,6 +2294,7 @@ impl App {
     pub(crate) fn ws_output(&mut self, kind: &'static str, data: Value) {
         // Événements du frontend et signaux des sorties pour les scripts.
         self.scripts_output(kind, &data);
+        self.browser_output_event(kind, &data);
         if self.ws.is_some() {
             self.ws_out.push((sub::OUTPUTS, kind, data));
         }

@@ -38,6 +38,8 @@ pub(crate) enum Action {
     /// Capture de jeu en mode raccourci : la fenêtre au premier plan à
     /// l'appui, ou l'arrêt.
     Game { uuid: String, start: bool, foreground: isize },
+    /// « Rafraîchir le cache de cette page » d'une source navigateur.
+    BrowserRefresh(String),
     /// `StartStreaming` / `StopStreaming`.
     Stream(bool),
     /// `ForceStopStreaming`.
@@ -168,6 +170,26 @@ impl SourceHotkeys {
                 }
             }),
         ));
+        ids.retain(|&i| i != obs_hotkey::INVALID_HOTKEY_ID);
+        Self { hotkeys: hk.clone(), ctx, uuid: src.uuid.clone(), name: src.name.clone(), ids }
+    }
+
+    /// Source navigateur : « ObsBrowser.Refresh » (`BrowserSource`).
+    pub fn browser(hk: &Arc<Hotkeys>, queue: &Queue, src: &Source) -> Self {
+        let ctx = hk.create_context(src.hotkeys.clone());
+        let (q, uuid) = (queue.clone(), src.uuid.clone());
+        let mut ids = vec![hk.register(
+            Some(ctx),
+            RegistererType::Source,
+            None,
+            "ObsBrowser.Refresh",
+            "Rafraîchir le cache de cette page",
+            Arc::new(move |_, _, pressed| {
+                if pressed {
+                    push(&q, Action::BrowserRefresh(uuid.clone()));
+                }
+            }),
+        )];
         ids.retain(|&i| i != obs_hotkey::INVALID_HOTKEY_ID);
         Self { hotkeys: hk.clone(), ctx, uuid: src.uuid.clone(), name: src.name.clone(), ids }
     }

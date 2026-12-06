@@ -30,8 +30,15 @@ const COLLECTION: &str = r#"{
 /// Dossier de configuration d'OBS de test : une collection « Essai ».
 fn fixture() -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
-    let dir =
-        std::env::temp_dir().join(format!("obs-rs-ui-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    // Un seul dossier, vidé au premier essai du processus : les lancements
+    // successifs ne laissent pas chacun leurs centaines de dossiers.
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let root = ROOT.get_or_init(|| {
+        let r = std::env::temp_dir().join("obs-rs-ui");
+        let _ = std::fs::remove_dir_all(&r);
+        r
+    });
+    let dir = root.join(N.fetch_add(1, Ordering::Relaxed).to_string());
     let scenes = dir.join("basic").join("scenes");
     std::fs::create_dir_all(&scenes).unwrap();
     std::fs::write(scenes.join("Essai.json"), COLLECTION).unwrap();
@@ -6995,4 +7002,155 @@ fn capture_de_jeu_reelle() {
     // Raccourcis de la source rangés avec elle.
     assert!(h.state().source_hk.iter().any(|k| k.uuid == uuid && k.ids.len() == 2));
     let _ = child.kill();
+}
+
+/// Une source navigateur réelle (CEF d'OBS) dans le programme : page
+/// locale rendue à 1:1, CSS personnalisée, `window.obsstudio` qui lit la
+/// scène au programme, son redirigé vers sa tranche du mixeur, événement
+/// envoyé à la page, puis « Rafraîchir le cache de cette page » par son
+/// raccourci.
+#[test]
+fn source_navigateur_reelle() {
+    let Some(files) = crate::video::browser_files_dir() else {
+        eprintln!("OBS absent : test sauté");
+        return;
+    };
+    if !obs_platform::cef::files_present(&files) {
+        eprintln!("CEF d'OBS absent : test sauté");
+        return;
+    }
+    let dir = fixture();
+    let page = dir.join("page navigateur.html");
+    std::fs::write(
+        &page,
+        r#"<html><head></head><body><script>
+        window.obsstudio.getCurrentScene(function (s) {
+          document.body.style.background = s.width > 0 ? 'rgb(0,0,255)' : 'rgb(255,0,0)';
+          document.title = s.name;
+        });
+        window.addEventListener('essai', function (e) {
+          document.body.style.background = e.detail.ok ? 'rgb(255,0,255)' : 'rgb(255,0,0)';
+        });
+        document.addEventListener('mousedown', function (e) {
+          document.body.style.background = e.button == 0 ? 'rgb(255,255,0)' : 'rgb(255,0,0)';
+        });
+        document.addEventListener('keydown', function (e) {
+          if (e.keyCode == 75) document.body.style.background = 'rgb(0,255,255)';
+        });
+        const ctx = new AudioContext();
+        const osc = ctx.createOscillator();
+        osc.connect(ctx.destination);
+        osc.start();
+        </script></body></html>"#,
+    )
+    .unwrap();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let uuid = "00000000-0000-4000-8000-0000000000b1";
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Page", "uuid": uuid, "id": "browser_source", "versioned_id": "browser_source",
+        "settings": {"is_local_file": true, "local_file": page.to_string_lossy().replace('\\', "/"),
+                     "width": 64, "height": 48, "reroute_audio": true, "webpage_control_level": 2,
+                     "css": "html { background: rgb(0, 255, 0); } body { margin: 0; height: 50%; }"}
+    }));
+    json["sources"][0]["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!(
+        {"name": "Page", "source_uuid": uuid, "id": 3, "visible": true, "locked": false}
+    ));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    let wait = |h: &mut Harness<'static, App>, top: [u8; 4], what: &str| {
+        let start = std::time::Instant::now();
+        loop {
+            h.run_steps(1);
+            let ok = h.state().video.as_ref().unwrap().browser_frame(uuid).is_some_and(|f| {
+                let obs_platform::screen::Pixels::Rgba8(px) = &f.pixels else { return false };
+                px[(5 * 64 + 32) * 4..][..4] == top && px[(40 * 64 + 32) * 4..][..4] == [0, 255, 0, 255]
+            });
+            if ok {
+                return;
+            }
+            assert!(start.elapsed().as_secs() < 30, "page jamais rendue ({what})");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    // `getCurrentScene` a répondu (largeur du canevas) : haut bleu ; CSS :
+    // bas vert.
+    wait(&mut h, [0, 0, 255, 255], "getCurrentScene");
+    h.run_steps(2);
+    {
+        let v = h.state().video.as_ref().unwrap();
+        let f = v.browser_frame(uuid).unwrap();
+        assert_eq!((f.width, f.height), (64, 48));
+        let obs_platform::screen::Pixels::Rgba8(px) = &f.pixels else { panic!("image 8 bits attendue") };
+        let (w, _, img) = v.read(crate::video::Video::OUTPUT).unwrap();
+        for &(x, y) in &[(1usize, 1usize), (32, 5), (60, 20), (10, 30), (63, 47)] {
+            let o = (y * w as usize + x) * 4;
+            let p = (y * 64 + x) * 4;
+            assert_eq!(&img[o..o + 4], &px[p..p + 4], "pixel ({x}, {y}) du programme");
+        }
+    }
+    // Son de la page : dans la tranche de la source.
+    let start = std::time::Instant::now();
+    while crate::audio::feed_format(uuid).is_none() {
+        assert!(start.elapsed().as_secs() < 15, "son de la page jamais reçu");
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(crate::audio::feed_format(uuid).unwrap().1, 2);
+    // `CallVendorRequest` obs-browser / `emit_event` : `DispatchJSEvent`,
+    // l'objet JSON arrive dans `e.detail`.
+    let r = h.state_mut().ws_call(
+        "CallVendorRequest",
+        serde_json::json!({"vendorName": "obs-browser", "requestType": "emit_event",
+                           "requestData": {"event_name": "essai", "event_data": {"ok": true}}}),
+    );
+    assert_eq!(
+        r.data,
+        Some(serde_json::json!({"vendorName": "obs-browser", "requestType": "emit_event", "responseData": {}}))
+    );
+    let r = h.state_mut().ws_call("CallVendorRequest", serde_json::json!({"vendorName": "x", "requestType": "y"}));
+    assert_eq!((r.code, r.comment.as_str()), (600, "No vendor was found by that name."));
+    wait(&mut h, [255, 0, 255, 255], "événement");
+    // Interagir : clic, puis touche « K » avec le focus.
+    {
+        let v = h.state().video.as_ref().unwrap();
+        v.browser_mouse_click(uuid, 10, 10, 0, 0, false, 1);
+        v.browser_mouse_click(uuid, 10, 10, 0, 0, true, 1);
+    }
+    wait(&mut h, [255, 255, 0, 255], "clic");
+    {
+        let v = h.state().video.as_ref().unwrap();
+        v.browser_focus(uuid, true);
+        v.browser_key(uuid, 0x4B, 0, "k", false);
+        v.browser_key(uuid, 0x4B, 0, "k", true);
+    }
+    wait(&mut h, [0, 255, 255, 255], "touche");
+    // Raccourci « Rafraîchir le cache de cette page » : la page recharge et
+    // redemande la scène.
+    assert!(h.state().source_hk.iter().any(|k| k.uuid == uuid && k.ids.len() == 1));
+    h.state().hk_queue.lock().unwrap().push(crate::scene_hotkeys::Action::BrowserRefresh(uuid.into()));
+    wait(&mut h, [0, 0, 255, 255], "rafraîchissement");
+    // Fenêtre « Intéragir avec 'Page' » : un clic dans la vue arrive à la
+    // page.
+    h.state_mut().open_interaction(uuid);
+    h.run_steps(2);
+    let win = h.get_by_label("Intéragir avec 'Page'").rect();
+    let at = win.center() + egui::vec2(0.0, 12.0);
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    wait(&mut h, [255, 255, 0, 255], "clic dans la fenêtre Interagir");
+    h.state_mut().browser_exit();
+    assert!(!h.state().video.as_ref().unwrap().has_browsers());
 }

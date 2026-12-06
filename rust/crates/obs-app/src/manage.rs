@@ -1128,7 +1128,7 @@ mod tests {
     use super::*;
 
     fn tmp(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("obs-rs-gestion-{tag}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("obs-rs-gestion-{tag}"));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("basic/scenes")).unwrap();
         std::fs::create_dir_all(d.join("basic/profiles")).unwrap();

@@ -127,7 +127,9 @@ impl Painter<'_> {
             Some(&size) => Some((
                 size,
                 match base {
-                    Some((_, Look::Frame(_))) if src.id == "dshow_input" => Look::Rendered,
+                    Some((_, Look::Frame(_))) if matches!(src.id.as_str(), "dshow_input" | "browser_source") => {
+                        Look::Rendered
+                    }
                     b => b.map_or(Look::Rendered, |(_, l)| l),
                 },
             )),

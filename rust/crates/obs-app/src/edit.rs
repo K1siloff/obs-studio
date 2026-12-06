@@ -170,6 +170,8 @@ pub enum Cmd {
     Properties(String),
     /// Fenêtre « Filtres » d'une source ou d'une scène.
     Filters(String),
+    /// Fenêtre « Intéragir avec '…' ».
+    Interact(String),
 }
 
 /// Ce que les menus peuvent coller (`OBSBasic::UpdateEditMenu`).
@@ -254,6 +256,7 @@ impl App {
             Cmd::Properties(uuid) => return self.open_properties(&uuid),
             Cmd::AddSourceDialog => return self.open_add_source(),
             Cmd::Filters(uuid) => return self.open_filters(&uuid),
+            Cmd::Interact(uuid) => return self.open_interaction(&uuid),
             Cmd::CustomColor { scene, id } => return self.open_color_dialog(scene, id),
             Cmd::CopyTransition(t) => {
                 self.copied_transition = Some(t);
@@ -477,7 +480,8 @@ impl App {
             | Cmd::TransitionProps { .. }
             | Cmd::Properties(_)
             | Cmd::AddSourceDialog
-            | Cmd::Filters(_) => false,
+            | Cmd::Filters(_)
+            | Cmd::Interact(_) => false,
         };
         if changed {
             self.refresh();
@@ -916,6 +920,11 @@ impl App {
                         v.game_hotkey(&uuid, start, foreground);
                     }
                 }
+                crate::scene_hotkeys::Action::BrowserRefresh(uuid) => {
+                    if let Some(v) = &self.video {
+                        v.browser_refresh(&uuid);
+                    }
+                }
             }
         }
         if changed {
@@ -1247,6 +1256,11 @@ pub fn item_menu(
         *cmd = Some(Cmd::Group { scene: scene.to_owned(), id });
     }
     ui.separator();
+    if render.is_some_and(|(_, s, _)| crate::interaction::interactive(&s.id))
+        && ui.button(format!("{}  Interagir", icon::HAND_TAP)).clicked()
+    {
+        *cmd = Some(Cmd::Interact(uuid.to_owned()));
+    }
     if ui.button(format!("{}  Filtres", icon::FUNNEL)).clicked() {
         *cmd = Some(Cmd::Filters(uuid.to_owned()));
     }

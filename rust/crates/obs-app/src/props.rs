@@ -442,8 +442,7 @@ rtsp_transport=tcp rtsp_flags=prefer_tcp",
                 );
                 l.list_add_int("Accès complet à OBS (Démarrer/Arrêter le stream sans avertissement, etc.)", 5);
             }
-            // « Rafraîchir le cache de cette page » viendra avec le moteur
-            // du navigateur : sans lui, le bouton n'aurait rien à faire.
+            p.add_button("refreshnocache", "Rafraîchir le cache de cette page", |_, _| false);
         }
         "monitor_capture" => {
             let build = windows_build();
@@ -1815,6 +1814,11 @@ impl App {
     /// le réglage qu'il écrit s'il en écrit un.
     fn property_button(&mut self, uuid: &str, key: &str) -> Option<(String, Edit)> {
         let src = self.doc.as_ref()?.source_by_uuid(uuid)?;
+        // `BrowserSource::Refresh`
+        if src.id == "browser_source" && key == "refreshnocache" {
+            self.video.as_ref()?.browser_refresh(uuid);
+            return None;
+        }
         if src.id != "dshow_input" {
             return None;
         }

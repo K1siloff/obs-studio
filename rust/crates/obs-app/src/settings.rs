@@ -1365,7 +1365,8 @@ mod tests {
     }
 
     fn form(ini: &str) -> VideoForm {
-        let dir = std::env::temp_dir().join(format!("obs-rs-video-{}-{}", std::process::id(), ini.len()));
+        let dir = std::env::temp_dir().join(format!("obs-rs-video-{}", ini.len()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("basic.ini");
         std::fs::write(&p, ini).unwrap();
@@ -1416,7 +1417,8 @@ mod tests {
         f.changed.fps_type = true;
         f.fps_int = 60;
         f.changed.fps_int = true;
-        let dir = std::env::temp_dir().join(format!("obs-rs-video-save-{}", std::process::id()));
+        let dir = std::env::temp_dir().join("obs-rs-video-save");
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("basic.ini");
         std::fs::write(&p, "[Video]\nFPSType=7\n[Twitch]\nToken=x\n").unwrap();

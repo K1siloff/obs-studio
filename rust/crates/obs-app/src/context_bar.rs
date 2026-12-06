@@ -5,8 +5,8 @@
 //! jeu, fichier image, couleur, police / couleur / texte. Chaque changement
 //! est une étape d'annulation « Changement de propriété ». Une source média
 //! locale ou un diaporama a ses contrôles de lecture (`MediaControls`).
-//! Les barres qui demandent le moteur (actualisation du navigateur,
-//! Interagir) ne sont pas proposées.
+//! Une source navigateur a Interagir (`sourceInteractButton`) et
+//! Actualiser (`BrowserToolbar`).
 
 use crate::App;
 use crate::item_color::Pick;
@@ -145,12 +145,19 @@ impl App {
             .on_hover_text(&src.name);
         let mut open_props = false;
         let mut open_filters = false;
+        let mut open_interact = false;
         if ui.add_enabled(configurable, egui::Button::new(button_text(icon::GEAR_SIX, "Propriétés", size))).clicked()
         {
             open_props = true;
         }
         if ui.add(egui::Button::new(button_text(icon::FUNNEL, "Filtres", size))).clicked() {
             open_filters = true;
+        }
+        // `OBS_SOURCE_INTERACTION`
+        if crate::interaction::interactive(&src.id)
+            && ui.add(egui::Button::new(button_text(icon::HAND_TAP, "Interagir", size))).clicked()
+        {
+            open_interact = true;
         }
         let mut edits: Vec<(&'static str, Edit)> = Vec::new();
         if size >= Size::Reduced {
@@ -173,6 +180,9 @@ impl App {
         }
         if open_filters {
             self.open_filters(&src.uuid);
+        }
+        if open_interact {
+            self.open_interaction(&src.uuid);
         }
         if !edits.is_empty() {
             self.ctx_edit(&src.uuid, &src.name, edits);
@@ -227,6 +237,15 @@ impl App {
                 let items = list_items(p, "monitor_id");
                 if let Some(v) = combo(ui, "monitor_id", "Écran", &items, eff.get_string("monitor_id")) {
                     edits.push(("monitor_id", Edit::Str(v)));
+                }
+            }
+            "browser_source" => {
+                // `BrowserToolbar::on_refresh_clicked` : le bouton
+                // « refreshnocache » des propriétés.
+                if ui.button(format!("{}  Actualiser", icon::ARROW_CLOCKWISE)).clicked()
+                    && let Some(v) = &self.video
+                {
+                    v.browser_refresh(&src.uuid);
                 }
             }
             "dshow_input" => {
