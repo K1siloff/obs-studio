@@ -8051,3 +8051,117 @@ fn passer_en_direct() {
 
 /// Un peu plus que l'attente de la recherche de catégorie.
 const SEARCH_PAUSE: std::time::Duration = std::time::Duration::from_millis(350);
+
+/// Boîte d'alertes réelle : la fenêtre « Alertes » ajoute la source
+/// Navigateur sur la page du serveur local, CEF l'ouvre et s'abonne au flux ;
+/// « Tester Abonnement » fait paraître l'image rouge choisie, puis un raid
+/// arrivé par le chat fait paraître l'image bleue.
+#[test]
+fn boite_alertes_reelle() {
+    use egui::accesskit::Role;
+    use obs_chat::{Event, EventKind, Item, Platform};
+    let Some(files) = crate::video::browser_files_dir() else {
+        eprintln!("OBS absent : test sauté");
+        return;
+    };
+    if !obs_platform::cef::files_present(&files) {
+        eprintln!("CEF d'OBS absent : test sauté");
+        return;
+    }
+    let dir = fixture();
+    let png = |name: &str, rgb: [u8; 3]| {
+        let p = dir.join(name);
+        image::RgbaImage::from_pixel(160, 160, image::Rgba([rgb[0], rgb[1], rgb[2], 255])).save(&p).unwrap();
+        p.to_string_lossy().into_owned()
+    };
+    let mut st = crate::overlay::Settings::default();
+    st.sub.image = png("rouge.png", [255, 0, 0]);
+    st.sub.duration = 1.0;
+    st.raid.image = png("bleu.png", [0, 0, 255]);
+    let srv = crate::overlay::Server::start(0, st.clone()).unwrap();
+    let url = srv.url("alertes");
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    {
+        let app = h.state_mut();
+        app.video = Some(v);
+        app.alerts_ui.server = Some(srv);
+        app.alerts_ui.settings = st;
+        app.alerts_ui.open = true;
+    }
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Ajouter la boîte d'alertes à la scène").click();
+    h.run_steps(2);
+    let (uuid, url_set) = {
+        let doc = h.state().doc.as_ref().unwrap();
+        let s = doc.coll.sources().into_iter().find(|s| s.name == "Boîte d'alertes").expect("source ajoutée");
+        (s.uuid.clone(), s.settings.get_string("url").to_owned())
+    };
+    assert_eq!(url_set, url);
+    assert!(
+        h.state()
+            .doc
+            .as_ref()
+            .unwrap()
+            .coll
+            .scenes()
+            .iter()
+            .any(|(_, sc)| sc.items.iter().any(|i| i.source_uuid == uuid)),
+        "dans la scène"
+    );
+    // La page s'est abonnée au flux.
+    let start = std::time::Instant::now();
+    while h.state().alerts_ui.server.as_ref().unwrap().listeners() == 0 {
+        h.run_steps(1);
+        assert!(start.elapsed().as_secs() < 30, "page jamais abonnée");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let count = |h: &Harness<'static, App>, rgb: [u8; 3]| {
+        h.state().video.as_ref().unwrap().browser_frame(&uuid).map_or(0, |f| {
+            let obs_platform::screen::Pixels::Rgba8(px) = &f.pixels else { return 0 };
+            px.as_chunks::<4>().0.iter().filter(|p| p[..3] == rgb && p[3] == 255).count()
+        })
+    };
+    let wait = |h: &mut Harness<'static, App>, rgb: [u8; 3], what: &str| {
+        let start = std::time::Instant::now();
+        loop {
+            h.run_steps(1);
+            if count(h, rgb) >= 100 * 100 {
+                return;
+            }
+            assert!(start.elapsed().as_secs() < 30, "alerte jamais montrée ({what})");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    assert_eq!(count(&h, [255, 0, 0]), 0, "rien avant l'essai");
+    h.get_by_role_and_label(Role::Button, "Tester Abonnement").click();
+    wait(&mut h, [255, 0, 0], "essai");
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    {
+        let chat = &mut h.state_mut().chat;
+        chat.follow_offline("chaine");
+        chat.apply(Item::Event(Event {
+            platform: Platform::Twitch,
+            channel: "chaine".into(),
+            user: "Raideur".into(),
+            kind: EventKind::Raid { viewers: 42 },
+            message: String::new(),
+            time: std::time::SystemTime::now(),
+        }));
+    }
+    wait(&mut h, [0, 0, 255], "raid du chat");
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT2") {
+        // Laisse finir l'entrée animée, puis garde l'image de la page.
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        h.run_steps(2);
+        let f = h.state().video.as_ref().unwrap().browser_frame(&uuid).unwrap();
+        let obs_platform::screen::Pixels::Rgba8(px) = &f.pixels else { panic!("image 8 bits attendue") };
+        image::RgbaImage::from_raw(f.width, f.height, px.to_vec()).unwrap().save(p).unwrap();
+    }
+    assert_eq!(count(&h, [255, 0, 0]), 0, "l'abonnement est parti");
+}

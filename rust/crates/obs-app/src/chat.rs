@@ -206,6 +206,8 @@ pub struct Chat {
     rooms_asked: HashMap<String, String>,
     third_tx: Sender<(Option<String>, obs_chat::extra::EmoteSet)>,
     third_rx: Receiver<(Option<String>, obs_chat::extra::EmoteSet)>,
+    /// Événements arrivés depuis le dernier [`Chat::take_fresh`] (alertes).
+    fresh: Vec<Event>,
 }
 
 /// Emotes tierces connues pour un message.
@@ -241,6 +243,7 @@ impl Chat {
             rooms_asked: HashMap::new(),
             third_tx,
             third_rx,
+            fresh: Vec::new(),
             saved: settings.clone(),
             settings,
             hub: Hub::default(),
@@ -275,6 +278,11 @@ impl Chat {
             };
             let _ = tx.send((key, set));
         });
+    }
+
+    /// Événements arrivés depuis l'appel précédent.
+    pub fn take_fresh(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.fresh)
     }
 
     /// Tests : une chaîne suivie, sans connexion (le hub n'est pas prévenu).
@@ -331,6 +339,7 @@ impl Chat {
                 }
             }
             Item::Event(e) => {
+                self.fresh.push(e.clone());
                 self.events.push_back(e);
                 self.events_at.push_back(Some(Instant::now()));
                 while self.events.len() > MAX_EVENTS {

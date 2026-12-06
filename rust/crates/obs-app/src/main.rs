@@ -22,6 +22,7 @@
 
 mod a11y;
 mod account;
+mod alerts_ui;
 mod async_video;
 mod audio;
 mod autoconfig;
@@ -63,6 +64,7 @@ mod multistream;
 mod multiview;
 mod output_timer;
 mod outputs;
+mod overlay;
 mod pages;
 mod plugin_manager;
 mod preview;
@@ -574,6 +576,8 @@ struct App {
     stream_ui: streaming_ui::StreamUi,
     /// Sorties du canevas vertical.
     vertical: vertical::VerticalUi,
+    /// Boîte d'alertes et son serveur local d'overlays.
+    alerts_ui: alerts_ui::AlertsUi,
     replay_ui: replay_ui::ReplayUi,
     vcam_ui: vcam_ui::VcamUi,
     media_ctl: media_ui::MediaCtl,
@@ -614,6 +618,8 @@ impl App {
         // obs-websocket : réglages partagés avec OBS, serveur s'il est activé.
         if app.shot.is_none() {
             app.ws_load();
+            // Overlays (boîte d'alertes) servis en local.
+            app.alerts_ui = alerts_ui::AlertsUi::new(true);
         }
         app
     }
@@ -857,6 +863,7 @@ impl App {
             rec_ui: recording_ui::RecUi::default(),
             stream_ui: streaming_ui::StreamUi::default(),
             vertical: vertical::VerticalUi::default(),
+            alerts_ui: alerts_ui::AlertsUi::new(false),
             replay_ui: replay_ui::ReplayUi::default(),
             vcam_ui: vcam_ui::VcamUi::default(),
             media_ctl: media_ui::MediaCtl::default(),
@@ -1559,6 +1566,7 @@ impl eframe::App for App {
         self.recording_tick(&ctx);
         self.streaming_tick(&ctx);
         self.vertical_tick(&ctx);
+        self.alerts_tick();
         self.replay_tick(&ctx);
         self.vcam_tick(&ctx);
         self.media_tick();
@@ -1733,6 +1741,7 @@ impl eframe::App for App {
         self.recording_dialogs(&ctx);
         self.streaming_dialogs(&ctx);
         self.golive_window(&ctx);
+        self.alerts_window(&ctx);
         self.replay_dialogs(&ctx);
         self.vcam_dialogs(&ctx);
         self.sync_audio();
