@@ -994,6 +994,9 @@ impl App {
                 crate::scene_hotkeys::Action::MoveFilter { filter, hold, pressed } => {
                     self.move_pending.keys.push((filter, hold, pressed));
                 }
+                crate::scene_hotkeys::Action::Freeze { filter, op } => {
+                    self.freezes.pending.push((filter, op));
+                }
             }
         }
         if changed {

@@ -63,6 +63,17 @@ pub(crate) enum Action {
     Screenshot(bool),
     /// `ResetStatsHotkey`.
     ResetStats,
+    /// Raccourci d'un filtre « Freeze » (`freeze_enable_hotkey`,
+    /// `freeze_disable_hotkey`, `freeze_screenshot_hotkey`).
+    Freeze { filter: String, op: FreezeOp },
+}
+
+/// Raccourcis du filtre « Freeze ».
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FreezeOp {
+    Enable,
+    Disable,
+    Screenshot,
 }
 
 /// Actions média (`obs_source_media_*`).
@@ -88,6 +99,8 @@ pub(crate) struct SourceHotkeys {
     pub ids: Vec<HotkeyId>,
     /// Filtres de Move posés sur la source.
     moves: Vec<MoveHotkeys>,
+    /// Filtres « Freeze » posés sur la source.
+    freezes: Vec<FreezeHotkeys>,
 }
 
 impl SourceHotkeys {
@@ -102,6 +115,7 @@ impl SourceHotkeys {
             name: src.name.clone(),
             ids: Vec::new(),
             moves: Vec::new(),
+            freezes: Vec::new(),
         }
     }
 
@@ -111,6 +125,15 @@ impl SourceHotkeys {
         sync_move_hotkeys(&self.hotkeys, &self.queue, self.ctx, &mut self.moves, list);
         self.ids.retain(|i| !before.contains(i));
         self.ids.extend(self.moves.iter().flat_map(|m| [m.start, m.hold]));
+        self.ids.retain(|&i| i != obs_hotkey::INVALID_HOTKEY_ID);
+    }
+
+    /// Filtres « Freeze » de la source (uuid, activé).
+    pub fn sync_freezes(&mut self, list: &[(String, bool)]) {
+        let before: Vec<HotkeyId> = self.freezes.iter().flat_map(|f| f.ids(&self.hotkeys)).collect();
+        sync_freeze_hotkeys(&self.hotkeys, &self.queue, self.ctx, &mut self.freezes, list);
+        self.ids.retain(|i| !before.contains(i));
+        self.ids.extend(self.freezes.iter().flat_map(|f| f.ids(&self.hotkeys)));
         self.ids.retain(|&i| i != obs_hotkey::INVALID_HOTKEY_ID);
     }
 
@@ -175,6 +198,7 @@ impl SourceHotkeys {
             name: src.name.clone(),
             ids,
             moves: Vec::new(),
+            freezes: Vec::new(),
         }
     }
 
@@ -246,6 +270,7 @@ impl SourceHotkeys {
             name: src.name.clone(),
             ids,
             moves: Vec::new(),
+            freezes: Vec::new(),
         }
     }
 
@@ -274,6 +299,7 @@ impl SourceHotkeys {
             name: src.name.clone(),
             ids,
             moves: Vec::new(),
+            freezes: Vec::new(),
         }
     }
 
@@ -312,6 +338,7 @@ impl SourceHotkeys {
             name: src.name.clone(),
             ids,
             moves: Vec::new(),
+            freezes: Vec::new(),
         }
     }
 
@@ -331,6 +358,87 @@ pub(crate) type Queue = Arc<Mutex<Vec<Action>>>;
 
 fn push(q: &Queue, a: Action) {
     q.lock().unwrap_or_else(|e| e.into_inner()).push(a);
+}
+
+/// `FreezeEnable`, `FreezeDisable`, `Screenshot` du plugin.
+const FREEZE_ENABLE: &str = "Activer le gel";
+const FREEZE_DISABLE: &str = "Désactiver le gel";
+const FREEZE_SCREENSHOT: &str = "Capture d'écran du filtre de gel";
+
+/// Raccourcis d'un filtre « Freeze », inscrits sur sa source
+/// (`freeze_tick`) : la paire « Freeze.Enable » / « Freeze.Disable », et
+/// « Freeze.Screenshot ».
+struct FreezeHotkeys {
+    filter: String,
+    pair: PairId,
+    shot: HotkeyId,
+    /// `obs_source_enabled` du filtre vu par le fil des raccourcis.
+    enabled: Arc<AtomicBool>,
+}
+
+impl FreezeHotkeys {
+    fn ids(&self, hk: &Hotkeys) -> Vec<HotkeyId> {
+        let mut v = hk.pair(self.pair).map(|p| p.id.to_vec()).unwrap_or_default();
+        v.push(self.shot);
+        v
+    }
+}
+
+/// Les raccourcis suivent les filtres « Freeze » (uuid, activé) de la
+/// source `ctx`.
+fn sync_freeze_hotkeys(
+    hk: &Arc<Hotkeys>,
+    queue: &Queue,
+    ctx: ContextId,
+    freezes: &mut Vec<FreezeHotkeys>,
+    list: &[(String, bool)],
+) {
+    freezes.retain(|f| {
+        let keep = list.iter().any(|(u, _)| *u == f.filter);
+        if !keep {
+            hk.unregister_pair(f.pair);
+            hk.unregister(f.shot);
+        }
+        keep
+    });
+    for (uuid, enabled) in list {
+        if let Some(f) = freezes.iter().find(|f| f.filter == *uuid) {
+            f.enabled.store(*enabled, Ordering::SeqCst);
+            continue;
+        }
+        let flag = Arc::new(AtomicBool::new(*enabled));
+        let f = |on: bool| -> PairFn {
+            let (q, flag, filter) = (queue.clone(), flag.clone(), uuid.clone());
+            Arc::new(move |_, _, pressed| {
+                // Déjà dans l'état demandé : rien (`return false`).
+                if !pressed || flag.load(Ordering::SeqCst) == on {
+                    return false;
+                }
+                let op = if on { FreezeOp::Enable } else { FreezeOp::Disable };
+                push(&q, Action::Freeze { filter: filter.clone(), op });
+                true
+            })
+        };
+        let pair = hk.register_pair(
+            Some(ctx),
+            RegistererType::Source,
+            None,
+            ["Freeze.Enable", "Freeze.Disable"],
+            [FREEZE_ENABLE, FREEZE_DISABLE],
+            [f(true), f(false)],
+        );
+        let shot_fn: obs_hotkey::HotkeyFn = {
+            let (q, filter) = (queue.clone(), uuid.clone());
+            Arc::new(move |_, _, pressed| {
+                if pressed {
+                    push(&q, Action::Freeze { filter: filter.clone(), op: FreezeOp::Screenshot });
+                }
+            })
+        };
+        let shot =
+            hk.register(Some(ctx), RegistererType::Source, None, "Freeze.Screenshot", FREEZE_SCREENSHOT, shot_fn);
+        freezes.push(FreezeHotkeys { filter: uuid.clone(), pair, shot, enabled: flag });
+    }
 }
 
 /// Raccourcis d'un filtre de Move, inscrits sur sa source
@@ -399,6 +507,7 @@ pub(crate) struct SceneHotkeys {
     select: Option<HotkeyId>,
     items: Vec<ItemHotkeys>,
     moves: Vec<MoveHotkeys>,
+    freezes: Vec<FreezeHotkeys>,
 }
 
 impl SceneHotkeys {
@@ -436,6 +545,7 @@ impl SceneHotkeys {
             select,
             items: Vec::new(),
             moves: Vec::new(),
+            freezes: Vec::new(),
         };
         s.sync(src, scene, names);
         s
@@ -501,6 +611,11 @@ impl SceneHotkeys {
         sync_move_hotkeys(&self.hotkeys, &self.queue, self.ctx, &mut self.moves, list);
     }
 
+    /// Filtres « Freeze » de la scène (uuid, activé).
+    pub fn sync_freezes(&mut self, list: &[(String, bool)]) {
+        sync_freeze_hotkeys(&self.hotkeys, &self.queue, self.ctx, &mut self.freezes, list);
+    }
+
     /// Raccourcis dans l'ordre d'enregistrement.
     pub fn ids(&self) -> Vec<HotkeyId> {
         let mut ids: Vec<HotkeyId> = self.select.into_iter().collect();
@@ -509,6 +624,9 @@ impl SceneHotkeys {
         }
         for m in &self.moves {
             ids.extend([m.start, m.hold]);
+        }
+        for f in &self.freezes {
+            ids.extend(f.ids(&self.hotkeys));
         }
         ids.retain(|&i| i != obs_hotkey::INVALID_HOTKEY_ID);
         ids.sort_unstable();

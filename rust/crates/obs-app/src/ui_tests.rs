@@ -10120,3 +10120,117 @@ fn filtre_move_directshow_reel() {
     assert!(camera.is_some(), "interfaces gardées par le filtre");
     crate::move_filter_app::TEST_CAMERA.with(|c| *c.borrow_mut() = None);
 }
+
+/// Filtre « Freeze » dans le rendu : activé par son raccourci, il fige
+/// l'image du moment (la source peut changer derrière) ; avec un masque,
+/// seule la bande gauche reste figée ; désactivé seul au bout de sa durée
+/// maximale ; délai avant le gel ; capture d'écran du filtre.
+#[test]
+fn filtre_freeze_reel() {
+    use crate::scene_hotkeys::{Action, FreezeOp};
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let uuid = "00000000-0000-4000-8000-000000000e01";
+    let f = "00000000-0000-4000-8000-000000000e02";
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Carré", "uuid": uuid, "id": "color_source", "versioned_id": "color_source_v3",
+        "settings": {"color": 0xFF00_00FFu32, "width": 100, "height": 100},
+        "filters": [{"name": "Gel", "uuid": f, "id": "freeze_filter", "versioned_id": "freeze_filter",
+            "enabled": false, "settings": {}}]
+    }));
+    json["sources"][0]["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!(
+        {"name": "Carré", "source_uuid": uuid, "id": 4, "visible": true, "locked": false}
+    ));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(3);
+    let px = |h: &Harness<'static, App>, x: usize, y: usize| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(crate::video::Video::OUTPUT).unwrap();
+        let i = (y * w as usize + x) * 4;
+        [img[i], img[i + 1], img[i + 2], img[i + 3]]
+    };
+    let set = |h: &mut Harness<'static, App>, f_: &dyn Fn(&mut obs_scene::Source)| {
+        let app = h.state_mut();
+        app.doc.as_mut().unwrap().edit_source_quiet(uuid, f_);
+        app.refresh();
+    };
+    let color = |h: &mut Harness<'static, App>, c: u32| {
+        set(h, &|s| s.settings.set_int("color", i64::from(c)));
+        h.run_steps(2);
+    };
+    let enabled = |h: &Harness<'static, App>| {
+        let l = h.state().loaded.as_ref().unwrap();
+        l.source(uuid).unwrap().filters[0].enabled
+    };
+    let key = |h: &mut Harness<'static, App>, op: FreezeOp| {
+        h.state().hk_queue.lock().unwrap().push(Action::Freeze { filter: f.to_owned(), op });
+        h.run_steps(3);
+    };
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    assert_eq!(px(&h, 50, 50), RED);
+    // Raccourcis inscrits sur la source.
+    let names: Vec<String> = h.state().hotkeys.hotkeys().iter().map(|i| i.name.to_string()).collect();
+    for n in ["Freeze.Enable", "Freeze.Disable", "Freeze.Screenshot"] {
+        assert!(names.iter().any(|x| x == n), "{n} : {names:?}");
+    }
+    key(&mut h, FreezeOp::Enable);
+    assert!(enabled(&h));
+    color(&mut h, 0xFF00_FF00);
+    assert_eq!(px(&h, 50, 50), RED, "image figée");
+    // « Désactiver » : de nouveau la source.
+    key(&mut h, FreezeOp::Disable);
+    assert!(!enabled(&h));
+    assert_eq!(px(&h, 50, 50), GREEN);
+    // Masque à gauche (30 %) : la bande gauche figée, le reste vivant.
+    set(&mut h, &|s| {
+        s.filters[0].settings.set_bool("mask", true);
+        s.filters[0].settings.set_double("mask_left", 30.0);
+    });
+    key(&mut h, FreezeOp::Enable);
+    color(&mut h, 0xFFFF_0000);
+    assert_eq!((px(&h, 10, 50), px(&h, 80, 50)), (GREEN, BLUE), "masque");
+    // Capture d'écran du filtre (sans profil ici, rien n'est écrit) : la
+    // source rendue jusqu'à lui.
+    key(&mut h, FreezeOp::Screenshot);
+    let st = h.state_mut();
+    let (Ok(l), Some(v)) = (&st.loaded, st.video.as_mut()) else { panic!("rendu") };
+    let (w, hh, img) = v.source_rgba(l, f).unwrap();
+    assert_eq!((w, hh), (100, 100));
+    let at = |x: usize, y: usize| img[(y * 100 + x) * 4..(y * 100 + x) * 4 + 4].to_vec();
+    assert_eq!((at(10, 50), at(80, 50)), (GREEN.to_vec(), BLUE.to_vec()));
+    // Durée maximale : désactivé seul (compte repris à zéro).
+    key(&mut h, FreezeOp::Disable);
+    set(&mut h, &|s| {
+        s.filters[0].settings.set_int("duration", 100);
+        s.filters[0].enabled = true;
+    });
+    h.state_mut().freeze_tick(0.05);
+    assert!(enabled(&h));
+    h.state_mut().freeze_tick(0.06);
+    assert!(!enabled(&h), "durée maximale dépassée");
+    // Délai avant le gel.
+    set(&mut h, &|s| {
+        s.filters[0].settings.set_int("start_delay", 500);
+        s.filters[0].settings.set_int("duration", 0);
+    });
+    h.state_mut().freeze_tick(0.0);
+    key(&mut h, FreezeOp::Enable);
+    assert!(!enabled(&h));
+    assert_eq!(h.state().freeze_state(f).map(|s| s.1), Some(crate::freeze_filter::ACTION_ENABLE));
+    h.state_mut().freeze_tick(0.6);
+    assert!(enabled(&h), "gel après le délai");
+    // Fenêtre des filtres : propriétés du module.
+    h.state_mut().open_filters(uuid);
+    h.run_steps(4);
+    for label in ["Durée maximale", "Intervalle de rafraîchissement", "Masque", "Activation"] {
+        assert!(h.query_all_by_label_contains(label).next().is_some(), "{label}");
+    }
+}

@@ -1369,7 +1369,18 @@ impl Video {
     pub(crate) fn source_rgba(&mut self, l: &Loaded, uuid: &str) -> Option<(u32, u32, Vec<u8>)> {
         let src = match l.source(uuid) {
             Some(s) => s.clone(),
-            None => l.scenes.iter().find(|(s, _)| s.uuid == uuid)?.0.clone(),
+            None => match l.scenes.iter().find(|(s, _)| s.uuid == uuid) {
+                Some((s, _)) => s.clone(),
+                // Un filtre : sa source rendue jusqu'à lui
+                // (`obs_source_video_render` du filtre).
+                None => {
+                    let owner = l.sources.iter().find(|s| s.filters.iter().any(|f| f.uuid == uuid))?;
+                    let mut s = owner.clone();
+                    let k = s.filters.iter().position(|f| f.uuid == uuid)?;
+                    s.filters.truncate(k + 1);
+                    s
+                }
+            },
         };
         let ((w, h), nodes) = self.content(l, &src, 0)?;
         if w == 0 || h == 0 {
@@ -1412,8 +1423,14 @@ impl Video {
         });
         // Filtres qui n'ont pas été rendus à l'image précédente : leur
         // état est libéré (un défilement repart de zéro à l'affichage).
-        let gone: Vec<String> =
-            self.filter_states.iter().filter(|(_, st)| st.seen + 1 < frame).map(|(k, _)| k.clone()).collect();
+        // L'image figée d'un filtre « Freeze » reste tant que le filtre
+        // existe (`freeze_sync`), source cachée comprise.
+        let gone: Vec<String> = self
+            .filter_states
+            .iter()
+            .filter(|(_, st)| st.seen + 1 < frame && st.freeze.is_none())
+            .map(|(k, _)| k.clone())
+            .collect();
         for k in gone {
             if let Some(st) = self.filter_states.remove(&k) {
                 freed.extend(st.textures());

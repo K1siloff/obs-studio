@@ -27,7 +27,37 @@ pub(super) struct FilterState {
     shader_images: ShaderImages,
     /// `previous_image`, `previous_output` : textures gardées.
     shader_prev: Previous,
+    /// Filtre « Freeze » : image figée.
+    pub(super) freeze: Option<Frozen>,
 }
+
+/// `gs_texrender` du filtre « Freeze » : l'image figée, sa taille, et
+/// `processed_frame` (faux : l'image suivante est capturée de nouveau).
+pub(super) struct Frozen {
+    tex: TexId,
+    size: (u32, u32),
+    pub(super) processed: bool,
+}
+
+/// `freeze_part.effect` du plugin, compilé une fois.
+fn freeze_effect() -> Option<std::sync::Arc<obs_video::effect::Effect>> {
+    thread_local! {
+        static FX: Option<std::sync::Arc<obs_video::effect::Effect>> = {
+            let text = include_str!("../data/freeze-filter/freeze_part.effect");
+            match obs_video::effect::create(text, "freeze_part.effect", &|_| None) {
+                Ok(e) => Some(std::sync::Arc::new(e)),
+                Err(e) => {
+                    log::error!("freeze_part.effect : {e}");
+                    None
+                }
+            }
+        };
+    }
+    FX.with(Clone::clone)
+}
+
+/// Clé des pipelines de `freeze_part.effect`.
+const FREEZE_KEY: u64 = 1 << 54;
 
 /// Paires de textures d'un filtre shader (entrée, sortie), échangées une
 /// fois par image d'interface.
@@ -222,6 +252,7 @@ impl FilterState {
         }
         out.extend(self.shader_images.values().filter_map(|i| i.tex.map(|t| t.0)));
         out.extend(self.shader_prev.tex.iter().flatten().flatten());
+        out.extend(self.freeze.as_ref().map(|f| f.tex));
         out
     }
 }
@@ -684,6 +715,12 @@ enum Draw {
     /// Filtre écrit en Lua ou filtre shader : ses dessins de cette image,
     /// précédés des textures gardées à rendre.
     Script(String, Vec<Node>, Vec<crate::shader_filter::Capture>),
+    /// Filtre « Freeze » : l'image figée, et le masque (gauche, droite,
+    /// haut, bas, de 0 à 1) qui laisse voir la cible ailleurs.
+    Freeze {
+        uuid: String,
+        mask: Option<[f32; 4]>,
+    },
 }
 
 /// Un filtre de la chaîne, avant que ses cibles soient connues.
@@ -805,6 +842,7 @@ impl Video {
                     vec![filter_node(nodes, step, *out_size, fx.clone(), (*srgb, *premul, tonemap))]
                 }
                 Draw::Delay { uuid, delay_ms, tick } => self.gpu_delay(uuid, *delay_ms, *tick, step, nodes, current),
+                Draw::Freeze { uuid, mask } => self.freeze(uuid, *mask, step, nodes),
                 Draw::Script(uuid, out, captures) => {
                     let refs = self.render_refs(l, uuid, depth);
                     for (id, size, c) in captures {
@@ -1046,6 +1084,13 @@ impl Video {
                     (Some(Draw::Delay { uuid: f.uuid.clone(), delay_ms, tick }), size, space)
                 }
             }
+            // `freeze_update` : masque en pourcentages.
+            crate::freeze_filter::ID => {
+                let mask = s.get_bool("mask").then(|| {
+                    ["mask_left", "mask_right", "mask_top", "mask_bottom"].map(|k| s.get_double(k) as f32 / 100.0)
+                });
+                (Some(Draw::Freeze { uuid: f.uuid.clone(), mask }), size, Space::Srgb)
+            }
             // `shader_filter_tick`, `_render` : trois passes dessinées
             // comme le dessin d'un filtre de script.
             "shader_filter" => {
@@ -1150,6 +1195,91 @@ impl Video {
             FilterFx::Lut3d { lut: id, mode, amount, scale, offset, min, max }
         };
         Some((id, fx))
+    }
+
+    /// `freeze_video_render` : la cible capturée une fois (de nouveau après
+    /// un rafraîchissement, une désactivation ou un changement de taille),
+    /// puis `draw_frame` : l'image figée par `freeze_part.effect` ; avec un
+    /// masque, la cible d'abord (`obs_source_skip_video_filter`).
+    fn freeze(&mut self, uuid: &str, mask: Option<[f32; 4]>, step: &Step, input: Vec<Node>) -> Vec<Node> {
+        let size = step.in_size;
+        let Some(mut st) = self.filter_states.remove(uuid) else { return input };
+        if st.freeze.as_ref().is_some_and(|f| f.size != size)
+            && let Some(f) = st.freeze.take()
+        {
+            self.engine.retain_textures(|id| id != f.tex);
+        }
+        let fz = st.freeze.get_or_insert_with(|| {
+            self.next_id += 1;
+            Frozen { tex: self.next_id - 1, size, processed: false }
+        });
+        if !fz.processed {
+            // `gs_texrender_begin` : GS_RGBA vidé, mélange ONE / ZERO.
+            self.engine.render_to_texture(fz.tex, size.0, size.1, false, &input);
+            fz.processed = true;
+        }
+        let tex = fz.tex;
+        self.filter_states.insert(uuid.to_owned(), st);
+        let mut out = if mask.is_some() { input } else { Vec::new() };
+        let Some(effect) = freeze_effect() else {
+            out.push(Node::Texture {
+                xf: Affine2::IDENTITY,
+                width: size.0 as f32,
+                height: size.1 as f32,
+                tex,
+                blend: Blend::Premultiplied,
+                srgb: false,
+                point: false,
+            });
+            return out;
+        };
+        let [l, r, t, b] = mask.unwrap_or([1.0; 4]);
+        let values = [("maskLeft", l), ("maskRight", r), ("maskTop", t), ("maskBottom", b)]
+            .map(|(k, v)| (k.to_owned(), v.to_le_bytes().to_vec()));
+        let Some(ti) = effect.techniques.iter().position(|t| t.name == "Draw") else { return out };
+        for pass in 0..effect.techniques[ti].passes.len() {
+            out.push(Node::Effect(Box::new(obs_video::EffectNode {
+                effect: effect.clone(),
+                key: FREEZE_KEY,
+                technique: ti,
+                pass,
+                values: values.to_vec(),
+                textures: vec![("image".to_owned(), FxTex::Tex(tex), false)],
+                xf: Affine2::IDENTITY,
+                width: size.0 as f32,
+                height: size.1 as f32,
+                flip: 0,
+                // SRCALPHA / INVSRCALPHA du module sur une capture en alpha
+                // droit : ONE / INVSRCALPHA sur la capture prémultipliée.
+                blend: Blend::Funcs { enabled: true, src_c: 1, dst_c: 5, src_a: 1, dst_a: 5, op: 0 },
+                srgb: false,
+            })));
+        }
+        out
+    }
+
+    /// `processed_frame = false` du filtre « Freeze » `uuid` : capturé de
+    /// nouveau à sa prochaine image.
+    pub(crate) fn freeze_refresh(&mut self, uuid: &str) {
+        if let Some(f) = self.filter_states.get_mut(uuid).and_then(|s| s.freeze.as_mut()) {
+            f.processed = false;
+        }
+    }
+
+    /// Images figées des filtres « Freeze » qui ne sont plus dans `keep`
+    /// libérées (`free_textures`).
+    pub(crate) fn freeze_sync(&mut self, keep: &std::collections::HashSet<String>) {
+        let gone: Vec<String> = self
+            .filter_states
+            .iter()
+            .filter(|(k, s)| s.freeze.is_some() && !keep.contains(*k))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in gone {
+            if let Some(f) = self.filter_states.get_mut(&k).and_then(|s| s.freeze.take()) {
+                self.engine.retain_textures(|id| id != f.tex);
+            }
+        }
     }
 
     /// `gpu_delay_filter_tick` et `_render` : une image gardée à chaque

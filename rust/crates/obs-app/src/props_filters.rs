@@ -165,6 +165,15 @@ const AUDIO_MOVE: FilterType = FilterType {
     obsolete: false,
 };
 
+/// « Freeze » d'Exeldro (`freeze_filter.rs`) : fige l'image de sa cible.
+const FREEZE: FilterType = FilterType {
+    id: crate::freeze_filter::ID,
+    versioned: crate::freeze_filter::ID,
+    name: crate::freeze_filter::NAME,
+    flags: VIDEO,
+    obsolete: false,
+};
+
 /// Filtres d'autres modules qu'une collection peut contenir : reconnus
 /// pour leur nom et leur liste (le filtre shader est rendu et réglable).
 const OTHERS: &[FilterType] = &[
@@ -178,6 +187,7 @@ const OTHERS: &[FilterType] = &[
     MOVE_ACTION,
     MOVE_AUDIO_ACTION,
     MOVE_DIRECTSHOW,
+    FREEZE,
     FilterType {
         id: "vst_filter",
         versioned: "vst_filter",
@@ -222,6 +232,7 @@ pub fn registered() -> impl Iterator<Item = &'static FilterType> {
         &MOVE_ACTION,
         &MOVE_AUDIO_ACTION,
         &MOVE_DIRECTSHOW,
+        &FREEZE,
     ])
 }
 
@@ -499,6 +510,7 @@ pub fn defaults(versioned: &str, s: &mut Data) -> bool {
         crate::move_filter::AUDIO_MOVE_ID => crate::move_filter::audio_move_defaults(s),
         crate::move_filter::SWAP_ID => crate::move_filter::swap_defaults(s),
         crate::move_filter::DIRECTSHOW_ID => crate::move_filter::directshow_defaults(s),
+        crate::freeze_filter::ID => crate::freeze_filter::defaults(s),
         _ => return false,
     }
     true
@@ -575,6 +587,9 @@ pub fn properties(versioned: &str, s: &Data, ctx: &Ctx) -> Option<Properties> {
     }
     if versioned == crate::move_filter::SWAP_ID {
         return Some(crate::move_filter::swap_properties(ctx.move_swap.clone()));
+    }
+    if versioned == crate::freeze_filter::ID {
+        return Some(crate::freeze_filter::properties());
     }
     if versioned == crate::move_filter::DIRECTSHOW_ID {
         return Some(crate::move_filter::directshow_properties(ctx.move_directshow.clone()));

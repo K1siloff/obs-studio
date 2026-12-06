@@ -44,6 +44,7 @@ mod encoder_props;
 mod encoders;
 mod filters_dialog;
 mod filters_ui;
+mod freeze_filter;
 mod golive;
 mod help;
 mod highlights;
@@ -522,6 +523,8 @@ struct App {
     /// Filtres de Move de la collection et ce qui les attend.
     move_filters: move_filter::MoveFilters,
     move_pending: move_filter_app::Pending,
+    /// Filtres « Freeze » : état entre deux images, raccourcis pressés.
+    freezes: freeze_filter::Freezes,
     /// Raccourcis propres aux sources (diaporamas).
     source_hk: Vec<scene_hotkeys::SourceHotkeys>,
     hk_queue: scene_hotkeys::Queue,
@@ -866,6 +869,7 @@ impl App {
             scene_hk: Vec::new(),
             move_filters: Default::default(),
             move_pending: Default::default(),
+            freezes: Default::default(),
             source_hk: Vec::new(),
             hk_queue: Default::default(),
             hk_routed: Default::default(),
@@ -1067,6 +1071,7 @@ impl App {
         self.source_hk.clear();
         self.move_filters = Default::default();
         self.move_pending = Default::default();
+        self.freezes = Default::default();
         self.scene = match &self.loaded {
             Ok(l) if l.scene(&l.current_scene).is_some() => l.current_scene.clone(),
             Ok(l) => l.order.first().cloned().unwrap_or_default(),
@@ -1184,7 +1189,8 @@ impl App {
         // Et toute source qui porte un filtre de Move (`move_filter_update`
         // inscrit ses raccourcis sur elle).
         let moves = |s: &obs_scene::Source| {
-            !matches!(s.id.as_str(), "scene" | "group") && s.filters.iter().any(|f| move_filter::is_ported(&f.id))
+            !matches!(s.id.as_str(), "scene" | "group")
+                && s.filters.iter().any(|f| move_filter::is_ported(&f.id) || f.id == freeze_filter::ID)
         };
         let shows: Vec<&obs_scene::Source> = l
             .sources
@@ -1230,6 +1236,7 @@ impl App {
             }
         }
         self.move_filters_hotkeys();
+        self.freeze_hotkeys();
     }
 
     fn true_peak(&self) -> bool {
@@ -1674,6 +1681,7 @@ impl eframe::App for App {
         self.vcam_tick(&ctx);
         self.media_tick();
         self.move_filters_tick(dt);
+        self.freeze_tick(dt);
         self.run_fades(now);
         self.hide_from_capture(now);
         self.scene_switcher_tick(&ctx, now);
