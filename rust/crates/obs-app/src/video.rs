@@ -289,6 +289,8 @@ pub struct Video {
     screens: HashMap<String, ScreenSlot>,
     /// Captures de fenêtre, par source.
     windows: HashMap<String, WindowSlot>,
+    /// Périphériques de capture vidéo, par source.
+    dshow: HashMap<String, crate::dshow_source::Slot>,
     /// Stingers : transitions de la collection (`t\0<nom>`), des éléments
     /// (`i\0<scène>\0<id>\0<affichage>`) et de l'aperçu des propriétés
     /// (`p\0<clé>`).
@@ -1116,6 +1118,7 @@ impl Video {
             media: HashMap::new(),
             screens: HashMap::new(),
             windows: HashMap::new(),
+            dshow: HashMap::new(),
             stingers: HashMap::new(),
             stinger_tex: HashMap::new(),
             audio_channels: 2,
@@ -1364,6 +1367,9 @@ impl Video {
             w.tex = None;
             w.wgc_tex = None;
         }
+        for d in self.dshow.values_mut() {
+            d.tex = None;
+        }
         self.texts.clear();
         self.images.clear();
         self.filter_states.clear();
@@ -1440,6 +1446,7 @@ impl Video {
             }
             "monitor_capture" => Some(self.screen_content(&src.uuid)),
             "window_capture" => Some(self.window_content(&src.uuid)),
+            "dshow_input" => Some(self.dshow_content(&src.uuid)),
             "slideshow" => {
                 let owner = src.uuid.clone();
                 if !self.slides.contains_key(&owner) {
@@ -2540,6 +2547,79 @@ impl Video {
             let showing = active.contains(&src.uuid) || slot.seen + 1 >= frame;
             slot.tick(showing, seconds);
         }
+    }
+
+    /// Chaque image : chaque périphérique de capture vidéo suit ses
+    /// réglages (`UpdateDShowInput`, `SetActive`) et son affichage
+    /// (`ShowDShowInput` / `HideDShowInput`).
+    pub fn tick_dshow(&mut self, l: &Loaded) {
+        let list: Vec<&Source> = l.sources.iter().filter(|s| s.id == "dshow_input").collect();
+        let gone: Vec<String> = self.dshow.keys().filter(|k| !list.iter().any(|s| &s.uuid == *k)).cloned().collect();
+        for k in gone {
+            if let Some(slot) = self.dshow.remove(&k)
+                && let Some((id, _)) = slot.tex
+            {
+                self.engine.retain_textures(|t| t != id);
+            }
+        }
+        if list.is_empty() {
+            return;
+        }
+        let active = self.active_sources(l);
+        let frame = self.frame;
+        let bin = crate::encoder_props::obs_bin_dir();
+        for src in list {
+            let mut s = src.settings.clone();
+            crate::props::defaults("dshow_input", (l.base.width, l.base.height), &mut s);
+            let slot =
+                self.dshow.entry(src.uuid.clone()).or_insert_with(|| crate::dshow_source::Slot::new(bin.clone()));
+            let showing = active.contains(&src.uuid) || slot.seen + 1 >= frame;
+            if slot.settings.as_ref() != Some(&s) {
+                slot.update(&s, showing);
+            } else {
+                slot.set_showing(showing);
+            }
+        }
+    }
+
+    /// `obs_source_render_async_video` d'un périphérique : la dernière
+    /// image, tournée (`async_rotation`) ; rien sans image.
+    fn dshow_content(&mut self, uuid: &str) -> Content {
+        let frame = self.frame;
+        let Some(slot) = self.dshow.get_mut(uuid) else { return ((0, 0), Vec::new()) };
+        slot.seen = frame;
+        let Some((serial, f)) = slot.frame() else { return ((0, 0), Vec::new()) };
+        let id = match slot.tex {
+            Some((id, s)) if s == serial => id,
+            other => {
+                let id = other.map_or_else(
+                    || {
+                        self.next_id += 1;
+                        self.next_id - 1
+                    },
+                    |(id, _)| id,
+                );
+                if f.straight_alpha && f.rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
+                    let mut px = f.rgba.clone();
+                    premultiply(&mut px, Alpha::PremultiplySrgb);
+                    self.engine.upload(id, f.width, f.height, &px);
+                } else {
+                    self.engine.upload(id, f.width, f.height, &f.rgba);
+                }
+                slot.tex = Some((id, serial));
+                id
+            }
+        };
+        let rot = slot.rotation();
+        let size = if rot % 180 == 0 { (f.width, f.height) } else { (f.height, f.width) };
+        let xf = crate::dshow_source::async_rotation(rot, f.width as f32, f.height as f32);
+        (size, vec![media_node((f.width, f.height), id, xf, true)])
+    }
+
+    /// Image d'un périphérique de capture (tests).
+    #[cfg(test)]
+    pub(crate) fn dshow_slot(&self, uuid: &str) -> Option<&crate::dshow_source::Slot> {
+        self.dshow.get(uuid)
     }
 
     /// `wc_render` : rien pour une fenêtre réduite ; WGC avec l'alpha de

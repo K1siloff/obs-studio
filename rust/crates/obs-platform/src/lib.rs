@@ -8,6 +8,7 @@ pub mod appaudio;
 pub mod capture;
 pub mod crash;
 pub mod dshow;
+pub mod dshowcap;
 pub mod encode;
 pub mod ffmpeg;
 pub mod remux;
@@ -18,6 +19,7 @@ pub mod text;
 pub mod vcam;
 pub mod wgc;
 pub mod wincap;
+pub mod yuv;
 
 use obs_hotkey::{Hotkeys, Key, KeyCombination, modifiers};
 

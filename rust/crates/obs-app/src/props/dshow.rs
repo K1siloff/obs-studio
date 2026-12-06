@@ -276,6 +276,75 @@ fn determine_resolution(s: &Data, dev: &VideoDevice) -> Result<(i32, i32), (i32,
     Err((cx, cy))
 }
 
+/// `UpdateVideoConfig` : la configuration demandée au périphérique, sur la
+/// liste fraîche des périphériques ; `None` si l'identifiant ne se lit pas,
+/// si le périphérique manque ou si aucun format ne convient.
+pub fn video_config(s: &Data, devices: &[VideoDevice]) -> Option<obs_platform::dshowcap::VideoConfig> {
+    let Some((name, path)) = decode_id(s.get_string(VIDEO_DEVICE_ID)) else {
+        log::warn!("DecodeDeviceId failed");
+        return None;
+    };
+    let Some(dev) = devices.iter().find(|d| d.name == name && d.path == path) else {
+        log::warn!("data.GetDevice failed");
+        return None;
+    };
+    let res_type = s.get_int(RES_TYPE);
+    let (mut cx, mut cy, mut interval, mut format) = (0, 0, 0i64, vf::ANY);
+    if res_type == RES_CUSTOM {
+        let res = s.get_string(RESOLUTION);
+        let Some((x, y)) = (!res.is_empty()).then(|| convert_res(res)).flatten() else {
+            log::warn!("ResolutionValid failed");
+            return None;
+        };
+        (cx, cy) = (x, y);
+        interval = if s.has_autoselect_value(FRAME_INTERVAL) {
+            s.get_autoselect_int(FRAME_INTERVAL)
+        } else {
+            s.get_int(FRAME_INTERVAL)
+        };
+        if interval == FPS_MATCHING {
+            interval = obs_interval();
+        }
+        format = s.get_int(VIDEO_FORMAT);
+        let mut best = i64::MAX;
+        let mut format_match = false;
+        // `CapsMatch(dev, ResolutionMatcher, VideoFormatMatcher,
+        // ClosestFrameRateSelector, FrameRateMatcher)` : chaque test
+        // n'est fait que si les précédents passent.
+        let caps = caps_match(dev, |c| {
+            if !resolution_ok(c, cx, cy) {
+                return false;
+            }
+            let m = format_matches(format, c.format);
+            format_match = format_match || m;
+            if !m {
+                return false;
+            }
+            let current = frame_rate_interval(c, interval);
+            if (interval - best).unsigned_abs() > (interval - current).unsigned_abs() {
+                best = current;
+            }
+            frame_rate_ok(c, interval)
+        });
+        if !caps && !format_match {
+            log::warn!("Video format match failed");
+            return None;
+        }
+        interval = best;
+    }
+    Some(obs_platform::dshowcap::VideoConfig {
+        name,
+        path,
+        use_default_config: res_type == RES_PREFERRED,
+        cx,
+        cy_abs: cy.abs(),
+        cy_flip: cy < 0,
+        frame_interval: interval,
+        internal_format: format,
+        format,
+    })
+}
+
 /// `InsertResolution`
 fn insert_resolution(list: &mut Vec<(i32, i32)>, cx: i32, cy: i32) {
     let mut best_cy = 0;

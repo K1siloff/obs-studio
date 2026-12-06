@@ -394,6 +394,101 @@ mod tests {
         assert!(out.stdout[frame * 2..] == want[..], "image différente de celle écrite");
     }
 
+    /// Notre graphe DirectShow (`dshowcap`) lit la caméra virtuelle
+    /// d'OBS dans les trois formats qu'elle propose : NV12 recopié, I420
+    /// désentrelacé et YUY2 dont la chroma sert deux lignes
+    /// (`tiny-nv12-scale.c`). Les octets reçus sont ceux attendus.
+    #[cfg(windows)]
+    #[test]
+    fn lue_par_notre_graphe_directshow() {
+        use crate::dshow::format;
+        use crate::dshowcap::{Capture, Outcome, VideoConfig};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let _seul = FILE.lock().unwrap_or_else(|e| e.into_inner());
+        if !installed() {
+            return;
+        }
+        let (w, h) = (320u32, 240u32);
+        let Some(mut q) = VideoQueue::create(w, h, 333_333) else { return };
+        let y: Vec<u8> = (0..w * h).map(|i| (16 + (i % w) * 200 / w + (i / w) % 7) as u8).collect();
+        let uv: Vec<u8> = (0..w * h / 2)
+            .map(|i| if i % 2 == 0 { 40 + (i / w) as u8 % 90 } else { 230 - (i % w) as u8 / 4 })
+            .collect();
+        q.write(w, &y, &uv, 0);
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let writer = {
+            let (stop, y, uv) = (stop.clone(), y.clone(), uv.clone());
+            std::thread::spawn(move || {
+                let mut ts = 0;
+                while !stop.load(Ordering::Acquire) {
+                    ts += 33_333_333;
+                    q.write(w, &y, &uv, ts);
+                    std::thread::sleep(std::time::Duration::from_millis(33));
+                }
+            })
+        };
+        let (wu, hu) = (w as usize, h as usize);
+        let i420 =
+            [y.clone(), uv.iter().step_by(2).copied().collect(), uv.iter().skip(1).step_by(2).copied().collect()]
+                .concat();
+        let mut yuy2 = Vec::with_capacity(wu * hu * 2);
+        for r in 0..hu {
+            let c = &uv[(r / 2) * wu..][..wu];
+            for x in (0..wu).step_by(2) {
+                yuy2.extend_from_slice(&[y[r * wu + x], c[x], y[r * wu + x + 1], c[x + 1]]);
+            }
+        }
+        let nv12 = [y.clone(), uv.clone()].concat();
+        for (fmt, want) in [(format::NV12, nv12), (format::I420, i420), (format::YUY2, yuy2)] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let cap = Capture::new(Box::new(move |s| {
+                if let Some(s) = s {
+                    let _ = tx.send((s.data.to_vec(), s.cx, s.cy_abs, s.format, s.activated_format));
+                }
+            }));
+            cap.activate(Box::new(move |devs| {
+                let d = devs.iter().find(|d| d.name == "OBS Virtual Camera")?;
+                Some(VideoConfig {
+                    name: d.name.clone(),
+                    path: d.path.clone(),
+                    cx: 320,
+                    cy_abs: 240,
+                    frame_interval: 333_333,
+                    internal_format: fmt,
+                    format: fmt,
+                    ..VideoConfig::default()
+                })
+            }));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let mut got = None;
+            while std::time::Instant::now() < deadline {
+                if let Ok(f) = rx.recv_timeout(std::time::Duration::from_millis(200)) {
+                    if f.0 == want {
+                        got = Some(f);
+                        break;
+                    }
+                    got.get_or_insert(f);
+                }
+            }
+            let outcome = cap.outcome();
+            let Some((data, cx, cy, f, af)) = got else { panic!("aucune image en {fmt} ({outcome:?})") };
+            assert!(data == want, "format {fmt} : {} octets, image différente", data.len());
+            assert_eq!((cx, cy, f, af), (320, 240, fmt, fmt));
+            match outcome {
+                Some(Outcome::Started(c)) => assert_eq!((c.cx, c.cy_abs, c.format), (320, 240, fmt)),
+                o => panic!("issue {o:?}"),
+            }
+            eprintln!("format {fmt} : {} octets reçus et identiques", data.len());
+            cap.deactivate();
+            while cap.done() < 2 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(cap.outcome(), Some(Outcome::Stopped));
+        }
+        stop.store(true, Ordering::Release);
+        writer.join().expect("écrivain");
+    }
+
     #[cfg(windows)]
     fn which(exe: &str) -> Result<std::path::PathBuf, ()> {
         let path = std::env::var_os("PATH").ok_or(())?;

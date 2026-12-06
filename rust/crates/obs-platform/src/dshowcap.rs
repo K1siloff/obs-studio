@@ -1,0 +1,1513 @@
+//! Capture d'un périphérique DirectShow, comme `libdshowcapture` : notre
+//! filtre récepteur (`capture-filter.cpp` : `CaptureFilter`,
+//! `CapturePin` et leurs énumérateurs), le montage du graphe
+//! (`device.cpp` : `SetupVideoCapture`, `ConnectFilters`, `Start`,
+//! `Receive`), le choix du type de média (`dshow-enum.cpp` :
+//! `GetClosestVideoMediaType`) et le fil de `win-dshow.cpp`
+//! (`DShowLoop`) qui exécute les actions dans l'ordre.
+
+use crate::dshow::VideoDevice;
+
+/// `DShow::VideoConfig` (sans les rappels).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VideoConfig {
+    pub name: String,
+    pub path: String,
+    pub use_default_config: bool,
+    pub cx: i32,
+    pub cy_abs: i32,
+    pub cy_flip: bool,
+    pub frame_interval: i64,
+    pub internal_format: i64,
+    pub format: i64,
+}
+
+/// Une image reçue (`videoConfig.callback`) : la configuration du
+/// périphérique au moment de l'image et celle retenue à l'activation
+/// (`DShowInput::videoConfig`), que `OnVideoData` consulte toutes deux.
+#[derive(Clone, Copy, Debug)]
+pub struct VideoSample<'a> {
+    pub data: &'a [u8],
+    pub cx: i32,
+    pub cy_abs: i32,
+    pub cy_flip: bool,
+    /// `config.format` (type de média courant).
+    pub format: i64,
+    /// `videoConfig.format` de la source, fixé à l'activation.
+    pub activated_format: i64,
+    pub start_time: i64,
+    pub rotation: i32,
+}
+
+/// Images de la source ; `None` vaut `obs_source_output_video2(NULL)`
+/// (désactivation, activation ratée).
+pub type VideoCallback = Box<dyn FnMut(Option<&VideoSample>) + Send>;
+
+/// `UpdateVideoConfig` : la configuration voulue, calculée sur la liste
+/// fraîche des périphériques (`Device::EnumVideoDevices`), ou `None`.
+pub type Configure = Box<dyn FnOnce(&[VideoDevice]) -> Option<VideoConfig> + Send>;
+
+/// Issue de la dernière activation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// `Start` réussi, avec la configuration finale du périphérique.
+    Started(VideoConfig),
+    /// `Run` refusé : périphérique déjà utilisé (0x8007001F).
+    InUse,
+    /// Étape ratée (message du journal de libdshowcapture).
+    Failed(String),
+    /// Désactivé (`Deactivate`).
+    Stopped,
+}
+
+/// `GetFormatRating`
+pub fn format_rating(format: i64) -> i64 {
+    use crate::dshow::format::*;
+    if (I420..YVYU).contains(&format) {
+        0
+    } else if (YVYU..MJPEG).contains(&format) {
+        5
+    } else if format == MJPEG {
+        10
+    } else {
+        15
+    }
+}
+
+/// `ClampToGranularity`
+pub fn clamp_to_granularity(val: i32, min: i32, granularity: i32) -> i32 {
+    val - (val - min) % granularity.max(1)
+}
+
+/// Note d'une capacité pour `ClosestVideoMTCallback` : écarts de
+/// largeur, de hauteur, d'intervalle, et note du format. `None` si le
+/// format interne voulu ne correspond pas.
+pub fn closest_rating(config: &VideoConfig, cap: &crate::dshow::VideoCap) -> Option<(i32, i32, i64, i64)> {
+    if config.internal_format != crate::dshow::format::ANY && config.internal_format != cap.format {
+        return None;
+    }
+    let x = if config.cx < cap.min_cx {
+        cap.min_cx - config.cx
+    } else if config.cx > cap.max_cx {
+        config.cx - cap.max_cx
+    } else {
+        0
+    };
+    let (min_cy, max_cy) = (cap.min_cy.abs(), cap.max_cy.abs());
+    let y = if config.cy_abs < min_cy {
+        min_cy - config.cy_abs
+    } else if config.cy_abs > max_cy {
+        config.cy_abs - max_cy
+    } else {
+        0
+    };
+    let f = if config.frame_interval < cap.min_interval {
+        cap.min_interval - config.frame_interval
+    } else if config.frame_interval > cap.max_interval {
+        config.frame_interval - cap.max_interval
+    } else {
+        0
+    };
+    Some((x, y, f, format_rating(cap.format)))
+}
+
+/// Capture d'un périphérique vidéo : un fil DirectShow à lui
+/// (`DShowThread`), piloté par des actions en file.
+pub struct Capture {
+    #[cfg(windows)]
+    inner: std::sync::Arc<imp::Inner>,
+    #[cfg(windows)]
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Capture {
+    /// Lance le fil ; aucune activation tant qu'`activate` n'est pas
+    /// appelé.
+    pub fn new(callback: VideoCallback) -> Self {
+        #[cfg(windows)]
+        {
+            let (inner, thread) = imp::spawn(callback);
+            Self { inner, thread: Some(thread) }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = callback;
+            Self {}
+        }
+    }
+
+    /// `QueueActivate` : `Activate` (graphe refait, configuration,
+    /// connexion, démarrage).
+    pub fn activate(&self, configure: Configure) {
+        #[cfg(windows)]
+        self.inner.queue(imp::Action::Activate(configure));
+        #[cfg(not(windows))]
+        let _ = configure;
+    }
+
+    /// `Action::Deactivate` : graphe vidé, plus d'image.
+    pub fn deactivate(&self) {
+        #[cfg(windows)]
+        self.inner.queue(imp::Action::Deactivate);
+    }
+
+    /// Issue de la dernière action terminée.
+    pub fn outcome(&self) -> Option<Outcome> {
+        #[cfg(windows)]
+        {
+            self.inner.outcome.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
+    /// Nombre d'actions exécutées par le fil (attente dans les tests).
+    pub fn done(&self) -> u64 {
+        #[cfg(windows)]
+        {
+            self.inner.done.load(std::sync::atomic::Ordering::Acquire)
+        }
+        #[cfg(not(windows))]
+        {
+            0
+        }
+    }
+}
+
+impl Drop for Capture {
+    /// `~DShowInput` : la file ne garde que `Shutdown`, puis le fil est
+    /// attendu.
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        {
+            self.inner.shutdown();
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) mod imp {
+    use super::{Configure, Outcome, VideoCallback, VideoConfig, VideoSample};
+    use crate::dshow::format;
+    use crate::dshow::imp::{MediaType, capture_pin, devices, is_direction, pin_caps, pins, video_cap};
+    use std::collections::VecDeque;
+    use std::ffi::c_void;
+    use std::mem::ManuallyDrop;
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
+    use windows::Win32::Foundation::{E_NOTIMPL, E_POINTER, S_FALSE};
+    use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
+    use windows::Win32::Media::DirectShow::{
+        AM_FILTER_MISC_FLAGS_IS_RENDERER, AM_KSCATEGORY_CROSSBAR, CameraControl_Roll, FILTER_INFO, FILTER_STATE,
+        IAMCameraControl, IAMCrossbar, IAMFilterMiscFlags, IAMFilterMiscFlags_Impl, IAMStreamConfig, IBaseFilter,
+        IBaseFilter_Impl, ICaptureGraphBuilder2, ICreateDevEnum, IEnumMediaTypes, IEnumMediaTypes_Impl, IEnumPins,
+        IEnumPins_Impl, IFilterGraph, IGraphBuilder, IMediaControl, IMediaFilter_Impl, IMediaSample, IMemAllocator,
+        IMemInputPin, IMemInputPin_Impl, IPin, IPin_Impl, PIN_DIRECTION, PIN_INFO, PINDIR_INPUT, PINDIR_OUTPUT,
+        State_Paused, State_Running, State_Stopped, VFW_E_ALREADY_CONNECTED, VFW_E_NO_ALLOCATOR, VFW_E_NOT_CONNECTED,
+        VFW_E_NOT_FOUND, VFW_E_NOT_STOPPED, VFW_E_TYPE_NOT_ACCEPTED,
+    };
+    use windows::Win32::Media::IReferenceClock;
+    use windows::Win32::Media::KernelStreaming::{IKsPin, IKsPropertySet, KSMULTIPLE_ITEM};
+    use windows::Win32::Media::MediaFoundation::{
+        AM_MEDIA_TYPE, CLSID_CaptureGraphBuilder2, CLSID_FilterGraph, CLSID_SystemDeviceEnum,
+        CLSID_VideoInputDeviceCategory, FORMAT_VideoInfo, FORMAT_VideoInfo2, MEDIASUBTYPE_ARGB32, MEDIASUBTYPE_RGB24,
+        MEDIASUBTYPE_RGB32, MEDIASUBTYPE_UYVY, MEDIASUBTYPE_YUY2, MEDIASUBTYPE_YVYU, MEDIATYPE_Video,
+        PIN_CATEGORY_CAPTURE, VIDEOINFOHEADER, VIDEOINFOHEADER2,
+    };
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemAlloc,
+        CoTaskMemFree, CoUninitialize, IEnumMoniker, IMoniker,
+    };
+    use windows::core::{BOOL, ComObject, Error, GUID, HRESULT, Interface, OutRef, PCWSTR, PWSTR, Ref, implement};
+    use windows_core::IUnknownImpl;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{CreateSemaphoreW, INFINITE, ReleaseSemaphore};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT, TranslateMessage,
+    };
+
+    /// `KSMEDIUMSETID_Standard`
+    const KSMEDIUMSETID_STANDARD: GUID = GUID::from_u128(0x4747b320_62ce_11cf_a5d6_28db04c10000);
+    /// `KSPROPSETID_AVER_HDR_PROPERTY` (`device-vendor.cpp`).
+    const KSPROPSETID_AVER_HDR: GUID = GUID::from_u128(0x8a80d56f_fac5_4692_a416_cf20d4a18f47);
+
+    // ------------------------------------------------------------------
+    // Types de média possédés (`DShow::MediaType`).
+
+    /// Copie d'un `AM_MEDIA_TYPE` et de son bloc de format.
+    #[derive(Clone, Debug, Default)]
+    pub(crate) struct Mt {
+        pub(crate) major: GUID,
+        pub(crate) sub: GUID,
+        fixed: BOOL,
+        temporal: BOOL,
+        sample_size: u32,
+        pub(crate) formattype: GUID,
+        pub(crate) format: Vec<u8>,
+    }
+
+    impl Mt {
+        /// `CopyMediaType` vers une copie à nous.
+        pub(crate) fn from_raw(m: &AM_MEDIA_TYPE) -> Self {
+            let format = if m.pbFormat.is_null() || m.cbFormat == 0 {
+                Vec::new()
+            } else {
+                // SAFETY: bloc de format de `cbFormat` octets rendu par DirectShow.
+                unsafe { std::slice::from_raw_parts(m.pbFormat, m.cbFormat as usize) }.to_vec()
+            };
+            Self {
+                major: m.majortype,
+                sub: m.subtype,
+                fixed: m.bFixedSizeSamples,
+                temporal: m.bTemporalCompression,
+                sample_size: m.lSampleSize,
+                formattype: m.formattype,
+                format,
+            }
+        }
+
+        /// Vue `AM_MEDIA_TYPE` empruntée (lecture seule par l'appelé).
+        pub(crate) fn view(&self) -> AM_MEDIA_TYPE {
+            AM_MEDIA_TYPE {
+                majortype: self.major,
+                subtype: self.sub,
+                bFixedSizeSamples: self.fixed,
+                bTemporalCompression: self.temporal,
+                lSampleSize: self.sample_size,
+                formattype: self.formattype,
+                pUnk: ManuallyDrop::new(None),
+                cbFormat: self.format.len() as u32,
+                pbFormat: if self.format.is_empty() { std::ptr::null_mut() } else { self.format.as_ptr() as *mut u8 },
+            }
+        }
+
+        /// `CopyMediaType` dans une structure de l'appelant (format
+        /// alloué par `CoTaskMemAlloc`).
+        ///
+        /// # Safety
+        /// `out` pointe sur un `AM_MEDIA_TYPE` inscriptible.
+        unsafe fn copy_into(&self, out: *mut AM_MEDIA_TYPE) -> windows::core::Result<()> {
+            let mut m = self.view();
+            if !self.format.is_empty() {
+                // SAFETY: allocation COM de la taille du format, remplie aussitôt.
+                let p = unsafe { CoTaskMemAlloc(self.format.len()) } as *mut u8;
+                if p.is_null() {
+                    return Err(windows::Win32::Foundation::E_OUTOFMEMORY.into());
+                }
+                // SAFETY: tampon de `len` octets alloué juste avant.
+                unsafe { std::ptr::copy_nonoverlapping(self.format.as_ptr(), p, self.format.len()) };
+                m.pbFormat = p;
+            }
+            // SAFETY: l'appelant fournit une structure inscriptible.
+            unsafe { std::ptr::write(out, m) };
+            Ok(())
+        }
+
+        /// `MediaType::Duplicate` (`CreateMediaType`) : structure et
+        /// format alloués par COM, libérés par l'appelant.
+        fn duplicate(&self) -> *mut AM_MEDIA_TYPE {
+            // SAFETY: allocation COM d'une structure, remplie par copy_into.
+            let p = unsafe { CoTaskMemAlloc(size_of::<AM_MEDIA_TYPE>()) } as *mut AM_MEDIA_TYPE;
+            if p.is_null() {
+                return p;
+            }
+            // SAFETY: structure de la bonne taille, allouée juste avant.
+            if unsafe { self.copy_into(p) }.is_err() {
+                // SAFETY: rendue aussitôt, rien d'autre ne la tient.
+                unsafe { CoTaskMemFree(Some(p as *const c_void)) };
+                return std::ptr::null_mut();
+            }
+            p
+        }
+
+        /// Position de `bmiHeader` (`GetBitmapInfoHeader`).
+        fn bitmap_offset(&self) -> Option<usize> {
+            if self.formattype == FORMAT_VideoInfo && self.format.len() >= size_of::<VIDEOINFOHEADER>() {
+                Some(std::mem::offset_of!(VIDEOINFOHEADER, bmiHeader))
+            } else if self.formattype == FORMAT_VideoInfo2 && self.format.len() >= size_of::<VIDEOINFOHEADER2>() {
+                Some(std::mem::offset_of!(VIDEOINFOHEADER2, bmiHeader))
+            } else {
+                None
+            }
+        }
+
+        pub(crate) fn bitmap(&self) -> Option<BITMAPINFOHEADER> {
+            let o = self.bitmap_offset()?;
+            // SAFETY: le bloc contient l'en-tête entier (taille vérifiée).
+            Some(unsafe { std::ptr::read_unaligned(self.format[o..].as_ptr() as *const BITMAPINFOHEADER) })
+        }
+
+        fn set_i32(&mut self, at: usize, v: i32) {
+            self.format[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+
+        fn set_size(&mut self, width: Option<i32>, height: Option<i32>) {
+            let Some(o) = self.bitmap_offset() else { return };
+            if let Some(w) = width {
+                self.set_i32(o + std::mem::offset_of!(BITMAPINFOHEADER, biWidth), w);
+            }
+            if let Some(h) = height {
+                self.set_i32(o + std::mem::offset_of!(BITMAPINFOHEADER, biHeight), h);
+            }
+        }
+
+        /// `vih->AvgTimePerFrame` (même place dans `VIDEOINFOHEADER2`).
+        pub(crate) fn avg_time_per_frame(&self) -> i64 {
+            let o = std::mem::offset_of!(VIDEOINFOHEADER, AvgTimePerFrame);
+            self.format.get(o..o + 8).map_or(0, |b| i64::from_le_bytes(b.try_into().unwrap_or_default()))
+        }
+
+        fn set_avg_time_per_frame(&mut self, v: i64) {
+            let o = std::mem::offset_of!(VIDEOINFOHEADER, AvgTimePerFrame);
+            if let Some(b) = self.format.get_mut(o..o + 8) {
+                b.copy_from_slice(&v.to_le_bytes());
+            }
+        }
+
+        /// `GetMediaTypeVFormat` : `None` hors vidéo (format laissé tel
+        /// quel), `UNKNOWN` pour un sous-type inconnu.
+        fn vformat(&self) -> Option<i64> {
+            if self.major != MEDIATYPE_Video {
+                return None;
+            }
+            let bi = self.bitmap().map(|b| b.biCompression);
+            Some(crate::dshow::subtype_format(self.sub.to_u128(), bi).unwrap_or(format::UNKNOWN))
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Filtre récepteur (`capture-filter.cpp`).
+
+    /// `PinCaptureInfo`
+    struct PinCaptureInfo {
+        callback: Box<dyn Fn(&IMediaSample)>,
+        major: GUID,
+        sub: GUID,
+    }
+
+    #[implement(IPin, IMemInputPin)]
+    struct CapturePin {
+        info: PinCaptureInfo,
+        /// `CaptureFilter *filter` : pointeur non possédé.
+        filter: *mut c_void,
+        state: Arc<AtomicI32>,
+        connected: Mutex<Option<IPin>>,
+        media: Mutex<Mt>,
+        flushing: AtomicBool,
+    }
+
+    const CAPTURE_PIN_NAME: &str = "Capture Pin";
+
+    fn wide_into(dst: &mut [u16], s: &str) {
+        for (d, c) in dst.iter_mut().zip(s.encode_utf16().chain(std::iter::once(0))) {
+            *d = c;
+        }
+    }
+
+    fn co_wide(s: &str) -> windows::core::Result<PWSTR> {
+        let w: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: allocation COM de la chaîne, rendue à l'appelant.
+        let p = unsafe { CoTaskMemAlloc(w.len() * 2) } as *mut u16;
+        if p.is_null() {
+            return Err(windows::Win32::Foundation::E_OUTOFMEMORY.into());
+        }
+        // SAFETY: tampon de `w.len()` caractères alloué juste avant.
+        unsafe { std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len()) };
+        Ok(PWSTR(p))
+    }
+
+    fn s_false() -> Error {
+        Error::from_hresult(S_FALSE)
+    }
+
+    impl CapturePin {
+        /// `IsValidMediaType`
+        fn valid(&self, pmt: &AM_MEDIA_TYPE) -> bool {
+            if !pmt.pbFormat.is_null() {
+                if pmt.subtype != self.info.sub || pmt.majortype != self.info.major {
+                    return false;
+                }
+                if self.info.major == MEDIATYPE_Video {
+                    let mt = Mt::from_raw(pmt);
+                    match mt.bitmap() {
+                        Some(b) if b.biHeight != 0 && b.biWidth != 0 => {}
+                        _ => return false,
+                    }
+                }
+            }
+            true
+        }
+
+        fn running(&self) -> bool {
+            self.state.load(Ordering::Acquire) == State_Running.0
+        }
+    }
+
+    impl IPin_Impl for CapturePin_Impl {
+        fn Connect(&self, _receive: Ref<IPin>, pmt: *const AM_MEDIA_TYPE) -> windows::core::Result<()> {
+            if self.running() {
+                return Err(VFW_E_NOT_STOPPED.into());
+            }
+            if self.connected.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+                return Err(VFW_E_ALREADY_CONNECTED.into());
+            }
+            // SAFETY: type de média de l'appelant, ou nul.
+            let Some(pmt) = (unsafe { pmt.as_ref() }) else { return Ok(()) };
+            if pmt.majortype != GUID::zeroed() && pmt.majortype != self.info.major {
+                return Err(s_false());
+            }
+            if pmt.majortype == self.info.major && !self.valid(pmt) {
+                return Err(s_false());
+            }
+            Ok(())
+        }
+
+        fn ReceiveConnection(&self, connector: Ref<IPin>, pmt: *const AM_MEDIA_TYPE) -> windows::core::Result<()> {
+            if self.state.load(Ordering::Acquire) != State_Stopped.0 {
+                return Err(VFW_E_NOT_STOPPED.into());
+            }
+            // SAFETY: type de média de l'appelant, ou nul.
+            let (Some(connector), Some(m)) = (connector.cloned(), unsafe { pmt.as_ref() }) else {
+                return Err(E_POINTER.into());
+            };
+            if self.connected.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+                return Err(VFW_E_ALREADY_CONNECTED.into());
+            }
+            if self.QueryAccept(pmt) != windows::Win32::Foundation::S_OK {
+                return Err(VFW_E_TYPE_NOT_ACCEPTED.into());
+            }
+            *self.connected.lock().unwrap_or_else(|e| e.into_inner()) = Some(connector);
+            *self.media.lock().unwrap_or_else(|e| e.into_inner()) = Mt::from_raw(m);
+            Ok(())
+        }
+
+        fn Disconnect(&self) -> windows::core::Result<()> {
+            match self.connected.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                Some(_) => Ok(()),
+                None => Err(s_false()),
+            }
+        }
+
+        fn ConnectedTo(&self) -> windows::core::Result<IPin> {
+            self.connected.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or_else(|| VFW_E_NOT_CONNECTED.into())
+        }
+
+        fn ConnectionMediaType(&self, pmt: *mut AM_MEDIA_TYPE) -> windows::core::Result<()> {
+            if self.connected.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+                return Err(VFW_E_NOT_CONNECTED.into());
+            }
+            if pmt.is_null() {
+                return Err(E_POINTER.into());
+            }
+            // SAFETY: structure de l'appelant, non nulle.
+            unsafe { self.media.lock().unwrap_or_else(|e| e.into_inner()).copy_into(pmt) }
+        }
+
+        fn QueryPinInfo(&self, pinfo: *mut PIN_INFO) -> windows::core::Result<()> {
+            // SAFETY: structure de l'appelant ; le filtre est tenu par le
+            // graphe tant que la broche existe.
+            unsafe {
+                let filter = IBaseFilter::from_raw_borrowed(&self.filter).cloned();
+                let mut name = [0u16; 128];
+                wide_into(
+                    &mut name,
+                    if self.info.major == MEDIATYPE_Video { "Video Capture" } else { "Audio Capture" },
+                );
+                std::ptr::write(
+                    pinfo,
+                    PIN_INFO { pFilter: ManuallyDrop::new(filter), dir: PINDIR_INPUT, achName: name },
+                );
+            }
+            Ok(())
+        }
+
+        fn QueryDirection(&self) -> windows::core::Result<PIN_DIRECTION> {
+            Ok(PINDIR_INPUT)
+        }
+
+        fn QueryId(&self) -> windows::core::Result<PWSTR> {
+            co_wide(CAPTURE_PIN_NAME)
+        }
+
+        fn QueryAccept(&self, pmt: *const AM_MEDIA_TYPE) -> HRESULT {
+            // SAFETY: type de média de l'appelant.
+            let Some(m) = (unsafe { pmt.as_ref() }) else { return E_POINTER };
+            if m.majortype != self.info.major || !self.valid(m) {
+                return S_FALSE;
+            }
+            if self.connected.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+                *self.media.lock().unwrap_or_else(|e| e.into_inner()) = Mt::from_raw(m);
+            }
+            windows::Win32::Foundation::S_OK
+        }
+
+        fn EnumMediaTypes(&self) -> windows::core::Result<IEnumMediaTypes> {
+            Ok(CaptureEnumMediaTypes { pin: self.to_object(), cur: AtomicU32::new(0) }.into())
+        }
+
+        fn QueryInternalConnections(&self, _a: OutRef<IPin>, _n: *mut u32) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn EndOfStream(&self) -> windows::core::Result<()> {
+            Ok(())
+        }
+
+        fn BeginFlush(&self) -> windows::core::Result<()> {
+            self.flushing.store(true, Ordering::Release);
+            Ok(())
+        }
+
+        fn EndFlush(&self) -> windows::core::Result<()> {
+            self.flushing.store(false, Ordering::Release);
+            Ok(())
+        }
+
+        fn NewSegment(&self, _start: i64, _stop: i64, _rate: f64) -> windows::core::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl IMemInputPin_Impl for CapturePin_Impl {
+        fn GetAllocator(&self) -> windows::core::Result<IMemAllocator> {
+            Err(VFW_E_NO_ALLOCATOR.into())
+        }
+
+        fn NotifyAllocator(&self, _a: Ref<IMemAllocator>, _read_only: BOOL) -> windows::core::Result<()> {
+            Ok(())
+        }
+
+        fn GetAllocatorRequirements(
+            &self,
+        ) -> windows::core::Result<windows::Win32::Media::DirectShow::ALLOCATOR_PROPERTIES> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn Receive(&self, sample: Ref<IMediaSample>) -> windows::core::Result<()> {
+            if self.flushing.load(Ordering::Acquire) {
+                return Err(s_false());
+            }
+            if let Ok(s) = sample.ok() {
+                (self.info.callback)(s);
+            }
+            Ok(())
+        }
+
+        fn ReceiveMultiple(&self, samples: *const Option<IMediaSample>, n: i32) -> windows::core::Result<i32> {
+            if self.flushing.load(Ordering::Acquire) {
+                return Err(s_false());
+            }
+            for i in 0..n.max(0) as usize {
+                // SAFETY: tableau de `n` échantillons fourni par l'appelant.
+                if let Some(s) = unsafe { &*samples.add(i) } {
+                    (self.info.callback)(s);
+                }
+            }
+            Ok(n)
+        }
+
+        fn ReceiveCanBlock(&self) -> windows::core::Result<()> {
+            Err(s_false())
+        }
+    }
+
+    #[implement(IBaseFilter, IAMFilterMiscFlags)]
+    struct CaptureFilter {
+        state: Arc<AtomicI32>,
+        pin: OnceLock<ComObject<CapturePin>>,
+        graph: Mutex<Option<IFilterGraph>>,
+    }
+
+    const FILTER_NAME: &str = "Capture Filter";
+
+    impl CaptureFilter {
+        /// `new CaptureFilter(info)` : le filtre et sa broche.
+        fn create(info: PinCaptureInfo) -> IBaseFilter {
+            let state = Arc::new(AtomicI32::new(State_Stopped.0));
+            let filter =
+                ComObject::new(CaptureFilter { state: state.clone(), pin: OnceLock::new(), graph: Mutex::new(None) });
+            let base: IBaseFilter = filter.to_interface();
+            let mt = Mt { major: info.major, ..Mt::default() };
+            let pin = ComObject::new(CapturePin {
+                info,
+                filter: base.as_raw(),
+                state,
+                connected: Mutex::new(None),
+                media: Mutex::new(mt),
+                flushing: AtomicBool::new(false),
+            });
+            let _ = filter.pin.set(pin);
+            base
+        }
+    }
+
+    impl windows::Win32::System::Com::IPersist_Impl for CaptureFilter_Impl {
+        fn GetClassID(&self) -> windows::core::Result<GUID> {
+            Err(E_NOTIMPL.into())
+        }
+    }
+
+    impl IMediaFilter_Impl for CaptureFilter_Impl {
+        fn Stop(&self) -> windows::core::Result<()> {
+            self.state.store(State_Stopped.0, Ordering::Release);
+            Ok(())
+        }
+
+        fn Pause(&self) -> windows::core::Result<()> {
+            self.state.store(State_Paused.0, Ordering::Release);
+            Ok(())
+        }
+
+        fn Run(&self, _start: i64) -> windows::core::Result<()> {
+            self.state.store(State_Running.0, Ordering::Release);
+            Ok(())
+        }
+
+        fn GetState(&self, _ms: u32) -> windows::core::Result<FILTER_STATE> {
+            Ok(FILTER_STATE(self.state.load(Ordering::Acquire)))
+        }
+
+        fn SetSyncSource(&self, _clock: Ref<IReferenceClock>) -> windows::core::Result<()> {
+            Ok(())
+        }
+
+        /// Pas d'horloge : NOERROR et un pointeur nul.
+        fn GetSyncSource(&self) -> windows::core::Result<IReferenceClock> {
+            Err(Error::from_hresult(windows::Win32::Foundation::S_OK))
+        }
+    }
+
+    impl IBaseFilter_Impl for CaptureFilter_Impl {
+        fn EnumPins(&self) -> windows::core::Result<IEnumPins> {
+            Ok(CaptureEnumPins { filter: self.to_object(), cur: AtomicU32::new(0) }.into())
+        }
+
+        fn FindPin(&self, id: &PCWSTR) -> windows::core::Result<IPin> {
+            if id.is_null() {
+                return Err(E_POINTER.into());
+            }
+            // SAFETY: chaîne terminée par un zéro, fournie par l'appelant.
+            if unsafe { id.to_string() }.is_ok_and(|s| s == CAPTURE_PIN_NAME)
+                && let Some(p) = self.pin.get()
+            {
+                return Ok(p.to_interface());
+            }
+            Err(VFW_E_NOT_FOUND.into())
+        }
+
+        fn QueryFilterInfo(&self, pinfo: *mut FILTER_INFO) -> windows::core::Result<()> {
+            let mut name = [0u16; 128];
+            wide_into(&mut name, FILTER_NAME);
+            let graph = self.graph.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            // SAFETY: structure de l'appelant.
+            unsafe { std::ptr::write(pinfo, FILTER_INFO { achName: name, pGraph: ManuallyDrop::new(graph) }) };
+            Ok(())
+        }
+
+        fn JoinFilterGraph(&self, graph: Ref<IFilterGraph>, _name: &PCWSTR) -> windows::core::Result<()> {
+            *self.graph.lock().unwrap_or_else(|e| e.into_inner()) = graph.cloned();
+            Ok(())
+        }
+
+        fn QueryVendorInfo(&self) -> windows::core::Result<PWSTR> {
+            Err(E_NOTIMPL.into())
+        }
+    }
+
+    impl IAMFilterMiscFlags_Impl for CaptureFilter_Impl {
+        fn GetMiscFlags(&self) -> u32 {
+            AM_FILTER_MISC_FLAGS_IS_RENDERER.0 as u32
+        }
+    }
+
+    #[implement(IEnumPins)]
+    struct CaptureEnumPins {
+        filter: ComObject<CaptureFilter>,
+        cur: AtomicU32,
+    }
+
+    impl IEnumPins_Impl for CaptureEnumPins_Impl {
+        fn Next(&self, n: u32, pins: *mut Option<IPin>, fetched: *mut u32) -> HRESULT {
+            let mut got = 0;
+            if self.cur.load(Ordering::Acquire) == 0
+                && n > 0
+                && let Some(p) = self.filter.pin.get()
+            {
+                // SAFETY: tableau d'au moins un élément fourni par l'appelant.
+                unsafe { std::ptr::write(pins, Some(p.to_interface())) };
+                got = 1;
+                self.cur.fetch_add(1, Ordering::AcqRel);
+            }
+            if !fetched.is_null() {
+                // SAFETY: compteur de sortie de l'appelant.
+                unsafe { *fetched = got };
+            }
+            if got == n { windows::Win32::Foundation::S_OK } else { S_FALSE }
+        }
+
+        fn Skip(&self, n: u32) -> windows::core::Result<()> {
+            if self.cur.fetch_add(n, Ordering::AcqRel) + n > 1 { Err(s_false()) } else { Ok(()) }
+        }
+
+        fn Reset(&self) -> windows::core::Result<()> {
+            self.cur.store(0, Ordering::Release);
+            Ok(())
+        }
+
+        fn Clone(&self) -> windows::core::Result<IEnumPins> {
+            Ok(CaptureEnumPins { filter: self.filter.clone(), cur: AtomicU32::new(self.cur.load(Ordering::Acquire)) }
+                .into())
+        }
+    }
+
+    #[implement(IEnumMediaTypes)]
+    struct CaptureEnumMediaTypes {
+        pin: ComObject<CapturePin>,
+        cur: AtomicU32,
+    }
+
+    impl IEnumMediaTypes_Impl for CaptureEnumMediaTypes_Impl {
+        fn Next(&self, n: u32, types: *mut *mut AM_MEDIA_TYPE, fetched: *mut u32) -> HRESULT {
+            let mut got = 0;
+            if self.cur.load(Ordering::Acquire) == 0 && n > 0 {
+                let dup = self.pin.media.lock().unwrap_or_else(|e| e.into_inner()).duplicate();
+                // SAFETY: tableau d'au moins un élément fourni par l'appelant.
+                unsafe { *types = dup };
+                got = 1;
+                self.cur.fetch_add(1, Ordering::AcqRel);
+            }
+            if !fetched.is_null() {
+                // SAFETY: compteur de sortie de l'appelant.
+                unsafe { *fetched = got };
+            }
+            if got == n { windows::Win32::Foundation::S_OK } else { S_FALSE }
+        }
+
+        fn Skip(&self, n: u32) -> windows::core::Result<()> {
+            if self.cur.fetch_add(n, Ordering::AcqRel) + n > 1 { Err(s_false()) } else { Ok(()) }
+        }
+
+        fn Reset(&self) -> windows::core::Result<()> {
+            self.cur.store(0, Ordering::Release);
+            Ok(())
+        }
+
+        /// Comme l'original, le clone repart du début.
+        fn Clone(&self) -> windows::core::Result<IEnumMediaTypes> {
+            Ok(CaptureEnumMediaTypes { pin: self.pin.clone(), cur: AtomicU32::new(0) }.into())
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Réception (`HDevice::Receive`), sur le fil du périphérique.
+
+    /// Commande de caméra lue à chaque image (rotation de la StreamCam).
+    struct Camera(IAMCameraControl);
+    // SAFETY: interface du filtre de capture, appelée depuis son propre
+    // fil de diffusion comme le fait libdshowcapture.
+    unsafe impl Send for Camera {}
+
+    struct Recv {
+        config: VideoConfig,
+        activated_format: i64,
+        media: Mt,
+        encoded: Vec<u8>,
+        last_start: i64,
+        last_stop: i64,
+        camera: Option<Camera>,
+        callback: Arc<Mutex<VideoCallback>>,
+    }
+
+    /// `ConvertVideoSettings`
+    fn convert_video_settings(config: &mut VideoConfig, mt: &Mt) {
+        let Some(b) = mt.bitmap() else { return };
+        config.cx = b.biWidth;
+        config.cy_abs = b.biHeight.abs();
+        config.cy_flip = b.biHeight < 0;
+        config.frame_interval = mt.avg_time_per_frame();
+        let same = config.internal_format == config.format;
+        if let Some(f) = mt.vformat() {
+            config.internal_format = f;
+        }
+        if same {
+            config.format = config.internal_format;
+        }
+    }
+
+    impl Recv {
+        fn send(&self, data: &[u8], start: i64, roll: i32) {
+            if data.is_empty() {
+                return;
+            }
+            let s = VideoSample {
+                data,
+                cx: self.config.cx,
+                cy_abs: self.config.cy_abs,
+                cy_flip: self.config.cy_flip,
+                format: self.config.format,
+                activated_format: self.activated_format,
+                start_time: start,
+                rotation: roll,
+            };
+            (self.callback.lock().unwrap_or_else(|e| e.into_inner()))(Some(&s));
+        }
+
+        fn receive(&mut self, sample: &IMediaSample) {
+            let encoded = self.config.format >= format::MJPEG;
+            let mut roll = 0i32;
+            if let Some(cam) = &self.camera {
+                let mut flags = 0;
+                // SAFETY: lecture d'une propriété de la caméra.
+                let _ = unsafe { cam.0.Get(CameraControl_Roll.0, &mut roll, &mut flags) };
+            }
+            // SAFETY: type de média joint à l'échantillon (S_FALSE : nul).
+            if let Ok(p) = unsafe { sample.GetMediaType() }
+                && !p.is_null()
+            {
+                let owned = MediaType(p);
+                self.media = Mt::from_raw(owned.get());
+                convert_video_settings(&mut self.config, &self.media);
+            }
+            // SAFETY: simples lectures sur l'échantillon reçu.
+            let size = unsafe { sample.GetActualDataLength() };
+            if size <= 0 {
+                return;
+            }
+            // SAFETY: tampon de l'échantillon, valable pendant Receive.
+            let Ok(ptr) = (unsafe { sample.GetPointer() }) else { return };
+            let (mut start, mut stop) = (0i64, 0i64);
+            // SAFETY: deux horodatages de sortie.
+            let has_time = unsafe { sample.GetTime(&mut start, &mut stop) }.is_ok();
+            // SAFETY: `size` octets au moins dans le tampon de l'échantillon.
+            let data = unsafe { std::slice::from_raw_parts(ptr, size as usize) };
+            if encoded {
+                // Les paquets horodatés ouvrent un groupe de segments.
+                if has_time {
+                    let bytes = std::mem::take(&mut self.encoded);
+                    self.send(&bytes, self.last_start, roll);
+                    self.last_start = start;
+                    self.last_stop = stop;
+                }
+                self.encoded.extend_from_slice(data);
+            } else if has_time {
+                self.send(data, start, roll);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Graphe (`HDevice`).
+
+    fn pin_named(filter: &IBaseFilter, dir: PIN_DIRECTION, name: Option<&str>) -> Option<IPin> {
+        pins(filter).into_iter().find(|p| {
+            if !is_direction(p, dir) {
+                return false;
+            }
+            let Some(name) = name else { return true };
+            let mut info = PIN_INFO::default();
+            // SAFETY: structure de sortie ; le filtre retenu est relâché.
+            if unsafe { p.QueryPinInfo(&mut info) }.is_err() {
+                return false;
+            }
+            // SAFETY: référence ajoutée par QueryPinInfo.
+            unsafe { ManuallyDrop::drop(&mut info.pFilter) };
+            let len = info.achName.iter().position(|&c| c == 0).unwrap_or(info.achName.len());
+            String::from_utf16_lossy(&info.achName[..len]) == name
+        })
+    }
+
+    /// `REGPINMEDIUM`
+    #[repr(C)]
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct Medium {
+        cls: GUID,
+        dw1: u32,
+        dw2: u32,
+    }
+
+    /// `GetPinMedium`
+    fn pin_medium(pin: &IPin) -> Option<Medium> {
+        let ks: IKsPin = pin.cast().ok()?;
+        // SAFETY: liste COM rendue par la broche, libérée à la fin.
+        unsafe {
+            let items = ks.KsQueryMediums().ok()?;
+            if items.is_null() {
+                return None;
+            }
+            let count = (*items).Count as usize;
+            let first = (items as *const u8).add(size_of::<KSMULTIPLE_ITEM>()) as *const Medium;
+            let found = (0..count)
+                .map(|i| std::ptr::read_unaligned(first.add(i)))
+                .find(|m| m.cls != GUID::zeroed() && m.cls != KSMEDIUMSETID_STANDARD);
+            CoTaskMemFree(Some(items as *const c_void));
+            found
+        }
+    }
+
+    /// `GetFilterByMedium`
+    fn filter_by_medium(category: &GUID, medium: Medium) -> Option<IBaseFilter> {
+        // SAFETY: énumérateur système de DirectShow.
+        let e: ICreateDevEnum =
+            unsafe { CoCreateInstance(&CLSID_SystemDeviceEnum, None, CLSCTX_INPROC_SERVER) }.ok()?;
+        let mut monikers: Option<IEnumMoniker> = None;
+        // SAFETY: énumérateur de sortie.
+        if unsafe { e.CreateClassEnumerator(category, &mut monikers, 0) }.is_err() {
+            return None;
+        }
+        let monikers = monikers?;
+        loop {
+            let mut m: [Option<IMoniker>; 1] = [None];
+            // SAFETY: tableau d'un élément.
+            if unsafe { monikers.Next(&mut m, None) } != windows::Win32::Foundation::S_OK {
+                return None;
+            }
+            let m = m[0].take()?;
+            // SAFETY: liaison du moniker à son filtre.
+            if let Ok(f) = unsafe { m.BindToObject::<_, _, IBaseFilter>(None, None) }
+                && pins(&f).iter().any(|p| pin_medium(p) == Some(medium))
+            {
+                return Some(f);
+            }
+        }
+    }
+
+    fn connected(pin: &IPin) -> bool {
+        // SAFETY: simple requête.
+        unsafe { pin.ConnectedTo() }.is_ok()
+    }
+
+    /// `DirectConnectFilters`
+    fn direct_connect(graph: &IGraphBuilder, out: &IBaseFilter, inp: &IBaseFilter) -> bool {
+        let mut ok = false;
+        for p in pins(out).iter().filter(|p| is_direction(p, PINDIR_OUTPUT) && !connected(p)) {
+            for q in pins(inp).iter().filter(|q| is_direction(q, PINDIR_INPUT) && !connected(q)) {
+                // SAFETY: connexion directe de deux broches du graphe.
+                if unsafe { graph.ConnectDirect(p, q, None) } == Ok(()) {
+                    ok = true;
+                    break;
+                }
+            }
+        }
+        ok
+    }
+
+    /// `SetTonemapperAvermedia` (les commandes Elgato passent par leur
+    /// propre bibliothèque HID).
+    fn avermedia_tonemapper(filter: &IBaseFilter, enable: bool) {
+        let Ok(set) = filter.cast::<IKsPropertySet>() else { return };
+        // `KSPROPERTY_AVER_HW_HDR2SDR` : KSPROPERTY (24 octets) puis Enable.
+        let mut data = [0u8; 28];
+        data[24..28].copy_from_slice(&u32::from(enable).to_le_bytes());
+        // SAFETY: instance et données dans le même tampon, comme l'original.
+        let _ = unsafe {
+            set.Set(
+                &KSPROPSETID_AVER_HDR,
+                2,
+                data[24..].as_ptr() as *const c_void,
+                4,
+                data.as_ptr() as *const c_void,
+                28,
+            )
+        };
+    }
+
+    struct HDevice {
+        graph: IGraphBuilder,
+        builder: ICaptureGraphBuilder2,
+        control: IMediaControl,
+        video_filter: Option<IBaseFilter>,
+        video_capture: Option<IBaseFilter>,
+        media: Mt,
+        config: VideoConfig,
+        recv: Option<Arc<Mutex<Recv>>>,
+        active: bool,
+    }
+
+    impl HDevice {
+        /// `CreateGraph` (`CreateFilterGraph`).
+        fn create() -> windows::core::Result<Self> {
+            // SAFETY: créations COM du gestionnaire de graphe et de son assistant.
+            unsafe {
+                let graph: IGraphBuilder = CoCreateInstance(&CLSID_FilterGraph, None, CLSCTX_INPROC_SERVER)?;
+                let builder: ICaptureGraphBuilder2 =
+                    CoCreateInstance(&CLSID_CaptureGraphBuilder2, None, CLSCTX_INPROC_SERVER)?;
+                builder.SetFiltergraph(&graph)?;
+                let control: IMediaControl = graph.cast()?;
+                Ok(Self {
+                    graph,
+                    builder,
+                    control,
+                    video_filter: None,
+                    video_capture: None,
+                    media: Mt::default(),
+                    config: VideoConfig::default(),
+                    recv: None,
+                    active: false,
+                })
+            }
+        }
+
+        /// `GetDeviceFilter` : même nom (s'il est donné), le même chemin
+        /// arrête la recherche, sinon le dernier de ce nom.
+        fn device_filter(name: &str, path: &str) -> Option<IBaseFilter> {
+            let mut found = None;
+            for (f, n, p) in devices(&CLSID_VideoInputDeviceCategory) {
+                if !name.is_empty() && n != name {
+                    continue;
+                }
+                found = Some(f);
+                if p == path {
+                    break;
+                }
+            }
+            found
+        }
+
+        /// `GetClosestVideoMediaType`
+        fn closest_media_type(&mut self, filter: &IBaseFilter) -> Result<(), String> {
+            let pin = capture_pin(filter, &MEDIATYPE_Video).ok_or("GetClosestVideoMediaType: Could not get pin")?;
+            let caps = pin_caps(&pin).ok_or("GetClosestVideoMediaType: Could not enumerate caps")?;
+            let mut best: Option<i64> = None;
+            for cap in &caps {
+                if cap.0.get().formattype != FORMAT_VideoInfo {
+                    continue;
+                }
+                let Some(info) = video_cap(cap) else { continue };
+                let Some((x, y, f, fmt)) = super::closest_rating(&self.config, &info) else { continue };
+                let total = f + i64::from(y) + i64::from(x) + fmt;
+                if best.is_none_or(|b| b > total) {
+                    let mut mt = Mt::from_raw(cap.0.get());
+                    if x == 0 {
+                        mt.set_size(
+                            Some(super::clamp_to_granularity(self.config.cx, info.min_cx, info.granularity_cx)),
+                            None,
+                        );
+                    }
+                    if y == 0 {
+                        let cy = super::clamp_to_granularity(self.config.cy_abs, info.min_cy, info.granularity_cy);
+                        mt.set_size(None, Some(if self.config.cy_flip { -cy } else { cy }));
+                    }
+                    // Assez proche : corrige le réglage 29,97 i/s du GV-USB2.
+                    if f == 0 && (mt.avg_time_per_frame() - self.config.frame_interval).abs() > 1 {
+                        mt.set_avg_time_per_frame(self.config.frame_interval);
+                    }
+                    best = Some(total);
+                    self.media = mt;
+                    if total == 0 {
+                        break;
+                    }
+                }
+            }
+            if best.is_some() { Ok(()) } else { Err("Could not get closest video media type".into()) }
+        }
+
+        /// `SetVideoConfig` puis `SetupVideoCapture`.
+        fn set_video_config(
+            &mut self,
+            config: VideoConfig,
+            callback: &Arc<Mutex<VideoCallback>>,
+        ) -> Result<(), String> {
+            if config.name.is_empty() && config.path.is_empty() {
+                return Err("No video device name or path specified".into());
+            }
+            let filter = Self::device_filter(&config.name, &config.path)
+                .ok_or_else(|| format!("Video device '{}': {} not found", config.name, config.path))?;
+            self.config = config;
+            if crate::dshow::encoded_device(&self.config.name) {
+                return Err("encoded device".into());
+            }
+            let rotatable = self.config.name.contains("StreamCam");
+            let pin = capture_pin(&filter, &MEDIATYPE_Video).ok_or("Could not get video pin")?;
+            let stream: IAMStreamConfig = pin.cast().map_err(|_| "Could not get IAMStreamConfig for device")?;
+            if self.config.use_default_config {
+                // SAFETY: format par défaut rendu par la broche, libéré par MediaType.
+                match unsafe { stream.GetFormat() } {
+                    Ok(p) if !p.is_null() => self.media = Mt::from_raw(MediaType(p).get()),
+                    Err(e) if e.code() == E_NOTIMPL => {
+                        self.media = first_video_info(&pin).ok_or("Couldn't get pin media type")?;
+                    }
+                    _ => return Err("Could not get default format for video".into()),
+                }
+                convert_video_settings(&mut self.config, &self.media);
+                self.config.format = format::ANY;
+                self.config.internal_format = format::ANY;
+            }
+            self.closest_media_type(&filter)?;
+            let view = self.media.view();
+            // SAFETY: type de média emprunté le temps de l'appel.
+            if let Err(e) = unsafe { stream.SetFormat(&view) }
+                && e.code() != E_NOTIMPL
+            {
+                return Err(format!("Could not set video format ({:#x})", e.code().0));
+            }
+            let media = self.media.clone();
+            convert_video_settings(&mut self.config, &media);
+            let sub = match self.config.format {
+                format::XRGB => MEDIASUBTYPE_RGB32,
+                format::ARGB => MEDIASUBTYPE_ARGB32,
+                format::RGB24 => MEDIASUBTYPE_RGB24,
+                format::YVYU => MEDIASUBTYPE_YVYU,
+                format::YUY2 => MEDIASUBTYPE_YUY2,
+                format::UYVY => MEDIASUBTYPE_UYVY,
+                _ => self.media.sub,
+            };
+            let camera = if rotatable { filter.cast::<IAMCameraControl>().ok().map(Camera) } else { None };
+            let recv = Arc::new(Mutex::new(Recv {
+                config: self.config.clone(),
+                activated_format: self.config.format,
+                media: self.media.clone(),
+                encoded: Vec::new(),
+                last_start: 0,
+                last_stop: 0,
+                camera,
+                callback: callback.clone(),
+            }));
+            let r = recv.clone();
+            let capture = CaptureFilter::create(PinCaptureInfo {
+                callback: Box::new(move |s| r.lock().unwrap_or_else(|e| e.into_inner()).receive(s)),
+                major: self.media.major,
+                sub,
+            });
+            // SAFETY: ajout des deux filtres au graphe.
+            unsafe {
+                let _ = self.graph.AddFilter(&capture, windows::core::w!("Video Capture Filter"));
+                let _ = self.graph.AddFilter(&filter, windows::core::w!("Video Filter"));
+            }
+            self.recv = Some(recv);
+            self.video_capture = Some(capture);
+            self.video_filter = Some(filter);
+            Ok(())
+        }
+
+        /// `FindCrossbar` : l'interface trouvée par l'assistant, sinon le
+        /// filtre de crossbar dont une broche a le médium de l'entrée.
+        fn find_crossbar(&self, filter: &IBaseFilter) -> Option<IBaseFilter> {
+            let mut p: *mut c_void = std::ptr::null_mut();
+            // SAFETY: recherche d'IAMCrossbar en amont du filtre.
+            if unsafe { self.builder.FindInterface(None, None, filter, &IAMCrossbar::IID, &mut p) }.is_ok()
+                && !p.is_null()
+            {
+                // SAFETY: interface rendue avec une référence.
+                let xbar = unsafe { IAMCrossbar::from_raw(p) };
+                return xbar.cast().ok();
+            }
+            let input = pin_named(filter, PINDIR_INPUT, None)?;
+            let medium = pin_medium(&input)?;
+            let xbar = filter_by_medium(&AM_KSCATEGORY_CROSSBAR, medium)?;
+            // SAFETY: ajout du crossbar au graphe.
+            let _ = unsafe { self.graph.AddFilter(&xbar, windows::core::w!("Crossbar Filter")) };
+            Some(xbar)
+        }
+
+        /// `ConnectPins`
+        fn connect_pins(&self, filter: &IBaseFilter, capture: &IBaseFilter) -> bool {
+            if let Some(xbar) = self.find_crossbar(filter)
+                && !direct_connect(&self.graph, &xbar, filter)
+            {
+                log::warn!("HDevice::ConnectPins: Failed to connect crossbar");
+                return false;
+            }
+            let Some(out) = capture_pin(filter, &MEDIATYPE_Video) else {
+                log::error!("HDevice::ConnectPins: Failed to find pin");
+                return false;
+            };
+            let Some(inp) = pin_named(capture, PINDIR_INPUT, None) else {
+                log::error!("HDevice::ConnectPins: Failed to find capture pin");
+                return false;
+            };
+            // SAFETY: connexion directe sans type imposé.
+            match unsafe { self.graph.ConnectDirect(&out, &inp, None) } {
+                Ok(()) => true,
+                Err(e) => {
+                    log::warn!("HDevice::ConnectPins: failed to connect pins ({:#x})", e.code().0);
+                    false
+                }
+            }
+        }
+
+        /// `ConnectFilters` (vidéo).
+        fn connect_filters(&self) -> bool {
+            let (Some(filter), Some(capture)) = (&self.video_filter, &self.video_capture) else { return true };
+            // Tonemappeur matériel pour le SDR, pas pour le P010.
+            avermedia_tonemapper(filter, self.config.format != format::P010);
+            if self.connect_pins(filter, capture) {
+                return true;
+            }
+            // SAFETY: rendu du flux de capture vers notre filtre.
+            match unsafe {
+                self.builder.RenderStream(Some(&PIN_CATEGORY_CAPTURE), &MEDIATYPE_Video, filter, None, capture)
+            } {
+                Ok(()) => true,
+                Err(e) => {
+                    log::warn!("HDevice::ConnectFilters: RenderStream failed ({:#x})", e.code().0);
+                    false
+                }
+            }
+        }
+
+        /// `Start`
+        fn start(&mut self) -> Outcome {
+            // SAFETY: démarrage du graphe.
+            match unsafe { self.control.Run() } {
+                Ok(()) => {
+                    self.active = true;
+                    Outcome::Started(self.config.clone())
+                }
+                Err(e) if e.code() == HRESULT(0x8007001F_u32 as i32) => Outcome::InUse,
+                Err(e) => Outcome::Failed(format!("Run failed ({:#x})", e.code().0)),
+            }
+        }
+    }
+
+    impl Drop for HDevice {
+        /// `~HDevice` : arrêt puis `DisconnectFilters`.
+        fn drop(&mut self) {
+            if self.active {
+                // SAFETY: arrêt du graphe démarré.
+                let _ = unsafe { self.control.Stop() };
+                self.active = false;
+            }
+            // SAFETY: retrait de chaque filtre (l'énumérateur repart du début).
+            unsafe {
+                if let Ok(e) = self.graph.EnumFilters() {
+                    loop {
+                        let mut f: [Option<IBaseFilter>; 1] = [None];
+                        if e.Next(&mut f, None) != windows::Win32::Foundation::S_OK {
+                            break;
+                        }
+                        let Some(f) = f[0].take() else { break };
+                        let _ = self.graph.RemoveFilter(&f);
+                        let _ = e.Reset();
+                    }
+                }
+            }
+        }
+    }
+
+    /// `GetPinMediaType` : premier type `FORMAT_VideoInfo` de la broche.
+    fn first_video_info(pin: &IPin) -> Option<Mt> {
+        // SAFETY: énumération des types de la broche.
+        let types = unsafe { pin.EnumMediaTypes() }.ok()?;
+        loop {
+            let mut mt = [std::ptr::null_mut()];
+            // SAFETY: tableau d'un élément.
+            if unsafe { types.Next(&mut mt, None) } != windows::Win32::Foundation::S_OK || mt[0].is_null() {
+                return None;
+            }
+            let owned = MediaType(mt[0]);
+            if owned.get().formattype == FORMAT_VideoInfo {
+                return Some(Mt::from_raw(owned.get()));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Fil (`DShowThread`, `DShowLoop`).
+
+    pub(crate) enum Action {
+        Activate(Configure),
+        Deactivate,
+        Shutdown,
+    }
+
+    struct Semaphore(HANDLE);
+    // SAFETY: poignée de sémaphore Win32, utilisable de tout fil.
+    unsafe impl Send for Semaphore {}
+    // SAFETY: idem.
+    unsafe impl Sync for Semaphore {}
+
+    impl Drop for Semaphore {
+        fn drop(&mut self) {
+            // SAFETY: poignée créée par CreateSemaphoreW.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    pub(crate) struct Inner {
+        actions: Mutex<VecDeque<Action>>,
+        semaphore: Semaphore,
+        pub(crate) outcome: Mutex<Option<Outcome>>,
+        pub(crate) done: AtomicU64,
+        callback: Arc<Mutex<VideoCallback>>,
+    }
+
+    impl Inner {
+        pub(crate) fn queue(&self, a: Action) {
+            self.actions.lock().unwrap_or_else(|e| e.into_inner()).push_back(a);
+            // SAFETY: sémaphore valide tant que `Inner` vit.
+            unsafe { ReleaseSemaphore(self.semaphore.0, 1, std::ptr::null_mut()) };
+        }
+
+        pub(crate) fn shutdown(&self) {
+            {
+                let mut q = self.actions.lock().unwrap_or_else(|e| e.into_inner());
+                q.clear();
+                q.push_back(Action::Shutdown);
+            }
+            // SAFETY: sémaphore valide.
+            unsafe { ReleaseSemaphore(self.semaphore.0, 1, std::ptr::null_mut()) };
+        }
+
+        fn set(&self, o: Outcome) {
+            *self.outcome.lock().unwrap_or_else(|e| e.into_inner()) = Some(o);
+        }
+
+        fn clear_video(&self) {
+            (self.callback.lock().unwrap_or_else(|e| e.into_inner()))(None);
+        }
+
+        /// `Activate` (partie vidéo).
+        fn activate(&self, device: &mut Option<HDevice>, configure: Configure) {
+            // `ResetGraph`
+            *device = None;
+            let d = match HDevice::create() {
+                Ok(d) => device.insert(d),
+                Err(e) => {
+                    self.set(Outcome::Failed(format!("graphe : {:#x}", e.code().0)));
+                    self.clear_video();
+                    return;
+                }
+            };
+            let list = crate::dshow::imp::video_devices();
+            let Some(config) = configure(&list) else {
+                self.set(Outcome::Failed("Video configuration failed".into()));
+                self.clear_video();
+                return;
+            };
+            if let Err(e) = d.set_video_config(config, &self.callback) {
+                log::warn!("device.SetVideoConfig failed: {e}");
+                self.set(Outcome::Failed(e));
+                self.clear_video();
+                return;
+            }
+            if d.config.cx == 0 || d.config.cy_abs == 0 {
+                self.set(Outcome::Failed("Frame width or height are zero".into()));
+                self.clear_video();
+                return;
+            }
+            if !d.connect_filters() {
+                self.set(Outcome::Failed("ConnectFilters failed".into()));
+                self.clear_video();
+                return;
+            }
+            let o = d.start();
+            if !matches!(o, Outcome::Started(_)) {
+                self.clear_video();
+            }
+            self.set(o);
+        }
+    }
+
+    fn pump_messages() {
+        let mut msg: MSG = unsafe { std::mem::zeroed() };
+        // SAFETY: file de messages du fil courant.
+        while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+            // SAFETY: message tout juste retiré de la file.
+            unsafe {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+
+    pub(crate) fn spawn(callback: VideoCallback) -> (Arc<Inner>, std::thread::JoinHandle<()>) {
+        // SAFETY: sémaphore anonyme, fermé avec `Inner`.
+        let sem = unsafe { CreateSemaphoreW(std::ptr::null(), 0, 0x7FFF_FFFF, std::ptr::null()) };
+        let inner = Arc::new(Inner {
+            actions: Mutex::new(VecDeque::new()),
+            semaphore: Semaphore(sem),
+            outcome: Mutex::new(None),
+            done: AtomicU64::new(0),
+            callback: Arc::new(Mutex::new(callback)),
+        });
+        let me = inner.clone();
+        let thread = std::thread::Builder::new()
+            .name("dshow".into())
+            .spawn(move || {
+                // SAFETY: COM en appartement simple pour ce fil, défait à la fin.
+                let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+                let mut device: Option<HDevice> = None;
+                loop {
+                    let handles = [me.semaphore.0];
+                    // SAFETY: attente du sémaphore ou d'un message.
+                    let ret = unsafe { MsgWaitForMultipleObjects(1, handles.as_ptr(), 0, INFINITE, QS_ALLINPUT) };
+                    if ret == WAIT_OBJECT_0 + 1 {
+                        pump_messages();
+                        continue;
+                    } else if ret != WAIT_OBJECT_0 {
+                        break;
+                    }
+                    let action = me.actions.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+                    match action {
+                        Some(Action::Activate(c)) => me.activate(&mut device, c),
+                        Some(Action::Deactivate) => {
+                            device = None;
+                            me.set(Outcome::Stopped);
+                            me.clear_video();
+                        }
+                        Some(Action::Shutdown) => {
+                            device = None;
+                            break;
+                        }
+                        None => {}
+                    }
+                    me.done.fetch_add(1, Ordering::AcqRel);
+                }
+                drop(device);
+                if hr.is_ok() {
+                    // SAFETY: équilibre CoInitializeEx.
+                    unsafe { CoUninitialize() };
+                }
+            })
+            .expect("fil DirectShow");
+        (inner, thread)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dshow::{VideoCap, format};
+
+    #[test]
+    fn notes_des_formats() {
+        assert_eq!(format_rating(format::I420), 0);
+        assert_eq!(format_rating(format::P010), 0);
+        assert_eq!(format_rating(format::YUY2), 5);
+        assert_eq!(format_rating(format::HDYC), 5);
+        assert_eq!(format_rating(format::MJPEG), 10);
+        assert_eq!(format_rating(format::XRGB), 15);
+        assert_eq!(format_rating(format::H264), 15);
+        assert_eq!(clamp_to_granularity(645, 160, 8), 645 - (645 - 160) % 8);
+        assert_eq!(clamp_to_granularity(640, 160, 8), 640);
+    }
+
+    #[test]
+    fn note_d_une_capacite() {
+        let cap = VideoCap {
+            min_cx: 640,
+            max_cx: 1280,
+            min_cy: 480,
+            max_cy: 720,
+            granularity_cx: 1,
+            granularity_cy: 1,
+            min_interval: 333_333,
+            max_interval: 666_666,
+            format: format::YUY2,
+        };
+        let mut c = VideoConfig { cx: 1920, cy_abs: 1080, frame_interval: 166_666, ..VideoConfig::default() };
+        assert_eq!(closest_rating(&c, &cap), Some((640, 360, 166_667, 5)));
+        c.internal_format = format::NV12;
+        assert_eq!(closest_rating(&c, &cap), None);
+        c.internal_format = format::YUY2;
+        c.cx = 800;
+        c.cy_abs = 600;
+        c.frame_interval = 400_000;
+        assert_eq!(closest_rating(&c, &cap), Some((0, 0, 0, 5)));
+    }
+}

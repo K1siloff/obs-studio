@@ -5304,3 +5304,130 @@ ProfileDir=Essai
     client.join().unwrap();
     assert!(!h.state().vcam_active());
 }
+
+/// Périphérique de capture vidéo réel : la caméra virtuelle d'OBS, nourrie
+/// d'un motif NV12 connu, est lue par notre graphe DirectShow avec la
+/// résolution préférée du périphérique (`GetFormat`). L'image convertie
+/// comme libobs (709 partiel) est celle attendue, le programme la montre,
+/// puis « Désactiver » la retire.
+#[cfg(windows)]
+#[test]
+fn webcam_reelle_par_la_camera_virtuelle() {
+    use obs_platform::vcam::{VideoQueue, VideoQueueReader, installed};
+    use std::sync::atomic::AtomicBool;
+    let _seul = VCAM.lock().unwrap_or_else(|e| e.into_inner());
+    if !installed() || VideoQueueReader::open().is_some() {
+        eprintln!("caméra virtuelle absente ou tenue : test sauté");
+        return;
+    }
+    let Some(dev) = obs_platform::dshow::video_devices().into_iter().find(|d| d.name == "OBS Virtual Camera") else {
+        eprintln!("filtre de la caméra virtuelle absent : test sauté");
+        return;
+    };
+    let (w, hgt) = (320u32, 240u32);
+    let Some(mut q) = VideoQueue::create(w, hgt, 333_333) else { return };
+    let y: Vec<u8> = (0..w * hgt).map(|i| (16 + (i % w) * 200 / w + (i / w) % 5) as u8).collect();
+    let uv: Vec<u8> =
+        (0..w * hgt / 2).map(|i| if i % 2 == 0 { 60 + (i / w) as u8 % 120 } else { 200 - (i % w) as u8 / 3 }).collect();
+    q.write(w, &y, &uv, 0);
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let writer = {
+        let (stop, y, uv) = (stop.clone(), y.clone(), uv.clone());
+        std::thread::spawn(move || {
+            let mut ts = 0;
+            while !stop.load(Ordering::Acquire) {
+                ts += 33_333_333;
+                q.write(w, &y, &uv, ts);
+                std::thread::sleep(std::time::Duration::from_millis(33));
+            }
+        })
+    };
+    let finish = |stop: &AtomicBool| stop.store(true, Ordering::Release);
+    let p = obs_platform::yuv::parameters(obs_platform::yuv::ColorSpace::Default, obs_platform::yuv::Range::Default);
+    let planes = obs_platform::yuv::Planes { data: [&y, &uv, &[]], linesize: [w as usize, w as usize, 0] };
+    let want = obs_platform::yuv::convert(obs_platform::yuv::Format::Nv12, w, hgt, &planes, &p, false, false).unwrap();
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let uuid = "00000000-0000-4000-8000-0000000000d3";
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Webcam", "uuid": uuid, "id": "dshow_input", "versioned_id": "dshow_input",
+        "settings": {"video_device_id": crate::props::dshow_device_id(&dev.name, &dev.path)}
+    }));
+    json["sources"][0]["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!(
+        {"name": "Webcam", "source_uuid": uuid, "id": 4, "visible": true, "locked": false}
+    ));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        finish(&stop);
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    let start = std::time::Instant::now();
+    loop {
+        h.run_steps(1);
+        let got = h.state().video.as_ref().unwrap().dshow_slot(uuid).and_then(|s| s.frame());
+        if got.is_some_and(|(_, f)| f.rgba == want) {
+            break;
+        }
+        if start.elapsed().as_secs() >= 10 {
+            finish(&stop);
+            let s = h.state().video.as_ref().unwrap().dshow_slot(uuid);
+            panic!("image jamais reçue : {:?}", s.and_then(|s| s.outcome()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let v = h.state().video.as_ref().unwrap();
+    match v.dshow_slot(uuid).and_then(|s| s.outcome()) {
+        Some(obs_platform::dshowcap::Outcome::Started(c)) => {
+            assert_eq!((c.cx, c.cy_abs, c.format), (320, 240, obs_platform::dshow::format::NV12));
+            assert!(c.use_default_config);
+        }
+        o => panic!("issue {o:?}"),
+    }
+    // Rouge 709 partiel d'un pixel, calculé à part : Y 16 + …
+    let (x0, y0) = (100usize, 50usize);
+    let (yy, u, vv) = (y[y0 * 320 + x0], uv[(y0 / 2) * 320 + x0], uv[(y0 / 2) * 320 + x0 + 1]);
+    let r = 1.164_383_6 * (f32::from(yy) / 255.0 - 16.0 / 255.0) + 1.792_741 * (f32::from(vv) / 255.0 - 128.0 / 255.0);
+    let _ = u;
+    assert!((want[(y0 * 320 + x0) * 4] as f32 - r.clamp(0.0, 1.0) * 255.0).abs() <= 1.0);
+    // Le programme montre l'image (en haut à gauche, taille réelle).
+    h.run_steps(2);
+    let v = h.state().video.as_ref().unwrap();
+    assert_eq!(v.sizes().get(uuid), Some(&(320, 240)));
+    let (ow, _, img) = v.read(crate::video::Video::OUTPUT).unwrap();
+    for &(x, yv) in &[(10usize, 10usize), (160, 120), (300, 200), (x0, y0)] {
+        let o = (yv * ow as usize + x) * 4;
+        let f = (yv * 320 + x) * 4;
+        for c in 0..3 {
+            assert!(img[o + c].abs_diff(want[f + c]) <= 1, "pixel ({x}, {yv}) canal {c}");
+        }
+    }
+    // « Désactiver » (`SetActive(false)`) : plus d'image, taille nulle.
+    h.state_mut().doc.as_mut().unwrap().edit_source_quiet(uuid, |src| src.settings.set_bool("active", false));
+    h.state_mut().refresh();
+    let start = std::time::Instant::now();
+    loop {
+        h.run_steps(1);
+        let v = h.state().video.as_ref().unwrap();
+        if v.dshow_slot(uuid).is_some_and(|s| s.frame().is_none()) && v.sizes().get(uuid) == Some(&(0, 0)) {
+            break;
+        }
+        if start.elapsed().as_secs() >= 10 {
+            let s = v.dshow_slot(uuid);
+            let src =
+                h.state().loaded.as_ref().ok().and_then(|l| l.source(uuid)).map(|s| s.settings.get_bool("active"));
+            panic!(
+                "image toujours là après « Désactiver » : issue {:?}, image {}, taille {:?}, réglage {src:?}",
+                s.and_then(|s| s.outcome()),
+                s.is_some_and(|s| s.frame().is_some()),
+                v.sizes().get(uuid)
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    finish(&stop);
+    writer.join().expect("écrivain");
+}

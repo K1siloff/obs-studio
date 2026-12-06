@@ -122,7 +122,15 @@ impl Painter<'_> {
     fn look(&mut self, src: &Source) -> Option<((u32, u32), Look)> {
         let base = self.base_look(src);
         match self.video_sizes.and_then(|m| m.get(&src.uuid)) {
-            Some(&size) => Some((size, base.map_or(Look::Rendered, |(_, l)| l))),
+            // Un périphérique rendu par le moteur montre son image, pas le
+            // cadre d'attente.
+            Some(&size) => Some((
+                size,
+                match base {
+                    Some((_, Look::Frame(_))) if src.id == "dshow_input" => Look::Rendered,
+                    b => b.map_or(Look::Rendered, |(_, l)| l),
+                },
+            )),
             None => base,
         }
     }

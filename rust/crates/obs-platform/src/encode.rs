@@ -499,6 +499,110 @@ impl MediaReader {
     }
 }
 
+/// Codec d'un périphérique qui livre des images compressées
+/// (`OnEncodedVideoData` : `AV_CODEC_ID_MJPEG`, `_H264`, `_HEVC`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoCodec {
+    Mjpeg,
+    H264,
+    Hevc,
+}
+
+impl VideoCodec {
+    fn decoder_name(self) -> &'static str {
+        match self {
+            Self::Mjpeg => "mjpeg",
+            Self::H264 => "h264",
+            Self::Hevc => "hevc",
+        }
+    }
+}
+
+/// Image décodée, vue sur les plans de l'`AVFrame` (`ffmpeg_decode_video`).
+pub struct DecodedView<'a> {
+    /// `convert_pixel_format` ; `None` vaut `VIDEO_FORMAT_NONE`.
+    pub format: Option<crate::yuv::Format>,
+    pub width: u32,
+    pub height: u32,
+    pub planes: crate::yuv::Planes<'a>,
+    /// `color_range == AVCOL_RANGE_JPEG`
+    pub full_range: bool,
+    /// `convert_color_space` (matrice, transfert, primaires de l'image).
+    pub color_space: crate::yuv::ColorSpace,
+    pub pts: i64,
+}
+
+/// `obs_avc_keyframe` / `obs_hevc_keyframe` : la première tranche du
+/// paquet est-elle une image clé ?
+pub fn is_keyframe(codec: VideoCodec, data: &[u8]) -> bool {
+    // `obs_avc_find_startcode` : début de « 00 00 01 », ou la fin.
+    let find =
+        |from: usize| (from..data.len().saturating_sub(2)).find(|&i| data[i..i + 3] == [0, 0, 1]).unwrap_or(data.len());
+    let mut at = find(0);
+    loop {
+        while at < data.len() && data[at] == 0 {
+            at += 1;
+        }
+        // L'octet 01 du code de départ.
+        at += 1;
+        if at >= data.len() {
+            return false;
+        }
+        match codec {
+            VideoCodec::Hevc => {
+                let t = (data[at] & 0x7F) >> 1;
+                if t <= 23 {
+                    return t >= 16;
+                }
+            }
+            _ => {
+                let t = data[at] & 0x1F;
+                if t == 5 || t == 1 {
+                    return t == 5;
+                }
+            }
+        }
+        at = find(at);
+    }
+}
+
+/// Décodeur vidéo de win-dshow (`ffmpeg_decode_init`, sans
+/// accélération matérielle), sur le FFmpeg livré avec OBS.
+pub struct VideoDecoder {
+    #[cfg(windows)]
+    inner: imp::Decoder,
+    pub codec: VideoCodec,
+}
+
+impl VideoDecoder {
+    pub fn open(bin_dir: &Path, codec: VideoCodec) -> Result<Self, String> {
+        #[cfg(windows)]
+        {
+            imp::Decoder::open(bin_dir, codec.decoder_name()).map(|inner| Self { inner, codec })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = bin_dir;
+            Err(format!("décodeur {codec:?} disponible sous Windows seulement"))
+        }
+    }
+
+    /// `ffmpeg_decode_video` : envoie le paquet et reçoit au plus une
+    /// image, confiée à `out`. Faux sur une erreur de décodage.
+    pub fn decode(&mut self, data: &[u8], pts: i64, out: impl FnOnce(&DecodedView)) -> bool {
+        #[cfg(windows)]
+        {
+            let key = matches!(self.codec, VideoCodec::H264 | VideoCodec::Hevc) && is_keyframe(self.codec, data);
+            self.inner.decode(data, pts, key, out)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (data, pts, out);
+            false
+        }
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use super::{AudioSpec, ColorSpace, Packet, Spec, VideoSpec};
@@ -666,6 +770,7 @@ mod imp {
         av_packet_rescale_ts: avcodec => fn(Ptr, Rational, Rational);
         avcodec_get_name: avcodec => fn(c_int) -> *const c_char;
         avcodec_find_decoder: avcodec => fn(c_int) -> Ptr;
+        avcodec_find_decoder_by_name: avcodec => fn(*const c_char) -> Ptr;
         avcodec_parameters_to_context: avcodec => fn(Ptr, Ptr) -> c_int;
         avcodec_send_packet: avcodec => fn(Ptr, Ptr) -> c_int;
         avcodec_receive_frame: avcodec => fn(Ptr, Ptr) -> c_int;
@@ -2243,6 +2348,177 @@ mod imp {
             }
         }
     }
+
+    const FR_COLOR_PRIMARIES: usize = 284;
+    const FR_COLOR_TRC: usize = 288;
+
+    /// Décodeur d'images compressées d'un périphérique.
+    pub(super) struct Decoder {
+        a: Api,
+        ctx: Ptr,
+        frame: Ptr,
+        pkt: Ptr,
+        /// `convert_pixel_format`, résolu par nom (`av_get_pix_fmt`).
+        formats: Vec<(c_int, crate::yuv::Format)>,
+    }
+
+    // SAFETY : le décodeur n'est utilisé que par un fil à la fois.
+    unsafe impl Send for Decoder {}
+
+    impl Decoder {
+        pub(super) fn open(dir: &Path, name: &str) -> Result<Self, String> {
+            use crate::yuv::Format as F;
+            let a = Api::get(dir)?;
+            let n = cstr(name)?;
+            let table = [
+                ("gray", F::Y800),
+                ("yuv420p", F::I420),
+                ("yuvj420p", F::I420),
+                ("nv12", F::Nv12),
+                ("yuyv422", F::Yuy2),
+                ("yvyu422", F::Yvyu),
+                ("uyvy422", F::Uyvy),
+                ("yuv422p", F::I422),
+                ("yuvj422p", F::I422),
+                ("rgba", F::Rgba),
+                ("bgra", F::Bgra),
+                ("bgr0", F::Bgrx),
+            ];
+            // SAFETY : création du décodeur, de son image et de son paquet ;
+            // libérés par Drop (ou ici en cas d'échec).
+            unsafe {
+                let mut formats = Vec::new();
+                for (pf, f) in table {
+                    let c = cstr(pf)?;
+                    let v = (a.av_get_pix_fmt)(c.as_ptr());
+                    if v >= 0 {
+                        formats.push((v, f));
+                    }
+                }
+                let codec = (a.avcodec_find_decoder_by_name)(n.as_ptr());
+                if codec.is_null() {
+                    return Err(format!("décodeur {name} introuvable"));
+                }
+                let mut ctx = (a.avcodec_alloc_context3)(codec);
+                // `thread_count = 0` : FFmpeg choisit.
+                let _ = a.opt(ctx, "threads", "0");
+                let r = (a.avcodec_open2)(ctx, codec, std::ptr::null_mut());
+                if r < 0 {
+                    (a.avcodec_free_context)(&mut ctx);
+                    return Err(a.err("avcodec_open2", r));
+                }
+                let frame = (a.av_frame_alloc)();
+                let pkt = (a.av_packet_alloc)();
+                Ok(Self { a, ctx, frame, pkt, formats })
+            }
+        }
+
+        pub(super) fn decode(
+            &mut self,
+            data: &[u8],
+            pts: i64,
+            key: bool,
+            out: impl FnOnce(&super::DecodedView),
+        ) -> bool {
+            use crate::yuv::{ColorSpace as Cs, Format as F, Planes};
+            let a = &self.a;
+            // SAFETY : paquet rempli dans son tampon (bourrage compris),
+            // image lue à ses positions de FFmpeg 8, plans empruntés le temps
+            // de `out`.
+            unsafe {
+                if (a.av_new_packet)(self.pkt, data.len() as c_int) < 0 {
+                    return false;
+                }
+                std::ptr::copy_nonoverlapping(data.as_ptr(), get::<*mut u8>(self.pkt, PKT_DATA), data.len());
+                set::<i64>(self.pkt, PKT_PTS, pts);
+                if key {
+                    set::<c_int>(self.pkt, PKT_FLAGS, get::<c_int>(self.pkt, PKT_FLAGS) | 1);
+                }
+                let mut ret = (a.avcodec_send_packet)(self.ctx, self.pkt);
+                (a.av_packet_unref)(self.pkt);
+                if ret == 0 {
+                    ret = (a.avcodec_receive_frame)(self.ctx, self.frame);
+                }
+                let got = ret == 0;
+                if ret == -EAGAIN || ret == AVERROR_EOF {
+                    ret = 0;
+                }
+                if ret < 0 {
+                    return false;
+                }
+                if !got {
+                    return true;
+                }
+                let f = self.frame;
+                let (w, h) = (get::<c_int>(f, FR_WIDTH).max(0) as u32, get::<c_int>(f, FR_HEIGHT).max(0) as u32);
+                let pix = get::<c_int>(f, FR_FORMAT);
+                let format = self.formats.iter().find(|(v, _)| *v == pix).map(|(_, f)| *f);
+                let rows = |plane: usize| -> usize {
+                    let hh = h.div_ceil(2) as usize;
+                    match (format, plane) {
+                        (_, 0) => h as usize,
+                        (Some(F::I420), _) => hh,
+                        (Some(F::Nv12), 1) => hh,
+                        (Some(F::I422), _) => h as usize,
+                        _ => 0,
+                    }
+                };
+                let mut data: [&[u8]; 3] = [&[], &[], &[]];
+                let mut linesize = [0usize; 3];
+                for i in 0..3 {
+                    let p = get::<*const u8>(f, FR_DATA + i * 8);
+                    let l = get::<c_int>(f, FR_LINESIZE + i * 4);
+                    let n = rows(i);
+                    if !p.is_null() && l > 0 && n > 0 {
+                        data[i] = std::slice::from_raw_parts(p, l as usize * n);
+                        linesize[i] = l as usize;
+                    }
+                }
+                // `convert_color_space`
+                let (spc, trc, pri) = (
+                    get::<c_int>(f, FR_COLORSPACE),
+                    get::<c_int>(f, FR_COLOR_TRC),
+                    get::<c_int>(f, FR_COLOR_PRIMARIES),
+                );
+                let hdr = if trc == 18 { Cs::Hlg2100 } else { Cs::Pq2100 };
+                let color_space = match spc {
+                    1 => {
+                        if trc == 13 {
+                            Cs::Srgb
+                        } else {
+                            Cs::Bt709
+                        }
+                    }
+                    4..=7 => Cs::Bt601,
+                    9 => hdr,
+                    _ if pri == 9 => hdr,
+                    _ => Cs::Default,
+                };
+                out(&super::DecodedView {
+                    format,
+                    width: w,
+                    height: h,
+                    planes: Planes { data, linesize },
+                    full_range: get::<c_int>(f, FR_COLOR_RANGE) == 2,
+                    color_space,
+                    pts: get::<i64>(f, FR_PTS),
+                });
+                true
+            }
+        }
+    }
+
+    impl Drop for Decoder {
+        fn drop(&mut self) {
+            let a = &self.a;
+            // SAFETY : objets alloués par open, libérés une fois.
+            unsafe {
+                (a.av_packet_free)(&mut self.pkt);
+                (a.av_frame_free)(&mut self.frame);
+                (a.avcodec_free_context)(&mut self.ctx);
+            }
+        }
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -2252,6 +2528,59 @@ mod tests {
     fn bin() -> Option<std::path::PathBuf> {
         let p = std::path::PathBuf::from(r"C:\Program Files\obs-studio\bin\64bit");
         p.join("avcodec-62.dll").is_file().then_some(p)
+    }
+
+    fn ffmpeg_exe() -> Option<std::path::PathBuf> {
+        let path = std::env::var_os("PATH")?;
+        std::env::split_paths(&path).map(|d| d.join("ffmpeg.exe")).find(|p| p.is_file())
+    }
+
+    /// Images clés H.264 / HEVC repérées à leur première tranche.
+    #[test]
+    fn images_cles() {
+        assert!(is_keyframe(VideoCodec::H264, &[0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x65, 9]));
+        assert!(!is_keyframe(VideoCodec::H264, &[0, 0, 1, 0x41, 9, 0, 0, 1, 0x65]));
+        assert!(!is_keyframe(VideoCodec::H264, &[0, 0, 1, 0x67, 1]));
+        // HEVC : IDR_W_RADL (19) clé, TRAIL_R (1) non ; VPS (32) sauté.
+        assert!(is_keyframe(VideoCodec::Hevc, &[0, 0, 0, 1, 0x40, 1, 0, 0, 1, 19 << 1, 1]));
+        assert!(!is_keyframe(VideoCodec::Hevc, &[0, 0, 1, 1 << 1, 1]));
+    }
+
+    /// Une image MJPEG produite par ffmpeg est décodée comme ffmpeg la
+    /// décode lui-même : mêmes plans, format et plage.
+    #[test]
+    fn decodeur_mjpeg() {
+        let (Some(dir), Some(ff)) = (bin(), ffmpeg_exe()) else { return };
+        let jpg = std::process::Command::new(&ff)
+            .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=64x48:rate=1"])
+            .args(["-frames:v", "1", "-pix_fmt", "yuvj422p", "-f", "mjpeg", "-"])
+            .output()
+            .expect("ffmpeg");
+        assert!(jpg.status.success() && !jpg.stdout.is_empty());
+        let tmp = std::env::temp_dir().join(format!("obs-rs-dec-{}.jpg", std::process::id()));
+        std::fs::write(&tmp, &jpg.stdout).unwrap();
+        let raw = std::process::Command::new(&ff)
+            .args(["-hide_banner", "-loglevel", "error", "-i"])
+            .arg(&tmp)
+            .args(["-f", "rawvideo", "-pix_fmt", "yuvj422p", "-"])
+            .output()
+            .expect("ffmpeg");
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(raw.stdout.len(), 64 * 48 * 2);
+        let mut d = VideoDecoder::open(&dir, VideoCodec::Mjpeg).expect("décodeur");
+        let mut seen = None;
+        assert!(d.decode(&jpg.stdout, 7, |v| {
+            let mut planes = Vec::new();
+            for (i, w) in [(0, 64), (1, 32), (2, 32)] {
+                for r in 0..48 {
+                    planes.extend_from_slice(&v.planes.data[i][r * v.planes.linesize[i]..][..w]);
+                }
+            }
+            seen = Some((v.format, v.width, v.height, v.full_range, v.pts, planes));
+        }));
+        let (format, w, h, full, pts, planes) = seen.expect("une image");
+        assert_eq!((format, w, h, full, pts), (Some(crate::yuv::Format::I422), 64, 48, true, 7));
+        assert!(planes == raw.stdout, "plans différents de ceux de ffmpeg");
     }
 
     /// Une seconde d'images et de son en x264 + AAC dans un MKV, relue.

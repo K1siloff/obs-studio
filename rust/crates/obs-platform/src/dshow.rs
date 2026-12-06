@@ -112,7 +112,7 @@ const fn fourcc_guid(s: &[u8; 4]) -> u128 {
 
 /// `GetMediaTypeVFormat`, sur les GUID en `u128`. `bi_compression` vaut
 /// `None` sans en-tête bitmap.
-fn subtype_format(subtype: u128, bi_compression: Option<u32>) -> Option<i64> {
+pub(crate) fn subtype_format(subtype: u128, bi_compression: Option<u32>) -> Option<i64> {
     use format::*;
     const RGB24: u128 = 0xe436eb7d_524f_11ce_9f53_0020af0ba770;
     const RGB32: u128 = 0xe436eb7e_524f_11ce_9f53_0020af0ba770;
@@ -138,6 +138,12 @@ fn subtype_format(subtype: u128, bi_compression: Option<u32>) -> Option<i64> {
 /// `EnumVideoDevice` : périphériques à traiter à part d'après leur nom.
 fn encoded_by_name(name: &str) -> bool {
     ["C875", "Prif Streambox", "C835", "Hauppauge HD PVR Capture"].iter().any(|n| name.contains(n))
+}
+
+/// `SetupVideoCapture` : cartes à flux encodé reconnues à leur nom (AVerMedia
+/// C875/C835, Prif Streambox, HD PVR Rocket « IT9910 », HD PVR).
+pub(crate) fn encoded_device(name: &str) -> bool {
+    ["C875", "Prif Streambox", "C835", "IT9910", "Hauppauge HD PVR Capture"].iter().any(|n| name.contains(n))
 }
 
 /// Périphériques de capture vidéo, dans l'ordre de Windows, puis la carte
@@ -166,7 +172,7 @@ pub fn audio_devices() -> Vec<AudioDevice> {
 }
 
 #[cfg(windows)]
-mod imp {
+pub(crate) mod imp {
     use super::{AudioDevice, VideoCap, VideoDevice, encoded, encoded_by_name, subtype_format};
     use windows::Win32::Foundation::E_NOTIMPL;
     use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
@@ -211,10 +217,10 @@ mod imp {
     }
 
     /// Type de média rendu par DirectShow, libéré comme `DeleteMediaType`.
-    struct MediaType(*mut AM_MEDIA_TYPE);
+    pub(crate) struct MediaType(pub(crate) *mut AM_MEDIA_TYPE);
 
     impl MediaType {
-        fn get(&self) -> &AM_MEDIA_TYPE {
+        pub(crate) fn get(&self) -> &AM_MEDIA_TYPE {
             // SAFETY: pointeur non nul rendu par GetStreamCaps ou Next.
             unsafe { &*self.0 }
         }
@@ -257,11 +263,11 @@ mod imp {
 
     /// Une capacité : type de média et bloc de capacités (absent pour les
     /// cartes Elgato qui n'ont pas `GetStreamCaps`).
-    type Cap = (MediaType, Option<Vec<u8>>);
+    pub(crate) type Cap = (MediaType, Option<Vec<u8>>);
 
     /// `EnumPinCaps` (avec `EnumElgatoCaps`) : `None` si la broche n'a pas
     /// d'`IAMStreamConfig` ou refuse de compter ses capacités.
-    fn pin_caps(pin: &IPin) -> Option<Vec<Cap>> {
+    pub(crate) fn pin_caps(pin: &IPin) -> Option<Vec<Cap>> {
         let config: IAMStreamConfig = pin.cast().ok()?;
         let (mut count, mut size) = (0i32, 0i32);
         // SAFETY: deux entiers de sortie valides.
@@ -330,7 +336,7 @@ mod imp {
         MediaType(mt[0]).get().majortype == *kind
     }
 
-    fn is_direction(pin: &IPin, dir: PIN_DIRECTION) -> bool {
+    pub(crate) fn is_direction(pin: &IPin, dir: PIN_DIRECTION) -> bool {
         // SAFETY: simple requête sur la broche.
         unsafe { pin.QueryDirection() }.is_ok_and(|d| d == dir)
     }
@@ -358,7 +364,7 @@ mod imp {
         }
     }
 
-    fn pins(filter: &IBaseFilter) -> Vec<IPin> {
+    pub(crate) fn pins(filter: &IBaseFilter) -> Vec<IPin> {
         let mut out = Vec::new();
         // SAFETY: énumération des broches du filtre.
         let Ok(e) = (unsafe { filter.EnumPins() }) else { return out };
@@ -377,7 +383,7 @@ mod imp {
     }
 
     /// `GetFilterPin` (sortie, catégorie capture).
-    fn capture_pin(filter: &IBaseFilter, kind: &GUID) -> Option<IPin> {
+    pub(crate) fn capture_pin(filter: &IBaseFilter, kind: &GUID) -> Option<IPin> {
         pins(filter)
             .into_iter()
             .find(|p| has_major(p, kind) && is_direction(p, PINDIR_OUTPUT) && is_category(p, &PIN_CATEGORY_CAPTURE))
@@ -402,7 +408,7 @@ mod imp {
     }
 
     /// `Get_FORMAT_VideoInfo_Data`
-    fn video_cap((mt, data): &Cap) -> Option<VideoCap> {
+    pub(crate) fn video_cap((mt, data): &Cap) -> Option<VideoCap> {
         let m = mt.get();
         if m.formattype != FORMAT_VideoInfo || m.majortype != MEDIATYPE_Video {
             return None;
@@ -457,7 +463,7 @@ mod imp {
 
     /// `EnumDevices` : (filtre, nom, chemin) de chaque périphérique de la
     /// catégorie, dans l'ordre du système.
-    fn devices(category: &GUID) -> Vec<(IBaseFilter, String, String)> {
+    pub(crate) fn devices(category: &GUID) -> Vec<(IBaseFilter, String, String)> {
         let mut out = Vec::new();
         // SAFETY: création de l'énumérateur système de DirectShow.
         let Ok(e): windows::core::Result<ICreateDevEnum> =

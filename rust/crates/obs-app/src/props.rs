@@ -26,7 +26,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::OnceLock;
 
 mod dshow;
-pub use dshow::set_obs_fps;
+#[cfg(test)]
+pub use dshow::device_id as dshow_device_id;
+pub use dshow::{set_obs_fps, video_config as dshow_video_config};
 
 // ------------------------------------------------------------ schémas
 

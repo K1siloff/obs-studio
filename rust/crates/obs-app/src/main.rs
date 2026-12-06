@@ -27,6 +27,7 @@ mod chat;
 mod context_bar;
 mod doc;
 mod docks;
+mod dshow_source;
 mod edit;
 mod editor;
 mod encoder_props;
@@ -1111,6 +1112,7 @@ impl App {
         v.tick_media(l);
         v.tick_screens(l);
         v.tick_windows(l);
+        v.tick_dshow(l);
         v.tick_stingers(l, channels);
         // Fondu vers le noir : le programme reste noir.
         if self.ftb.is_some() {
