@@ -353,6 +353,14 @@ pub struct Video {
     base_sizes: HashMap<String, (u32, u32)>,
     /// Textures créées par les scripts (`gs_image_file_ex_init_texture`).
     script_tex: std::collections::HashSet<TexId>,
+    /// Canaux des keyers de Downstream Keyer (vue, canal), dans l'ordre.
+    keyers: Vec<((String, i64), crate::downstream_keyer::Slot)>,
+    /// Stingers choisis par les keyers : clé, nom, réglages.
+    keyer_stingers: Vec<(String, String, Data)>,
+    /// Dernière taille de chaque « Output Source » (`context->width`).
+    out_sizes: HashMap<String, (u32, u32)>,
+    /// « Output Source » en cours de rendu (récursion).
+    out_rendering: Vec<String>,
 }
 
 /// `RESET_INTERVAL_SEC` : délai entre deux essais de duplication.
@@ -1015,7 +1023,7 @@ impl Running {
 
 /// Une transition à durée fixe nulle (`cut_transition`) bascule tout de
 /// suite.
-fn instant(id: &str) -> bool {
+pub(crate) fn instant(id: &str) -> bool {
     !matches!(
         id,
         "fade_transition"
@@ -1029,7 +1037,7 @@ fn instant(id: &str) -> bool {
     )
 }
 
-const STINGER: &str = "obs_stinger_transition";
+pub(crate) const STINGER: &str = "obs_stinger_transition";
 
 /// Clé du stinger d'une transition de la collection.
 fn program_stinger_key(name: &str) -> String {
@@ -1221,6 +1229,8 @@ fn color_of(src: &Source) -> ((u32, u32), u32) {
 pub struct ProgramAudio {
     pub a: Option<String>,
     pub b: Option<(Option<String>, f32, f32)>,
+    /// Scènes des canaux des keyers et leurs coefficients.
+    pub keyers: Vec<(Option<String>, f32)>,
 }
 
 /// Ce que montre la caméra virtuelle (source de `virtualCamView`).
@@ -1345,6 +1355,10 @@ impl Video {
             filter_outputs: HashMap::new(),
             base_sizes: HashMap::new(),
             script_tex: std::collections::HashSet::new(),
+            keyers: Vec::new(),
+            keyer_stingers: Vec::new(),
+            out_sizes: HashMap::new(),
+            out_rendering: Vec::new(),
         })
     }
 
@@ -1813,6 +1827,7 @@ impl Video {
                 Some((size, nodes))
             }
             crate::source_clone::ID => Some(self.clone_content(l, src, depth)),
+            crate::downstream_keyer::OUTPUT_ID => Some(self.output_source_content(l, src, depth)),
             "scene" | "group" if depth < 16 => {
                 let (s, scene) = l.scene_or_group(&src.name)?;
                 let (uuid, scene) = (s.uuid.clone(), scene.clone());
@@ -2070,7 +2085,8 @@ impl Video {
         if let Some(id) = self.fresh(&key) {
             return Some(id);
         }
-        let (size, nodes) = self.canvas_nodes(l, canvas)?;
+        let (size, mut nodes) = self.canvas_nodes(l, canvas)?;
+        nodes.extend(self.canvas_keyer_nodes(l, canvas, size));
         self.draw(ctx, &key, (size.width, size.height), &nodes)
     }
 
@@ -2085,7 +2101,9 @@ impl Video {
         kind: crate::selective::Output,
     ) -> obs_video::Readback {
         self.render_for = Some(kind);
-        let (size, nodes) = self.canvas_nodes(l, canvas).unwrap_or((obs_scene::Canvas::new(out.0, out.1), Vec::new()));
+        let (size, mut nodes) =
+            self.canvas_nodes(l, canvas).unwrap_or((obs_scene::Canvas::new(out.0, out.1), Vec::new()));
+        nodes.extend(self.canvas_keyer_nodes(l, canvas, size));
         self.render_for = None;
         self.output_nodes_at(size, nodes, out, scale_type, OutTarget::Canvas)
     }
@@ -2144,14 +2162,14 @@ impl Video {
             return Some(id);
         }
         let size = (l.base.width, l.base.height);
-        let nodes = self.program_nodes(l);
+        let nodes = self.main_nodes(l);
         self.draw(ctx, KEY, size, &nodes)
     }
 
     /// `ScreenshotObj` de la sortie : le programme rendu à la taille du
     /// canevas sur un fond transparent, relu en RGBA (valeurs sRGB).
     pub fn program_image(&mut self, l: &Loaded) -> Vec<u8> {
-        let nodes = self.program_nodes(l);
+        let nodes = self.main_nodes(l);
         let t = self.engine.create_target(l.base.width.max(1), l.base.height.max(1));
         self.engine.render(&t, &nodes);
         self.engine.read(&t)
@@ -2170,7 +2188,7 @@ impl Video {
         kind: crate::selective::Output,
     ) -> obs_video::Readback {
         self.render_for = Some(kind);
-        let nodes = self.program_nodes(l);
+        let nodes = self.main_nodes(l);
         self.render_for = None;
         self.output_nodes(l, nodes, out, scale_type, false)
     }
@@ -2182,7 +2200,7 @@ impl Video {
     pub fn vcam_frame(&mut self, l: &Loaded, what: &ViewSrc, out: (u32, u32), scale_type: i64) -> obs_video::Readback {
         let base = (l.base.width, l.base.height);
         let nodes = match what {
-            ViewSrc::Program => self.program_nodes(l),
+            ViewSrc::Program => self.main_nodes(l),
             ViewSrc::Scene(uuid) => self.scene_by_uuid(l, uuid).unwrap_or_default(),
             ViewSrc::Source(uuid) => match l.source(uuid).cloned() {
                 Some(src) => match self.content(l, &src, 0) {
@@ -2255,6 +2273,147 @@ impl Video {
     /// Relecture des sorties terminée ? (`wait` : attendre le GPU).
     pub fn output_read(&self, r: &obs_video::Readback, wait: bool) -> Option<Vec<u8>> {
         self.engine.read_finish(r, wait)
+    }
+
+    /// `obs_render_main_texture` : la vue principale, canal 0 (le
+    /// programme) puis les canaux des keyers.
+    fn main_nodes(&mut self, l: &Loaded) -> Vec<Node> {
+        let mut nodes = self.program_nodes(l);
+        nodes.extend(self.keyer_nodes(l, crate::downstream_keyer::MAIN, (l.base.width, l.base.height)));
+        nodes
+    }
+
+    /// Canaux des keyers d'un canevas de plus (par uuid).
+    fn canvas_keyer_nodes(&mut self, l: &Loaded, canvas: &str, size: obs_scene::Canvas) -> Vec<Node> {
+        let Some((info, _)) = l.canvas(canvas) else { return Vec::new() };
+        let name = info.name.clone();
+        self.keyer_nodes(l, &name, (size.width, size.height))
+    }
+
+    /// Canaux des keyers et stingers qu'ils ont choisis, pour cette image.
+    pub(crate) fn set_keyers(
+        &mut self,
+        slots: Vec<((String, i64), crate::downstream_keyer::Slot)>,
+        stingers: Vec<(String, String, Data)>,
+    ) {
+        self.keyers = slots;
+        self.keyer_stingers = stingers;
+    }
+
+    /// `obs_transition_start` d'un stinger de keyer : sa durée fixe.
+    pub(crate) fn keyer_stinger_start(&mut self, key: &str, name: &str, settings: &Data) -> u32 {
+        self.stinger_begin(key, name, settings, true)
+    }
+
+    pub(crate) fn keyer_stinger_stop(&mut self, key: &str) {
+        if let Some(st) = self.stingers.get_mut(key) {
+            st.stop();
+        }
+    }
+
+    /// `obs_view_render` des canaux des keyers d'une vue, dans l'ordre des
+    /// canaux.
+    fn keyer_nodes(&mut self, l: &Loaded, view: &str, size: (u32, u32)) -> Vec<Node> {
+        let slots: Vec<((String, i64), crate::downstream_keyer::Slot)> =
+            self.keyers.iter().filter(|((v, _), _)| v == view).cloned().collect();
+        let mut out = Vec::new();
+        for ((_, ch), s) in slots {
+            out.extend(self.slot_nodes(l, view, ch, &s, size, 0));
+        }
+        out
+    }
+
+    /// Ce que montre un canal de keyer : sa scène, ou sa transition.
+    fn slot_nodes(
+        &mut self,
+        l: &Loaded,
+        view: &str,
+        ch: i64,
+        s: &crate::downstream_keyer::Slot,
+        size: (u32, u32),
+        depth: usize,
+    ) -> Vec<Node> {
+        let a = s.a.as_deref().and_then(|u| self.scene_by_uuid(l, u));
+        let Some(n) = &s.next else { return a.unwrap_or_default() };
+        let t = s.t(std::time::Instant::now()).min(1.0);
+        if n.id == crate::move_transition::ID {
+            let k = format!("\u{0}keyer\u{0}{view}\u{0}{ch}\u{0}{:?}", n.start);
+            let side = |u: &Option<String>| u.as_deref().map(|u| moves::MoveSrc::Prog(ProgSrc::live(u)));
+            return self.move_nodes(
+                l,
+                depth,
+                &n.settings,
+                &k,
+                t,
+                size,
+                crate::move_transition::SCALE_MAX_ONLY,
+                side(&s.a),
+                side(&n.b),
+                (false, false),
+            );
+        }
+        let b = n.b.as_deref().and_then(|u| self.scene_by_uuid(l, u));
+        self.transition_nodes(l, depth, &n.id, &n.settings, n.stinger.as_deref(), t, size, a, b)
+    }
+
+    /// `output_source_video_render` et sa taille : ce que montre le canal
+    /// choisi de la vue (le programme pour le canal 0 du canevas
+    /// principal), la couleur de secours quand le canal est vide (à la
+    /// dernière taille connue), rien quand elle se montre elle-même.
+    fn output_source_content(&mut self, l: &Loaded, src: &Source, depth: usize) -> Content {
+        let s = &src.settings;
+        let view = s.get_string("view").to_owned();
+        let ch = s.get_int("channel");
+        let c = s.get_int("color") as u32;
+        // `vec4_from_rgba` : la couleur telle quelle.
+        let color = [
+            (c & 0xFF) as f32 / 255.0,
+            ((c >> 8) & 0xFF) as f32 / 255.0,
+            ((c >> 16) & 0xFF) as f32 / 255.0,
+            ((c >> 24) & 0xFF) as f32 / 255.0,
+        ];
+        let canvas = if view.is_empty() {
+            Some((l.base, None))
+        } else {
+            l.canvases.iter().find(|(i, _)| i.name == view).map(|(i, _)| (i.size, Some(i.uuid.clone())))
+        };
+        let occupied = |me: &Self| me.keyers.iter().any(|((v, c), slot)| *v == view && *c == ch && slot.occupied());
+        // Taille de la source du canal, `None` : canal vide.
+        let present: Option<(u32, u32)> = match (&canvas, ch) {
+            (None, _) => None,
+            (Some((size, _)), 0) => Some((size.width, size.height)),
+            (Some((_, None)), 1..=6) => {
+                l.globals.iter().any(|(k, _)| *k == crate::model::GLOBAL_AUDIO[ch as usize - 1]).then_some((0, 0))
+            }
+            (Some((size, _)), _) => occupied(self).then_some((size.width, size.height)),
+        };
+        let Some(size) = present else {
+            let (w, h) = self.out_sizes.get(&src.uuid).copied().unwrap_or((0, 0));
+            let solid = Node::Solid {
+                xf: Affine2::IDENTITY,
+                width: w as f32,
+                height: h as f32,
+                color,
+                blend: Blend::Straight,
+                srgb: false,
+            };
+            return ((w, h), vec![solid]);
+        };
+        self.out_sizes.insert(src.uuid.clone(), size);
+        if self.out_rendering.contains(&src.uuid) || depth >= 16 || size.0 == 0 {
+            return (size, Vec::new());
+        }
+        self.out_rendering.push(src.uuid.clone());
+        let nodes = match (canvas.and_then(|(_, u)| u), ch) {
+            (None, 0) => self.program_nodes(l),
+            (Some(uuid), 0) => self.canvas_nodes(l, &uuid).map(|(_, n)| n).unwrap_or_default(),
+            _ => {
+                let slot = self.keyers.iter().find(|((v, c), _)| *v == view && *c == ch).map(|(_, s)| s.clone());
+                slot.map(|s| self.slot_nodes(l, &view, ch, &s, size, depth + 1)).unwrap_or_default()
+            }
+        };
+        self.out_rendering.retain(|u| *u != src.uuid);
+        (size, nodes)
     }
 
     /// Ce que le programme dessine : la scène au programme ou la transition
@@ -2489,9 +2648,14 @@ impl Video {
                 }
             }
         }
+        wanted.extend(self.keyer_stingers.iter().cloned());
         for (k, name, settings) in &wanted {
             self.ensure_stinger(k, name, settings, true);
         }
+        // Un stinger de keyer qui joue encore reste.
+        let playing: Vec<String> =
+            self.keyers.iter().filter_map(|(_, s)| s.next.as_ref().and_then(|n| n.stinger.clone())).collect();
+        wanted.extend(playing.into_iter().map(|k| (k, String::new(), Data::new())));
         let frame = self.frame;
         let gone: Vec<String> = self
             .stingers
@@ -2554,7 +2718,28 @@ impl Video {
             };
             (b.as_ref().map(|p| p.uuid.clone()), mix.0, mix.1)
         });
-        Some(ProgramAudio { a, b })
+        // Canaux des keyers du canevas principal (`audio_callback` de
+        // chaque canal de la vue).
+        let now = std::time::Instant::now();
+        let mut keyers = Vec::new();
+        for ((v, _), s) in &self.keyers {
+            if !v.is_empty() {
+                continue;
+            }
+            match &s.next {
+                None => keyers.push((s.a.clone(), 1.0)),
+                Some(n) => {
+                    let t = s.t(now).min(1.0);
+                    let (ma, mb) = match n.stinger.as_ref().and_then(|k| self.stingers.get(k)) {
+                        Some(st) => (st.mix_a(t), st.mix_b(t)),
+                        None => audio_mix(&n.id, &n.settings, t),
+                    };
+                    keyers.push((s.a.clone(), ma));
+                    keyers.push((n.b.clone(), mb));
+                }
+            }
+        }
+        Some(ProgramAudio { a, b, keyers })
     }
 
     /// Oublie ce qui est au programme, les transitions et les visibilités
@@ -3015,6 +3200,15 @@ impl Video {
                         out.insert(p.uuid.clone());
                         walk(l, sc, None, &clones, 0, &mut out);
                     }
+                }
+            }
+        }
+        // Canaux des keyers (`obs_set_output_source` active la source).
+        for (_, s) in &self.keyers {
+            for u in s.a.iter().chain(s.next.iter().filter_map(|n| n.b.as_ref())) {
+                if let Some((_, sc)) = l.scenes.iter().find(|(x, _)| x.uuid == *u) {
+                    out.insert(u.clone());
+                    walk(l, sc, None, &clones, 0, &mut out);
                 }
             }
         }

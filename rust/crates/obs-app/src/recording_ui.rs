@@ -254,10 +254,15 @@ impl App {
                 .unwrap_or_default()
         };
         let a = members(&pa.a);
-        Some(match pa.b {
+        let mut fade = match pa.b {
             None => ProgramFade { parts: vec![(a, 1.0)] },
             Some((b, ma, mb)) => ProgramFade { parts: vec![(a, ma), (members(&b), mb)] },
-        })
+        };
+        // Canaux des keyers de Downstream Keyer.
+        for (k, m) in &pa.keyers {
+            fade.parts.push((members(k), *m));
+        }
+        Some(fade)
     }
 
     /// Chaque image : image due rendue et relue, erreurs et disque

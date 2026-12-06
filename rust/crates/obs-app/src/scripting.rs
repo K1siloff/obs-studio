@@ -1265,14 +1265,19 @@ impl App {
             out
         };
         let globals: Vec<String> = l.globals.iter().map(|(_, s)| s.uuid.clone()).collect();
+        // Canaux des keyers : leurs scènes sont actives et montrées.
+        let keyed = self.keyer_scene_names();
         let mut active = globals.clone();
-        for u in tree(&self.program, false) {
-            if !active.contains(&u) {
-                active.push(u);
+        for root in std::iter::once(&self.program).chain(&keyed) {
+            for u in tree(root, false) {
+                if !active.contains(&u) {
+                    active.push(u);
+                }
             }
         }
         let mut showing = globals;
         let mut roots = vec![self.program.as_str()];
+        roots.extend(keyed.iter().map(String::as_str));
         if self.studio {
             roots.push(self.scene.as_str());
         }

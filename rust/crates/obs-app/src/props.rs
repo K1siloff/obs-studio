@@ -1959,6 +1959,12 @@ impl App {
         }
         let built = if is_script {
             script_built
+        } else if src.id == crate::downstream_keyer::OUTPUT_ID {
+            // `output_source_properties` : vues et canaux du module.
+            let mut eff = effective(&src.versioned_id, &src.settings, base);
+            let mut p = self.output_source_properties();
+            p.apply_settings(&mut eff);
+            Some((p, eff))
         } else if src.id == crate::source_clone::ID {
             // `source_clone_properties` lit les sources et canevas de la
             // collection.

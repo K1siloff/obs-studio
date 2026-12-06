@@ -32,10 +32,12 @@ pub enum Dock {
     Vertical,
     /// Dock Internet personnalisé (identifiant de son uuid).
     Browser(u64),
+    /// Downstream Keyer.
+    Keyer,
 }
 
 impl Dock {
-    pub const ALL: [Dock; 10] = [
+    pub const ALL: [Dock; 11] = [
         Dock::Preview,
         Dock::Scenes,
         Dock::Sources,
@@ -46,6 +48,7 @@ impl Dock {
         Dock::Chat,
         Dock::Events,
         Dock::Vertical,
+        Dock::Keyer,
     ];
 
     pub fn title(self) -> &'static str {
@@ -61,6 +64,7 @@ impl Dock {
             Dock::Events => "Activité",
             Dock::Vertical => "Vertical",
             Dock::Browser(_) => "Dock Internet",
+            Dock::Keyer => crate::downstream_keyer::TITLE,
         }
     }
 
@@ -77,6 +81,7 @@ impl Dock {
             Dock::Events => icon::BELL_RINGING,
             Dock::Vertical => icon::DEVICE_MOBILE,
             Dock::Browser(_) => icon::GLOBE,
+            Dock::Keyer => icon::STACK_SIMPLE,
         }
     }
 
@@ -645,6 +650,7 @@ impl App {
                 Dock::Events => self.chat.events_ui(ui),
                 Dock::Vertical => self.vertical_dock(ui),
                 Dock::Browser(id) => self.browser_dock_ui(ui, id),
+                Dock::Keyer => self.keyer_dock(ui),
             }
         });
     }

@@ -1003,6 +1003,7 @@ impl App {
                     self.freezes.pending.push((filter, op));
                 }
                 crate::scene_hotkeys::Action::TransitionTable(on) => self.set_transition_table_enabled(on),
+                crate::scene_hotkeys::Action::Dsk { keyer, op } => self.dsk_hotkey(keyer, op),
             }
         }
         if changed {

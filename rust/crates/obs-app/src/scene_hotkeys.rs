@@ -65,6 +65,8 @@ pub(crate) enum Action {
     ResetStats,
     /// « Transition Table Enable » / « … Disable ».
     TransitionTable(bool),
+    /// Raccourci d'un keyer de Downstream Keyer.
+    Dsk { keyer: u64, op: crate::downstream_keyer::Op },
     /// Raccourci d'un filtre « Freeze » (`freeze_enable_hotkey`,
     /// `freeze_disable_hotkey`, `freeze_screenshot_hotkey`).
     Freeze { filter: String, op: FreezeOp },

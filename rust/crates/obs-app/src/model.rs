@@ -503,6 +503,7 @@ pub fn type_label(id: &str) -> &'static str {
         "image_source" => "Image",
         "slideshow" | "slideshow_v2" => "Diaporama",
         crate::source_clone::ID => crate::source_clone::NAME,
+        crate::downstream_keyer::OUTPUT_ID => crate::downstream_keyer::OUTPUT_NAME,
         "dshow_input" => "Périphérique vidéo",
         "wasapi_input_capture" => "Entrée audio",
         "wasapi_output_capture" => "Sortie audio (bureau)",

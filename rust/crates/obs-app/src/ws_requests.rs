@@ -197,6 +197,7 @@ pub fn output_flags(versioned: &str) -> u32 {
         "text_ft2_source_v2" => VIDEO | DEPRECATED | CUSTOM_DRAW,
         "browser_source" => VIDEO | AUDIO | CUSTOM_DRAW | INTERACTION | DO_NOT_DUPLICATE | SRGB,
         crate::source_clone::ID => VIDEO | CUSTOM_DRAW | AUDIO,
+        crate::downstream_keyer::OUTPUT_ID => VIDEO | CUSTOM_DRAW,
         _ => 0,
     }
 }
@@ -1171,6 +1172,15 @@ impl App {
                 }),
                 _ => return Err(Reply::err(status::RESOURCE_NOT_FOUND, "No request was found by that name.")),
             };
+            return Ok(Reply::data(json!({"vendorName": vendor, "requestType": kind, "responseData": resp})));
+        }
+        // Downstream Keyer (`obs_module_post_load`).
+        if vendor == crate::downstream_keyer::VENDOR {
+            let d = Data::from_json(&Value::Object(data.clone()).to_string()).unwrap_or_default();
+            let Some(r) = self.dsk_vendor(&kind, &d) else {
+                return Err(Reply::err(status::RESOURCE_NOT_FOUND, "No request was found by that name."));
+            };
+            let resp: Value = serde_json::from_str(&r.to_json()).unwrap_or_else(|_| json!({}));
             return Ok(Reply::data(json!({"vendorName": vendor, "requestType": kind, "responseData": resp})));
         }
         let browser = vendor == "obs-browser" && crate::browser_source::init_config(self.dir.as_deref()).is_some();

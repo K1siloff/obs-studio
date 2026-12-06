@@ -37,6 +37,7 @@ mod context_bar;
 mod dashboard;
 mod doc;
 mod docks;
+mod downstream_keyer;
 mod dshow_source;
 mod edit;
 mod editor;
@@ -454,6 +455,11 @@ struct App {
     output_timer: output_timer::OutputTimer,
     /// Outils > Table des transitions (Transition Table d'Exeldro).
     ttable: transition_table::TransitionTable,
+    /// Downstream Keyer : keyers, canaux, vue montrée dans son dock, scènes
+    /// des canaux du canevas principal (mixeur).
+    dsk: downstream_keyer::Dsk,
+    dsk_view: usize,
+    dsk_strips: Vec<String>,
     switcher_dialog: Option<scene_switcher::Dialog>,
     /// Outils > Sous-titres (expérimental).
     captions: captions::Captions,
@@ -843,6 +849,9 @@ impl App {
             switcher: scene_switcher::Switcher::default(),
             output_timer: output_timer::OutputTimer::new(output_timer::Settings::default()),
             ttable: Default::default(),
+            dsk: downstream_keyer::Dsk::new(std::sync::Arc::new(obs_hotkey::Hotkeys::new(None)), Default::default()),
+            dsk_view: 0,
+            dsk_strips: Vec::new(),
             switcher_dialog: None,
             captions: captions::Captions::default(),
             captions_dialog: None,
@@ -938,6 +947,7 @@ impl App {
             media_ctl: media_ui::MediaCtl::default(),
             monitor: monitor::Monitor::default(),
         };
+        app.dsk = downstream_keyer::Dsk::new(app.hotkeys.clone(), app.hk_queue.clone());
         app.snapping = xform::snapping(app.dir.as_deref());
         app.general = settings_general::General::read(app.dir.as_deref());
         app.tray_cfg = tray::TrayCfg::read(app.dir.as_deref());
@@ -1106,6 +1116,7 @@ impl App {
         self.load_scene_switcher();
         self.load_output_timer();
         self.load_transition_table();
+        self.load_downstream_keyers();
         // `obs_frontend_add_preload_callback` des scripts, puis événements
         // de fin de chargement.
         self.scripts_collection_loaded();
@@ -1268,9 +1279,16 @@ impl App {
         let Ok(l) = &self.loaded else { return };
         let true_peak = self.true_peak();
         let mut wanted: Vec<(&obs_scene::Source, bool)> = l.globals.iter().map(|(_, s)| (s, true)).collect();
+        // Scènes des canaux des keyers : actives, comme dans OBS.
+        let keyed = self.keyer_scene_names();
         let mut scenes = vec![self.scene.as_str()];
         if self.studio && self.program != self.scene {
             scenes.push(self.program.as_str());
+        }
+        for n in &keyed {
+            if !scenes.contains(&n.as_str()) {
+                scenes.push(n.as_str());
+            }
         }
         for name in scenes {
             wanted.extend(
@@ -1679,6 +1697,7 @@ impl eframe::App for App {
         }
         self.follow_clone_audio();
         self.transition_table_tick();
+        self.downstream_keyer_tick();
         let decay = self.profile.as_ref().map_or(DECAY_FAST, |p| p.meter_decay);
         self.follow_program_mix();
         self.audio_activity();

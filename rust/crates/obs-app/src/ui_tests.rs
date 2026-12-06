@@ -10217,6 +10217,150 @@ fn table_des_transitions_reelle() {
     }
 }
 
+/// Downstream Keyer dans l'application : la scène du keyer passe sur le
+/// canal 7, au-dessus du programme (rendu GPU), avec sa transition ; la
+/// « Source de sortie » montre ce canal puis sa couleur de secours ;
+/// raccourcis inscrits (« Hide on », lien, « Show on » sur la scène) ;
+/// collection, renommage, vendeur WebSocket, dock.
+#[test]
+fn downstream_keyer_reel() {
+    use crate::downstream_keyer as dk;
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let carre = "00000000-0000-4000-8000-000000000d01";
+    let sortie = "00000000-0000-4000-8000-000000000d02";
+    json["sources"].as_array_mut().unwrap().extend([
+        serde_json::json!({"name": "Carré", "uuid": carre, "id": "color_source", "versioned_id": "color_source_v3",
+            "settings": {"color": 0xFF00_00FFu32, "width": 100, "height": 100}}),
+        serde_json::json!({"name": "Sortie", "uuid": sortie, "id": dk::OUTPUT_ID, "versioned_id": dk::OUTPUT_ID,
+            "settings": {"channel": 7, "color": 0xFF00_FF00u32}}),
+    ]);
+    json["sources"][0]["settings"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"name": "Sortie", "source_uuid": sortie, "id": 7, "visible": true, "locked": false}));
+    json["sources"][1]["settings"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"name": "Carré", "source_uuid": carre, "id": 1, "visible": true, "locked": false}));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let video = crate::video::Video::new(None);
+    let gpu = video.is_some();
+    h.state_mut().video = video;
+    h.run_steps(3);
+    let px = |h: &Harness<'static, App>, x: usize, y: usize| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(crate::video::Video::OUTPUT).unwrap();
+        let i = (y * w as usize + x) * 4;
+        [img[i], img[i + 1], img[i + 2]]
+    };
+    let call = |h: &mut Harness<'static, App>, kind: &str, data: serde_json::Value| {
+        let r = h.state_mut().ws_call(
+            "CallVendorRequest",
+            serde_json::json!({"vendorName": "downstream-keyer", "requestType": kind, "requestData": data}),
+        );
+        r.data.unwrap()["responseData"].clone()
+    };
+    const GRIS: [u8; 3] = [209, 209, 209];
+    const ROUGE: [u8; 3] = [255, 0, 0];
+    const VERT: [u8; 3] = [0, 255, 0];
+    // Un keyer par défaut, ses raccourcis.
+    assert_eq!(h.state().dsk.views.len(), 1);
+    assert_eq!(h.state().dsk.views[0].keyers[0].channel, 7);
+    let names = |h: &Harness<'static, App>| -> Vec<String> {
+        h.state().hotkeys.hotkeys().iter().map(|i| i.name.to_string()).collect()
+    };
+    for n in ["Hide on DSK 1", "Enable Tie DSK 1", "Disable Tie DSK 1"] {
+        assert!(names(&h).iter().any(|x| x == n), "{n}");
+    }
+    if gpu {
+        assert_eq!(px(&h, 50, 50), GRIS);
+        assert_eq!(px(&h, 150, 150), GRIS);
+    }
+    // B ajoutée puis choisie par le vendeur : le canal 7 la montre
+    // par-dessus le programme, la source de sortie aussi.
+    let r = call(&mut h, "dsk_add_scene", serde_json::json!({"dsk_name": "DSK 1", "scene": "B"}));
+    assert_eq!(r["success"], true);
+    h.run_steps(2);
+    assert!(names(&h).iter().any(|x| x == "Show on DSK 1"), "paire inscrite sur la scène B");
+    let r = call(&mut h, "dsk_select_scene", serde_json::json!({"dsk_name": "DSK 1", "scene": "B"}));
+    assert_eq!(r["success"], true);
+    h.run_steps(3);
+    let shown = |h: &Harness<'static, App>| {
+        h.state().dsk.channels.get(&(String::new(), 7)).and_then(|s| s.active().map(str::to_owned))
+    };
+    assert_eq!(shown(&h).as_deref(), Some("00000000-0000-4000-8000-00000000000b"));
+    if gpu {
+        assert_eq!(px(&h, 50, 50), ROUGE);
+        assert_eq!(px(&h, 150, 150), GRIS);
+        let size = h.state().video.as_ref().unwrap().sizes().get(sortie).copied();
+        assert_eq!(size, Some((1920, 1080)));
+    }
+    assert_eq!(call(&mut h, "dsk_get_scene", serde_json::json!({"dsk_name": "DSK 1"}))["scene"], "B");
+    // « Aucune » : canal vidé ; la source de sortie prend sa couleur de
+    // secours à sa dernière taille.
+    let id = h.state().dsk.views[0].keyers[0].id;
+    h.state().hk_queue.lock().unwrap().push(crate::scene_hotkeys::Action::Dsk { keyer: id, op: dk::Op::Null });
+    h.run_steps(3);
+    assert!(shown(&h).is_none());
+    if gpu {
+        assert_eq!(px(&h, 150, 150), VERT);
+    }
+    // Raccourci « Show on » de la scène, avec un fondu de 1 s.
+    let r = call(
+        &mut h,
+        "dsk_set_transition",
+        serde_json::json!({"dsk_name": "DSK 1", "transition": "Fondu", "transition_duration": 1000}),
+    );
+    assert_eq!(r["success"], true);
+    let key = h.state().dsk.views[0].keyers[0].scenes[0].key;
+    h.state().hk_queue.lock().unwrap().push(crate::scene_hotkeys::Action::Dsk { keyer: id, op: dk::Op::Show(key) });
+    h.run_steps(1);
+    let next = h.state().dsk.channels[&(String::new(), 7)].next.clone().expect("fondu en cours");
+    assert_eq!((next.id.as_str(), next.ms), ("fade_transition", 1000));
+    // Le fondu suit l'horloge réelle.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    h.run_steps(2);
+    assert!(h.state().dsk.channels[&(String::new(), 7)].next.is_none());
+    if gpu {
+        assert_eq!(px(&h, 50, 50), ROUGE);
+    }
+    // Rangé dans la collection, avec la paire de la scène.
+    let c = saved(&mut h, &dir);
+    let m = c.data.get_obj("modules").unwrap();
+    assert_eq!(m.get_int("downstream_keyers_channel"), 7);
+    let k = m.get_array("downstream_keyers").unwrap().iter().next().unwrap().clone();
+    assert_eq!((k.get_string("name"), k.get_string("transition")), ("DSK 1", "Fondu"));
+    assert_eq!(k.get_int("transition_duration"), 1000);
+    assert_eq!(k.get_array("scenes").unwrap().len(), 1);
+    // Les touches de la scène (écrites par Paramètres > Raccourcis)
+    // comprennent la paire du keyer.
+    let hk = h.state().scene_hk.iter().find(|s| s.name == "B").unwrap().data();
+    assert!(hk.get_array("Show on DSK 1").is_some() && hk.get_array("Hide on DSK 1").is_some(), "{}", hk.to_json());
+    // Renommage de B : la ligne suit.
+    let b = "00000000-0000-4000-8000-00000000000b";
+    h.state_mut().doc.as_mut().unwrap().rename(b, "Bandeau").unwrap();
+    h.state_mut().refresh();
+    h.run_steps(2);
+    assert_eq!(h.state().dsk.views[0].keyers[0].scenes[0].name, "Bandeau");
+    // Scènes du canal : actives.
+    assert!(h.state().active_sets().0.iter().any(|u| u == carre));
+    // Vendeur : un keyer de plus sur le canal 8, requête inconnue.
+    call(&mut h, "add_downstream_keyer", serde_json::json!({"dsk_name": "Bas"}));
+    assert_eq!(h.state().dsk.views[0].keyers[1].channel, 8);
+    let r = h
+        .state_mut()
+        .ws_call("CallVendorRequest", serde_json::json!({"vendorName": "downstream-keyer", "requestType": "inconnue"}));
+    assert!(r.data.is_none());
+    // Le dock.
+    h.state_mut().layout.show(crate::layout::Dock::Keyer);
+    h.run_steps(4);
+    for label in ["DSK 1", "Bas", "Bandeau", "Lier", "Ajouter", "Aucune", "Réglages du keyer"] {
+        assert!(h.query_all_by_label_contains(label).next().is_some(), "{label}");
+    }
+}
+
 /// « Source Clone » dans l'application : la cible (hors de toute scène)
 /// est dessinée à l'écran et suit ses changements, réduite par le tampon
 /// vidéo, suivie après un renommage ; elle est montrée avec le clone et

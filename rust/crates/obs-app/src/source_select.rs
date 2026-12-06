@@ -775,6 +775,7 @@ mod tests {
                 "Scène",
                 // Module réécrit (`source_clone.rs`).
                 "Source Clone",
+                "Source de sortie",
                 "Texte (GDI+)",
                 "Vidéo VLC",
                 "Obsolète",

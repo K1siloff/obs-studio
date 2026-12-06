@@ -61,6 +61,11 @@ pub fn addable() -> Vec<(&'static str, &'static str, &'static str)> {
     let mut v = ADDABLE.to_vec();
     // Modules réécrits (`obs_register_source` de leur DLL).
     v.push((crate::source_clone::ID, crate::source_clone::ID, crate::source_clone::NAME));
+    v.push((
+        crate::downstream_keyer::OUTPUT_ID,
+        crate::downstream_keyer::OUTPUT_ID,
+        crate::downstream_keyer::OUTPUT_NAME,
+    ));
     for t in crate::scripting_lua::gfx::script_types().into_iter().filter(|t| t.kind == 0) {
         v.push((t.id, t.id, t.name));
     }
@@ -556,6 +561,19 @@ impl Doc {
             return;
         }
         modules.set_obj(name, data);
+        self.coll.data.set_obj("modules", modules);
+        self.touch();
+    }
+
+    /// Clés posées à la racine de `modules` (`obs_frontend_add_save_callback`
+    /// d'un module qui écrit ses propres clés).
+    pub fn set_modules(&mut self, d: &Data) {
+        let mut modules = self.coll.data.get_obj("modules").cloned().unwrap_or_default();
+        let before = modules.clone();
+        modules.apply(d);
+        if modules == before {
+            return;
+        }
         self.coll.data.set_obj("modules", modules);
         self.touch();
     }
