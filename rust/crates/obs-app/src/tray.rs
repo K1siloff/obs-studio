@@ -5,8 +5,9 @@
 //! notification dès le démarrage) et `SysTrayMinimizeToTray` (réduire
 //! cache la fenêtre au lieu de la laisser dans la barre des tâches). Clic
 //! sur l'icône : afficher ou cacher la fenêtre (`IconActivated`) ; menu :
-//! Restaurer / Réduire, les sorties (grisées tant que le moteur de sortie
-//! n'existe pas, comme le dock Commandes), les projecteurs de l'aperçu et
+//! Restaurer / Réduire, les sorties (diffusion, enregistrement, tampon de
+//! relecture, caméra virtuelle : texte et état suivis comme dans OBS,
+//! `sysTrayStream` et suivants), les projecteurs de l'aperçu et
 //! du programme (écrans puis « Nouvelle fenêtre », `updateSysTrayProjectorMenu`)
 //! et « Quitter OBS ».
 
@@ -43,13 +44,16 @@ impl TrayCfg {
     }
 }
 
+/// Entrées des sorties : texte et entrée active, dans l'ordre du menu.
+pub type OutputItems = [(&'static str, bool); 4];
+
 /// Texte de l'entrée Restaurer / Réduire (`SystemTray`).
 pub fn show_hide_label(visible: bool) -> &'static str {
     if visible { "Réduire" } else { "Restaurer" }
 }
 
 #[cfg(windows)]
-pub use imp::{Tray, take_projector_requests};
+pub use imp::{Tray, take_output_requests, take_projector_requests};
 
 #[cfg(windows)]
 mod imp {
@@ -69,6 +73,15 @@ mod imp {
     static MINIMIZE: AtomicBool = AtomicBool::new(false);
     /// Projecteurs demandés depuis le menu, ouverts à l'image suivante.
     static REQUESTS: Mutex<Vec<(ProjKind, Option<usize>)>> = Mutex::new(Vec::new());
+    /// Entrées de sortie cliquées (0 diffusion, 1 enregistrement, 2 tampon,
+    /// 3 caméra virtuelle), traitées à l'image suivante.
+    static OUTPUT_REQUESTS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+    /// `StreamActionTriggered`, `RecordActionTriggered`,
+    /// `ReplayBufferActionTriggered`, `VirtualCamActionTriggered`.
+    pub fn take_output_requests() -> Vec<usize> {
+        OUTPUT_REQUESTS.lock().map(|mut r| std::mem::take(&mut *r)).unwrap_or_default()
+    }
 
     /// Projecteurs demandés depuis la zone de notification.
     pub fn take_projector_requests() -> Vec<(ProjKind, Option<usize>)> {
@@ -137,6 +150,7 @@ mod imp {
 
     pub struct Tray {
         icon: TrayIcon,
+        outputs: [MenuItem; 4],
         hwnd: isize,
         shown: bool,
         /// `SysTrayWhenStarted` appliqué (une seule fois).
@@ -158,7 +172,8 @@ mod imp {
                 "Démarrer le tampon de relecture",
                 "Démarrer la caméra virtuelle",
             ]
-            .map(|t| MenuItem::new(t, false, None));
+            .map(|t| MenuItem::new(t, true, None));
+            let output_ids: Vec<MenuId> = outputs.iter().map(|o| o.id().clone()).collect();
             let screens = crate::projector::screens();
             let mut ids = Vec::new();
             let preview = projector_submenu(
@@ -197,6 +212,11 @@ mod imp {
             MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
                 if e.id == sh {
                     toggle(hwnd, &c);
+                } else if let Some(i) = output_ids.iter().position(|id| *id == e.id) {
+                    if let Ok(mut r) = OUTPUT_REQUESTS.lock() {
+                        r.push(i);
+                    }
+                    c.request_repaint();
                 } else if let Some((_, req)) = ids.iter().find(|(id, _)| *id == e.id) {
                     if let Ok(mut r) = REQUESTS.lock() {
                         r.push(req.clone());
@@ -212,7 +232,7 @@ mod imp {
             SHOW_HIDE.with(|m| *m.borrow_mut() = Some(show_hide));
             obs_platform::watch_window(hwnd, on_change);
             log::info!("System tray icon created");
-            Some(Self { icon, hwnd, shown: true, started: false })
+            Some(Self { icon, outputs, hwnd, shown: true, started: false })
         }
 
         /// Bulle de la zone de notification (alertes d'obs-websocket).
@@ -222,7 +242,15 @@ mod imp {
 
         /// À chaque image : réglages appliqués (icône affichée ou non,
         /// démarrage dans la zone de notification).
-        pub fn update(&mut self, cfg: &TrayCfg) {
+        pub fn update(&mut self, cfg: &TrayCfg, outputs: &OutputItems) {
+            for (item, (text, enabled)) in self.outputs.iter().zip(outputs) {
+                if item.text() != *text {
+                    item.set_text(*text);
+                }
+                if item.is_enabled() != *enabled {
+                    item.set_enabled(*enabled);
+                }
+            }
             ENABLED.store(cfg.enabled, Ordering::Relaxed);
             MINIMIZE.store(cfg.minimize_to_tray, Ordering::Relaxed);
             if cfg.enabled != self.shown {

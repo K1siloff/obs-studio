@@ -258,6 +258,8 @@ pub struct Video {
     targets: HashMap<String, Target>,
     /// Cible de l'image des sorties, à la taille de sortie.
     outputs_target: Option<obs_video::Texture>,
+    /// Cible de la vue de la caméra virtuelle.
+    vcam_target: Option<obs_video::Texture>,
     /// Images par chemin (`None` : illisible).
     images: HashMap<String, Option<Img>>,
     /// Textes par source.
@@ -522,6 +524,16 @@ fn color_of(src: &Source) -> ((u32, u32), u32) {
     (size, get("color", dc as i64) as u32)
 }
 
+/// Ce que montre la caméra virtuelle (source de `virtualCamView`).
+pub enum ViewSrc {
+    Program,
+    /// Scène par uuid (aperçu ou scène choisie).
+    Scene(String),
+    /// Source seule par uuid.
+    Source(String),
+    Empty,
+}
+
 /// Les dessins composés avec `m` (pixels locaux → cible).
 fn transformed(nodes: Vec<Node>, m: &Affine2) -> Vec<Node> {
     nodes
@@ -572,6 +584,7 @@ impl Video {
             render_state,
             targets: HashMap::new(),
             outputs_target: None,
+            vcam_target: None,
             images: HashMap::new(),
             texts: HashMap::new(),
             next_id: 1,
@@ -1105,8 +1118,47 @@ impl Video {
     /// rendue à la taille de sortie avec l'effet de mise à l'échelle du
     /// profil (`get_scale_effect`), puis relue sans attendre le GPU.
     pub fn output_frame(&mut self, l: &Loaded, out: (u32, u32), scale_type: i64) -> obs_video::Readback {
+        let nodes = self.program_nodes(l);
+        self.output_nodes(l, nodes, out, scale_type, false)
+    }
+
+    /// Image de la caméra virtuelle (`virtualCamView`) : le programme,
+    /// une scène, ou une source seule placée au centre du canevas dans
+    /// la scène privée « vcam_source » (cadre « ajuster à l'intérieur »
+    /// à la taille du canevas) ; rien (noir) si elle n'existe plus.
+    pub fn vcam_frame(&mut self, l: &Loaded, what: &ViewSrc, out: (u32, u32), scale_type: i64) -> obs_video::Readback {
         let base = (l.base.width, l.base.height);
-        let mut nodes = self.program_nodes(l);
+        let nodes = match what {
+            ViewSrc::Program => self.program_nodes(l),
+            ViewSrc::Scene(uuid) => self.scene_by_uuid(l, uuid).unwrap_or_default(),
+            ViewSrc::Source(uuid) => match l.source(uuid).cloned() {
+                Some(src) => match self.content(l, &src, 0) {
+                    Some(((sw, sh), nodes)) if sw > 0 && sh > 0 => {
+                        let k = (base.0 as f32 / sw as f32).min(base.1 as f32 / sh as f32);
+                        let (x, y) = ((base.0 as f32 - sw as f32 * k) / 2.0, (base.1 as f32 - sh as f32 * k) / 2.0);
+                        transformed(nodes, &Affine2 { a: k, d: k, tx: x, ty: y, ..Affine2::IDENTITY })
+                    }
+                    _ => Vec::new(),
+                },
+                None => Vec::new(),
+            },
+            ViewSrc::Empty => Vec::new(),
+        };
+        self.output_nodes(l, nodes, out, scale_type, true)
+    }
+
+    /// `render_output_texture` : `nodes` au canevas, mis à la taille de
+    /// sortie, rendus dans la cible des sorties (ou de la caméra
+    /// virtuelle, qui a sa propre vue) et relus sans attendre.
+    fn output_nodes(
+        &mut self,
+        l: &Loaded,
+        mut nodes: Vec<Node>,
+        out: (u32, u32),
+        scale_type: i64,
+        vcam: bool,
+    ) -> obs_video::Readback {
+        let base = (l.base.width, l.base.height);
         if out != base {
             nodes = vec![Node::Filter(Box::new(obs_video::Filter {
                 xf: Affine2::IDENTITY,
@@ -1123,10 +1175,11 @@ impl Video {
             }))];
         }
         let (w, h) = (out.0.max(1), out.1.max(1));
-        if self.outputs_target.as_ref().is_none_or(|t| t.width != w || t.height != h) {
-            self.outputs_target = Some(self.engine.create_target(w, h));
+        let slot = if vcam { &mut self.vcam_target } else { &mut self.outputs_target };
+        if slot.as_ref().is_none_or(|t| t.width != w || t.height != h) {
+            *slot = Some(self.engine.create_target(w, h));
         }
-        let t = self.outputs_target.as_ref().expect("cible des sorties");
+        let t = slot.as_ref().expect("cible des sorties");
         self.engine.render(t, &nodes);
         self.engine.read_start(t)
     }

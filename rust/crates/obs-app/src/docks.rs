@@ -855,6 +855,7 @@ impl App {
                     }
                 }
                 self.replay_row(ui, size);
+                self.vcam_row(ui, size);
                 // Bouton coché en bleu, comme `QPushButton:checked` d'OBS.
                 let studio = egui::Button::new("Mode studio")
                     .fill(if self.studio { PRIMARY() } else { BORDER() })

@@ -13,6 +13,7 @@ pub mod remux;
 pub mod resample;
 pub mod system;
 pub mod text;
+pub mod vcam;
 
 use obs_hotkey::{Hotkeys, Key, KeyCombination, modifiers};
 

@@ -214,6 +214,11 @@ impl Doc {
         }
         // Comme `scene_save_item`, qui les réécrit à chaque fois.
         self.sync_group_backups();
+        // `SaveProjectNow` réécrit « virtual-camera » quand la sortie existe.
+        if crate::vcam::enabled() {
+            let c = crate::vcam::VCamConfig::load(&self.coll.data);
+            self.coll.data.set_obj("virtual-camera", c.to_data());
+        }
         if !self.backed_up {
             self.backed_up = true;
             if let Err(e) = backup(&self.path) {
@@ -491,6 +496,14 @@ impl Doc {
     pub fn set_preview_locked(&mut self, on: bool) {
         if self.preview_locked() != on {
             self.coll.data.set_bool("preview_locked", on);
+            self.touch();
+        }
+    }
+
+    /// Réglages de la caméra virtuelle (« virtual-camera »).
+    pub fn set_vcam(&mut self, data: Data) {
+        if self.coll.data.get_obj("virtual-camera") != Some(&data) {
+            self.coll.data.set_obj("virtual-camera", data);
             self.touch();
         }
     }

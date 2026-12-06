@@ -49,7 +49,7 @@ pub(crate) struct StreamUi {
     pub ask: Option<Ask>,
     /// Préparation en cours (`StreamingPreparing`) : plan calculé à part,
     /// l'adresse d'ingestion pouvant venir du réseau.
-    preparing: Option<Receiver<Result<StreamPlan, String>>>,
+    pub(crate) preparing: Option<Receiver<Result<StreamPlan, String>>>,
     /// Débit affiché (`UpdateBandwidth`, toutes les deux secondes).
     pub kbps: Option<f64>,
     mark: Option<(u64, Instant)>,
@@ -197,9 +197,13 @@ impl App {
         let Some(bin) = crate::outputs::bin_dir() else {
             return self.stream_fail("OBS Studio introuvable : ses DLL FFmpeg servent à encoder".into());
         };
+        // `OBS_FRONTEND_EVENT_STREAMING_STARTING`.
+        self.ws_output_state("StreamStateChanged", crate::ws_requests::out_state::STARTING);
         match Streaming::start(plan, &bin) {
             Ok(s) => {
                 log::info!("{STREAMING_START}");
+                self.ws_track.live = false;
+                self.ws_track.reconnecting = false;
                 // `RecordWhenStreaming`, `ReplayBufferWhileStreaming`.
                 let (rec, replay) =
                     (self.user_flag("RecordWhenStreaming"), self.user_flag("ReplayBufferWhileStreaming"));
@@ -229,9 +233,14 @@ impl App {
     pub(crate) fn stop_streaming(&mut self, force: bool) {
         let Some(s) = self.stream_ui.stream.as_mut() else { return };
         let force = force || !s.stats.was_live.load(Ordering::Acquire);
+        let first = !s.stopping;
         match self.video.as_ref() {
             Some(v) => s.request_stop(|r, w| v.output_read(r, w), force),
             None => s.request_stop(|_, _| None, force),
+        }
+        // `StreamStopping` / `StreamDelayStopping`.
+        if first {
+            self.ws_output_state("StreamStateChanged", crate::ws_requests::out_state::STOPPING);
         }
         // `KeepRecordingWhenStreamStops`, `KeepReplayBufferStreamStops`.
         if self.user_flag("RecordWhenStreaming") && !self.user_flag("KeepRecordingWhenStreamStops") {
@@ -249,6 +258,7 @@ impl App {
         let was_live = s.stats.was_live.load(Ordering::Acquire);
         let err = s.join();
         log::info!("{STREAMING_STOP}");
+        self.ws_output_state("StreamStateChanged", crate::ws_requests::out_state::STOPPED);
         self.stream_ui.kbps = None;
         // Arrêt demandé pendant la connexion : pas d'échec à signaler.
         if let Some(e) = err
@@ -296,6 +306,20 @@ impl App {
             }
         }
         let Some(st) = self.stream_ui.stream.as_ref().map(|s| s.stats.clone()) else { return };
+        // `StreamingStart`, puis signaux `reconnect` / `reconnect_success`.
+        if !self.ws_track.live && st.was_live.load(Ordering::Acquire) {
+            self.ws_track.live = true;
+            self.ws_output_state("StreamStateChanged", crate::ws_requests::out_state::STARTED);
+        }
+        let down = matches!(st.state(), Some(State::Reconnecting { .. } | State::Retrying { .. }));
+        if down && !self.ws_track.reconnecting {
+            self.ws_track.reconnecting = true;
+            self.ws_output_state("StreamStateChanged", crate::ws_requests::out_state::RECONNECTING);
+        }
+        if st.reconnected.load(Ordering::Acquire) && self.ws_track.reconnecting {
+            self.ws_track.reconnecting = false;
+            self.ws_output_state("StreamStateChanged", crate::ws_requests::out_state::RECONNECTED);
+        }
         if st.reconnected.swap(false, Ordering::AcqRel) {
             // `ReconnectSuccess`.
             self.stream_ui.level = None;

@@ -843,6 +843,13 @@ impl App {
                     }
                 }
                 crate::scene_hotkeys::Action::SaveReplay => self.save_replay(),
+                crate::scene_hotkeys::Action::VirtualCam(on) => {
+                    if on {
+                        self.start_vcam()
+                    } else {
+                        self.stop_vcam()
+                    }
+                }
                 crate::scene_hotkeys::Action::Transition => {
                     if self.studio {
                         self.transition();

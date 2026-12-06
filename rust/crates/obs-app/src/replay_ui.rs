@@ -82,12 +82,15 @@ impl App {
             self.replay_ui.error = Some((t.into(), m.into()));
             return;
         }
+        // `OBS_FRONTEND_EVENT_REPLAY_BUFFER_STARTING`.
+        self.ws_output_state("ReplayBufferStateChanged", crate::ws_requests::out_state::STARTING);
         let Some(bin) = replay::bin_dir() else {
             return fail(self, FAILED, "OBS Studio introuvable : ses DLL FFmpeg servent à encoder".into());
         };
         match ReplayBuffer::start(plan, &bin) {
             Ok(rb) => {
                 log::info!("{REPLAY_START}");
+                self.ws_output_state("ReplayBufferStateChanged", crate::ws_requests::out_state::STARTED);
                 self.replay_ui.rb = Some(rb);
             }
             Err(e) => fail(self, FAILED, e),
@@ -97,6 +100,7 @@ impl App {
     /// `StopReplayBuffer` puis `ReplayBufferStop`.
     pub(crate) fn stop_replay(&mut self) {
         let Some(rb) = self.replay_ui.rb.take() else { return };
+        self.ws_output_state("ReplayBufferStateChanged", crate::ws_requests::out_state::STOPPING);
         let (stats, plan) = (rb.stats.clone(), rb.plan.clone());
         let err = rb.stop();
         log::info!("{REPLAY_STOP}");
@@ -105,6 +109,7 @@ impl App {
         for path in saved {
             self.announce_replay(&path, &plan);
         }
+        self.ws_output_state("ReplayBufferStateChanged", crate::ws_requests::out_state::STOPPED);
         if let Some(e) = err {
             self.replay_ui.error = Some((
                 "Erreur d'enregistrement".into(),
@@ -124,6 +129,8 @@ impl App {
     fn announce_replay(&mut self, path: &str, p: &replay::ReplayPlan) {
         self.notify(format!("Tampon de relecture sauvegardé dans '{path}'"));
         self.replay_ui.last = Some(path.to_owned());
+        // `OBS_FRONTEND_EVENT_REPLAY_BUFFER_SAVED`.
+        self.ws_output("ReplayBufferSaved", serde_json::json!({"savedReplayPath": path}));
         // `AutoRemux` : conteneur gardé pour un fMP4 / fMOV, MOV pour
         // ProRes, MP4 sinon ; rien si le fichier est déjà le résultat.
         let auto =

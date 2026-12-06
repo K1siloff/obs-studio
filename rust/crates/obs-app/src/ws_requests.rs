@@ -122,6 +122,9 @@ pub const REQUESTS: &[&str] = &[
     "SetSceneItemBlendMode",
     // Sorties
     "GetVirtualCamStatus",
+    "ToggleVirtualCam",
+    "StartVirtualCam",
+    "StopVirtualCam",
     "GetReplayBufferStatus",
     "ToggleReplayBuffer",
     "StartReplayBuffer",
@@ -684,6 +687,35 @@ impl App {
     }
 
     /// Requêtes du tampon de relecture (`RequestHandler_Outputs.cpp`).
+    /// Requêtes de la caméra virtuelle (`RequestHandler_Outputs.cpp`).
+    fn ws_vcam(&mut self, kind: &str) -> R<Reply> {
+        if !self.vcam_enabled() {
+            return Err(Reply::err(status::INVALID_RESOURCE_STATE, "VirtualCam is not available."));
+        }
+        let active = self.vcam_active();
+        match kind {
+            "GetVirtualCamStatus" => Ok(Reply::data(json!({"outputActive": active}))),
+            "ToggleVirtualCam" => {
+                if active {
+                    self.stop_vcam()
+                } else {
+                    self.start_vcam()
+                }
+                Ok(Reply::data(json!({"outputActive": !active})))
+            }
+            "StartVirtualCam" if active => Err(Reply::code(status::OUTPUT_RUNNING)),
+            "StartVirtualCam" => {
+                self.start_vcam();
+                Ok(Reply::ok())
+            }
+            _ if !active => Err(Reply::code(status::OUTPUT_NOT_RUNNING)),
+            _ => {
+                self.stop_vcam();
+                Ok(Reply::ok())
+            }
+        }
+    }
+
     fn ws_replay(&mut self, kind: &str) -> R<Reply> {
         if !self.replay_available() && !self.replay_active() {
             return Err(Reply::err(status::INVALID_RESOURCE_STATE, "Replay buffer is not available."));
@@ -924,8 +956,9 @@ impl App {
                 .ws_item(req, SceneFilter::SceneOrGroup)
                 .map(|(_, it, _)| Reply::data(json!({"sceneItemBlendMode": blend_name(it.blend_type)}))),
             "SetSceneItemBlendMode" => self.ws_set_blend(req),
-            // Ce programme n'a ni caméra virtuelle ni tampon de relecture.
-            "GetVirtualCamStatus" => Err(Reply::err(status::INVALID_RESOURCE_STATE, "VirtualCam is not available.")),
+            "GetVirtualCamStatus" | "ToggleVirtualCam" | "StartVirtualCam" | "StopVirtualCam" => {
+                self.ws_vcam(req.kind.as_str())
+            }
             "GetReplayBufferStatus"
             | "ToggleReplayBuffer"
             | "StartReplayBuffer"
@@ -2192,6 +2225,52 @@ impl App {
 
 // ------------------------------------------------------------ événements
 
+/// États d'une sortie (`ObsOutputState`).
+pub(crate) mod out_state {
+    pub const STARTING: &str = "OBS_WEBSOCKET_OUTPUT_STARTING";
+    pub const STARTED: &str = "OBS_WEBSOCKET_OUTPUT_STARTED";
+    pub const STOPPING: &str = "OBS_WEBSOCKET_OUTPUT_STOPPING";
+    pub const STOPPED: &str = "OBS_WEBSOCKET_OUTPUT_STOPPED";
+    pub const RECONNECTING: &str = "OBS_WEBSOCKET_OUTPUT_RECONNECTING";
+    pub const RECONNECTED: &str = "OBS_WEBSOCKET_OUTPUT_RECONNECTED";
+    pub const PAUSED: &str = "OBS_WEBSOCKET_OUTPUT_PAUSED";
+    pub const RESUMED: &str = "OBS_WEBSOCKET_OUTPUT_RESUMED";
+}
+
+/// Suivi des sorties entre deux images.
+#[derive(Default)]
+pub(crate) struct OutputTrack {
+    pub live: bool,
+    pub reconnecting: bool,
+    pub files: usize,
+}
+
+impl App {
+    /// `OnEvent` d'une sortie : l'événement part à la fin de l'image (ou
+    /// avant la réponse de la requête qui l'a causé).
+    pub(crate) fn ws_output(&mut self, kind: &'static str, data: Value) {
+        if self.ws.is_some() {
+            self.ws_out.push((kind, data));
+        }
+    }
+
+    /// `Handle*StateChanged` : `outputActive` selon l'état
+    /// (`GetOutputStateActive`).
+    pub(crate) fn ws_output_state(&mut self, kind: &'static str, state: &'static str) {
+        use out_state::*;
+        let active = matches!(state, STARTED | RECONNECTED | RESUMED);
+        self.ws_output(kind, json!({"outputActive": active, "outputState": state}));
+    }
+
+    /// `HandleRecordStateChanged` : chemin du fichier au démarrage et à
+    /// l'arrêt, `null` sinon.
+    pub(crate) fn ws_record_state(&mut self, state: &'static str, path: Option<&str>) {
+        use out_state::*;
+        let active = matches!(state, STARTED | RESUMED);
+        self.ws_output("RecordStateChanged", json!({"outputActive": active, "outputState": state, "outputPath": path}));
+    }
+}
+
 /// État observé d'une image à l'autre.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WsState {
@@ -2433,6 +2512,10 @@ impl App {
 
     /// Compare l'état à celui de l'image précédente et prévient les clients.
     fn ws_events(&mut self) {
+        let out = std::mem::take(&mut self.ws_out);
+        if !out.is_empty() {
+            self.ws_send(out.into_iter().map(|(k, d)| (sub::OUTPUTS, k, d)).collect());
+        }
         let Some(server) = self.ws.as_ref() else { return };
         if !server.wants(sub::ALL) {
             self.ws_prev = None;

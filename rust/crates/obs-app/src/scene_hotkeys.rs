@@ -49,6 +49,8 @@ pub(crate) enum Action {
     Replay(bool),
     /// `ReplayBufferSave`.
     SaveReplay,
+    /// `StartVirtualCam` / `StopVirtualCam`.
+    VirtualCam(bool),
 }
 
 /// Actions média (`obs_source_media_*`).
@@ -269,6 +271,7 @@ const PAUSE: [&str; 2] = ["OBSBasic.PauseRecording", "OBSBasic.UnpauseRecording"
 const SPLIT: &str = "OBSBasic.SplitFile";
 const REPLAY: [&str; 2] = ["OBSBasic.StartReplayBuffer", "OBSBasic.StopReplayBuffer"];
 const SAVE_REPLAY: &str = "OBSBasic.SaveReplayBuffer";
+const VCAM: [&str; 2] = ["OBSBasic.StartVirtualCam", "OBSBasic.StopVirtualCam"];
 /// `QuickTransitions.HotkeyName` (`%1` : texte du bouton).
 const QUICK: &str = "Transition rapide : %1";
 
@@ -278,9 +281,9 @@ fn ini_bindings(ini: Option<&Config>, name: &str) -> Option<DataArray> {
     Data::from_json(json).ok()?.get_array("bindings").cloned()
 }
 
-/// Raccourcis de l'interface qui ont une action dans ce logiciel. Les
-/// autres d'OBS (tampon de relecture, caméra virtuelle…)
-/// attendent leurs sorties : ils ne sont pas proposés.
+/// Raccourcis de l'interface (`InitHotkeys`) : diffusion, enregistrement,
+/// tampon de relecture, caméra virtuelle (quand elle existe), mode studio,
+/// transitions.
 pub(crate) struct FrontendHotkeys {
     hotkeys: Arc<Hotkeys>,
     studio: PairId,
@@ -297,6 +300,10 @@ pub(crate) struct FrontendHotkeys {
     save_replay: HotkeyId,
     /// Tampon de relecture actif, vu par le fil des raccourcis.
     pub replay_state: Arc<AtomicBool>,
+    /// Paire de la caméra virtuelle (`vcamEnabled` seulement).
+    vcam: Option<PairId>,
+    /// Caméra virtuelle active, vue par le fil des raccourcis.
+    pub vcam_state: Arc<AtomicBool>,
     /// État de l'enregistrement vu par le fil des raccourcis : actif,
     /// pausable, en pause (conditions de `MAKE_CALLBACK`).
     pub rec_state: Arc<[AtomicBool; 3]>,
@@ -309,7 +316,7 @@ pub(crate) struct FrontendHotkeys {
 }
 
 impl FrontendHotkeys {
-    pub fn new(hk: &Arc<Hotkeys>, queue: &Queue, studio_on: bool, ini: Option<&Config>) -> Self {
+    pub fn new(hk: &Arc<Hotkeys>, queue: &Queue, studio_on: bool, vcam_on: bool, ini: Option<&Config>) -> Self {
         // Ordre d'`InitHotkeys` : diffusion, arrêt immédiat, enregistrement,
         // pause, fractionnement, puis mode studio et transition.
         let stream_state: Arc<[AtomicBool; 2]> = Arc::new(Default::default());
@@ -413,6 +420,26 @@ impl FrontendHotkeys {
         if let Some(a) = ini_bindings(ini, SAVE_REPLAY).or_else(legacy) {
             hk.load(save_replay, &a);
         }
+        let vcam_state = Arc::new(AtomicBool::new(false));
+        let vcam = vcam_on.then(|| {
+            let on_vcam = |want: bool| -> PairFn {
+                let (q, st) = (queue.clone(), vcam_state.clone());
+                Arc::new(move |_, _, pressed| {
+                    if !pressed || st.load(Ordering::SeqCst) == want {
+                        return false;
+                    }
+                    push(&q, Action::VirtualCam(want));
+                    true
+                })
+            };
+            let p = hk.register_pair_frontend(
+                VCAM,
+                ["Démarrer la caméra virtuelle", "Arrêter la caméra virtuelle"],
+                [on_vcam(true), on_vcam(false)],
+            );
+            hk.pair_load(p, ini_bindings(ini, VCAM[0]).as_ref(), ini_bindings(ini, VCAM[1]).as_ref());
+            p
+        });
         let flag = Arc::new(AtomicBool::new(studio_on));
         let f = |on: bool| -> PairFn {
             let (q, flag) = (queue.clone(), flag.clone());
@@ -457,6 +484,8 @@ impl FrontendHotkeys {
             replay,
             save_replay,
             replay_state,
+            vcam,
+            vcam_state,
             rec_state,
             studio_on: flag,
             queue: queue.clone(),
@@ -520,6 +549,9 @@ impl FrontendHotkeys {
         ids.push(self.split);
         ids.extend(self.hotkeys.pair(self.replay).map(|p| p.id.to_vec()).unwrap_or_default());
         ids.push(self.save_replay);
+        if let Some(v) = self.vcam {
+            ids.extend(self.hotkeys.pair(v).map(|p| p.id.to_vec()).unwrap_or_default());
+        }
         ids.extend(self.hotkeys.pair(self.studio).map(|p| p.id.to_vec()).unwrap_or_default());
         ids.push(self.transition);
         ids.extend(self.quick.iter().map(|(_, i)| *i));
@@ -556,6 +588,9 @@ impl Drop for FrontendHotkeys {
         self.hotkeys.unregister(self.split);
         self.hotkeys.unregister_pair(self.replay);
         self.hotkeys.unregister(self.save_replay);
+        if let Some(v) = self.vcam {
+            self.hotkeys.unregister_pair(v);
+        }
         for (_, id) in &self.quick {
             self.hotkeys.unregister(*id);
         }
@@ -639,7 +674,7 @@ OBSBasic.Transition={\"bindings\":[{\"key\":\"OBS_KEY_F6\"}]}
         );
         let hk = Arc::new(Hotkeys::new(None));
         let q: Queue = Arc::default();
-        let f = FrontendHotkeys::new(&hk, &q, false, Some(&ini));
+        let f = FrontendHotkeys::new(&hk, &q, false, false, Some(&ini));
         let desc: Vec<String> = f.ids().iter().map(|&i| hk.info(i).unwrap().description.to_string()).collect();
         assert_eq!(
             desc,
@@ -660,6 +695,15 @@ OBSBasic.Transition={\"bindings\":[{\"key\":\"OBS_KEY_F6\"}]}
                 "Transition"
             ]
         );
+        // Caméra virtuelle installée : sa paire suit la sauvegarde de la
+        // relecture (`vcamHotkeys`).
+        let hk2 = Arc::new(Hotkeys::new(None));
+        let f2 = FrontendHotkeys::new(&hk2, &q, false, true, Some(&ini));
+        let names: Vec<String> = f2.ids().iter().map(|&i| hk2.info(i).unwrap().name.to_string()).collect();
+        let at = names.iter().position(|n| n == "OBSBasic.SaveReplayBuffer").unwrap();
+        assert_eq!(names[at + 1..at + 3], ["OBSBasic.StartVirtualCam", "OBSBasic.StopVirtualCam"]);
+        drop(f2);
+        assert!(hk2.hotkeys().is_empty());
         // L'ancien nom vaut pour les deux membres : F5 alterne.
         let press = |k: Key| {
             hk.query(|_| false);

@@ -88,6 +88,8 @@ mod tray;
 #[cfg(test)]
 mod ui_tests;
 mod updates;
+mod vcam;
+mod vcam_ui;
 mod video;
 mod view;
 mod widgets;
@@ -376,6 +378,11 @@ struct App {
     ws_cfg: ws_server::Config,
     /// État de l'image précédente, pour les événements.
     ws_prev: Option<ws_requests::WsState>,
+    /// Événements des sorties en attente (`OnEvent` → obs-websocket).
+    ws_out: Vec<(&'static str, serde_json::Value)>,
+    /// Suivi des sorties pour leurs événements : diffusion en direct, en
+    /// reconnexion ; fichiers d'enregistrement déjà annoncés.
+    ws_track: ws_requests::OutputTrack,
     /// Images rendues depuis le démarrage (`GetStats`).
     ws_frames: u64,
     /// Dernier envoi d'`InputVolumeMeters` (toutes les 50 ms).
@@ -478,6 +485,7 @@ struct App {
     rec_ui: recording_ui::RecUi,
     stream_ui: streaming_ui::StreamUi,
     replay_ui: replay_ui::ReplayUi,
+    vcam_ui: vcam_ui::VcamUi,
     monitor: monitor::Monitor,
 }
 
@@ -657,6 +665,8 @@ impl App {
             ws: None,
             ws_cfg: ws_server::Config::default(),
             ws_prev: None,
+            ws_out: Vec::new(),
+            ws_track: ws_requests::OutputTrack::default(),
             ws_frames: 0,
             ws_meter_at: None,
             ws_builtin_uuids: None,
@@ -729,6 +739,7 @@ impl App {
             rec_ui: recording_ui::RecUi::default(),
             stream_ui: streaming_ui::StreamUi::default(),
             replay_ui: replay_ui::ReplayUi::default(),
+            vcam_ui: vcam_ui::VcamUi::default(),
             monitor: monitor::Monitor::default(),
         };
         app.snapping = xform::snapping(app.dir.as_deref());
@@ -931,8 +942,13 @@ impl App {
     pub(crate) fn load_frontend_hotkeys(&mut self) {
         self.frontend_hk = None;
         let ini = self.profile_ini().and_then(|p| obs_config::Config::open(p, obs_config::OpenType::Existing).ok());
-        self.frontend_hk =
-            Some(scene_hotkeys::FrontendHotkeys::new(&self.hotkeys, &self.hk_queue, self.studio, ini.as_ref()));
+        self.frontend_hk = Some(scene_hotkeys::FrontendHotkeys::new(
+            &self.hotkeys,
+            &self.hk_queue,
+            self.studio,
+            vcam::enabled(),
+            ini.as_ref(),
+        ));
         self.sync_quick_hotkeys();
     }
 
@@ -1277,12 +1293,24 @@ impl eframe::App for App {
         self.recording_tick(&ctx);
         self.streaming_tick(&ctx);
         self.replay_tick(&ctx);
+        self.vcam_tick(&ctx);
         self.run_fades(now);
         self.hide_from_capture(now);
         self.scene_switcher_tick(&ctx, now);
         #[cfg(windows)]
-        if let Some(t) = self.tray.as_mut() {
-            t.update(&self.tray_cfg);
+        if self.tray.is_some() {
+            let outs = self.tray_outputs();
+            for i in tray::take_output_requests() {
+                match i {
+                    0 => self.stream_clicked(),
+                    1 => self.record_clicked(),
+                    2 => self.replay_clicked(),
+                    _ => self.vcam_clicked(),
+                }
+            }
+            if let Some(t) = self.tray.as_mut() {
+                t.update(&self.tray_cfg, &outs);
+            }
         }
         for s in &mut self.strips {
             s.tick(now, dt, decay);
@@ -1425,6 +1453,7 @@ impl eframe::App for App {
         self.recording_dialogs(&ctx);
         self.streaming_dialogs(&ctx);
         self.replay_dialogs(&ctx);
+        self.vcam_dialogs(&ctx);
         self.sync_audio();
         self.run_hotkey_actions();
         // Requêtes et événements d'obs-websocket.

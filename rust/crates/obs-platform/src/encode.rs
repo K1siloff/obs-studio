@@ -1814,11 +1814,24 @@ mod tests {
     #[test]
     fn diffusion_srt_locale() {
         let Some(bin) = bin() else { return };
-        let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let b = bin.clone();
-        let listen = format!("srt://127.0.0.1:{port}?mode=listener&listen_timeout=10000000");
-        let rx = std::thread::spawn(move || probe_with(&b, &listen, &[]));
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        // Écouteur sur un port libre ; s'il n'a pas pu s'ouvrir (port pris
+        // entre-temps), un autre port.
+        let listener = || {
+            let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let b = bin.clone();
+            let listen = format!("srt://127.0.0.1:{port}?mode=listener&listen_timeout=10000000");
+            let rx = std::thread::spawn(move || probe_with(&b, &listen, &[]));
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            (port, rx)
+        };
+        let (mut port, mut rx) = listener();
+        for _ in 0..5 {
+            if !rx.is_finished() {
+                break;
+            }
+            eprintln!("écouteur SRT fermé (flux reçu : {:?})", rx.join().map(|r| r.is_some()));
+            (port, rx) = listener();
+        }
         let url = format!("srt://127.0.0.1:{port}");
         let spec = Spec {
             url: url.clone(),
@@ -1839,7 +1852,20 @@ mod tests {
         let (mut enc, streams) = Encoder::open(&bin, &spec).unwrap();
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let io = vec![("streamid".to_owned(), "cle".to_owned())];
-        let mut mux = Muxer::open(&bin, &streams, &url, Some("mpegts"), "", &io, cancel).unwrap();
+        // L'écouteur peut tarder à s'ouvrir quand la machine est chargée :
+        // quelques tentatives avant d'échouer.
+        let mut tries = 0;
+        let mut mux = loop {
+            match Muxer::open(&bin, &streams, &url, Some("mpegts"), "", &io, cancel.clone()) {
+                Ok(m) => break m,
+                Err(e) if tries < 10 => {
+                    tries += 1;
+                    eprintln!("connexion SRT, nouvel essai : {e}");
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                }
+                Err(e) => panic!("{e}"),
+            }
+        };
         let img = vec![90u8; 64 * 64 * 4];
         for i in 0..60 {
             enc.video(&img, 64, 64, i).unwrap();
@@ -1901,20 +1927,31 @@ mod tests {
     #[test]
     fn diffusion_rist_locale() {
         let Some(bin) = bin() else { return };
-        let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        // librist : port pair.
-        let port = port & !1;
-        let b = bin.clone();
-        let listen = format!("rist://@127.0.0.1:{port}");
-        let rx = std::thread::spawn(move || {
-            // Sans connexion, pas de fin de flux : la lecture s'arrête au
-            // premier silence de deux secondes.
-            probe_with(&b, &listen, &[("secret", "cle-de-test"), ("encryption", "128"), ("rw_timeout", "2000000")])
-        });
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        let io = vec![("secret".to_owned(), "cle-de-test".to_owned()), ("encryption".to_owned(), "128".to_owned())];
-        envoi_local(&bin, &format!("rist://127.0.0.1:{port}"), "mpegts", &io);
-        let (fmt, got) = rx.join().unwrap().expect("réception");
+        // RIST passe par UDP sans connexion : un écouteur qui n'a pas pu
+        // ouvrir son port (pris entre-temps, ou son voisin RTCP) ne reçoit
+        // rien ; l'essai recommence alors sur d'autres ports.
+        let mut last = None;
+        for _ in 0..3 {
+            let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            // librist : port pair.
+            let port = port & !1;
+            let b = bin.clone();
+            let listen = format!("rist://@127.0.0.1:{port}");
+            let rx = std::thread::spawn(move || {
+                // Sans connexion, pas de fin de flux : la lecture s'arrête au
+                // premier silence de deux secondes.
+                probe_with(&b, &listen, &[("secret", "cle-de-test"), ("encryption", "128"), ("rw_timeout", "2000000")])
+            });
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let io = vec![("secret".to_owned(), "cle-de-test".to_owned()), ("encryption".to_owned(), "128".to_owned())];
+            envoi_local(&bin, &format!("rist://127.0.0.1:{port}"), "mpegts", &io);
+            last = rx.join().unwrap();
+            if last.as_ref().is_some_and(|(_, got)| got.iter().any(|(n, c)| n == "h264" && *c >= 50)) {
+                break;
+            }
+            eprintln!("RIST : rien reçu sur le port {port}, nouvel essai");
+        }
+        let (fmt, got) = last.expect("réception");
         assert_eq!(fmt, "mpegts");
         let v = got.iter().find(|(n, _)| n == "h264").expect("vidéo reçue");
         assert!(v.1 >= 50, "{got:?}");

@@ -102,6 +102,8 @@ impl App {
             self.rec_ui.error = Some((NO_SPACE.0.into(), NO_SPACE.1.into()));
             return;
         }
+        // `OBS_FRONTEND_EVENT_RECORDING_STARTING`.
+        self.ws_record_state(crate::ws_requests::out_state::STARTING, None);
         let Some(bin) = outputs::bin_dir() else {
             return fail(self, "OBS Studio introuvable : ses DLL FFmpeg servent à encoder".into());
         };
@@ -109,6 +111,9 @@ impl App {
             Ok(r) => {
                 log::info!("==== Recording Start ===============================================");
                 log::info!("Writing file '{}'", r.plan.spec.url);
+                let url = r.plan.spec.url.clone();
+                self.ws_record_state(crate::ws_requests::out_state::STARTED, Some(&url));
+                self.ws_track.files = r.stats.files.lock().map_or(0, |f| f.len()).max(1);
                 self.rec_ui.rec = Some(r);
                 self.rec_ui.last_disk = Some(Instant::now());
                 self.rec_ui.kbps = 0.0;
@@ -121,11 +126,16 @@ impl App {
     /// `StopRecording` puis `RecordingStop` : message, conversion.
     pub(crate) fn stop_recording(&mut self) {
         let Some(rec) = self.rec_ui.rec.take() else { return };
+        // `RecordStopping`.
+        self.ws_record_state(crate::ws_requests::out_state::STOPPING, None);
+        let first = rec.plan.spec.url.clone();
         let res = match self.video.as_ref() {
             Some(v) => rec.stop(|r, w| v.output_read(r, w)),
             None => rec.stop(|_, _| None),
         };
         log::info!("==== Recording Stop ================================================");
+        let path = res.files.last().cloned().unwrap_or(first);
+        self.ws_record_state(crate::ws_requests::out_state::STOPPED, Some(&path));
         if let Some(e) = res.error {
             self.rec_ui.error = Some((
                 "Erreur d'enregistrement".into(),
@@ -183,6 +193,8 @@ impl App {
             let on = !r.is_paused();
             r.set_paused(on);
             log::info!("{}", if on { "Recording paused" } else { "Recording unpaused" });
+            use crate::ws_requests::out_state::{PAUSED, RESUMED};
+            self.ws_record_state(if on { PAUSED } else { RESUMED }, None);
         }
     }
 
@@ -236,6 +248,16 @@ impl App {
                 r.push_frame(rb, pts);
             }
             r.flush(|rb, w| v.output_read(rb, w), false);
+        }
+        // Signal `file_changed` (fractionnement) : `RecordFileChanged`.
+        let files = self.rec_ui.rec.as_ref().map(|r| r.stats.files.lock().map(|f| f.clone()).unwrap_or_default());
+        if let Some(files) = files
+            && files.len() > self.ws_track.files
+        {
+            self.ws_track.files = files.len();
+            if let Some(next) = files.last() {
+                self.ws_output("RecordFileChanged", serde_json::json!({"newOutputPath": next}));
+            }
         }
         let failed = self.rec_ui.rec.as_ref().is_some_and(Recording::failed);
         if failed {

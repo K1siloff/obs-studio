@@ -4272,3 +4272,241 @@ fn tampon_de_relecture_reel() {
     }
     assert!(mp4.exists(), "{mp4:?}");
 }
+
+/// Caméra virtuelle de bout en bout : le dock la démarre, le programme
+/// (source couleur grise D1 sur tout le canevas) arrive en NV12 dans la
+/// file que lit le filtre DirectShow d'OBS ; les réglages passent à la
+/// scène B (vide : noir) avec redémarrage, rangés dans la collection.
+/// La file de la caméra virtuelle est unique sur la machine.
+#[cfg(windows)]
+static VCAM: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(windows)]
+#[test]
+fn camera_virtuelle_reelle() {
+    use obs_platform::vcam::{QueueState, VideoQueueReader};
+    let _seul = VCAM.lock().unwrap_or_else(|e| e.into_inner());
+    // Une autre application (OBS) tient la file : rien à vérifier ici.
+    if VideoQueueReader::open().is_some() {
+        eprintln!("file de la caméra virtuelle déjà tenue : test sauté");
+        return;
+    }
+    crate::vcam::set_enabled(true);
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(
+        prof.join("basic.ini"),
+        "[General]
+Name=Essai
+
+[Video]
+BaseCX=320
+BaseCY=180
+OutputCX=160
+OutputCY=90
+FPSCommon=30
+",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]
+SceneCollection=Essai
+SceneCollectionFile=Essai
+Profile=Essai
+ProfileDir=Essai
+",
+    )
+    .unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    h.get_by_label("Démarrer la caméra virtuelle").click();
+    h.run_steps(1);
+    assert!(h.state().vcam_active(), "{:?}", h.state().vcam_ui.error);
+    // Menu de la zone de notification : l'entrée suit l'état.
+    let tray = h.state().tray_outputs();
+    assert_eq!(tray[3], ("Arrêter la caméra virtuelle", true));
+    assert_eq!(tray[0], ("Commencer le streaming", true));
+    let mut r = VideoQueueReader::open().expect("file créée");
+    // 30 i/s : intervalle de 333 333 × 100 ns.
+    assert_eq!(r.info(), (160, 90, 333_333));
+    let wait_frame = |h: &mut Harness<'static, App>, r: &mut VideoQueueReader, y: u8| {
+        let t0 = std::time::Instant::now();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            h.run_steps(1);
+            if r.state() == QueueState::Ready
+                && let Some((_, img)) = r.read()
+                && img[..160 * 90].iter().all(|&v| v == y)
+            {
+                return img;
+            }
+            assert!(t0.elapsed().as_secs() < 10, "image attendue : Y = {y}");
+        }
+    };
+    // Gris D1 en BT.709 plage limitée : Y = 16 + 219 × 209 / 255 → 195.
+    let img = wait_frame(&mut h, &mut r, 195);
+    assert!(img[160 * 90..].iter().all(|&v| v == 128), "chroma neutre");
+    // Une vraie application lit la caméra par DirectShow (« OBS Virtual
+    // Camera », le filtre installé avec OBS) : FFmpeg reçoit le gris.
+    let ffmpeg = std::env::var_os("PATH")
+        .and_then(|p| std::env::split_paths(&p).map(|d| d.join("ffmpeg.exe")).find(|p| p.is_file()));
+    if let Some(ffmpeg) = ffmpeg {
+        let cap = std::thread::spawn(move || {
+            std::process::Command::new(ffmpeg)
+                .args(["-hide_banner", "-loglevel", "error", "-f", "dshow", "-video_size", "160x90"])
+                .args(["-pixel_format", "nv12", "-i", "video=OBS Virtual Camera", "-frames:v", "2"])
+                .args(["-f", "rawvideo", "-pix_fmt", "nv12", "-"])
+                .output()
+                .expect("ffmpeg")
+        });
+        let t0 = std::time::Instant::now();
+        while !cap.is_finished() {
+            assert!(t0.elapsed().as_secs() < 20, "ffmpeg bloqué");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            h.run_steps(1);
+        }
+        let out = cap.join().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let frame = 160 * 90 * 3 / 2;
+        assert_eq!(out.stdout.len(), frame * 2);
+        let last = &out.stdout[frame..];
+        assert!(last[..160 * 90].iter().all(|&v| v == 195), "luminance reçue par DirectShow");
+        assert!(last[160 * 90..].iter().all(|&v| v == 128), "chroma reçue par DirectShow");
+    }
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    // Réglages : Scène « B ». Le type quitte le programme : avertissement
+    // puis redémarrage.
+    h.state_mut().open_vcam_config();
+    {
+        let d = h.state_mut().vcam_ui.dialog.as_mut().unwrap();
+        d.kind = crate::vcam::VCamType::Scene;
+        d.selection = "B".into();
+    }
+    h.run_steps(2);
+    assert!(h.query_by_label("La caméra virtuelle sera redémarrée pour appliquer cette modification").is_some());
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT2") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("OK").click();
+    h.run_steps(1);
+    assert!(!h.state().vcam_active(), "arrêtée avant le redémarrage");
+    // Le lecteur voit l'arrêt et ferme la file, comme le filtre DirectShow
+    // (sinon la file reste tenue et le redémarrage échoue, comme dans OBS).
+    assert_eq!(r.state(), QueueState::Stopping);
+    drop(r);
+    let t0 = std::time::Instant::now();
+    while !h.state().vcam_active() {
+        assert!(t0.elapsed().as_secs() < 5, "redémarrage : {:?}", h.state().vcam_ui.error);
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        h.run_steps(1);
+    }
+    let mut r = VideoQueueReader::open().expect("file recréée");
+    // Scène vide : noir, Y = 16.
+    wait_frame(&mut h, &mut r, 16);
+    let c = saved(&mut h, &dir);
+    assert_eq!(c.data.get_obj("virtual-camera").unwrap().to_json(), r#"{"type2":1,"scene":"B"}"#);
+    h.get_by_label("Arrêter la caméra virtuelle").click();
+    h.run_steps(1);
+    assert!(!h.state().vcam_active());
+    assert_eq!(r.state(), QueueState::Stopping);
+}
+
+/// Caméra virtuelle pilotée par un vrai client obs-websocket : requêtes,
+/// codes d'état et `VirtualcamStateChanged` avant la réponse, comme les
+/// signaux d'OBS.
+#[cfg(windows)]
+#[test]
+fn camera_virtuelle_par_websocket() {
+    use crate::ws_server as ws;
+    use serde_json::json;
+    let _seul = VCAM.lock().unwrap_or_else(|e| e.into_inner());
+    if obs_platform::vcam::VideoQueueReader::open().is_some() {
+        eprintln!("file de la caméra virtuelle déjà tenue : test sauté");
+        return;
+    }
+    crate::vcam::set_enabled(true);
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(
+        prof.join("basic.ini"),
+        "[General]
+Name=Essai
+
+[Video]
+BaseCX=320
+BaseCY=180
+",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]
+SceneCollection=Essai
+SceneCollectionFile=Essai
+Profile=Essai
+ProfileDir=Essai
+",
+    )
+    .unwrap();
+    let mut h = harness(&dir);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let cfg = ws::Config {
+        server_enabled: true,
+        server_port: port,
+        auth_required: false,
+        ipv4_only: true,
+        ..ws::Config::default()
+    };
+    let server = ws::Server::start(&cfg, None).unwrap();
+    server.set_ready(true);
+    h.state_mut().ws = Some(server);
+    let client = std::thread::spawn(move || {
+        let mut c = ws_connect(port);
+        let _hello = ws_read(&mut c);
+        ws_send(&mut c, json!({"op": 1, "d": {"rpcVersion": 1}}));
+        let mut seen = Vec::new();
+        ws_until(&mut c, 2, &mut seen);
+        let req = |c: &mut WsClient, kind: &str, seen: &mut Vec<serde_json::Value>| {
+            seen.clear();
+            ws_send(c, json!({"op": 6, "d": {"requestType": kind, "requestId": kind}}));
+            ws_until(c, 7, seen)["d"].clone()
+        };
+        let event = |seen: &[serde_json::Value]| {
+            seen.iter().find(|m| m["op"] == 5 && m["d"]["eventType"] == "VirtualcamStateChanged").cloned()
+        };
+        let r = req(&mut c, "GetVirtualCamStatus", &mut seen);
+        assert_eq!(r["responseData"]["outputActive"], false);
+        assert_eq!(req(&mut c, "StopVirtualCam", &mut seen)["requestStatus"]["code"], 501);
+        let r = req(&mut c, "StartVirtualCam", &mut seen);
+        assert_eq!(r["requestStatus"]["code"], 100);
+        let e = event(&seen).expect("événement de démarrage");
+        assert_eq!(e["d"]["eventIntent"], 1 << 6);
+        assert_eq!(e["d"]["eventData"], json!({"outputActive": true, "outputState": "OBS_WEBSOCKET_OUTPUT_STARTED"}));
+        assert_eq!(req(&mut c, "GetVirtualCamStatus", &mut seen)["responseData"]["outputActive"], true);
+        assert_eq!(req(&mut c, "StartVirtualCam", &mut seen)["requestStatus"]["code"], 500);
+        let r = req(&mut c, "ToggleVirtualCam", &mut seen);
+        assert_eq!(r["responseData"]["outputActive"], false);
+        let e = event(&seen).expect("événement d'arrêt");
+        assert_eq!(e["d"]["eventData"]["outputState"], "OBS_WEBSOCKET_OUTPUT_STOPPED");
+        assert_eq!(e["d"]["eventData"]["outputActive"], false);
+        c.close(None).ok();
+    });
+    let start = std::time::Instant::now();
+    while !client.is_finished() {
+        assert!(start.elapsed().as_secs() < 30, "client bloqué");
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    client.join().unwrap();
+    assert!(!h.state().vcam_active());
+}
