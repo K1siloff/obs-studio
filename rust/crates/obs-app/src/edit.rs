@@ -30,6 +30,15 @@ pub enum Cmd {
     /// Ouvrir un projecteur : sur l'écran donné, sinon en fenêtre.
     OpenProjector(crate::projector::ProjKind, Option<usize>),
     AddScene,
+    /// Créer le canevas vertical (et sa première scène).
+    AddVerticalCanvas,
+    /// Supprimer un canevas de plus et ses scènes.
+    RemoveCanvas(String),
+    /// Taille d'un canevas de plus.
+    CanvasSize(String, obs_scene::Canvas),
+    /// Afficher dans l'aperçu les scènes d'un canevas de plus (`None` :
+    /// le principal).
+    ShowCanvas(Option<String>),
     DuplicateScene(String),
     RemoveScene(String),
     MoveScene(String, Move),
@@ -277,11 +286,43 @@ impl App {
         let mut nests = false;
         let changed = match cmd {
             Cmd::AddScene => {
-                let name = doc.add_scene("Scène", Some(&scene));
-                log::info!("User added scene '{name}'");
-                pick = Some(name.clone());
-                self.start_rename_scene = Some(name);
+                let name = match doc.canvas_of_scene(&scene) {
+                    Some(c) => doc.add_canvas_scene(&c, "Scène verticale", Some(&scene)),
+                    None => Some(doc.add_scene("Scène", Some(&scene))),
+                };
+                match name {
+                    Some(name) => {
+                        log::info!("User added scene '{name}'");
+                        pick = Some(name.clone());
+                        self.start_rename_scene = Some(name);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            Cmd::AddVerticalCanvas => {
+                let (_, name) = doc.add_vertical_canvas();
+                log::info!("User added vertical canvas with scene '{name}'");
+                pick = Some(name);
+                self.layout.show_right(crate::layout::Dock::Vertical);
                 true
+            }
+            Cmd::RemoveCanvas(uuid) => doc.remove_canvas(&uuid),
+            Cmd::CanvasSize(uuid, size) => doc.set_canvas_size(&uuid, size),
+            Cmd::ShowCanvas(canvas) => {
+                let to = match &canvas {
+                    Some(c) => doc.canvases().into_iter().find(|i| i.uuid == *c).map(|i| {
+                        let list = doc.list_of_canvas(c);
+                        if list.contains(&i.current_scene) {
+                            i.current_scene
+                        } else {
+                            list.first().cloned().unwrap_or_default()
+                        }
+                    }),
+                    None => Some(doc.coll.current_scene().to_owned()),
+                };
+                pick = to.filter(|n| !n.is_empty());
+                false
             }
             Cmd::DuplicateScene(name) => match doc.duplicate_scene(&name) {
                 Some(n) => {
@@ -292,7 +333,7 @@ impl App {
                 None => false,
             },
             Cmd::RemoveScene(name) => {
-                if doc.coll.scene_order().len() <= 1 {
+                if doc.list_len(&name) <= 1 {
                     self.notify("La dernière scène ne peut pas être supprimée.");
                     false
                 } else {
@@ -803,8 +844,12 @@ impl App {
                 ui.set_min_width(240.0);
                 // `autoConfigure` (inactif pendant une sortie, `OnActivate`),
                 // `actionOpenPluginManager`, puis les outils des modules.
-                let active =
-                    self.streaming_active() || self.recording_active() || self.replay_active() || self.vcam_active();
+                let active = self.streaming_active()
+                    || self.recording_active()
+                    || self.replay_active()
+                    || self.vcam_active()
+                    || self.vertical_recording_active()
+                    || self.vertical_streaming_active();
                 if ui.add_enabled(!active, egui::Button::new("Assistant de configuration automatique")).clicked() {
                     self.open_autoconfig();
                     ui.close();

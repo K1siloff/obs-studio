@@ -1345,7 +1345,9 @@ impl App {
     /// programme ; sinon elle devient la scène affichée.
     fn ws_set_program(&mut self, req: &Request) -> R<Reply> {
         let s = self.ws_scene(req, SceneFilter::SceneOnly)?;
-        if self.studio {
+        // Scène du canevas vertical : elle passe en sortie de celui-ci.
+        let vertical = self.loaded.as_ref().is_ok_and(|l| l.canvas_of(&s.s.name).is_some());
+        if self.studio && !vertical {
             self.program = s.s.name.clone();
             log::info!("User switched Program to scene '{}'", self.program);
             if let Some(d) = self.doc.as_mut() {

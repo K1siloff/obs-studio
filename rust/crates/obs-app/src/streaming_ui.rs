@@ -214,6 +214,7 @@ impl App {
                         log::info!("Multistream to {} ({})", x.name, x.protocol);
                     }
                 }
+                let vplan = (!s.plan.vertical.is_empty()).then(|| s.plan.clone());
                 let ui = &mut self.stream_ui;
                 ui.stream = Some(s);
                 ui.kbps = None;
@@ -223,6 +224,9 @@ impl App {
                 ui.level = None;
                 ui.last_congestion = 0.0;
                 ui.congestion.clear();
+                if let Some(p) = vplan {
+                    self.start_vertical_stream(&p);
+                }
                 if rec {
                     self.start_recording();
                 }
@@ -244,6 +248,7 @@ impl App {
             Some(v) => s.request_stop(|r, w| v.output_read(r, w), force),
             None => s.request_stop(|_, _| None, force),
         }
+        self.stop_vertical_stream(force);
         // `StreamStopping` / `StreamDelayStopping`.
         if first {
             self.ws_output_state("StreamStateChanged", crate::ws_requests::out_state::STOPPING);

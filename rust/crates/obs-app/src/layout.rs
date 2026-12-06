@@ -28,12 +28,14 @@ pub enum Dock {
     Stats,
     Chat,
     Events,
+    /// Sortie du canevas vertical.
+    Vertical,
     /// Dock Internet personnalisé (identifiant de son uuid).
     Browser(u64),
 }
 
 impl Dock {
-    pub const ALL: [Dock; 9] = [
+    pub const ALL: [Dock; 10] = [
         Dock::Preview,
         Dock::Scenes,
         Dock::Sources,
@@ -43,6 +45,7 @@ impl Dock {
         Dock::Stats,
         Dock::Chat,
         Dock::Events,
+        Dock::Vertical,
     ];
 
     pub fn title(self) -> &'static str {
@@ -56,6 +59,7 @@ impl Dock {
             Dock::Stats => "Statistiques",
             Dock::Chat => "Chat",
             Dock::Events => "Activité",
+            Dock::Vertical => "Vertical",
             Dock::Browser(_) => "Dock Internet",
         }
     }
@@ -71,6 +75,7 @@ impl Dock {
             Dock::Stats => icon::CHART_LINE,
             Dock::Chat => icon::CHATS_CIRCLE,
             Dock::Events => icon::BELL_RINGING,
+            Dock::Vertical => icon::DEVICE_MOBILE,
             Dock::Browser(_) => icon::GLOBE,
         }
     }
@@ -82,6 +87,7 @@ impl Dock {
             Dock::Stats => Vec2::new(900.0, 640.0),
             Dock::Mixer => Vec2::new(460.0, 520.0),
             Dock::Chat | Dock::Events => Vec2::new(400.0, 640.0),
+            Dock::Vertical => Vec2::new(380.0, 760.0),
             // `dock->resize(460, 600)`
             Dock::Browser(_) => Vec2::new(460.0, 600.0),
             _ => Vec2::new(380.0, 460.0),
@@ -637,6 +643,7 @@ impl App {
                 Dock::Stats => self.stats_page(ui),
                 Dock::Chat => self.chat.chat_ui(ui),
                 Dock::Events => self.chat.events_ui(ui),
+                Dock::Vertical => self.vertical_dock(ui),
                 Dock::Browser(id) => self.browser_dock_ui(ui, id),
             }
         });

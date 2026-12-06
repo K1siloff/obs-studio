@@ -223,6 +223,12 @@ impl App {
             Err(_) => (1920, 1080),
         };
         let output = self.profile.as_ref().map_or(base, |p| p.output);
+        // Scène du canevas vertical : sa taille, sans mise à l'échelle.
+        if let Ok(l) = &self.loaded
+            && let Some((c, _)) = l.canvas_of(&self.scene)
+        {
+            return ((c.size.width, c.size.height), (c.size.width, c.size.height));
+        }
         (base, output)
     }
 

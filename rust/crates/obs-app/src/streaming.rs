@@ -77,6 +77,9 @@ pub struct StreamPlan {
     pub encoder_priority: bool,
     /// Multistream : autres plateformes servies par les mêmes encodeurs.
     pub extras: Vec<crate::multistream::Extra>,
+    /// Multistream depuis le canevas vertical : un encodeur à part, à sa
+    /// taille.
+    pub vertical: Vec<crate::multistream::Extra>,
 }
 
 /// Encodeurs d'OBS qui renseignent `packet->priority`.
@@ -419,7 +422,10 @@ pub fn plan(
         akbps = 160;
     }
     let tgt = target(&protocol, &server, &key, auth.as_ref().map(|(u, p)| (u.as_str(), p.as_str())), keyint_sec)?;
-    let extras = crate::multistream::resolve(&crate::multistream::load(profile_dir), &catalog, keyint_sec);
+    let (vertical, extras): (Vec<_>, Vec<_>) =
+        crate::multistream::resolve(&crate::multistream::load(profile_dir), &catalog, keyint_sec)
+            .into_iter()
+            .partition(|x| x.vertical);
     let delay_on = c.get_bool("Output", "DelayEnable");
     let delay = if delay_on {
         Duration::from_secs(
@@ -469,6 +475,7 @@ pub fn plan(
         service: if s.kind == Kind::Common { s.service.clone() } else { protocol.clone() },
         encoder_priority: sets_priority(&vid),
         extras,
+        vertical,
     })
 }
 
@@ -1578,6 +1585,7 @@ ABitrate=128
             service: "RTMP".into(),
             encoder_priority: false,
             extras: Vec::new(),
+            vertical: Vec::new(),
         };
         let mut s = Streaming::start_test(plan, &bin).unwrap();
         let img = Arc::new(vec![128u8; 320 * 240 * 4]);

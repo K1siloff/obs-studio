@@ -28,6 +28,9 @@ pub struct Destination {
     /// Serveur choisi dans la liste du service, ou adresse saisie.
     pub server: String,
     pub key: String,
+    /// Envoyée depuis le canevas vertical de la collection (sinon le
+    /// programme principal).
+    pub vertical: bool,
 }
 
 fn b64() -> base64::engine::GeneralPurpose {
@@ -48,6 +51,7 @@ pub fn load(profile_dir: &Path) -> Vec<Destination> {
                     enabled: d.get("enabled").and_then(Value::as_bool).unwrap_or(true),
                     service: s(d, "service"),
                     server: s(d, "server"),
+                    vertical: s(d, "canvas") == "vertical",
                     key: b64()
                         .decode(s(d, "key_dpapi"))
                         .ok()
@@ -80,6 +84,7 @@ pub fn save(profile_dir: &Path, list: &[Destination]) -> std::io::Result<()> {
         };
         out.push(json!({
             "name": d.name, "enabled": d.enabled, "service": d.service, "server": d.server, "key_dpapi": key,
+            "canvas": if d.vertical { "vertical" } else { "main" },
         }));
     }
     let text = serde_json::to_string_pretty(&json!({ "destinations": out })).map_err(std::io::Error::other)?;
@@ -118,6 +123,8 @@ pub fn label(d: &Destination) -> String {
 pub struct Extra {
     pub name: String,
     pub target: Result<Target, String>,
+    /// Depuis le canevas vertical.
+    pub vertical: bool,
 }
 
 /// Connexions des destinations actives, résolues comme le service
@@ -148,7 +155,7 @@ pub fn resolve(list: &[Destination], catalog: &Catalog, keyint_sec: i64) -> Vec<
                 }
                 target(&protocol, &url, &key, auth.as_ref().map(|(u, p)| (u.as_str(), p.as_str())), keyint_sec)
             })();
-            Extra { name, target }
+            Extra { name, target, vertical: d.vertical }
         })
         .collect()
 }
@@ -170,6 +177,7 @@ mod tests {
                 service: CUSTOM.into(),
                 server: "rtmp://a.rtmp.youtube.com/live2".into(),
                 key: "cle-secrete-123".into(),
+                vertical: false,
             },
             Destination { name: String::new(), enabled: false, service: "Twitch".into(), ..Default::default() },
         ];
@@ -192,6 +200,7 @@ mod tests {
                 service: CUSTOM.into(),
                 server: "rtmps://live.exemple.net/app".into(),
                 key: "k".into(),
+                vertical: false,
             },
             Destination { name: "Coupée".into(), enabled: false, ..Default::default() },
             Destination { name: "Vide".into(), enabled: true, service: CUSTOM.into(), ..Default::default() },

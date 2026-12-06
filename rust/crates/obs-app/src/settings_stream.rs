@@ -915,7 +915,9 @@ fn multistream_group(ui: &mut egui::Ui, f: &mut StreamForm) {
         ui.label(
             RichText::new(
                 "Diffusez en même temps sur d'autres plateformes. L'image est encodée une seule fois avec les \
-                 réglages du service principal, puis envoyée à chacune : prévoyez le débit montant pour toutes.",
+                 réglages du service principal, puis envoyée à chacune : prévoyez le débit montant pour toutes. \
+                 Une destination « Verticale » reçoit le canevas vertical de la collection (dock Vertical), \
+                 encodée à part à sa taille.",
             )
             .small()
             .color(ICON()),
@@ -1027,6 +1029,24 @@ fn multistream_group(ui: &mut egui::Ui, f: &mut StreamForm) {
                             ui.end_row();
                             label(ui, "Clé de stream", was.is_none_or(|w| w.key != d.key));
                             secret(ui, &mut d.key, &mut f.multi_shown[i], &format!("Clé de la destination {n}"));
+                            ui.end_row();
+                            label(ui, "Image", was.is_none_or(|w| w.vertical != d.vertical));
+                            ui.horizontal(|ui| {
+                                for (v, text) in [(false, "Horizontale (programme)"), (true, "Verticale")] {
+                                    let r = ui.radio(d.vertical == v, text);
+                                    r.widget_info(|| {
+                                        egui::WidgetInfo::selected(
+                                            egui::Role::RadioButton,
+                                            true,
+                                            d.vertical == v,
+                                            format!("Image {} de la destination {n}", text.to_lowercase()),
+                                        )
+                                    });
+                                    if r.clicked() {
+                                        d.vertical = v;
+                                    }
+                                }
+                            });
                             ui.end_row();
                         },
                     );

@@ -22,10 +22,15 @@ impl Doc {
         if src.is_group() {
             return None;
         }
-        let base = self.base();
-        let canvas = parent.canvas(base);
+        let main = self.base();
+        let canvas = parent.canvas(main);
+        // Le groupe vit sur le canevas de sa scène (`obs_scene_insert_group`).
+        let base = parent.canvas_size.unwrap_or(main);
         let name = self.unique_name("Groupe");
         let mut d = self.new_source_data(&name, "group", "group");
+        if let Some(c) = &src.canvas_uuid {
+            d.set_string("canvas_uuid", c);
+        }
         let uuid = d.get_string("uuid").to_owned();
 
         // `obs_scene_add_internal` : nouvel élément en haut à gauche.
@@ -62,9 +67,9 @@ impl Doc {
         let guuid = gi.source_uuid.clone();
         let Some((_, _, gname)) = self.kinds().get(&guuid).cloned() else { return false };
         let Some((gsrc, content)) = self.read_scene(&gname) else { return false };
-        let base = self.base();
+        let main = self.base();
         let mut after = parent.clone();
-        let moved = group::ungroup(&mut after, parent.canvas(base), base, id, &content);
+        let moved = group::ungroup(&mut after, parent.canvas(main), content.canvas(main), id, &content);
         self.new_step();
         self.begin("Dissocier");
         self.edit_scene_with(None, scene, |s, _| *s = after);
@@ -106,7 +111,7 @@ impl Doc {
             let mut after = scene.clone();
             for item in after.items.iter_mut().filter(|i| i.is_group) {
                 if let Some((_, g)) = scenes.iter().find(|(s, _)| s.uuid == item.source_uuid) {
-                    item.group_backups = group::group_backups(item, scene.canvas(base), g, base);
+                    item.group_backups = group::group_backups(item, scene.canvas(base), g, g.canvas(base));
                 }
             }
             if after == *scene {

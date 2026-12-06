@@ -40,6 +40,9 @@ pub struct Scene {
     /// Contenu d'un groupe : ses éléments se placent sur le canevas
     /// principal, pas sur la taille du groupe (`get_scene_dimensions`).
     pub is_group: bool,
+    /// Taille du canevas de la scène quand ce n'est pas le principal
+    /// (`canvas_uuid`, OBS 31+) ; pas enregistrée dans la scène.
+    pub canvas_size: Option<Canvas>,
 }
 
 impl Scene {
@@ -73,6 +76,7 @@ impl Scene {
             id_counter: if settings.has_user_value("id_counter") { settings.get_int("id_counter") } else { 0 },
             custom_size,
             is_group,
+            canvas_size: None,
         };
         let canvas = scene.canvas(base);
 
@@ -99,14 +103,15 @@ impl Scene {
     }
 
     /// Canevas où se placent les éléments (`get_scene_dimensions`) : celui
-    /// de la scène, ou le canevas principal pour un groupe.
+    /// de la scène, ou le canevas du groupe (le principal sans canevas).
     pub fn canvas(&self, base: Canvas) -> Canvas {
-        if self.is_group { base } else { self.size(base) }
+        if self.is_group { self.canvas_size.unwrap_or(base) } else { self.size(base) }
     }
 
-    /// Taille de la scène, celle de sa source (`scene_getwidth`).
+    /// Taille de la scène, celle de sa source (`scene_getwidth`) : la sienne,
+    /// sinon celle de son canevas.
     pub fn size(&self, base: Canvas) -> Canvas {
-        self.custom_size.unwrap_or(base)
+        self.custom_size.or(self.canvas_size).unwrap_or(base)
     }
 
     /// `scene_save` : met à jour les réglages en place.

@@ -113,6 +113,7 @@ mod ui_tests;
 mod updates;
 mod vcam;
 mod vcam_ui;
+mod vertical;
 mod video;
 mod view;
 mod vst_filter;
@@ -568,6 +569,8 @@ struct App {
     /// Enregistrement en cours et ses boîtes.
     rec_ui: recording_ui::RecUi,
     stream_ui: streaming_ui::StreamUi,
+    /// Sorties du canevas vertical.
+    vertical: vertical::VerticalUi,
     replay_ui: replay_ui::ReplayUi,
     vcam_ui: vcam_ui::VcamUi,
     media_ctl: media_ui::MediaCtl,
@@ -849,6 +852,7 @@ impl App {
             ctx_dialog: None,
             rec_ui: recording_ui::RecUi::default(),
             stream_ui: streaming_ui::StreamUi::default(),
+            vertical: vertical::VerticalUi::default(),
             replay_ui: replay_ui::ReplayUi::default(),
             vcam_ui: vcam_ui::VcamUi::default(),
             media_ctl: media_ui::MediaCtl::default(),
@@ -1027,10 +1031,18 @@ impl App {
         let Some(d) = &self.doc else { return };
         let l = Loaded::from_collection(&d.coll, d.base());
         if l.scene(&self.scene).is_none() {
-            self.scene = l.order.first().cloned().unwrap_or_default();
+            self.scene = if l.order.contains(&l.current_scene) {
+                l.current_scene.clone()
+            } else {
+                l.order.first().cloned().unwrap_or_default()
+            };
         }
-        if l.scene(&self.program).is_none() {
-            self.program = self.scene.clone();
+        if l.scene(&self.program).is_none() || l.canvas_of(&self.program).is_some() {
+            self.program = if l.canvas_of(&self.scene).is_none() {
+                self.scene.clone()
+            } else {
+                l.order.iter().find(|n| **n == l.current_scene).or(l.order.first()).cloned().unwrap_or_default()
+            };
         }
         if let Some(u) = &self.selected
             && l.source(u).is_none()
@@ -1205,6 +1217,18 @@ impl App {
 
     /// Choisit une scène : hors mode studio, elle passe aussi au programme.
     fn pick_scene(&mut self, name: String) {
+        // Scène du canevas vertical : elle passe en sortie de celui-ci (en
+        // coupure) et s'édite dans l'aperçu ; le programme principal ne
+        // bouge pas.
+        if let Some(canvas) = self.doc.as_ref().and_then(|d| d.canvas_of_scene(&name)) {
+            self.scene = name;
+            self.selected = None;
+            if let Some(d) = self.doc.as_mut() {
+                d.set_canvas_scene(&canvas, &self.scene);
+            }
+            self.refresh();
+            return;
+        }
         if !self.studio {
             self.program = name.clone();
         }
@@ -1530,6 +1554,7 @@ impl eframe::App for App {
         }
         self.recording_tick(&ctx);
         self.streaming_tick(&ctx);
+        self.vertical_tick(&ctx);
         self.replay_tick(&ctx);
         self.vcam_tick(&ctx);
         self.media_tick();
@@ -1805,6 +1830,7 @@ impl eframe::App for App {
 impl Drop for App {
     /// Les modifications en attente sont écrites avant de fermer.
     fn drop(&mut self) {
+        self.stop_vertical_recording();
         self.vst_save();
         if let Some(d) = self.doc.as_mut() {
             d.save_now();

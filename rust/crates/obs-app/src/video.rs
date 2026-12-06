@@ -265,6 +265,8 @@ pub struct Video {
     outputs_target: Option<obs_video::Texture>,
     /// Cible de la vue de la caméra virtuelle.
     vcam_target: Option<obs_video::Texture>,
+    /// Cible des sorties d'un canevas de plus (vertical).
+    canvas_target: Option<obs_video::Texture>,
     /// Images par chemin (`None` : illisible).
     images: HashMap<String, Option<Img>>,
     /// Textes par source.
@@ -345,6 +347,14 @@ pub struct Video {
 
 /// `RESET_INTERVAL_SEC` : délai entre deux essais de duplication.
 const RESET_INTERVAL_SEC: f32 = 3.0;
+
+/// Cible GPU d'une sortie : chacune a la sienne, relue à part.
+#[derive(Clone, Copy)]
+enum OutTarget {
+    Outputs,
+    Vcam,
+    Canvas,
+}
 
 /// Une capture d'écran (`struct duplicator_capture`, méthode DXGI).
 #[derive(Default)]
@@ -1273,6 +1283,7 @@ impl Video {
             targets: HashMap::new(),
             outputs_target: None,
             vcam_target: None,
+            canvas_target: None,
             images: HashMap::new(),
             texts: HashMap::new(),
             next_id: 1,
@@ -1852,7 +1863,47 @@ impl Video {
         let (uuid, scene) = (s.uuid.clone(), scene.clone());
         let canvas = scene.canvas(l.base);
         let nodes = self.scene_nodes(l, &uuid, &scene, canvas, 0);
-        self.draw(ctx, name, (l.base.width, l.base.height), &nodes)
+        // Une scène d'un canevas de plus se voit à la taille de celui-ci.
+        let size = scene.canvas_size.unwrap_or(l.base);
+        self.draw(ctx, name, (size.width, size.height), &nodes)
+    }
+
+    /// Ce que sort un canevas de plus : sa scène en cours (coupure, sans
+    /// transition), à sa taille.
+    fn canvas_nodes(&mut self, l: &Loaded, canvas: &str) -> Option<(obs_scene::Canvas, Vec<Node>)> {
+        let (info, names) = l.canvas(canvas)?;
+        let size = info.size;
+        let name =
+            if names.contains(&info.current_scene) { info.current_scene.clone() } else { names.first()?.clone() };
+        let (s, scene) = l.scene(&name)?;
+        let (uuid, scene) = (s.uuid.clone(), scene.clone());
+        Some((size, self.scene_nodes(l, &uuid, &scene, scene.canvas(l.base), 0)))
+    }
+
+    /// Sortie d'un canevas de plus, pour son dock.
+    pub fn canvas_output(&mut self, ctx: &egui::Context, l: &Loaded, canvas: &str) -> Option<egui::TextureId> {
+        let key = format!("\u{0}canevas {canvas}");
+        if let Some(id) = self.fresh(&key) {
+            return Some(id);
+        }
+        let (size, nodes) = self.canvas_nodes(l, canvas)?;
+        self.draw(ctx, &key, (size.width, size.height), &nodes)
+    }
+
+    /// Image d'un canevas de plus pour ses sorties (enregistrement et
+    /// stream verticaux), avec l'enregistrement sélectif comme le principal.
+    pub fn canvas_frame(
+        &mut self,
+        l: &Loaded,
+        canvas: &str,
+        out: (u32, u32),
+        scale_type: i64,
+        kind: crate::selective::Output,
+    ) -> obs_video::Readback {
+        self.render_for = Some(kind);
+        let (size, nodes) = self.canvas_nodes(l, canvas).unwrap_or((obs_scene::Canvas::new(out.0, out.1), Vec::new()));
+        self.render_for = None;
+        self.output_nodes_at(size, nodes, out, scale_type, OutTarget::Canvas)
     }
 
     /// Dessins d'une scène par uuid, au canevas de base.
@@ -1962,12 +2013,23 @@ impl Video {
     fn output_nodes(
         &mut self,
         l: &Loaded,
-        mut nodes: Vec<Node>,
+        nodes: Vec<Node>,
         out: (u32, u32),
         scale_type: i64,
         vcam: bool,
     ) -> obs_video::Readback {
-        let base = (l.base.width, l.base.height);
+        self.output_nodes_at(l.base, nodes, out, scale_type, if vcam { OutTarget::Vcam } else { OutTarget::Outputs })
+    }
+
+    fn output_nodes_at(
+        &mut self,
+        canvas: obs_scene::Canvas,
+        mut nodes: Vec<Node>,
+        out: (u32, u32),
+        scale_type: i64,
+        which: OutTarget,
+    ) -> obs_video::Readback {
+        let base = (canvas.width, canvas.height);
         if out != base {
             nodes = vec![Node::Filter(Box::new(obs_video::Filter {
                 xf: Affine2::IDENTITY,
@@ -1984,7 +2046,11 @@ impl Video {
             }))];
         }
         let (w, h) = (out.0.max(1), out.1.max(1));
-        let slot = if vcam { &mut self.vcam_target } else { &mut self.outputs_target };
+        let slot = match which {
+            OutTarget::Outputs => &mut self.outputs_target,
+            OutTarget::Vcam => &mut self.vcam_target,
+            OutTarget::Canvas => &mut self.canvas_target,
+        };
         if slot.as_ref().is_none_or(|t| t.width != w || t.height != h) {
             *slot = Some(self.engine.create_target(w, h));
         }
@@ -2688,6 +2754,18 @@ impl Video {
                         walk(l, sc, None, 0, &mut out);
                     }
                 }
+            }
+        }
+        // Canevas de plus qui activent leurs sources (`ACTIVATE`) : la scène
+        // qu'ils sortent.
+        for (info, names) in &l.canvases {
+            if info.flags & obs_scene::canvas_flags::ACTIVATE == 0 {
+                continue;
+            }
+            let name = if names.contains(&info.current_scene) { Some(&info.current_scene) } else { names.first() };
+            if let Some((s, sc)) = name.and_then(|n| l.scene(n)) {
+                out.insert(s.uuid.clone());
+                walk(l, sc, None, 0, &mut out);
             }
         }
         out

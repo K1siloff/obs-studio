@@ -440,6 +440,7 @@ impl Tester {
                 scale_type: canvas.scale_type,
                 encoder_priority: false,
                 extras: Vec::new(),
+                vertical: Vec::new(),
                 mix: 0,
                 canvas: canvas.clone(),
                 delay: Duration::ZERO,
@@ -1362,7 +1363,12 @@ fn combo(ui: &mut egui::Ui, id: &str, label: &str, items: &[String], current: us
 impl App {
     /// Outils > Assistant de configuration automatique.
     pub(crate) fn open_autoconfig(&mut self) {
-        if self.autoconfig.is_some() || self.streaming_active() || self.recording_active() || self.replay_active() {
+        if self.autoconfig.is_some()
+            || self.streaming_active()
+            || self.recording_active()
+            || self.replay_active()
+            || self.vertical_recording_active()
+        {
             return;
         }
         let Some(ini) = self.profile_ini() else {

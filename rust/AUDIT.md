@@ -107,7 +107,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Fenêtre Transformer | Fait | position, rotation, taille, alignement, type et alignement du cadre, rognage, réinitialiser |
 | Mode studio : aperçu et programme côte à côte | Fait | |
 | Mode studio : transition rendue | Fait | TransitionToScene : copie privée (dupliquer la scène / les sources), échange des scènes, transition forcée par scène, blocage pendant une transition ; testé |
-| Canevas vertical (deuxième canevas) | Absent | |
+| Canevas vertical (deuxième canevas) | Fait | Canevas d'OBS 31+ (`canvases` de la collection, `canvas_uuid` des scènes et des groupes, drapeaux `PROGRAM`) : créé depuis le dock « Vertical » ou le menu de la liste des scènes, 1080×1920 par défaut (720×1280, 1440×2560, 2160×3840 au menu), taille, ordre des scènes et scène en sortie rangés à côté de l'entrée d'OBS, qui relit et réenregistre le canevas et ses scènes. Ses scènes sont hors de la liste principale (`obs_enum_scenes`) : la bascule Horizontal / Vertical de la liste les montre, et l'aperçu les édite à la taille du canevas (glisser, aimantation, zoom, groupes, positions relatives au canevas) ; elles ne passent jamais au programme principal (mode studio, WebSocket). Le canevas active ses sources et sort sa scène en coupure ; supprimer le canevas retire ses scènes et les sources qui n'étaient qu'à lui, avec annulation. Vérifié : rendu à sa taille pixel par pixel, programme principal inchangé |
 | Multivue | Fait | `multiview.rs` : les dix dispositions de `MultiviewLayout` avec les mesures de `Multiview.cpp` (cases, bordures de 6 px, couleurs : programme rouge, aperçu vert en mode studio, fond gris), scènes dans l'ordre sauf « Afficher dans la multivue » décoché, étiquettes centrées (taille `h / 9.81`), zones sûres sur l'aperçu (`MultiviewDrawAreas`), noms (`MultiviewDrawNames`) ; clic sur une scène = aperçu (`MultiviewMouseSwitch`), double-clic en mode studio = programme (`TransitionOnDoubleClick`). Vérifié sur le vrai programme |
 | Zoom de l'aperçu | Fait | voir Mise à l'échelle de l'aperçu |
 | Clic droit dans l'aperçu, Activer l'aperçu | Fait | menu de `CreateSourcePopupMenu` : Ajouter une source, Activer l'aperçu (grisé en mode studio), Verrouiller la prévisualisation, Mise à l'échelle de l'aperçu, puis le menu de l'élément sous le clic (choisi au passage). Aperçu désactivé : message d'OBS, clic droit pour le rallumer, rangé dans `PreviewEnabled` de user.ini. « Ouvrir le projecteur pour la Prévisualisation » (écrans, « Nouvelle fenêtre ») et, avec une source choisie, son projecteur. |
@@ -231,7 +231,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Disposition de l'éditeur modifiable | Fait | dispositions + détachement |
 | Fenêtre « Passer en direct » (titre, catégorie, plateformes) | Absent | |
 | Multistream (plusieurs plateformes en même temps) | Fait | Paramètres > Stream, section « Multistream » (`multistream.rs`) : destinations de plus (service de la liste d'OBS avec ses serveurs, ou adresse saisie RTMP, RTMPS, SRT, RIST), clé masquée, chacune activable ; rangées dans `multistream.json` du profil, clés chiffrées par DPAPI. En direct, l'image est encodée une fois et chaque plateforme a sa file, ses pertes et ses reconnexions (`streaming.rs`) : une destination en échec est signalée et n'arrête pas les autres ; pastille d'état par plateforme dans la barre d'état. Essayé avec deux serveurs RTMP locaux qui reçoivent H.264 et AAC. Les limites du service principal (débit maximal) s'appliquent à tous. |
-| Double sortie horizontale / verticale | Absent | |
+| Double sortie horizontale / verticale | Fait | Dock « Vertical » (`vertical.rs`) : la sortie du canevas, sa scène, son enregistrement (fichier « … (vertical).mkv » avec les réglages d'enregistrement du profil, à la taille du canevas). Une destination du Multistream peut être « Verticale » : elle part du canevas vertical avec son propre encodeur à sa taille (réglages du stream principal), démarre et s'arrête avec le stream, et les suivantes partagent son image ; échecs signalés sans couper l'horizontal. Enregistrement sélectif appliqué aussi. Essayé : fichier vertical 720×1280 relu, deux serveurs RTMP locaux reçoivent l'horizontal et le vertical en H.264 + AAC |
 | Enregistrement sélectif | Fait | Clic droit d'une source > « Visible dans » : Stream et enregistrement, Stream seulement, Enregistrement seulement (`selective.rs`, avec son étape d'annulation) ; rangé dans les réglages privés de l'élément, qu'OBS garde. Le moteur rend le programme à part pour chaque sortie : le stream sans les éléments réservés à l'enregistrement, l'enregistrement et le tampon de relecture sans ceux réservés au stream ; l'aperçu, les projecteurs et la caméra virtuelle montrent tout. Icône dans la liste des sources. Vérifié pixel par pixel sur le rendu de chaque sortie. |
 | Alertes (boîte d'alertes) | Absent | |
 | Widgets : objectifs, liste d'événements, chat à l'écran, compteur, crédits, roue, mur d'emotes | Absent | |
@@ -315,20 +315,20 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 1. Fenêtre principale et menus | 30 | 0 | 1 | 31 |
 | 2. Bloc Scènes | 10 | 0 | 0 | 10 |
 | 3. Bloc Sources | 17 | 0 | 0 | 17 |
-| 4. Aperçu et éditeur | 15 | 0 | 1 | 16 |
+| 4. Aperçu et éditeur | 16 | 0 | 0 | 16 |
 | 5. Audio | 16 | 1 | 0 | 17 |
 | 6. Transitions | 5 | 0 | 0 | 5 |
 | 7. Commandes et sorties | 7 | 2 | 1 | 10 |
 | 8. Paramètres | 10 | 0 | 0 | 10 |
 | 9. Fenêtres et dialogues d'OBS | 16 | 0 | 1 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 14 | 0 | 2 | 16 |
-| 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 5 | 0 | 8 | 13 |
+| 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 6 | 0 | 7 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 3 | 12 | 16 |
 | 13. Fond (fiabilité, distribution) | 8 | 0 | 3 | 11 |
 | 14. Motion design | 18 | 0 | 0 | 18 |
-| **Ensemble** | **172** | **6** | **29** | **207** |
+| **Ensemble** | **174** | **6** | **27** | **207** |
 
-Sur 207 fonctions : 172 faites (83 %), 6 partielles (3 %), 29 absentes (14 %).
+Sur 207 fonctions : 174 faites (84 %), 6 partielles (3 %), 27 absentes (13 %).
 
 ## Ordre de travail
 

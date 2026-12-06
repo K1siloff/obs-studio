@@ -22,7 +22,10 @@ impl App {
         output: bool,
     ) -> Option<Affine2> {
         let Ok(l) = &self.loaded else { return None };
-        let base = l.base;
+        // Une scène du canevas vertical s'édite à sa taille, et montre
+        // ce qu'elle est (pas le programme principal).
+        let base = l.scene_canvas(scene_name);
+        let output = output && l.canvas_of(scene_name).is_none();
         let canvas = if interactive {
             // L'aperçu suit la mise à l'échelle choisie (`ResizePreview`) ;
             // la zone vaut la vue d'OBS moins sa marge `PREVIEW_EDGE_SIZE`.
@@ -173,12 +176,16 @@ impl App {
         let zoom_rect = Rect::from_min_max(Pos2::new(full.left(), area.bottom()), full.max);
         let side = Rect::from_min_max(Pos2::new(area.right(), full.top()), Pos2::new(full.right(), area.bottom()));
         let (scene, program) = (self.scene.clone(), self.program.clone());
+        // Scène du canevas vertical : un seul aperçu, le mode studio reste
+        // celui du programme principal.
+        let vertical = self.loaded.as_ref().is_ok_and(|l| l.canvas_of(&scene).is_some());
+        let studio = self.studio && !vertical;
 
         // Le cadre rendu ne sert plus qu'au dessin ; la barre n'en a pas besoin.
-        let _frame = if !self.studio && !self.view.preview {
+        let _frame = if !studio && !self.view.preview {
             self.preview_disabled(ui, area);
             None
-        } else if self.studio {
+        } else if studio {
             // Côte à côte, ou l'un au-dessus de l'autre (`StudioPortraitLayout`).
             let mid = if self.general.studio.portrait { 190.0 } else { 170.0 };
             let opts = self.general.studio;
@@ -257,7 +264,7 @@ impl App {
             let ink = Color32::from_rgb(0xe1, 0xe1, 0xe1);
             let g = painter.layout_no_wrap(text, text_font(12.0), ink);
             let r = Rect::from_min_size(
-                Pos2::new(avail.right() - g.size().x - 34.0, avail.top() + (if self.studio { 4.0 } else { 22.0 })),
+                Pos2::new(avail.right() - g.size().x - 34.0, avail.top() + (if studio { 4.0 } else { 22.0 })),
                 g.size() + egui::vec2(14.0, 8.0),
             );
             painter.rect_filled(r, 4.0, Color32::from_rgba_unmultiplied(9, 22, 29, 210));
@@ -267,7 +274,7 @@ impl App {
             );
         }
 
-        if self.studio || self.view.preview {
+        if studio || self.view.preview {
             self.zoom_bar(ui, zoom_rect, side);
         }
         if bar > 0.0 {
@@ -340,7 +347,8 @@ impl App {
             }
             group_rot = g.rot;
         }
-        let base = (l.base.width, l.base.height);
+        let base = l.scene_canvas(&self.scene);
+        let base = (base.width, base.height);
         let spacers = g::spacers(&item, &frame, group_rot, base, self.zoom.amount);
         g::draw_spacers(painter, &spacers, canvas, crate::a11y::colors().selection);
     }

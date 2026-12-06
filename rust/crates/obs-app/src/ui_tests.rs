@@ -7420,6 +7420,7 @@ fn multistream_reel() {
                 service: CUSTOM.into(),
                 server: second.clone(),
                 key: "cle2".into(),
+                vertical: false,
             },
             Destination { name: "Cassée".into(), enabled: true, service: CUSTOM.into(), ..Default::default() },
             Destination {
@@ -7428,6 +7429,7 @@ fn multistream_reel() {
                 service: CUSTOM.into(),
                 server: "rtmp://127.0.0.1:1/x".into(),
                 key: "k".into(),
+                vertical: false,
             },
         ],
     )
@@ -7636,4 +7638,240 @@ fn enregistrement_selectif() {
     h.run_steps(3);
     let rouge = item(&saved(&mut h, &dir), "A", "Rouge");
     assert_eq!(crate::selective::of(&rouge), crate::selective::Only::Stream);
+}
+
+/// Canevas vertical de bout en bout : créé depuis son dock (scène
+/// « Scène verticale », hors de la liste principale), passé en 720×1280
+/// par le menu, une source posée dessus ; le moteur rend sa sortie à sa
+/// taille sans toucher au programme principal ; l'enregistrement vertical
+/// écrit un fichier à part à cette taille ; une destination « Verticale »
+/// du multistream reçoit le canevas pendant le stream ; la liste revient
+/// à l'horizontal ; supprimer le canevas s'annule.
+#[test]
+fn canevas_vertical_reel() {
+    let Some(bin) = crate::outputs::bin_dir() else {
+        eprintln!("OBS introuvable : test sauté");
+        return;
+    };
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    let rec = dir.join("videos");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::create_dir_all(&rec).unwrap();
+    std::fs::write(
+        prof.join("basic.ini"),
+        format!(
+            "[General]\nName=Essai\n\n[Video]\nBaseCX=320\nBaseCY=180\nOutputCX=160\nOutputCY=90\nFPSCommon=30\n\n\
+             [Output]\nMode=Simple\nFilenameFormatting=essai %CCYY\n\n[SimpleOutput]\nFilePath={}\n\
+             RecQuality=Small\nRecEncoder=x264\nRecFormat2=mkv\nStreamEncoder=x264\nVBitrate=600\nABitrate=128\n",
+            rec.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    let port = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let (p1, p2) = (port(), port());
+    let main = format!("rtmp://127.0.0.1:{p1}/live");
+    let vert = format!("rtmp://127.0.0.1:{p2}/live");
+    std::fs::write(
+        prof.join("service.json"),
+        format!(r#"{{"type":"rtmp_custom","settings":{{"server":"{main}","key":"cle"}}}}"#),
+    )
+    .unwrap();
+    use crate::multistream::{CUSTOM, Destination};
+    crate::multistream::save(
+        &prof,
+        &[Destination {
+            name: "TikTok".into(),
+            enabled: true,
+            service: CUSTOM.into(),
+            server: vert.clone(),
+            key: "cle-v".into(),
+            vertical: true,
+        }],
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n",
+    )
+    .unwrap();
+    // Un carré rouge dans la scène A, un bleu prêt pour le vertical.
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let carre = |name: &str, uuid: &str, color: u32| {
+        serde_json::json!({
+            "name": name, "uuid": uuid, "id": "color_source", "versioned_id": "color_source_v3",
+            "settings": {"color": color, "width": 100, "height": 100}
+        })
+    };
+    let (u1, u2) = ("00000000-0000-4000-8000-0000000000e1", "00000000-0000-4000-8000-0000000000e2");
+    json["sources"].as_array_mut().unwrap().push(carre("Rouge", u1, 0xFF00_00FF));
+    json["sources"].as_array_mut().unwrap().push(carre("Bleu", u2, 0xFFFF_0000));
+    json["sources"][0]["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Rouge", "source_uuid": u1, "id": 20, "visible": true, "locked": false, "pos": {"x": 0.0, "y": 0.0}}));
+    std::fs::write(&path, json.to_string()).unwrap();
+
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.state_mut().layout.show_right(crate::layout::Dock::Vertical);
+    h.run_steps(2);
+    assert!(h.query_by_label("Scènes : canevas Vertical").is_none());
+    h.get_by_label_contains("Créer le canevas vertical").click();
+    h.run_steps(3);
+    let uuid = {
+        let app = h.state();
+        let l = app.loaded.as_ref().unwrap();
+        assert_eq!(l.canvases.len(), 1);
+        assert_eq!(l.canvases[0].1, ["Scène verticale"]);
+        assert!(!l.order.iter().any(|n| n == "Scène verticale"), "hors de la liste principale");
+        assert_eq!(app.scene, "Scène verticale", "l'aperçu montre le canevas vertical");
+        assert_eq!(app.program, "A", "le programme principal ne bouge pas");
+        l.canvases[0].0.uuid.clone()
+    };
+    assert!(h.query_by_label("Scènes : canevas Vertical").is_some());
+    // Taille par le menu du dock.
+    h.get_by_label("Options du canevas vertical").click();
+    h.run_steps(2);
+    h.get_by_label("720×1280 (HD)").click();
+    h.run_steps(3);
+    // Le bleu posé sur le canevas vertical, à 100 px du bord.
+    {
+        let app = h.state_mut();
+        let d = app.doc.as_mut().unwrap();
+        let id = d.add_existing("Scène verticale", u2, true).unwrap();
+        d.edit_item("Placer", "Scène verticale", id, |i, c| {
+            i.pos = obs_scene::item::pos_from_absolute(obs_data::Vec2::new(100.0, 100.0), c);
+        });
+        app.refresh();
+    }
+    h.run_steps(2);
+    let c = saved(&mut h, &dir);
+    let info = c.canvases().into_iter().next().unwrap();
+    assert_eq!((info.size.width, info.size.height, info.current_scene.as_str()), (720, 1280, "Scène verticale"));
+    let (vs, scene) = c.scenes().into_iter().find(|(s, _)| s.name == "Scène verticale").unwrap();
+    assert_eq!(vs.canvas_uuid.as_deref(), Some(uuid.as_str()));
+    assert_eq!(scene.canvas_size, Some(obs_scene::Canvas::new(720, 1280)));
+    assert_eq!(
+        scene.items[0].absolute_pos(obs_scene::Canvas::new(720, 1280)),
+        obs_data::Vec2::new(100.0, 100.0),
+        "position relue au canevas vertical"
+    );
+
+    // Rendu : la sortie verticale à sa taille, le programme inchangé.
+    {
+        let app = h.state_mut();
+        let l = app.loaded.as_ref().unwrap();
+        let v = app.video.as_mut().unwrap();
+        let rb = v.canvas_frame(l, &uuid, (720, 1280), 0, crate::selective::Output::Recording);
+        let img = v.output_read(&rb, true).expect("image verticale");
+        assert_eq!(img.len(), 720 * 1280 * 4);
+        let px = |x: usize, y: usize| [img[(y * 720 + x) * 4], img[(y * 720 + x) * 4 + 1], img[(y * 720 + x) * 4 + 2]];
+        assert_eq!(px(150, 150), [0, 0, 255], "le bleu dans le vertical");
+        assert_ne!(px(50, 50), [0, 0, 255]);
+        let rb = v.output_frame(l, (320, 180), 0, crate::selective::Output::Recording);
+        let img = v.output_read(&rb, true).expect("programme");
+        assert_eq!(&img[(50 * 320 + 50) * 4..][..3], [255, 0, 0], "le rouge au programme");
+    }
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+
+    // Enregistrement vertical.
+    h.get_by_label("Enregistrer en vertical").click();
+    h.run_steps(1);
+    assert!(h.state().vertical_recording_active());
+    for _ in 0..30 {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        h.run_steps(1);
+    }
+    h.get_by_label("Arrêter l'enregistrement vertical").click();
+    h.run_steps(1);
+    assert!(!h.state().vertical_recording_active());
+    let year = chrono::Local::now().format("%Y").to_string();
+    let file = rec.join(format!("essai {year} (vertical).mkv"));
+    assert!(file.exists(), "{file:?}");
+    let (w, hh, img) = obs_platform::encode::first_frame(&bin, &file.to_string_lossy()).expect("image");
+    assert_eq!((w, hh), (720, 1280));
+    let c = &img[(150 * 720 + 150) * 4..][..3];
+    assert!(c[2] > 200 && c[0] < 40, "bleu relu : {c:?}");
+
+    // Stream : le principal et la destination verticale.
+    let listen = |url: String| {
+        let b = bin.clone();
+        std::thread::spawn(move || obs_platform::encode::probe_with(&b, &url, &[("listen", "1"), ("timeout", "20")]))
+    };
+    let rx1 = listen(format!("{main}/cle"));
+    let rx2 = listen(format!("{vert}/cle-v"));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    h.get_by_label("Commencer le streaming").click();
+    h.run_steps(1);
+    if h.state().stream_ui.ask == Some(crate::streaming_ui::Ask::NoSources) {
+        h.get_by_label("Oui").click();
+        h.run_steps(1);
+    }
+    let live = |h: &Harness<'static, App>| {
+        h.state().stream_ui.stream.as_ref().is_some_and(|s| s.stats.was_live.load(Ordering::Acquire))
+            && h.state().vertical.stream.as_ref().is_some_and(|(_, s)| s.stats.was_live.load(Ordering::Acquire))
+    };
+    let t0 = std::time::Instant::now();
+    while !live(&h) {
+        assert!(t0.elapsed().as_secs() < 15, "{:?}", h.state().stream_ui.error);
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        h.run_steps(1);
+    }
+    {
+        let (_, s) = h.state().vertical.stream.as_ref().unwrap();
+        assert_eq!(s.plan.size, (720, 1280));
+        assert_eq!(s.plan.service, "TikTok");
+        assert!(h.state().stream_ui.stream.as_ref().unwrap().plan.extras.is_empty(), "pas en horizontal");
+    }
+    for _ in 0..60 {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        h.run_steps(1);
+    }
+    assert!(h.query_by_label_contains("En direct vers TikTok").is_some());
+    h.get_by_label("Arrêter le streaming").click();
+    h.run_steps(1);
+    let t0 = std::time::Instant::now();
+    while h.state().streaming_active() || h.state().vertical_streaming_active() {
+        assert!(t0.elapsed().as_secs() < 15);
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        h.run_steps(1);
+    }
+    for rx in [rx1, rx2] {
+        let (fmt, got) = rx.join().unwrap().expect("réception");
+        assert_eq!(fmt, "flv");
+        assert!(got.iter().any(|(n, c)| n == "h264" && *c >= 30), "{got:?}");
+        assert!(got.iter().any(|(n, c)| n == "aac" && *c >= 30), "{got:?}");
+    }
+
+    // Retour à l'horizontal par la liste des scènes.
+    h.get_by_label("Scènes : canevas Horizontal").click();
+    h.run_steps(2);
+    assert_eq!(h.state().scene, "A");
+    h.get_by_label("Scènes : canevas Vertical").click();
+    h.run_steps(2);
+    assert_eq!(h.state().scene, "Scène verticale");
+
+    // Supprimer le canevas (et le bleu, qui n'était qu'à lui), puis annuler.
+    h.state_mut().run(crate::edit::Cmd::RemoveCanvas(uuid.clone()));
+    h.run_steps(2);
+    {
+        let app = h.state();
+        let l = app.loaded.as_ref().unwrap();
+        assert!(l.canvases.is_empty());
+        assert!(l.scene("Scène verticale").is_none());
+        assert!(l.source(u2).is_none(), "source qui n'était qu'au vertical");
+        assert_eq!(app.scene, "A");
+    }
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(3);
+    let l = h.state().loaded.as_ref().unwrap();
+    assert_eq!(l.canvases.len(), 1);
+    assert!(l.source(u2).is_some());
+    let _ = std::fs::remove_dir_all(&dir);
 }

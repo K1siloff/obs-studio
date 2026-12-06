@@ -199,7 +199,7 @@ impl App {
     /// a changé.
     pub(crate) fn apply_transform(&mut self, scene: &str, id: i64, uuid: &str, op: TOp) -> bool {
         let Some((item, _)) = self.item_at(scene, id) else { return false };
-        let Ok(base) = self.loaded.as_ref().map(|l| l.base) else { return false };
+        let Ok(base) = self.loaded.as_ref().map(|l| l.scene_canvas(scene)) else { return false };
         if item.locked {
             self.notify(format!("« {} » est verrouillé : déverrouille-le pour le transformer.", item.name));
             return false;
@@ -443,7 +443,7 @@ impl App {
             let pc = to_canvas(p);
             let (x, y) = d.parent_inv.apply(pc.x, pc.y);
             let p = Vec2::new(x, y);
-            let base = self.loaded.as_ref().map(|l| l.base).unwrap_or(d.canvas);
+            let base = self.loaded.as_ref().map(|l| l.scene_canvas(&self.scene)).unwrap_or(d.canvas);
             let screen_size = Vec2::new(base.width as f32, base.height as f32);
             // Distance d'aimantation : pixels de l'aperçu ramenés au canevas.
             let clamp = self.snapping.distance / (screen.a * ctx.pixels_per_point()).max(1e-3);

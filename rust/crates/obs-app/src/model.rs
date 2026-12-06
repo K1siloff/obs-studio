@@ -281,6 +281,10 @@ pub struct Loaded {
     /// Transition enregistrée et sa durée (ms).
     pub transition: String,
     pub transition_ms: i64,
+    /// Canevas de plus (vertical…), chacun avec ses scènes dans l'ordre
+    /// du fichier ; leurs scènes ne sont pas dans `order`, comme dans la
+    /// liste d'OBS (`obs_enum_scenes` ne voit que le principal).
+    pub canvases: Vec<(obs_scene::CanvasInfo, Vec<String>)>,
 }
 
 impl Loaded {
@@ -290,11 +294,27 @@ impl Loaded {
             .iter()
             .filter_map(|k| c.data.get_obj(k).map(|d: &Data| (k.to_string(), Source::from_data(d))))
             .collect();
-        let mut order = c.scene_order();
         let scenes = c.scenes_at(base);
+        let canvases: Vec<(obs_scene::CanvasInfo, Vec<String>)> = c
+            .canvases()
+            .into_iter()
+            .map(|info| {
+                let mine: Vec<String> = scenes
+                    .iter()
+                    .filter(|(s, _)| s.is_scene() && s.canvas_uuid.as_deref() == Some(info.uuid.as_str()))
+                    .map(|(s, _)| s.name.clone())
+                    .collect();
+                // L'ordre enregistré, puis les scènes qui n'y sont pas.
+                let mut names: Vec<String> = info.order.iter().filter(|n| mine.contains(n)).cloned().collect();
+                names.extend(mine.into_iter().filter(|n| !info.order.contains(n)));
+                (info, names)
+            })
+            .collect();
+        let elsewhere = |name: &String| canvases.iter().any(|(_, names)| names.contains(name));
+        let mut order: Vec<String> = c.scene_order().into_iter().filter(|n| !elsewhere(n)).collect();
         // Une scène absente de l'ordre enregistré reste affichée, à la fin.
         for (s, _) in &scenes {
-            if s.is_scene() && !order.contains(&s.name) {
+            if s.is_scene() && !order.contains(&s.name) && !elsewhere(&s.name) {
                 order.push(s.name.clone());
             }
         }
@@ -331,7 +351,23 @@ impl Loaded {
             scenes,
             order,
             globals,
+            canvases,
         }
+    }
+
+    /// Canevas de plus qui porte cette scène, et ses scènes.
+    pub fn canvas_of(&self, scene: &str) -> Option<&(obs_scene::CanvasInfo, Vec<String>)> {
+        self.canvases.iter().find(|(_, names)| names.iter().any(|n| n == scene))
+    }
+
+    /// Canevas de plus par son UUID.
+    pub fn canvas(&self, uuid: &str) -> Option<&(obs_scene::CanvasInfo, Vec<String>)> {
+        self.canvases.iter().find(|(c, _)| c.uuid == uuid)
+    }
+
+    /// Taille du canevas d'une scène (le principal hors canevas de plus).
+    pub fn scene_canvas(&self, scene: &str) -> Canvas {
+        self.canvas_of(scene).map_or(self.base, |(c, _)| c.size)
     }
 
     /// `LogScenes` : scènes, sources (masquées, écoute, filtres,

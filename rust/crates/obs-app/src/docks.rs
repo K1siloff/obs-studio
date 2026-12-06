@@ -58,6 +58,16 @@ impl App {
     pub(crate) fn scenes_dock(&mut self, ui: &mut egui::Ui) {
         let current = self.collection.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned());
         let mut choice: Option<PathBuf> = None;
+        // Canevas montré : le principal, ou le vertical si la scène
+        // affichée est à lui.
+        let (shown_canvas, vertical) = match &self.loaded {
+            Ok(l) => {
+                (l.canvas_of(&self.scene).map(|(c, _)| c.uuid.clone()), l.canvases.first().map(|(c, _)| c.uuid.clone()))
+            }
+            Err(_) => (None, None),
+        };
+        let mut show_canvas: Option<Option<String>> = None;
+        let mut create_vertical = false;
         ui.horizontal(|ui| {
             ui.set_height(32.0);
             // Le titre est la collection active, comme un menu déroulant.
@@ -78,14 +88,50 @@ impl App {
                         choice = Some(path.clone());
                     }
                 }
+                if vertical.is_none() {
+                    ui.separator();
+                    if ui
+                        .add(
+                            egui::Button::new(format!("{}  Créer le canevas vertical", icon::DEVICE_MOBILE))
+                                .frame(false),
+                        )
+                        .clicked()
+                    {
+                        create_vertical = true;
+                    }
+                }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Ok(l) = &self.loaded {
-                    ui.label(RichText::new(plural(l.order.len(), "scène", "scènes")).small().color(ICON()));
+                    let n = l.canvas_of(&self.scene).map_or(l.order.len(), |(_, names)| names.len());
+                    ui.label(RichText::new(plural(n, "scène", "scènes")).small().color(ICON()));
                 }
             });
         });
+        // Horizontal / Vertical : quelles scènes la liste et l'aperçu montrent.
+        if let Some(v) = &vertical {
+            ui.horizontal(|ui| {
+                for (canvas, glyph, text) in
+                    [(None, icon::MONITOR, "Horizontal"), (Some(v.clone()), icon::DEVICE_MOBILE, "Vertical")]
+                {
+                    let on = shown_canvas == canvas;
+                    let r = ui.selectable_label(on, format!("{glyph}  {text}"));
+                    r.widget_info(|| {
+                        egui::WidgetInfo::selected(egui::Role::Button, true, on, format!("Scènes : canevas {text}"))
+                    });
+                    if r.clicked() && !on {
+                        show_canvas = Some(canvas);
+                    }
+                }
+            });
+        }
         ui.add_space(4.0);
+        if let Some(c) = show_canvas {
+            self.run(Cmd::ShowCanvas(c));
+        }
+        if create_vertical && self.can_edit() {
+            self.run(Cmd::AddVerticalCanvas);
+        }
         if let Some(p) = choice
             && Some(&p) != self.collection.as_ref()
             && let Some((name, _)) = self.collections.iter().find(|(_, c)| *c == p).cloned()
@@ -104,9 +150,13 @@ impl App {
         let mut go = false;
         let mut cmd = None;
         let mut rename = None;
+        let canvas = l.canvas_of(&self.scene);
+        let list = canvas.map_or(&l.order, |(_, names)| names);
         let scenes: Vec<(String, String)> =
-            l.order.iter().filter_map(|n| l.scene(n).map(|(s, _)| (n.clone(), s.uuid.clone()))).collect();
-        let (program, studio, editable) = (self.program.clone(), self.studio, self.can_edit());
+            list.iter().filter_map(|n| l.scene(n).map(|(s, _)| (n.clone(), s.uuid.clone()))).collect();
+        // Au programme : celle que sort le canevas montré.
+        let program = canvas.map_or(self.program.clone(), |(c, _)| c.current_scene.clone());
+        let (studio, editable) = (self.studio && canvas.is_none(), self.can_edit());
         // `TransitionOnDoubleClick` (Paramètres > Général > Mode studio).
         let double_click = studio && self.general.studio.double_click;
         let (body, mut bar, full) = split_list(ui, "scenes", self.view.toolbars);

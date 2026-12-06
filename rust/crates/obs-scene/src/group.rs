@@ -233,7 +233,13 @@ pub fn insert_group(
         item.in_group = true;
         apply_group_transform(&draw, rot, item, base);
     }
-    let mut group = Scene { items: moved, id_counter: 0, custom_size: Some(Canvas::new(0, 0)), is_group: true };
+    let mut group = Scene {
+        items: moved,
+        id_counter: 0,
+        custom_size: Some(Canvas::new(0, 0)),
+        is_group: true,
+        canvas_size: parent.canvas_size,
+    };
     resize_group(&mut group_item, &draw, parent_canvas, &mut group, base, size);
     parent.items.insert(at, group_item);
     Some(group)

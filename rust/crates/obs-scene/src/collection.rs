@@ -6,6 +6,82 @@ use crate::source::Source;
 use obs_data::{Data, DataArray, JsonError};
 use std::path::Path;
 
+/// Drapeaux d'un canevas (`obs_canvas_flags`).
+pub mod canvas_flags {
+    pub const MAIN: i64 = 1 << 0;
+    pub const ACTIVATE: i64 = 1 << 1;
+    pub const MIX_AUDIO: i64 = 1 << 2;
+    pub const SCENE_REF: i64 = 1 << 3;
+    pub const EPHEMERAL: i64 = 1 << 4;
+    /// `PROGRAM` : canevas qui sort une image.
+    pub const PROGRAM: i64 = ACTIVATE | MIX_AUDIO | SCENE_REF;
+}
+
+/// UUID du canevas principal (`obs_get_main_canvas`).
+pub const MAIN_CANVAS_UUID: &str = "6c69626f-6273-4c00-9d88-c5136d61696e";
+
+/// Taille d'un canevas vertical neuf.
+pub const VERTICAL_SIZE: Canvas = Canvas::new(1080, 1920);
+
+/// Un canevas de plus que le principal (`canvases` de la collection,
+/// `obs_save_canvas`). libobs n'en garde pas la taille : c'est le module
+/// qui le crée qui la règle ; la nôtre est rangée à côté (`obs_rs_cx`,
+/// `obs_rs_cy`), et un canevas sans taille prend celle d'un vertical.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CanvasInfo {
+    pub name: String,
+    pub uuid: String,
+    pub private: bool,
+    pub flags: i64,
+    pub size: Canvas,
+    /// Scène en sortie sur ce canevas (`obs_rs_current_scene`).
+    pub current_scene: String,
+    /// Ordre de ses scènes dans la liste (`obs_rs_scene_order`).
+    pub order: Vec<String>,
+}
+
+impl CanvasInfo {
+    pub fn from_data(d: &Data) -> Self {
+        let (cx, cy) = (d.get_int("obs_rs_cx"), d.get_int("obs_rs_cy"));
+        Self {
+            name: d.get_string("name").to_owned(),
+            uuid: d.get_string("uuid").to_owned(),
+            private: d.get_bool("private"),
+            flags: d.get_int("flags"),
+            size: if cx > 0 && cy > 0 { Canvas::new(cx as u32, cy as u32) } else { VERTICAL_SIZE },
+            current_scene: d.get_string("obs_rs_current_scene").to_owned(),
+            order: d
+                .get_array("obs_rs_scene_order")
+                .into_iter()
+                .flatten()
+                .map(|o| o.get_string("name").to_owned())
+                .collect(),
+        }
+    }
+
+    pub fn to_data(&self) -> Data {
+        let mut d = Data::new();
+        d.set_string("name", &self.name);
+        d.set_string("uuid", &self.uuid);
+        d.set_bool("private", self.private);
+        d.set_int("flags", self.flags);
+        d.set_int("obs_rs_cx", i64::from(self.size.width));
+        d.set_int("obs_rs_cy", i64::from(self.size.height));
+        d.set_string("obs_rs_current_scene", &self.current_scene);
+        let order: DataArray = self
+            .order
+            .iter()
+            .map(|n| {
+                let mut o = Data::new();
+                o.set_string("name", n);
+                o
+            })
+            .collect();
+        d.set_array("obs_rs_scene_order", order);
+        d
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SceneCollection {
     /// Document complet ; les vues typées sont lues et réécrites dedans.
@@ -40,6 +116,29 @@ impl SceneCollection {
             }
             _ => Canvas::default(),
         }
+    }
+
+    /// Canevas de plus que le principal (`obs_load_canvas` retire le
+    /// drapeau `MAIN`).
+    pub fn canvases(&self) -> Vec<CanvasInfo> {
+        self.data
+            .get_array("canvases")
+            .into_iter()
+            .flatten()
+            .map(CanvasInfo::from_data)
+            .filter(|c| !c.uuid.is_empty() && c.uuid != MAIN_CANVAS_UUID)
+            .map(|mut c| {
+                c.flags &= !canvas_flags::MAIN;
+                c
+            })
+            .collect()
+    }
+
+    /// Taille d'un canevas de plus ; `None` pour le principal ou un
+    /// canevas inconnu (libobs place alors la scène sur le principal).
+    pub fn canvas_size(&self, uuid: Option<&str>) -> Option<Canvas> {
+        let uuid = uuid?;
+        self.canvases().into_iter().find(|c| c.uuid == uuid).map(|c| c.size)
     }
 
     pub fn sources(&self) -> Vec<Source> {
@@ -94,11 +193,17 @@ impl SceneCollection {
                 all.iter().copied().find(|s| s.uuid == uuid)
             }
         };
+        let canvases = self.canvases();
         sources
             .iter()
             .chain(groups.iter())
             .filter(|s| s.is_scene() || s.is_group())
-            .map(|s| (s.clone(), Scene::from_settings(&s.settings, base, s.is_group(), find)))
+            .map(|s| {
+                let own = s.canvas_uuid.as_deref().and_then(|u| canvases.iter().find(|c| c.uuid == u)).map(|c| c.size);
+                let mut scene = Scene::from_settings(&s.settings, own.unwrap_or(base), s.is_group(), find);
+                scene.canvas_size = own;
+                (s.clone(), scene)
+            })
             .collect()
     }
 

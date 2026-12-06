@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod canvases;
 mod groups;
 
 const UNDO_MAX: usize = 50;
@@ -563,6 +564,12 @@ impl Doc {
 
     /// Scène affichée et scène au programme, gardées comme OBS les garde.
     pub fn set_current(&mut self, scene: &str, program: &str) {
+        // Une scène du canevas vertical n'est jamais la scène principale.
+        let keep = |me: &Self, n: &str, key: &str| {
+            if me.canvas_of_scene(n).is_some() { me.coll.data.get_string(key).to_owned() } else { n.to_owned() }
+        };
+        let (scene, program) = (keep(self, scene, "current_scene"), keep(self, program, "current_program_scene"));
+        let (scene, program) = (scene.as_str(), program.as_str());
         if self.coll.current_scene() == scene && self.coll.current_program_scene() == program {
             return;
         }
@@ -756,17 +763,18 @@ impl Doc {
         scene.save_into(&mut settings, self.base());
         d.set_obj("settings", settings);
         self.push_source(d, "sources");
-        let mut order = self.order();
+        // La copie reste sur le canevas de la scène.
+        let (canvas, mut order) = self.list_of(name);
         let at = order.iter().position(|n| n == name).map_or(order.len(), |i| i + 1);
         order.insert(at, new_name.clone());
-        self.set_order(&order);
+        self.set_list(canvas.as_deref(), &order);
         Some(new_name)
     }
 
     /// Supprime une scène (jamais la dernière). Les sources qui n'étaient
     /// utilisées que par elle disparaissent, comme dans OBS.
     pub fn remove_scene(&mut self, name: &str) -> bool {
-        let order = self.order();
+        let (canvas, order) = self.list_of(name);
         if order.len() <= 1 || !order.iter().any(|n| n == name) {
             return false;
         }
@@ -778,13 +786,22 @@ impl Doc {
         // Les autres scènes qui l'imbriquaient la perdent.
         self.remove_items_of(&src.uuid);
         let order: Vec<String> = order.into_iter().filter(|n| n != name).collect();
-        self.set_order(&order);
+        self.set_list(canvas.as_deref(), &order);
         let first = order[0].clone();
-        if self.coll.current_scene() == name {
-            self.set_top("current_scene", &first);
-        }
-        if self.coll.current_program_scene() == name {
-            self.set_top("current_program_scene", &first);
+        match canvas {
+            Some(c) => self.edit_canvas(&c, |info| {
+                if info.current_scene == name {
+                    info.current_scene.clone_from(&first);
+                }
+            }),
+            None => {
+                if self.coll.current_scene() == name {
+                    self.set_top("current_scene", &first);
+                }
+                if self.coll.current_program_scene() == name {
+                    self.set_top("current_program_scene", &first);
+                }
+            }
         }
         let used: Vec<String> = scene.items.iter().map(|i| i.source_uuid.clone()).collect();
         self.prune(&used);
@@ -835,7 +852,7 @@ impl Doc {
     }
 
     pub fn move_scene(&mut self, name: &str, to: Move) -> bool {
-        let mut order = self.order();
+        let (canvas, mut order) = self.list_of(name);
         let Some(i) = order.iter().position(|n| n == name) else { return false };
         let j = match to {
             Move::Up => i.saturating_sub(1),
@@ -849,13 +866,13 @@ impl Doc {
         self.begin("Déplacer la scène");
         let n = order.remove(i);
         order.insert(j, n);
-        self.set_order(&order);
+        self.set_list(canvas.as_deref(), &order);
         true
     }
 
     /// Place une scène au rang `pos` de la liste (rang compté sans elle).
     pub fn move_scene_to(&mut self, name: &str, pos: usize) -> bool {
-        let mut order = self.order();
+        let (canvas, mut order) = self.list_of(name);
         let Some(i) = order.iter().position(|n| n == name) else { return false };
         let n = order.remove(i);
         let pos = pos.min(order.len());
@@ -864,7 +881,7 @@ impl Doc {
         }
         self.begin("Déplacer la scène");
         order.insert(pos, n);
-        self.set_order(&order);
+        self.set_list(canvas.as_deref(), &order);
         true
     }
 
@@ -910,6 +927,7 @@ impl Doc {
         let order: Vec<String> =
             self.order().into_iter().map(|n| if n == old { new_name.to_owned() } else { n }).collect();
         self.set_order(&order);
+        self.rename_in_canvases(&old, new_name);
         for key in ["current_scene", "current_program_scene"] {
             if self.coll.data.get_string(key) == old {
                 self.set_top(key, new_name);

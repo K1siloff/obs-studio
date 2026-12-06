@@ -15,7 +15,7 @@ pub mod source;
 pub mod transform;
 pub mod types;
 
-pub use collection::SceneCollection;
+pub use collection::{CanvasInfo, MAIN_CANVAS_UUID, SceneCollection, VERTICAL_SIZE, canvas_flags};
 pub use item::{ItemTransition, SceneItem, TransitionRef};
 pub use scene::{Canvas, Scene};
 pub use source::{Source, semantic_version, split_version};

@@ -194,6 +194,10 @@ impl App {
         if self.video.as_ref().is_some_and(|v| v.program_transitioning()) {
             return false;
         }
+        // Une scène du canevas vertical ne passe jamais au programme principal.
+        if self.loaded.as_ref().is_ok_and(|l| l.canvas_of(&scene).is_some()) {
+            return false;
+        }
         if !self.tbar_active {
             self.last_program = self.program.clone();
         }
