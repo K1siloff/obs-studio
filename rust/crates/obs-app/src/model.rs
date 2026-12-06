@@ -73,6 +73,9 @@ pub struct Profile {
     pub rec_path: Option<PathBuf>,
     /// Périphérique d'écoute (`[Audio] MonitoringDeviceId`).
     pub monitor_id: String,
+    /// Tampon de relecture créé par le gestionnaire de sorties (`RecRB`,
+    /// sauf enregistrement sans perte ou sortie FFmpeg personnalisée).
+    pub replay_buffer: bool,
     /// Réglages montrés en lecture seule, par groupe : une liste fermée de
     /// clés sans secret. Les jetons de compte que `basic.ini` contient
     /// aussi (`[Twitch]`, `[Auth]`…) ne sont jamais lus ici.
@@ -250,6 +253,11 @@ pub fn profile(dir: &Path, profile_dir: &str) -> Option<Profile> {
         true_peak,
         rec_path,
         monitor_id: text("Audio", "MonitoringDeviceId", "default"),
+        replay_buffer: if advanced {
+            c.get_bool("AdvOut", "RecRB") && c.get_string("AdvOut", "RecType") != Some("FFmpeg")
+        } else {
+            c.get_bool("SimpleOutput", "RecRB") && c.get_string("SimpleOutput", "RecQuality") != Some("Lossless")
+        },
         rows,
     })
 }

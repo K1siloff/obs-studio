@@ -11,9 +11,9 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 /// `MBYTES_LEFT_STOP_REC`.
-const MIN_FREE: u64 = 50 * 1024 * 1024;
+pub(crate) const MIN_FREE: u64 = 50 * 1024 * 1024;
 /// `Output.RecordNoSpace`.
-const NO_SPACE: (&str, &str) =
+pub(crate) const NO_SPACE: (&str, &str) =
     ("Espace disque insuffisant", "Il n'y a pas suffisamment d'espace disque pour poursuivre l'enregistrement.");
 
 /// État des commandes d'enregistrement.
@@ -142,7 +142,7 @@ impl App {
     }
 
     /// `AutoRemux` : conversion en tâche de fond, fichier d'origine gardé.
-    fn auto_remux(&mut self, input: &str, ext: &str) {
+    pub(crate) fn auto_remux(&mut self, input: &str, ext: &str) {
         let Some(bin) = outputs::bin_dir() else { return };
         let p = std::path::Path::new(input);
         let output = p.with_extension(ext).to_string_lossy().into_owned();

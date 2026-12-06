@@ -123,6 +123,11 @@ pub const REQUESTS: &[&str] = &[
     // Sorties
     "GetVirtualCamStatus",
     "GetReplayBufferStatus",
+    "ToggleReplayBuffer",
+    "StartReplayBuffer",
+    "StopReplayBuffer",
+    "SaveReplayBuffer",
+    "GetLastReplayBufferReplay",
     // Diffusion
     "GetStreamStatus",
     "ToggleStream",
@@ -678,6 +683,40 @@ impl App {
         }))
     }
 
+    /// Requêtes du tampon de relecture (`RequestHandler_Outputs.cpp`).
+    fn ws_replay(&mut self, kind: &str) -> R<Reply> {
+        if !self.replay_available() && !self.replay_active() {
+            return Err(Reply::err(status::INVALID_RESOURCE_STATE, "Replay buffer is not available."));
+        }
+        let active = self.replay_active();
+        match kind {
+            "GetReplayBufferStatus" => Ok(Reply::data(json!({"outputActive": active}))),
+            "ToggleReplayBuffer" => {
+                if active {
+                    self.stop_replay()
+                } else {
+                    self.start_replay()
+                }
+                Ok(Reply::data(json!({"outputActive": !active})))
+            }
+            "StartReplayBuffer" if active => Err(Reply::code(status::OUTPUT_RUNNING)),
+            "StartReplayBuffer" => {
+                self.start_replay();
+                Ok(Reply::ok())
+            }
+            _ if !active => Err(Reply::code(status::OUTPUT_NOT_RUNNING)),
+            "StopReplayBuffer" => {
+                self.stop_replay();
+                Ok(Reply::ok())
+            }
+            "SaveReplayBuffer" => {
+                self.save_replay();
+                Ok(Reply::ok())
+            }
+            _ => Ok(Reply::data(json!({"savedReplayPath": self.replay_ui.last.clone().unwrap_or_default()}))),
+        }
+    }
+
     /// `GetRecordStatus`.
     fn ws_record_status(&self) -> Reply {
         use std::sync::atomic::Ordering::Relaxed;
@@ -887,9 +926,12 @@ impl App {
             "SetSceneItemBlendMode" => self.ws_set_blend(req),
             // Ce programme n'a ni caméra virtuelle ni tampon de relecture.
             "GetVirtualCamStatus" => Err(Reply::err(status::INVALID_RESOURCE_STATE, "VirtualCam is not available.")),
-            "GetReplayBufferStatus" => {
-                Err(Reply::err(status::INVALID_RESOURCE_STATE, "Replay buffer is not available."))
-            }
+            "GetReplayBufferStatus"
+            | "ToggleReplayBuffer"
+            | "StartReplayBuffer"
+            | "StopReplayBuffer"
+            | "SaveReplayBuffer"
+            | "GetLastReplayBufferReplay" => self.ws_replay(req.kind.as_str()),
             "GetStreamStatus" => Ok(self.ws_stream_status()),
             "ToggleStream" => {
                 let on = !self.streaming_active();

@@ -45,6 +45,10 @@ pub(crate) enum Action {
     Pause(bool),
     /// `obs_frontend_recording_split_file`.
     SplitFile,
+    /// `StartReplayBuffer` / `StopReplayBuffer`.
+    Replay(bool),
+    /// `ReplayBufferSave`.
+    SaveReplay,
 }
 
 /// Actions média (`obs_source_media_*`).
@@ -263,6 +267,8 @@ const FORCE_STOP: &str = "OBSBasic.ForceStopStreaming";
 const REC: [&str; 2] = ["OBSBasic.StartRecording", "OBSBasic.StopRecording"];
 const PAUSE: [&str; 2] = ["OBSBasic.PauseRecording", "OBSBasic.UnpauseRecording"];
 const SPLIT: &str = "OBSBasic.SplitFile";
+const REPLAY: [&str; 2] = ["OBSBasic.StartReplayBuffer", "OBSBasic.StopReplayBuffer"];
+const SAVE_REPLAY: &str = "OBSBasic.SaveReplayBuffer";
 /// `QuickTransitions.HotkeyName` (`%1` : texte du bouton).
 const QUICK: &str = "Transition rapide : %1";
 
@@ -287,6 +293,10 @@ pub(crate) struct FrontendHotkeys {
     record: PairId,
     pause: PairId,
     split: HotkeyId,
+    replay: PairId,
+    save_replay: HotkeyId,
+    /// Tampon de relecture actif, vu par le fil des raccourcis.
+    pub replay_state: Arc<AtomicBool>,
     /// État de l'enregistrement vu par le fil des raccourcis : actif,
     /// pausable, en pause (conditions de `MAKE_CALLBACK`).
     pub rec_state: Arc<[AtomicBool; 3]>,
@@ -371,6 +381,38 @@ impl FrontendHotkeys {
         if let Some(a) = ini_bindings(ini, SPLIT) {
             hk.load(split, &a);
         }
+        let replay_state = Arc::new(AtomicBool::new(false));
+        let on_replay = |want: bool| -> PairFn {
+            let (q, st) = (queue.clone(), replay_state.clone());
+            Arc::new(move |_, _, pressed| {
+                if !pressed || st.load(Ordering::SeqCst) == want {
+                    return false;
+                }
+                push(&q, Action::Replay(want));
+                true
+            })
+        };
+        let replay = hk.register_pair_frontend(
+            REPLAY,
+            ["Démarrer le tampon de relecture", "Arrêter le tampon de relecture"],
+            [on_replay(true), on_replay(false)],
+        );
+        hk.pair_load(replay, ini_bindings(ini, REPLAY[0]).as_ref(), ini_bindings(ini, REPLAY[1]).as_ref());
+        let (q, st) = (queue.clone(), replay_state.clone());
+        let save_replay = hk.register_frontend(SAVE_REPLAY, "Sauvegarder la relecture", move |_, _, pressed| {
+            if pressed && st.load(Ordering::SeqCst) {
+                log::info!("Saving replay buffer due to hotkey");
+                push(&q, Action::SaveReplay);
+            }
+        });
+        // Ancien emplacement : « ReplayBuffer.Save » de l'objet « ReplayBuffer ».
+        let legacy = || {
+            let json = ini?.get_string("Hotkeys", "ReplayBuffer")?;
+            Data::from_json(json).ok()?.get_array("ReplayBuffer.Save").cloned()
+        };
+        if let Some(a) = ini_bindings(ini, SAVE_REPLAY).or_else(legacy) {
+            hk.load(save_replay, &a);
+        }
         let flag = Arc::new(AtomicBool::new(studio_on));
         let f = |on: bool| -> PairFn {
             let (q, flag) = (queue.clone(), flag.clone());
@@ -412,6 +454,9 @@ impl FrontendHotkeys {
             record,
             pause,
             split,
+            replay,
+            save_replay,
+            replay_state,
             rec_state,
             studio_on: flag,
             queue: queue.clone(),
@@ -473,6 +518,8 @@ impl FrontendHotkeys {
             ids.extend(self.hotkeys.pair(p).map(|p| p.id.to_vec()).unwrap_or_default());
         }
         ids.push(self.split);
+        ids.extend(self.hotkeys.pair(self.replay).map(|p| p.id.to_vec()).unwrap_or_default());
+        ids.push(self.save_replay);
         ids.extend(self.hotkeys.pair(self.studio).map(|p| p.id.to_vec()).unwrap_or_default());
         ids.push(self.transition);
         ids.extend(self.quick.iter().map(|(_, i)| *i));
@@ -507,6 +554,8 @@ impl Drop for FrontendHotkeys {
         self.hotkeys.unregister_pair(self.record);
         self.hotkeys.unregister_pair(self.pause);
         self.hotkeys.unregister(self.split);
+        self.hotkeys.unregister_pair(self.replay);
+        self.hotkeys.unregister(self.save_replay);
         for (_, id) in &self.quick {
             self.hotkeys.unregister(*id);
         }
@@ -603,6 +652,9 @@ OBSBasic.Transition={\"bindings\":[{\"key\":\"OBS_KEY_F6\"}]}
                 "Mettre en pause l'enregistrement",
                 "Reprendre l'enregistrement",
                 "Fractionner le fichier cible",
+                "Démarrer le tampon de relecture",
+                "Arrêter le tampon de relecture",
+                "Sauvegarder la relecture",
                 "Activer le mode studio",
                 "Désactiver le mode studio",
                 "Transition"
@@ -621,12 +673,12 @@ OBSBasic.Transition={\"bindings\":[{\"key\":\"OBS_KEY_F6\"}]}
         assert_eq!(got, [Action::Studio(true), Action::Transition, Action::Studio(false)]);
         // Écriture : nouveau nom, JSON compact, ancien nom retiré.
         // Après diffusion (2), arrêt immédiat (1), enregistrement (2), pause
-        // (2) et fractionnement (1) : le mode studio (8, 9) puis la
-        // transition (10).
-        let id = f.ids()[10];
+        // (2), fractionnement (1) et tampon de relecture (3) : le mode
+        // studio (11, 12) puis la transition (13).
+        let id = f.ids()[13];
         hk.load_bindings(id, &[KeyCombination::new(0, Key::F7)]);
         let mut out = ini.clone();
-        f.save(&mut out, &[f.ids()[8], id]);
+        f.save(&mut out, &[f.ids()[11], id]);
         assert_eq!(out.get_string("Hotkeys", "OBSBasic.Transition"), Some(r#"{"bindings":[{"key":"OBS_KEY_F7"}]}"#));
         assert_eq!(
             out.get_string("Hotkeys", "OBSBasic.EnablePreviewProgram"),

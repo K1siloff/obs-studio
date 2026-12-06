@@ -348,7 +348,7 @@ impl Canvas {
         })
     }
 
-    fn names(&self) -> crate::rec_names::NameInfo {
+    pub(crate) fn names(&self) -> crate::rec_names::NameInfo {
         crate::rec_names::NameInfo { fps: self.fps, base: self.base, output: self.output, format: self.format.clone() }
     }
 }
@@ -386,7 +386,7 @@ pub struct RecPlan {
 }
 
 /// Réglages d'encodeur effectifs : ceux du profil sur les défauts.
-fn effective(id: &str, file: Option<&Path>, caps: &NvCaps) -> Data {
+pub(crate) fn effective(id: &str, file: Option<&Path>, caps: &NvCaps) -> Data {
     let mut d = file.and_then(|p| Data::from_json_file_safe(p, Some("bak")).ok()).unwrap_or_default();
     crate::encoder_props::defaults(id, caps, &mut d);
     d
@@ -410,7 +410,7 @@ pub(crate) fn res_of(s: &str) -> Option<(u32, u32)> {
 /// Conteneur d'avformat et réglages du multiplexeur pour un format
 /// d'OBS (`RecFormat2`) : MP4 et MOV « hybrides » ou fragmentés sont
 /// écrits en fragments (`movflags`), lisibles même après un arrêt brutal.
-fn container(format: &str, mux: &str) -> (Option<String>, String) {
+pub(crate) fn container(format: &str, mux: &str) -> (Option<String>, String) {
     let frag = matches!(format, "fragmented_mp4" | "fragmented_mov" | "hybrid_mp4" | "hybrid_mov");
     let name = match format {
         "mkv" => Some("matroska"),
@@ -701,7 +701,7 @@ pub fn plan(
 }
 
 /// « Output.BadPath.Text ».
-fn bad_path() -> String {
+pub(crate) fn bad_path() -> String {
     "Le chemin d'enregistrement configuré n'a pas pu être ouvert. Veuillez vérifier votre chemin \
      d'enregistrement dans Réglages → Sortie → Enregistrement."
         .into()

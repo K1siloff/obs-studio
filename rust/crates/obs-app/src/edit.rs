@@ -835,6 +835,14 @@ impl App {
                     }
                 }
                 crate::scene_hotkeys::Action::SplitFile => self.split_recording(),
+                crate::scene_hotkeys::Action::Replay(on) => {
+                    if on {
+                        self.start_replay()
+                    } else {
+                        self.stop_replay()
+                    }
+                }
+                crate::scene_hotkeys::Action::SaveReplay => self.save_replay(),
                 crate::scene_hotkeys::Action::Transition => {
                     if self.studio {
                         self.transition();

@@ -91,7 +91,7 @@ impl App {
     }
 
     /// `CountVideoSources` : sources (et groupes) qui ont de l'image.
-    fn video_source_count(&self) -> usize {
+    pub(crate) fn video_source_count(&self) -> usize {
         let Ok(l) = &self.loaded else { return 0 };
         l.sources
             .iter()
@@ -200,6 +200,9 @@ impl App {
         match Streaming::start(plan, &bin) {
             Ok(s) => {
                 log::info!("{STREAMING_START}");
+                // `RecordWhenStreaming`, `ReplayBufferWhileStreaming`.
+                let (rec, replay) =
+                    (self.user_flag("RecordWhenStreaming"), self.user_flag("ReplayBufferWhileStreaming"));
                 log::info!("Streaming to {} ({})", s.plan.service, s.plan.target.protocol);
                 let ui = &mut self.stream_ui;
                 ui.stream = Some(s);
@@ -210,6 +213,12 @@ impl App {
                 ui.level = None;
                 ui.last_congestion = 0.0;
                 ui.congestion.clear();
+                if rec {
+                    self.start_recording();
+                }
+                if replay {
+                    self.start_replay();
+                }
             }
             Err(e) => self.stream_fail(e),
         }
@@ -223,6 +232,13 @@ impl App {
         match self.video.as_ref() {
             Some(v) => s.request_stop(|r, w| v.output_read(r, w), force),
             None => s.request_stop(|_, _| None, force),
+        }
+        // `KeepRecordingWhenStreamStops`, `KeepReplayBufferStreamStops`.
+        if self.user_flag("RecordWhenStreaming") && !self.user_flag("KeepRecordingWhenStreamStops") {
+            self.stop_recording();
+        }
+        if self.user_flag("ReplayBufferWhileStreaming") && !self.user_flag("KeepReplayBufferStreamStops") {
+            self.stop_replay();
         }
     }
 

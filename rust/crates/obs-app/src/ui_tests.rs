@@ -638,6 +638,9 @@ ProfileDir=Essai
             "Mettre en pause l'enregistrement",
             "Reprendre l'enregistrement",
             "Fractionner le fichier cible",
+            "Démarrer le tampon de relecture",
+            "Arrêter le tampon de relecture",
+            "Sauvegarder la relecture",
             "Activer le mode studio",
             "Désactiver le mode studio",
             "Transition"
@@ -4190,4 +4193,82 @@ fn diffusion_reelle() {
     assert!(v.1 >= 60, "{got:?}");
     assert!(got.iter().any(|(n, c)| n == "aac" && *c >= 60), "{got:?}");
     assert!(h.query_by_label("Commencer le streaming").is_some());
+}
+
+/// Tampon de relecture réel : profil simple (« Petite taille », MKV,
+/// `RecRB`), bouton « Démarrer le tampon de relecture », deux secondes,
+/// « Sauvegarder la relecture » : le fichier « Replay … .mkv » est relu
+/// (image et son), puis converti en MP4 (`AutoRemux`).
+#[test]
+fn tampon_de_relecture_reel() {
+    let Some(bin) = crate::outputs::bin_dir() else {
+        eprintln!("OBS introuvable : test sauté");
+        return;
+    };
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    let rec = dir.join("videos");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::create_dir_all(&rec).unwrap();
+    std::fs::write(
+        prof.join("basic.ini"),
+        format!(
+            "[General]\nName=Essai\n\n[Video]\nBaseCX=320\nBaseCY=180\nOutputCX=160\nOutputCY=90\nFPSCommon=30\n\n\
+             [Output]\nMode=Simple\nFilenameFormatting=essai %CCYY\n\n[SimpleOutput]\nFilePath={}\n\
+             RecQuality=Small\nRecEncoder=x264\nRecFormat2=mkv\nRecTracks=1\nRecRB=true\nRecRBTime=20\n",
+            rec.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n",
+    )
+    .unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    h.get_by_label("Démarrer le tampon de relecture").click();
+    h.run_steps(1);
+    assert!(h.state().replay_active(), "{:?}", h.state().replay_ui.error);
+    for _ in 0..80 {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        h.run_steps(1);
+    }
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Arrêter le tampon de relecture");
+    h.state_mut().save_replay();
+    let t0 = std::time::Instant::now();
+    while h.state().replay_ui.last.is_none() {
+        assert!(t0.elapsed().as_secs() < 10, "aucune relecture écrite");
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        h.run_steps(1);
+    }
+    let year = chrono::Local::now().format("%Y").to_string();
+    let file = h.state().replay_ui.last.clone().unwrap();
+    assert!(file.replace(std::path::MAIN_SEPARATOR, "/").ends_with(&format!("/Replay essai {year}.mkv")), "{file}");
+    assert!(h.query_by_label_contains("Tampon de relecture sauvegardé dans").is_some());
+    let (name, streams) = obs_platform::encode::probe(&bin, &file).expect("relu");
+    assert!(name.contains("matroska"));
+    let v = streams.iter().find(|(n, _)| n == "h264").expect("vidéo");
+    assert!(v.1 >= 40, "{streams:?}");
+    assert!(streams.iter().any(|(n, c)| n == "aac" && *c > 0), "{streams:?}");
+    h.get_by_label("Arrêter le tampon de relecture").click();
+    h.run_steps(1);
+    assert!(!h.state().replay_active());
+    // Conversion automatique : « Replay essai AAAA.mp4 » à côté.
+    let mp4 = rec.join(format!("Replay essai {year}.mp4"));
+    let t0 = std::time::Instant::now();
+    while !h.query_by_label_contains("Conversion terminée").is_some() {
+        assert!(t0.elapsed().as_secs() < 10, "conversion");
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        h.run_steps(1);
+    }
+    assert!(mp4.exists(), "{mp4:?}");
 }

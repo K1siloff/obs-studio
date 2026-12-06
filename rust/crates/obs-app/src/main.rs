@@ -60,6 +60,8 @@ mod props_transitions;
 mod rec_names;
 mod recording_ui;
 mod remux;
+mod replay;
+mod replay_ui;
 mod scene_hotkeys;
 mod scene_mix;
 mod scene_switcher;
@@ -475,6 +477,7 @@ struct App {
     /// Enregistrement en cours et ses boîtes.
     rec_ui: recording_ui::RecUi,
     stream_ui: streaming_ui::StreamUi,
+    replay_ui: replay_ui::ReplayUi,
     monitor: monitor::Monitor,
 }
 
@@ -725,6 +728,7 @@ impl App {
             ctx_dialog: None,
             rec_ui: recording_ui::RecUi::default(),
             stream_ui: streaming_ui::StreamUi::default(),
+            replay_ui: replay_ui::ReplayUi::default(),
             monitor: monitor::Monitor::default(),
         };
         app.snapping = xform::snapping(app.dir.as_deref());
@@ -1267,11 +1271,12 @@ impl eframe::App for App {
         let decay = self.profile.as_ref().map_or(DECAY_FAST, |p| p.meter_decay);
         self.follow_program_mix();
         self.monitor_tick();
-        if self.recording_active() || self.streaming_active() {
+        if self.recording_active() || self.streaming_active() || self.replay_active() {
             self.sync_output_inputs();
         }
         self.recording_tick(&ctx);
         self.streaming_tick(&ctx);
+        self.replay_tick(&ctx);
         self.run_fades(now);
         self.hide_from_capture(now);
         self.scene_switcher_tick(&ctx, now);
@@ -1419,6 +1424,7 @@ impl eframe::App for App {
         self.context_dialogs(&ctx);
         self.recording_dialogs(&ctx);
         self.streaming_dialogs(&ctx);
+        self.replay_dialogs(&ctx);
         self.sync_audio();
         self.run_hotkey_actions();
         // Requêtes et événements d'obs-websocket.
