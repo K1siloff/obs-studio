@@ -3969,6 +3969,78 @@ fn wait_for(h: &mut Harness<'static, App>, what: &str, f: impl Fn(&Harness<'stat
     }
 }
 
+/// Capture d'écran pour de vrai (duplication DXGI de l'écran principal) :
+/// la source prend la taille de l'écran et le programme montre ses pixels
+/// tels quels, opaques, coin haut gauche à 1:1.
+#[test]
+fn capture_d_ecran_reelle() {
+    let Some(m) = obs_platform::capture::monitors().into_iter().find(|m| m.primary) else {
+        eprintln!("pas d'écran : test sauté");
+        return;
+    };
+    // L'application l'est par winit ; le processus de test non.
+    obs_platform::screen::per_monitor_dpi();
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let uuid = "00000000-0000-4000-8000-0000000000d1";
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Écran", "uuid": uuid, "id": "monitor_capture", "versioned_id": "monitor_capture",
+        "settings": {"monitor_id": m.id, "capture_cursor": false}
+    }));
+    json["sources"][0]["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!(
+        {"name": "Écran", "source_uuid": uuid, "id": 3, "visible": true, "locked": false}
+    ));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    let start = std::time::Instant::now();
+    loop {
+        if h.state().video.as_ref().unwrap().screen_frame(uuid).is_some() {
+            break;
+        }
+        if start.elapsed().as_secs() >= 5 {
+            eprintln!("duplication refusée (session sans bureau ?) : test sauté");
+            return;
+        }
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // Une image de plus : la source est rendue avec sa taille.
+    h.run_steps(1);
+    let v = h.state().video.as_ref().unwrap();
+    let (frame, size) = v.screen_frame(uuid).unwrap();
+    assert_eq!(size, (m.width as u32, m.height as u32), "taille de l'écran");
+    let obs_platform::screen::Pixels::Rgba8(px) = &frame.pixels else {
+        eprintln!("bureau en HDR : comparaison au pixel près sautée");
+        return;
+    };
+    let (w, hgt, img) = v.read(crate::video::Video::OUTPUT).unwrap();
+    let (cw, ch) = (w.min(frame.width), hgt.min(frame.height));
+    let mut checked = 0;
+    for &(fx, fy) in &[(0.1, 0.1), (0.5, 0.5), (0.9, 0.2), (0.3, 0.8), (0.75, 0.75), (0.02, 0.97)] {
+        let (x, y) = ((cw as f32 * fx) as usize, (ch as f32 * fy) as usize);
+        let o = (y * w as usize + x) * 4;
+        let f = (y * frame.width as usize + x) * 4;
+        for c in 0..3 {
+            assert!(
+                img[o + c].abs_diff(px[f + c]) <= 1,
+                "pixel ({x}, {y}) canal {c} : programme {}, écran {}",
+                img[o + c],
+                px[f + c]
+            );
+        }
+        assert_eq!(img[o + 3], 255, "opaque");
+        checked += 1;
+    }
+    assert_eq!(checked, 6);
+}
+
 /// Source média lue pour de vrai : activée au programme, images rouges
 /// puis bleues à leur heure, son dans sa tranche, fin qui efface l'image,
 /// Relancer, Pause par sa touche, Arrêter ; raccourcis de la source.

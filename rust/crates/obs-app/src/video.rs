@@ -285,6 +285,8 @@ pub struct Video {
     slides: HashMap<String, crate::slideshow::SlideShow>,
     /// Sources média, par source.
     media: HashMap<String, MediaSlot>,
+    /// Captures d'écran, par uuid.
+    screens: HashMap<String, ScreenSlot>,
     /// Stingers : transitions de la collection (`t\0<nom>`), des éléments
     /// (`i\0<scène>\0<id>\0<affichage>`) et de l'aperçu des propriétés
     /// (`p\0<clé>`).
@@ -304,6 +306,127 @@ pub struct Video {
     /// Taille de chaque source rendue, filtres compris
     /// (`obs_source_get_width`).
     sizes: HashMap<String, (u32, u32)>,
+}
+
+/// `RESET_INTERVAL_SEC` : délai entre deux essais de duplication.
+const RESET_INTERVAL_SEC: f32 = 3.0;
+
+/// Une capture d'écran (`struct duplicator_capture`, méthode DXGI).
+#[derive(Default)]
+struct ScreenSlot {
+    settings: Option<Data>,
+    monitor_id: String,
+    capture_cursor: bool,
+    force_sdr: bool,
+    dup: Option<obs_platform::screen::Duplicator>,
+    /// Dernière image prise et son numéro.
+    current: Option<(u64, std::sync::Arc<obs_platform::screen::Frame>)>,
+    /// Taille de la texture (0 : rien à dessiner), position de l'écran
+    /// sur le bureau, rotation.
+    width: u32,
+    height: u32,
+    x: i32,
+    y: i32,
+    rot: i32,
+    reset_timeout: f32,
+    showing: bool,
+    last_tick: Option<std::time::Instant>,
+    cursor: obs_platform::screen::CursorCapture,
+    tex: Option<(TexId, u64)>,
+    cursor_tex: Option<(TexId, u64)>,
+    /// Dernière image d'interface où elle a été rendue.
+    seen: u64,
+}
+
+impl ScreenSlot {
+    /// `update_settings`
+    fn update(&mut self, s: &Data) {
+        self.monitor_id = s.get_string("monitor_id").to_owned();
+        self.capture_cursor = s.get_bool("capture_cursor");
+        self.force_sdr = s.get_bool("force_sdr");
+        self.dup = None;
+        self.current = None;
+        self.width = 0;
+        self.height = 0;
+        self.x = 0;
+        self.y = 0;
+        self.rot = 0;
+        self.reset_timeout = RESET_INTERVAL_SEC;
+        self.settings = Some(s.clone());
+    }
+
+    /// `free_capture_data`
+    fn free(&mut self) {
+        self.dup = None;
+        self.current = None;
+        self.cursor.free();
+        self.width = 0;
+        self.height = 0;
+        self.x = 0;
+        self.y = 0;
+        self.rot = 0;
+        self.reset_timeout = 0.0;
+    }
+
+    /// `duplicator_capture_tick` (méthode DXGI).
+    fn tick(&mut self, showing: bool, seconds: f32) {
+        // Écran caché : la capture s'arrête tout à fait.
+        if !showing {
+            if self.showing {
+                self.free();
+                self.showing = false;
+            }
+            return;
+        }
+        if !self.showing {
+            self.reset_timeout = RESET_INTERVAL_SEC;
+        }
+        if self.dup.is_none() {
+            self.reset_timeout += seconds;
+            if self.reset_timeout >= RESET_INTERVAL_SEC {
+                self.dup = obs_platform::screen::Duplicator::open(&self.monitor_id);
+                self.reset_timeout = 0.0;
+            }
+        }
+        if let Some(d) = self.dup.clone() {
+            if self.capture_cursor {
+                self.cursor.capture();
+            }
+            if d.lost() {
+                self.free();
+            } else {
+                let (serial, f) = d.frame();
+                if let Some(f) = f {
+                    self.current = Some((serial, f));
+                }
+                // `reset_capture_data`
+                if self.width == 0 {
+                    let desc = d.desc();
+                    (self.width, self.height) = self.current.as_ref().map_or((0, 0), |(_, f)| (f.width, f.height));
+                    (self.x, self.y, self.rot) = (desc.x, desc.y, desc.rot);
+                }
+            }
+        }
+        if !self.showing {
+            self.showing = true;
+        }
+    }
+
+    /// `duplicator_capture_width` / `_height`
+    fn size(&self) -> (u32, u32) {
+        if self.rot % 180 == 0 { (self.width, self.height) } else { (self.height, self.width) }
+    }
+}
+
+/// Rotation de `duplicator_capture_render` : l'image de l'écran tournée,
+/// puis ramenée dans `[0, largeur] × [0, hauteur]`.
+fn screen_rotation(rot: i32, w: f32, h: f32) -> Affine2 {
+    match rot {
+        90 => Affine2 { a: 0.0, b: 1.0, c: -1.0, d: 0.0, tx: h, ty: 0.0 },
+        180 => Affine2 { a: -1.0, b: 0.0, c: 0.0, d: -1.0, tx: w, ty: h },
+        270 => Affine2 { a: 0.0, b: -1.0, c: 1.0, d: 0.0, tx: 0.0, ty: w },
+        _ => Affine2::IDENTITY,
+    }
 }
 
 /// Une source média et sa texture (identifiant, image envoyée).
@@ -665,6 +788,9 @@ fn transformed(nodes: Vec<Node>, m: &Affine2) -> Vec<Node> {
             Node::Texture { xf, width, height, tex, blend, srgb, point } => {
                 Node::Texture { xf: xf.then(m), width, height, tex, blend, srgb, point }
             }
+            Node::Opaque { xf, width, height, tex, multiplier, tonemap } => {
+                Node::Opaque { xf: xf.then(m), width, height, tex, multiplier, tonemap }
+            }
             Node::Layer(mut l) => {
                 l.xf = l.xf.then(m);
                 Node::Layer(l)
@@ -717,6 +843,7 @@ impl Video {
             preview: None,
             slides: HashMap::new(),
             media: HashMap::new(),
+            screens: HashMap::new(),
             stingers: HashMap::new(),
             stinger_tex: HashMap::new(),
             audio_channels: 2,
@@ -957,6 +1084,10 @@ impl Video {
 
     /// Images à relire (fichier changé, propriétés modifiées).
     pub fn forget_images(&mut self) {
+        for s in self.screens.values_mut() {
+            s.tex = None;
+            s.cursor_tex = None;
+        }
         self.texts.clear();
         self.images.clear();
         self.filter_states.clear();
@@ -1031,6 +1162,7 @@ impl Video {
                 };
                 Some((size, vec![media_node(size, id, Affine2::IDENTITY, true)]))
             }
+            "monitor_capture" => Some(self.screen_content(&src.uuid)),
             "slideshow" => {
                 let owner = src.uuid.clone();
                 if !self.slides.contains_key(&owner) {
@@ -2064,6 +2196,125 @@ impl Video {
             }
             slot.src.tick();
         }
+    }
+
+    /// Chaque image : chaque capture d'écran suit ses réglages et
+    /// `duplicator_capture_tick` (duplication ouverte tant qu'elle est
+    /// affichée, réessayée toutes les 3 s, curseur).
+    pub fn tick_screens(&mut self, l: &Loaded) {
+        let list: Vec<&Source> = l.sources.iter().filter(|s| s.id == "monitor_capture").collect();
+        let gone: Vec<String> = self.screens.keys().filter(|k| !list.iter().any(|s| &s.uuid == *k)).cloned().collect();
+        for k in gone {
+            if let Some(slot) = self.screens.remove(&k) {
+                let ids: Vec<TexId> = [slot.tex, slot.cursor_tex].into_iter().flatten().map(|(id, _)| id).collect();
+                self.engine.retain_textures(|t| !ids.contains(&t));
+            }
+        }
+        if list.is_empty() {
+            return;
+        }
+        let active = self.active_sources(l);
+        let frame = self.frame;
+        let now = std::time::Instant::now();
+        for src in list {
+            let mut s = src.settings.clone();
+            crate::props::defaults("monitor_capture", (l.base.width, l.base.height), &mut s);
+            let slot = self.screens.entry(src.uuid.clone()).or_default();
+            let seconds = slot.last_tick.map_or(0.0, |t| now.duration_since(t).as_secs_f32());
+            slot.last_tick = Some(now);
+            if slot.settings.as_ref() != Some(&s) {
+                slot.update(&s);
+            }
+            let showing = active.contains(&src.uuid) || slot.seen + 1 >= frame;
+            slot.tick(showing, seconds);
+        }
+    }
+
+    /// `duplicator_capture_render` (méthode DXGI) : l'image de l'écran
+    /// opaque, puis le curseur.
+    fn screen_content(&mut self, uuid: &str) -> Content {
+        let frame = self.frame;
+        let sdr_white = self.sdr_white;
+        let slot = self.screens.entry(uuid.to_owned()).or_default();
+        slot.seen = frame;
+        let size = slot.size();
+        let Some(dup) = slot.dup.clone() else { return (size, Vec::new()) };
+        let mut nodes = Vec::new();
+        if let Some((serial, f)) = slot.current.clone() {
+            let id = match slot.tex {
+                Some((id, s)) if s == serial => id,
+                other => {
+                    let id = other.map_or_else(
+                        || {
+                            self.next_id += 1;
+                            self.next_id - 1
+                        },
+                        |(id, _)| id,
+                    );
+                    match &f.pixels {
+                        obs_platform::screen::Pixels::Rgba8(px) => self.engine.upload(id, f.width, f.height, px),
+                        obs_platform::screen::Pixels::Rgba16F(px) => self.engine.upload_f16(id, f.width, f.height, px),
+                    }
+                    slot.tex = Some((id, serial));
+                    id
+                }
+            };
+            let (multiplier, tonemap) = obs_platform::screen::render_params(
+                dup.color_space(),
+                slot.force_sdr,
+                dup.sdr_white_level(),
+                sdr_white,
+            );
+            nodes.push(Node::Opaque {
+                xf: screen_rotation(slot.rot, slot.width as f32, slot.height as f32),
+                width: f.width as f32,
+                height: f.height as f32,
+                tex: id,
+                multiplier,
+                tonemap,
+            });
+        }
+        if slot.capture_cursor
+            && let Some((x, y)) = slot.cursor.draw_pos(-slot.x, -slot.y, size.0 as i32, size.1 as i32)
+            && let Some((w, h, px)) = slot.cursor.image.as_ref()
+        {
+            let serial = slot.cursor.serial;
+            let id = match slot.cursor_tex {
+                Some((id, s)) if s == serial => id,
+                other => {
+                    let id = other.map_or_else(
+                        || {
+                            self.next_id += 1;
+                            self.next_id - 1
+                        },
+                        |(id, _)| id,
+                    );
+                    self.engine.upload(id, *w, *h, px);
+                    slot.cursor_tex = Some((id, serial));
+                    id
+                }
+            };
+            // `cursor_draw` : SRCALPHA (ou INVDSTCOLOR pour un curseur
+            // monochrome), INVSRCALPHA / ONE, INVSRCALPHA.
+            nodes.push(Node::Texture {
+                xf: Affine2 { tx: x as f32, ty: y as f32, ..Affine2::IDENTITY },
+                width: *w as f32,
+                height: *h as f32,
+                tex: id,
+                blend: if slot.cursor.monochrome { Blend::InvDstColor } else { Blend::Straight },
+                srgb: true,
+                point: false,
+            });
+        }
+        (size, nodes)
+    }
+
+    /// Image de l'écran dessinée par une capture d'écran, et la taille de
+    /// la source (tests).
+    #[cfg(test)]
+    pub(crate) fn screen_frame(&self, uuid: &str) -> Option<(std::sync::Arc<obs_platform::screen::Frame>, (u32, u32))> {
+        let s = self.screens.get(uuid)?;
+        Some((s.current.as_ref()?.1.clone(), s.size()))
     }
 
     /// Signaux média émis depuis la dernière image, par source.

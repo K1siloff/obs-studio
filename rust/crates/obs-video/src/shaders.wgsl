@@ -815,6 +815,22 @@ fn fs_tonemap(v: VertOut) -> @location(0) vec4<f32> {
     return vec4<f32>(rec2020_to_rec709(reinhard(rec709_to_rec2020(c.rgb))), c.a);
 }
 
+// opaque.effect : Draw et DrawMultiply (multiplier = p.x), alpha à 1.
+@fragment
+fn fs_opaque(v: VertOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(sample0(v.uv).rgb * u.p.x, 1.0);
+}
+
+// opaque.effect : DrawMultiplyTonemap.
+@fragment
+fn fs_opaque_tonemap(v: VertOut) -> @location(0) vec4<f32> {
+    var rgb = sample0(v.uv).rgb * u.p.x;
+    rgb = rec709_to_rec2020(rgb);
+    rgb = reinhard(rgb);
+    rgb = rec2020_to_rec709(rgb);
+    return vec4<f32>(rgb, 1.0);
+}
+
 // sdr_on_hdr_filter.effect : multiplier = p.x, power = p.y, p.z = GammaPower.
 @fragment
 fn fs_sdr_on_hdr(v: VertOut) -> @location(0) vec4<f32> {

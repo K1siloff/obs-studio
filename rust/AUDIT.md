@@ -206,7 +206,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 
 | Source | Statut | Remarque |
 |---|---|---|
-| Capture d'écran | Partiel | propriétés d'OBS (écrans réels et leur nom) ; pas de capture (moteur vidéo) |
+| Capture d'écran | Partiel | méthode DXGI portée (`screen.rs`, `duplicator_capture_tick` / `_render`) : duplication par écran partagée entre sources, coupée quand la source est cachée et réessayée toutes les 3 s, image opaque au pixel près (test sur l'écran réel), rotation, curseur (couleur, masque, monochrome inversé), bureau HDR vers SDR (DrawMultiply / DrawMultiplyTonemap, « Forcer le SDR ») ; reste WGC (la méthode « Moderne » et « Automatique » sur portable à deux GPU prennent DXGI) |
 | Capture de fenêtre | Partiel | propriétés d'OBS (fenêtres réelles, méthode, compatibilité) ; pas de capture (moteur vidéo) |
 | Capture de jeu | Partiel | propriétés d'OBS (modes, fenêtres, compatibilité) ; pas d'injection (moteur vidéo) |
 | Périphérique de capture vidéo (webcam, carte) | Partiel | énumération DirectShow portée de libdshowcapture (périphériques, capacités, audio) et propriétés complètes ; pas encore d'image |

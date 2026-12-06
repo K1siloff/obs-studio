@@ -11,6 +11,7 @@ pub mod encode;
 pub mod ffmpeg;
 pub mod remux;
 pub mod resample;
+pub mod screen;
 pub mod system;
 pub mod text;
 pub mod vcam;

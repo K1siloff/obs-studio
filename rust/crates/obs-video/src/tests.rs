@@ -688,3 +688,81 @@ fn relecture_sans_attente() {
     assert_eq!(px(&img, 300, 120, 3), [0, 255, 0, 255]);
     assert_eq!(px(&img, 300, 99, 3), [0, 0, 0, 0]);
 }
+
+/// `opaque.effect` : DrawMultiplyTonemap d'une texture FP16 (écran HDR vers
+/// une sortie SDR), Draw d'une texture 8 bits (alpha ignoré), puis le
+/// mélange INVDSTCOLOR du curseur monochrome qui inverse le fond.
+#[test]
+fn effet_opaque_et_curseur_inverse() {
+    let Some(mut e) = engine() else { return };
+    // (2 ; 0,5 ; 0) et (0,25 ; 1 ; 0,5) en demi-flottants, alpha 0.
+    let half = [0x4000u16, 0x3800, 0, 0, 0x3400, 0x3C00, 0x3800, 0];
+    let bytes: Vec<u8> = half.iter().flat_map(|h| h.to_le_bytes()).collect();
+    e.upload_f16(1, 2, 1, &bytes);
+    let t = e.create_target(2, 1);
+    let opaque = |tex, multiplier, tonemap| Node::Opaque {
+        xf: Affine2::IDENTITY,
+        width: 2.0,
+        height: 1.0,
+        tex,
+        multiplier,
+        tonemap,
+    };
+    e.render(&t, &[opaque(1, 0.5, true)]);
+    let img = e.read(&t);
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let to2020 = |v: [f64; 3]| {
+        [
+            dot(v, [0.62740389593469903, 0.32928303837788370, 0.043313065687417225]),
+            dot(v, [0.069097289358232075, 0.91954039507545871, 0.011362315566309178]),
+            dot(v, [0.016391438875150280, 0.088013307877225749, 0.89559525324762401]),
+        ]
+    };
+    let to709 = |v: [f64; 3]| {
+        [
+            dot(v, [1.6604910021084345, -0.58764113878854951, -0.072849863319884883]),
+            dot(v, [-0.12455047452159074, 1.1328998971259603, -0.0083494226043694768]),
+            dot(v, [-0.018150763354905303, -0.10057889800800739, 1.1187296613629127]),
+        ]
+    };
+    let dec = |c: f64| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+    let enc = |c: f64| {
+        let c = c.clamp(0.0, 1.0);
+        let v = if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+        (v * 255.0).round() as u8
+    };
+    for (i, rgb) in [[2.0, 0.5, 0.0], [0.25, 1.0, 0.5]].into_iter().enumerate() {
+        let v = to2020(rgb.map(|c: f64| c * 0.5));
+        let v = to709(v.map(|c| dec((c / (c + 1.0)).clamp(0.0, 1.0).powf(1.0 / 2.4))));
+        let p = px(&img, 2, i as u32, 0);
+        for c in 0..3 {
+            assert!(p[c].abs_diff(enc(v[c])) <= 1, "pixel {i} canal {c} : {} au lieu de {}", p[c], enc(v[c]));
+        }
+        assert_eq!(p[3], 255, "opaque");
+    }
+    // Draw : texture 8 bits telle quelle, alpha 0 ignoré.
+    e.upload(2, 2, 1, &[200, 100, 50, 0, 10, 20, 30, 0]);
+    e.render(&t, &[opaque(2, 1.0, false)]);
+    let img = e.read(&t);
+    assert_eq!((px(&img, 2, 0, 0), px(&img, 2, 1, 0)), ([200, 100, 50, 255], [10, 20, 30, 255]));
+    // Curseur monochrome « inversé » (blanc opaque) sur ce fond : 255 - fond.
+    e.upload(3, 2, 1, &[255, 255, 255, 255, 0, 0, 0, 0]);
+    e.render(
+        &t,
+        &[
+            opaque(2, 1.0, false),
+            Node::Texture {
+                xf: Affine2::IDENTITY,
+                width: 2.0,
+                height: 1.0,
+                tex: 3,
+                blend: Blend::InvDstColor,
+                srgb: false,
+                point: true,
+            },
+        ],
+    );
+    let img = e.read(&t);
+    assert_eq!(px(&img, 2, 0, 0)[..3], [55, 155, 205], "inversé");
+    assert_eq!(px(&img, 2, 1, 0)[..3], [10, 20, 30], "transparent : fond intact");
+}

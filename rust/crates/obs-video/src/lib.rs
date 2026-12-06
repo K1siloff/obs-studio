@@ -52,7 +52,8 @@ impl Texture {
                 format: FORMAT_F16,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::COPY_SRC,
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -94,6 +95,9 @@ pub enum Blend {
     Premultiplied,
     /// Texture d'un élément (`obs_blend_mode_params`).
     Item(BlendType),
+    /// Curseur monochrome de `cursor_draw` : INVDSTCOLOR, INVSRCALPHA /
+    /// ONE, INVSRCALPHA (inverse ce qui est dessous).
+    InvDstColor,
 }
 
 /// Effet du dessin d'une texture.
@@ -141,6 +145,10 @@ enum Shader {
     SdrOnHdr,
     /// `hdr_tonemap_filter.effect`
     HdrTonemap,
+    /// `opaque.effect` : Draw / DrawMultiply (alpha à 1).
+    Opaque,
+    /// `opaque.effect` : DrawMultiplyTonemap.
+    OpaqueTonemap,
 }
 
 impl Shader {
@@ -177,6 +185,8 @@ impl Shader {
             Shader::Tonemap => "fs_tonemap",
             Shader::SdrOnHdr => "fs_sdr_on_hdr",
             Shader::HdrTonemap => "fs_hdr_tonemap",
+            Shader::Opaque => "fs_opaque",
+            Shader::OpaqueTonemap => "fs_opaque_tonemap",
         }
     }
 }
@@ -188,6 +198,9 @@ pub enum Node {
     Solid { xf: Affine2, width: f32, height: f32, color: [f32; 4], blend: Blend, srgb: bool },
     /// Texture d'une source dessinée sur `[0, width] × [0, height]`.
     Texture { xf: Affine2, width: f32, height: f32, tex: TexId, blend: Blend, srgb: bool, point: bool },
+    /// Texture opaque (`opaque.effect`, mélange coupé, cible en sRGB) :
+    /// couleurs × `multiplier`, puis Reinhard si `tonemap` ; alpha à 1.
+    Opaque { xf: Affine2, width: f32, height: f32, tex: TexId, multiplier: f32, tonemap: bool },
     /// `gs_texrender` d'un élément.
     Layer(Box<Layer>),
     /// Transition en cours (`obs_transition_video_render2`).
@@ -397,6 +410,10 @@ fn blend_state(b: Blend) -> wgpu::BlendState {
         },
         Blend::Premultiplied | Blend::Item(BlendType::Normal) => wgpu::BlendState {
             color: comp(F::One, F::OneMinusSrcAlpha, O::Add),
+            alpha: comp(F::One, F::OneMinusSrcAlpha, O::Add),
+        },
+        Blend::InvDstColor => wgpu::BlendState {
+            color: comp(F::OneMinusDst, F::OneMinusSrcAlpha, O::Add),
             alpha: comp(F::One, F::OneMinusSrcAlpha, O::Add),
         },
         Blend::Item(t) => {
@@ -694,6 +711,27 @@ impl Engine {
 
     /// LUT d'une image PNG (`make_clut_texture_png`) : cube `width³` en RGBA
     /// 8 bits, lu en sRGB.
+    /// Texture `GS_RGBA16F` (demi-flottants RGBA linéaires, petit-boutistes,
+    /// capture d'un écran HDR).
+    pub fn upload_f16(&mut self, id: TexId, width: u32, height: u32, bytes: &[u8]) {
+        let same = self.textures.get(&id).is_some_and(|t| t.width == width && t.height == height && t.hdr);
+        if !same {
+            self.textures.insert(id, Texture::with_format(&self.device, width, height, "obs-video source HDR", true));
+        }
+        let Some(t) = self.textures.get(&id) else { return };
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &t.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytes,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 8), rows_per_image: Some(height) },
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        );
+    }
+
     pub fn upload_lut_srgb8(&mut self, id: TexId, width: u32, rgba: &[u8]) {
         self.upload_lut(id, (width, width, width), wgpu::TextureFormat::Rgba8UnormSrgb, 4, rgba);
     }
@@ -1130,6 +1168,26 @@ fn record(
                     b_srgb: false,
                 };
                 push(passes, *srgb, d);
+            }
+            Node::Opaque { xf, width, height, tex, multiplier, tonemap } => {
+                let mut u = base(xf, *width, *height);
+                u.p[0] = *multiplier;
+                uniforms.push(u);
+                // Mélange coupé : alpha 1 en ONE, INVSRCALPHA écrase la cible.
+                let d = DrawCmd {
+                    shader: if *tonemap { Shader::OpaqueTonemap } else { Shader::Opaque },
+                    blend: Blend::Premultiplied,
+                    srgb: true,
+                    samp: Samp::Linear,
+                    src: Src::Tex(*tex),
+                    uniform: uniforms.len() - 1,
+                    tex_srgb: true,
+                    src_b: Src::None,
+                    src_l: Src::None,
+                    src_v: Src::None,
+                    b_srgb: false,
+                };
+                push(passes, true, d);
             }
             Node::Layer(l) => {
                 let i = li.unwrap_or_default();
