@@ -1,0 +1,117 @@
+# Connexion du logiciel au site
+
+Ce document s'adresse à l'équipe qui construit le site, avec son tableau de bord. Il dit ce que le site doit offrir pour qu'obs-rs-studio s'y connecte.
+
+Le modèle est celui de StreamElements :
+- la personne lie ses chaînes (TikTok, Kick, YouTube, Twitch) sur le site ;
+- le logiciel se connecte une fois au compte du site ;
+- le logiciel ne voit jamais les mots de passe ni les jetons des plateformes.
+
+Le logiciel ne parle qu'au site. Le site garde les liaisons aux plateformes et en tire ce dont le logiciel a besoin.
+
+Côté logiciel, tout ce qui suit est écrit dans `crates/obs-app/src/account.rs`. Un site d'essai local le vérifie : voir `FakeSite` dans les essais de ce fichier.
+
+## Adresse et transport
+
+- Adresse de base : `https://votre-site` (plus tard, une valeur par défaut dans le logiciel ; pour l'instant, saisie dans la page Compte).
+- `https` est obligatoire. `http` n'est accepté que vers la machine elle-même (`127.0.0.1`, `localhost`, `[::1]`), pour les essais.
+- Corps des requêtes `POST` : `application/x-www-form-urlencoded`. Réponses : JSON.
+
+## 1. Connexion par code d'appareil (OAuth 2, RFC 8628)
+
+Le logiciel est un client public :
+- `client_id=obs-rs-studio` ;
+- pas de secret ;
+- droits demandés : `scope=profile platforms chat events stream`.
+
+### 1.1 Demande de code
+
+`POST /oauth/device_authorization`, avec `client_id` et `scope`.
+
+Réponse 200 :
+
+```json
+{
+  "device_code": "…",
+  "user_code": "WDJB-MJHT",
+  "verification_uri": "https://votre-site/activer",
+  "verification_uri_complete": "https://votre-site/activer?code=WDJB-MJHT",
+  "expires_in": 600,
+  "interval": 5
+}
+```
+
+Le logiciel affiche `user_code`. Le bouton « Ouvrir la page » ouvre `verification_uri_complete` s'il existe, sinon `verification_uri`. Sur cette page, la personne se connecte au site (si besoin), vérifie le code et accepte.
+
+### 1.2 Attente des jetons
+
+Le logiciel envoie `POST /oauth/token` toutes les `interval` secondes, avec :
+- `grant_type=urn:ietf:params:oauth:grant-type:device_code` ;
+- `device_code` ;
+- `client_id`.
+
+Réponses :
+
+| Cas | Statut | Corps |
+|---|---|---|
+| Accepté | 200 | `{"access_token", "refresh_token", "token_type": "Bearer", "expires_in"}` |
+| Pas encore accepté | 400 | `{"error": "authorization_pending"}` |
+| Trop rapide | 400 | `{"error": "slow_down"}` : le logiciel ajoute 5 s à l'intervalle |
+| Refusé | 400 | `{"error": "access_denied"}` |
+| Code expiré | 400 | `{"error": "expired_token"}` |
+
+Pour toute autre erreur, le logiciel affiche `error_description`, sinon `error`.
+
+### 1.3 Rafraîchissement
+
+`POST /oauth/token`, avec `grant_type=refresh_token`, `refresh_token` et `client_id`.
+
+- Réponse 200 : comme ci-dessus. `refresh_token` peut manquer, et le logiciel garde alors l'ancien.
+- Réponse `{"error": "invalid_grant"}` (ou 401) : le logiciel se déconnecte localement et le dit.
+
+Le logiciel rafraîchit dans deux cas : quand le jeton d'accès expire dans moins de 30 s, et quand une requête répond 401 (une seule fois).
+
+### 1.4 Déconnexion
+
+`POST /oauth/revoke` (RFC 7009), avec `token` et `client_id`. Le logiciel l'envoie pour le jeton d'accès, puis pour le jeton de rafraîchissement, et n'attend pas la réponse.
+
+## 2. Profil
+
+`GET /api/v1/me`, avec l'en-tête `Authorization: Bearer <access_token>`.
+
+```json
+{
+  "id": "u1",
+  "name": "Kisiloff",
+  "platforms": [
+    {"platform": "tiktok", "login": "moi", "display_name": "Moi"},
+    {"platform": "twitch", "login": "moi_tv", "display_name": ""}
+  ]
+}
+```
+
+- `platform` vaut `tiktok`, `kick`, `youtube` ou `twitch`.
+- 401 : jeton refusé.
+
+La page Compte du logiciel affiche le nom et les chaînes liées. Son bouton « Gérer sur le site » ouvre l'adresse de base.
+
+## 3. À venir (pas encore dans le logiciel)
+
+Les points suivants sont prévus. Ils seront écrits quand le site pourra les servir :
+
+- **Événements en direct** : un WebSocket `wss://votre-site/api/v1/events`, avec le même en-tête `Authorization`. Il enverrait un message JSON par événement, toutes plateformes confondues :
+  - les messages du chat ;
+  - les follows, abonnements, dons, cadeaux TikTok, raids ;
+  - les suppressions de messages.
+
+  Le logiciel les afficherait dans ses blocs Chat et Activité.
+- **Clé de stream** : `GET /api/v1/stream?platform=twitch`, qui rendrait `{"server", "key"}`. Elle remplirait Paramètres > Stream, comme le fait OBS quand un compte est lié.
+- **Envoi dans le chat et modération** : des requêtes `POST` sous `/api/v1/chat/…`.
+
+## Ce que le logiciel garde
+
+Le fichier est `%APPDATA%\obs-rs-studio\compte.json` :
+- l'adresse du site, en clair ;
+- les jetons, chiffrés avec DPAPI pour la session Windows de la personne, en base64.
+
+Les jetons n'apparaissent dans aucun journal.

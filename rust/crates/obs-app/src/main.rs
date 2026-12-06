@@ -21,6 +21,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod a11y;
+mod account;
 mod async_video;
 mod audio;
 mod autoconfig;
@@ -293,6 +294,8 @@ pub(crate) enum Page {
     Editor,
     Stats,
     Settings,
+    /// Compte du site (liaison des chaînes).
+    Account,
 }
 
 struct App {
@@ -350,6 +353,8 @@ struct App {
     open_filters_for: Option<String>,
     /// Multi-chat et activité.
     chat: chat::Chat,
+    /// Compte du site (liaison des chaînes).
+    account: account::Account,
     /// Collection en cours de modification (`None` si illisible).
     doc: Option<doc::Doc>,
     renaming: Option<edit::Rename>,
@@ -717,6 +722,7 @@ impl App {
             focus_request: None,
             open_filters_for: env("OBS_RS_FILTERS"),
             chat: chat::Chat::new(ephemeral, env("OBS_RS_CHAT")),
+            account: account::Account::new(ephemeral),
             doc: None,
             renaming: None,
             drag: None,
@@ -1359,6 +1365,13 @@ impl App {
             {
                 self.page = Page::Settings;
             }
+            let who = match self.account.profile() {
+                Some(p) => format!("Compte : {}", p.name),
+                None => "Compte : connexion au site et chaînes liées".to_owned(),
+            };
+            if nav_item(ui, open, icon::USER_CIRCLE, "Compte", self.page == Page::Account, &who).clicked() {
+                self.page = Page::Account;
+            }
             // Séparateur de 2 px au-dessus des outils.
             let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 10.0), Sense::hover());
             ui.painter().rect_filled(
@@ -1637,9 +1650,15 @@ impl eframe::App for App {
                     .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::same(24)))
                     .show(ui, |ui| self.settings_page(ui));
             }
+            Page::Account => {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::same(24)))
+                    .show(ui, |ui| self.account.page(ui));
+            }
         }
 
         self.chat.poll(&ctx);
+        self.account.poll(&ctx);
         self.confirm_modal(&ctx);
         self.color_modal(&ctx);
         self.manage_window(&ctx);

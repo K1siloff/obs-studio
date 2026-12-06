@@ -329,8 +329,64 @@ fn addresses() -> Vec<(String, String)> {
     out
 }
 
+/// Chiffre des données pour la session Windows de l'utilisateur (DPAPI,
+/// `CryptProtectData`) : seul ce compte Windows peut les relire.
+pub fn protect(data: &[u8]) -> Option<Vec<u8>> {
+    dpapi(data, true)
+}
+
+/// Relit des données chiffrées par [`protect`].
+pub fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
+    dpapi(data, false)
+}
+
+fn dpapi(data: &[u8], encrypt: bool) -> Option<Vec<u8>> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+    };
+    let input = CRYPT_INTEGER_BLOB { cbData: u32::try_from(data.len()).ok()?, pbData: data.as_ptr().cast_mut() };
+    let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    use std::ptr::null;
+    // SAFETY : blocs valides pendant l'appel ; la sortie est allouée par
+    // Windows et rendue par `LocalFree` plus bas.
+    let ok = unsafe {
+        if encrypt {
+            CryptProtectData(&input, null(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+        } else {
+            CryptUnprotectData(
+                &input,
+                std::ptr::null_mut(),
+                null(),
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )
+        }
+    };
+    if ok == 0 || out.pbData.is_null() {
+        return None;
+    }
+    // SAFETY : `out` vient de l'appel réussi ci-dessus.
+    let v = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize) }.to_vec();
+    // SAFETY : mémoire allouée par DPAPI.
+    unsafe { LocalFree(out.pbData.cast()) };
+    Some(v)
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn chiffrement_dpapi() {
+        let secret = b"jeton d'essai";
+        let c = super::protect(secret).unwrap();
+        assert_ne!(c.as_slice(), secret.as_slice());
+        assert_eq!(super::unprotect(&c).unwrap(), secret);
+        assert!(super::unprotect(b"pas chiffre").is_none());
+    }
+
     use super::*;
 
     #[test]

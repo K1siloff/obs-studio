@@ -7255,3 +7255,42 @@ fn chat_vide_avec_formulaire() {
         h.render().expect("rendu wgpu").save(p).unwrap();
     }
 }
+
+/// Page « Compte » : adresse du site, Se connecter, code à entrer sur le
+/// site, puis le compte et ses chaînes liées (site d'essai local).
+#[test]
+fn compte_du_site_dans_l_interface() {
+    let site = crate::account::tests::FakeSite::start();
+    let dir = fixture();
+    let mut h = harness(&dir);
+    h.get_by_label("Compte").click();
+    h.run_steps(3);
+    h.get_by_label("Adresse du site").click();
+    h.run_steps(1);
+    h.get_by_label("Adresse du site").type_text(&site.url);
+    h.run_steps(1);
+    h.get_by_label_contains("Se connecter").click();
+    let start = std::time::Instant::now();
+    while h.query_by_label("WDJB-MJHT").is_none() {
+        assert!(start.elapsed().as_secs() < 10, "code jamais affiché");
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(h.query_by_label_contains("Ouvrir la page").is_some());
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    while h.query_by_label("Kisiloff").is_none() {
+        assert!(start.elapsed().as_secs() < 15, "compte jamais affiché");
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(h.query_by_label_contains("TikTok  Moi").is_some());
+    assert!(h.query_by_label_contains("Twitch  moi_tv").is_some());
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT2") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label_contains("Se déconnecter").click();
+    h.run_steps(2);
+    assert!(h.state().account.profile().is_none());
+}

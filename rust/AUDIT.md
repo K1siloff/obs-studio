@@ -246,7 +246,8 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Fonction | Statut | Remarque |
 |---|---|---|
 | Chat Twitch (lecture) | Fait | sans compte, badges, couleurs, emotes Twitch / 7TV / BTTV / FFZ, modération affichée |
-| Envoyer un message dans le chat | Absent | demande la connexion d'un compte |
+| Compte du site (liaison des chaînes, comme SE.Live) | Partiel | page Compte de la barre latérale (`account.rs`) : connexion au site de l'éditeur par code d'appareil (OAuth 2, RFC 8628 : code affiché, page du site ouverte, attente, `slow_down`, expiration), profil et chaînes liées (`/api/v1/me`), rafraîchissement des jetons, déconnexion avec révocation (RFC 7009) ; jetons chiffrés par DPAPI dans `compte.json`. Contrat d'API pour le site : `docs/compte-site.md`. Vérifié de bout en bout contre un site d'essai local, dans l'interface. Manque : le vrai site (pas encore en ligne), puis les événements, la clé de stream et l'envoi dans le chat par le site |
+| Envoyer un message dans le chat | Absent | passera par le compte du site |
 | Modération (bannir, sourdine, supprimer, mode lent) | Absent | |
 | Fil d'activité | Partiel | abonnements, offerts, raids, bits, annonces ; pas les follows ni les dons |
 | Follows Twitch | Absent | compte requis (EventSub) |
@@ -322,12 +323,12 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 9. Fenêtres et dialogues d'OBS | 16 | 0 | 1 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 14 | 0 | 2 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
-| 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
+| 12. StreamElements (SE.Live) et multi-chat | 1 | 3 | 12 | 16 |
 | 13. Fond (fiabilité, distribution) | 8 | 0 | 3 | 11 |
 | 14. Motion design | 18 | 0 | 0 | 18 |
-| **Ensemble** | **169** | **5** | **32** | **206** |
+| **Ensemble** | **169** | **6** | **32** | **207** |
 
-Sur 206 fonctions : 169 faites (82 %), 5 partielles (2 %), 32 absentes (16 %).
+Sur 207 fonctions : 169 faites (82 %), 6 partielles (3 %), 32 absentes (15 %).
 
 ## Ordre de travail
 
