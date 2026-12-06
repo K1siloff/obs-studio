@@ -283,6 +283,10 @@ pub struct Video {
     preview: Option<Loaded>,
     /// Diaporamas, par source.
     slides: HashMap<String, crate::slideshow::SlideShow>,
+    /// Sources média, par source.
+    media: HashMap<String, MediaSlot>,
+    /// Signaux média des diaporamas pas encore relayés.
+    slide_events: Vec<(String, crate::media::MediaEvent)>,
     /// États des filtres vidéo, par uuid de filtre.
     filter_states: HashMap<String, filters::FilterState>,
     /// Fréquence d'images du profil (`fps_num`, `fps_den`).
@@ -292,6 +296,14 @@ pub struct Video {
     /// Taille de chaque source rendue, filtres compris
     /// (`obs_source_get_width`).
     sizes: HashMap<String, (u32, u32)>,
+}
+
+/// Une source média et sa texture (identifiant, image envoyée).
+struct MediaSlot {
+    src: crate::media::MediaSource,
+    tex: Option<(TexId, u64)>,
+    /// Dernière image d'interface où elle a été rendue.
+    seen: u64,
 }
 
 /// Clé des images d'un diaporama : les diapositives sont des sources
@@ -596,6 +608,8 @@ impl Video {
             item_trans: HashMap::new(),
             preview: None,
             slides: HashMap::new(),
+            media: HashMap::new(),
+            slide_events: Vec::new(),
             filter_states: HashMap::new(),
             fps: (30, 1),
             sdr_white: 300.0,
@@ -890,6 +904,50 @@ impl Video {
                         height: size.1 as f32,
                         tex,
                         blend: Blend::Straight,
+                        srgb: true,
+                        point: false,
+                    }],
+                ))
+            }
+            "ffmpeg_source" => {
+                let frame = self.frame;
+                let slot = self.media.get_mut(&src.uuid)?;
+                slot.seen = frame;
+                let (cur, serial) = slot.src.frame();
+                let linear = slot.src.linear_alpha();
+                // Rien d'affiché : taille nulle (`async_active` faux).
+                let Some(f) = cur else { return Some(((0, 0), Vec::new())) };
+                let id = match slot.tex {
+                    Some((id, s)) if s == serial => id,
+                    other => {
+                        let id = other.map_or_else(
+                            || {
+                                self.next_id += 1;
+                                self.next_id - 1
+                            },
+                            |(id, _)| id,
+                        );
+                        // `obs_source_render_async_video` : alpha prémultiplié
+                        // en gamma (`DrawNonlinearAlpha`), ou en linéaire.
+                        if f.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
+                            self.engine.upload(id, f.width, f.height, &f.rgba);
+                        } else {
+                            let mut px = f.rgba.clone();
+                            premultiply(&mut px, if linear { Alpha::PremultiplySrgb } else { Alpha::Premultiply });
+                            self.engine.upload(id, f.width, f.height, &px);
+                        }
+                        slot.tex = Some((id, serial));
+                        id
+                    }
+                };
+                Some((
+                    (f.width, f.height),
+                    vec![Node::Texture {
+                        xf: Affine2::IDENTITY,
+                        width: f.width as f32,
+                        height: f.height as f32,
+                        tex: id,
+                        blend: Blend::Premultiplied,
                         srgb: true,
                         point: false,
                     }],
@@ -1582,6 +1640,138 @@ impl Video {
         }
     }
 
+    /// Chaque image : chaque source média suit ses réglages (valeurs par
+    /// défaut d'OBS comprises), son activation au programme
+    /// (`ffmpeg_source_activate` / `_deactivate`) et sa fin de lecture
+    /// (`ffmpeg_source_tick`).
+    pub fn tick_media(&mut self, l: &Loaded) {
+        let list: Vec<&Source> = l.sources.iter().filter(|s| s.id == "ffmpeg_source").collect();
+        let gone: Vec<String> = self.media.keys().filter(|k| !list.iter().any(|s| &s.uuid == *k)).cloned().collect();
+        for k in gone {
+            if let Some(slot) = self.media.remove(&k)
+                && let Some((id, _)) = slot.tex
+            {
+                self.engine.retain_textures(|t| t != id);
+            }
+            crate::media::forget(&k);
+        }
+        if list.is_empty() {
+            return;
+        }
+        let active = self.active_sources(l);
+        let frame = self.frame;
+        let bin = crate::encoder_props::obs_bin_dir();
+        for src in list {
+            let mut s = src.settings.clone();
+            crate::props::defaults("ffmpeg_source", (l.base.width, l.base.height), &mut s);
+            let slot = self.media.entry(src.uuid.clone()).or_insert_with(|| MediaSlot {
+                src: crate::media::MediaSource::new(&src.uuid, &src.name, bin.clone()),
+                tex: None,
+                seen: 0,
+            });
+            let is_active = active.contains(&src.uuid);
+            slot.src.showing = is_active || slot.seen + 1 >= frame;
+            slot.src.rename(&src.name);
+            if slot.src.settings() != Some(&s) {
+                slot.src.update(&s);
+            }
+            if is_active != slot.src.active {
+                slot.src.active = is_active;
+                if is_active {
+                    slot.src.activate();
+                } else {
+                    slot.src.deactivate();
+                }
+            }
+            slot.src.tick();
+        }
+    }
+
+    /// Signaux média émis depuis la dernière image, par source.
+    pub(crate) fn media_events(&mut self) -> Vec<(String, crate::media::MediaEvent)> {
+        let mut v = std::mem::take(&mut self.slide_events);
+        for (uuid, slot) in &self.media {
+            v.extend(slot.src.take_events().into_iter().map(|e| (uuid.clone(), e)));
+        }
+        v
+    }
+
+    /// `obs_source_media_get_state` d'une source média ou d'un diaporama.
+    pub(crate) fn media_state(&self, uuid: &str) -> Option<crate::media::MediaState> {
+        use crate::media::MediaState as M;
+        use crate::slideshow::MediaState as S;
+        if let Some(m) = self.media.get(uuid) {
+            return Some(m.src.state());
+        }
+        self.slides.get(uuid).map(|ss| match ss.state {
+            S::None => M::None,
+            S::Playing => M::Playing,
+            S::Paused => M::Paused,
+            S::Stopped => M::Stopped,
+            S::Ended => M::Ended,
+        })
+    }
+
+    /// `obs_source_media_get_time` / `_get_duration`, en millisecondes (0
+    /// pour un diaporama, qui n'en donne pas).
+    pub(crate) fn media_times(&self, uuid: &str) -> (i64, i64) {
+        self.media.get(uuid).map_or((0, 0), |m| (m.src.time(), m.src.duration()))
+    }
+
+    /// `obs_source_media_set_time`.
+    pub(crate) fn media_set_time(&self, uuid: &str, ms: i64) {
+        if let Some(m) = self.media.get(uuid) {
+            m.src.set_time(ms);
+        }
+    }
+
+    /// Diapositive affichée et nombre de fichiers (`current_index`,
+    /// `total_files`).
+    pub(crate) fn slide_counter(&self, uuid: &str) -> Option<(usize, usize)> {
+        self.slides.get(uuid).map(|ss| (ss.cur, ss.files.len()))
+    }
+
+    /// `obs_source_media_play_pause` / `_restart` / `_stop` / `_next` /
+    /// `_previous`, avec le signal qui suit (`process_media_actions`) ;
+    /// rien sur un type qui n'a pas l'action.
+    pub(crate) fn media_action(&mut self, uuid: &str, act: crate::media::MediaAction) {
+        use crate::media::{MediaAction as A, MediaEvent as E};
+        if let Some(m) = self.media.get_mut(uuid) {
+            match act {
+                A::PlayPause(p) => m.src.media_play_pause(p),
+                A::Restart => m.src.media_restart(),
+                A::Stop => m.src.media_stop(),
+                A::Next | A::Previous => {}
+            }
+            return;
+        }
+        let Some(ss) = self.slides.get_mut(uuid) else { return };
+        let now = std::time::Instant::now();
+        let e = match act {
+            A::PlayPause(p) => {
+                ss.play_pause(p, now);
+                if p { E::Pause } else { E::Play }
+            }
+            A::Restart => {
+                ss.restart(now);
+                E::Restart
+            }
+            A::Stop => {
+                ss.stop(now);
+                E::Stopped
+            }
+            A::Next => {
+                ss.next_slide(now);
+                E::Next
+            }
+            A::Previous => {
+                ss.previous_slide(now);
+                E::Previous
+            }
+        };
+        self.slide_events.push((uuid.to_owned(), e));
+    }
+
     /// Libère les images dont la clé répond à `f`.
     fn drop_images(&mut self, f: impl Fn(&str) -> bool) {
         let keys: Vec<String> = self.images.keys().filter(|k| f(k)).cloned().collect();
@@ -1600,23 +1790,25 @@ impl Video {
     /// s'il est affiché ; suivante et précédente en mode manuel.
     pub(crate) fn media_hotkey(&mut self, uuid: &str, op: crate::scene_hotkeys::MediaOp) {
         use crate::scene_hotkeys::MediaOp;
+        if let Some(m) = self.media.get_mut(uuid) {
+            m.src.hotkey(op);
+            return;
+        }
         let frame = self.frame;
-        let Some(ss) = self.slides.get_mut(uuid) else { return };
+        let Some(ss) = self.slides.get(uuid) else { return };
         if ss.seen + 1 < frame {
             return;
         }
-        let now = std::time::Instant::now();
-        match op {
-            MediaOp::PlayPause => {
-                let pause = !ss.paused;
-                ss.play_pause(pause, now);
-            }
-            MediaOp::Restart => ss.restart(now),
-            MediaOp::Stop => ss.stop(now),
-            MediaOp::Next if ss.manual => ss.next_slide(now),
-            MediaOp::Previous if ss.manual => ss.previous_slide(now),
-            MediaOp::Next | MediaOp::Previous => {}
-        }
+        use crate::media::MediaAction as A;
+        let act = match op {
+            MediaOp::PlayPause => A::PlayPause(!ss.paused),
+            MediaOp::Restart => A::Restart,
+            MediaOp::Stop => A::Stop,
+            MediaOp::Next if ss.manual => A::Next,
+            MediaOp::Previous if ss.manual => A::Previous,
+            MediaOp::Next | MediaOp::Previous | MediaOp::Play | MediaOp::Pause => return,
+        };
+        self.media_action(uuid, act);
     }
 
     /// Avance les transitions en cours de `by` (tests).

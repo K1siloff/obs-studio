@@ -379,6 +379,113 @@ pub fn first_frame(bin_dir: &Path, path: &str) -> Option<(u32, u32, Vec<u8>)> {
     }
 }
 
+/// Image RGBA ou bloc de son en flottants plans, décodé d'un média ;
+/// `pts` en nanosecondes depuis le début du flux (absent si inconnu).
+/// `duration` en nanosecondes, 0 si le conteneur ne la donne pas ;
+/// `key` : image clé (`AV_FRAME_FLAG_KEY`).
+pub enum MediaFrame {
+    Video { width: u32, height: u32, rgba: Vec<u8>, pts: Option<i64>, duration: i64, key: bool },
+    Audio { rate: u32, planes: Vec<Vec<f32>>, pts: Option<i64>, duration: i64 },
+}
+
+/// Média ouvert en lecture (`media-playback` d'OBS) : flux vidéo et audio
+/// décodés chacun dans l'ordre, recherche.
+pub struct MediaReader {
+    #[cfg(windows)]
+    inner: imp::Reader,
+}
+
+impl MediaReader {
+    /// `init_avformat` : `format` force le format d'entrée (vide : deviné),
+    /// `options` au format « clé=valeur clé=valeur ».
+    /// `interrupt` : drapeau qui, levé, fait abandonner une attente de
+    /// FFmpeg (`interrupt_callback` d'un flux réseau).
+    pub fn open(
+        bin_dir: &Path,
+        path: &str,
+        format: &str,
+        options: &str,
+        interrupt: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Result<Self, String> {
+        #[cfg(windows)]
+        {
+            imp::Reader::open(bin_dir, path, format, options, interrupt).map(|inner| Self { inner })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (bin_dir, path, format, options, interrupt);
+            Err("lecture de médias disponible sous Windows seulement".into())
+        }
+    }
+
+    /// Le média a un flux vidéo (`true`) ou audio (`false`).
+    pub fn has(&self, video: bool) -> bool {
+        #[cfg(windows)]
+        {
+            self.inner.has(video)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = video;
+            false
+        }
+    }
+
+    /// Durée en microsecondes (0 si inconnue).
+    pub fn duration_us(&self) -> i64 {
+        #[cfg(windows)]
+        {
+            self.inner.duration_us()
+        }
+        #[cfg(not(windows))]
+        {
+            0
+        }
+    }
+
+    /// Début du fichier en microsecondes (`start_time`).
+    pub fn start_us(&self) -> i64 {
+        #[cfg(windows)]
+        {
+            self.inner.start_us()
+        }
+        #[cfg(not(windows))]
+        {
+            0
+        }
+    }
+
+    /// Image (`video`) ou bloc de son suivant ; `None` à la fin du flux.
+    pub fn next(&mut self, video: bool) -> Option<MediaFrame> {
+        #[cfg(windows)]
+        {
+            self.inner.next(video)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = video;
+            None
+        }
+    }
+
+    /// Gamme YUV imposée (`force_range`) : `Some(true)` complète,
+    /// `Some(false)` limitée, `None` celle du fichier.
+    pub fn force_range(&mut self, full: Option<bool>) {
+        #[cfg(windows)]
+        self.inner.force_range(full);
+        #[cfg(not(windows))]
+        let _ = full;
+    }
+
+    /// Recherche à `pos_us` microsecondes ; décodeurs vidés.
+    pub fn seek(&mut self, pos_us: i64) {
+        #[cfg(windows)]
+        self.inner.seek(pos_us);
+        #[cfg(not(windows))]
+        let _ = pos_us;
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use super::{AudioSpec, ColorSpace, Packet, Spec, VideoSpec};
@@ -572,6 +679,12 @@ mod imp {
         sws_scale: swscale => fn(Ptr, *const *const u8, *const c_int, c_int, c_int, *const *mut u8, *const c_int) -> c_int;
         sws_getCoefficients: swscale => fn(c_int) -> *const c_int;
         sws_setColorspaceDetails: swscale => fn(Ptr, *const c_int, c_int, *const c_int, c_int, c_int, c_int, c_int) -> c_int;
+        av_seek_frame: avformat => fn(Ptr, c_int, i64, c_int) -> c_int;
+        av_find_best_stream: avformat => fn(Ptr, c_int, c_int, c_int, *mut Ptr, c_int) -> c_int;
+        av_find_input_format: avformat => fn(*const c_char) -> Ptr;
+        avcodec_flush_buffers: avcodec => fn(Ptr);
+        av_frame_unref: avutil => fn(Ptr);
+        avformat_alloc_context: avformat => fn() -> Ptr;
     }
 
     impl Api {
@@ -1669,6 +1782,431 @@ mod imp {
             Some((name, out))
         }
     }
+
+    // ------------------------------------------------------ lecture de médias
+
+    // AVFormatContext (avformat 62) : `start_time`, `duration` en µs.
+    const FMT_START_TIME: usize = 96;
+    const FMT_DURATION: usize = 104;
+    // `flags`, `fps_probe_size`, `error_recognition`, `interrupt_callback`.
+    #[cfg(test)]
+    const FMT_FLAGS: usize = 128;
+    const FMT_FPS_PROBE_SIZE: usize = 208;
+    const FMT_ERROR_RECOGNITION: usize = 212;
+    const FMT_INTERRUPT: usize = 216;
+    // AVFrame : `sample_rate`, `flags`, `best_effort_timestamp`, `duration`.
+    const FR_SAMPLE_RATE: usize = 180;
+    const FR_FLAGS: usize = 276;
+    const FR_BEST_EFFORT: usize = 304;
+    const FR_DURATION: usize = 408;
+    const AV_FRAME_FLAG_KEY: c_int = 1 << 1;
+    const PAR_CODEC_TYPE: usize = 0;
+    const AVMEDIA_TYPE_VIDEO: c_int = 0;
+    const AVMEDIA_TYPE_AUDIO: c_int = 1;
+    const AVSEEK_FLAG_BACKWARD: c_int = 1;
+    const AVSEEK_FLAG_FRAME: c_int = 8;
+    const AV_NOPTS_VALUE: i64 = i64::MIN;
+
+    use super::MediaFrame as Decoded;
+
+    /// Flux décodé d'un média (`struct mp_decode`).
+    struct DecTrack {
+        index: c_int,
+        ctx: Ptr,
+        time_base: Rational,
+        packets: std::collections::VecDeque<Ptr>,
+        /// Paquet de fin envoyé (`eof`).
+        drained: bool,
+        done: bool,
+    }
+
+    /// Média ouvert (`init_avformat`, `mp_decode_init`).
+    pub(crate) struct Reader {
+        a: Api,
+        fmt: Ptr,
+        tracks: [Option<DecTrack>; 2],
+        frame: Ptr,
+        eof: bool,
+        sws: Ptr,
+        sws_key: (c_int, c_int, c_int, c_int, c_int),
+        force_full: Option<bool>,
+        /// Drapeau lu par `interrupt_callback` (gardé en vie ici).
+        _interrupt: Option<Arc<AtomicBool>>,
+    }
+
+    /// `interrupt_callback` : FFmpeg abandonne l'attente quand le drapeau
+    /// est levé.
+    unsafe extern "C" fn interrupt_cb(opaque: Ptr) -> c_int {
+        // SAFETY : `opaque` vient d'`Arc::as_ptr` d'un drapeau gardé par le
+        // lecteur tant que le contexte vit.
+        let flag = unsafe { &*opaque.cast::<AtomicBool>() };
+        c_int::from(flag.load(Ordering::Relaxed))
+    }
+
+    // SAFETY : le lecteur appartient à un seul fil à la fois.
+    unsafe impl Send for Reader {}
+
+    /// `get_sws_colorspace`.
+    fn sws_space(cs: c_int) -> c_int {
+        match cs {
+            1 => SWS_CS_ITU709,
+            4 => 4,
+            5 | 6 => SWS_CS_ITU601,
+            7 => 7,
+            9 => 9,
+            _ => SWS_CS_ITU709,
+        }
+    }
+
+    impl Reader {
+        pub(crate) fn open(
+            dir: &Path,
+            path: &str,
+            format: &str,
+            options: &str,
+            interrupt: Option<Arc<AtomicBool>>,
+        ) -> Result<Self, String> {
+            let a = Api::get(dir)?;
+            let p = cstr(path)?;
+            // SAFETY : ouverture et décodage par FFmpeg ; champs aux
+            // positions de FFmpeg 8 ; chaque pointeur libéré une fois (Drop).
+            unsafe {
+                let ifmt = if format.is_empty() {
+                    std::ptr::null_mut()
+                } else {
+                    let f = cstr(format)?;
+                    (a.av_find_input_format)(f.as_ptr())
+                };
+                let mut dict: Ptr = std::ptr::null_mut();
+                if !options.is_empty() {
+                    let (o, eq, sp) = (cstr(options)?, cstr("=")?, cstr(" ")?);
+                    if (a.av_dict_parse_string)(&mut dict, o.as_ptr(), eq.as_ptr(), sp.as_ptr(), 0) != 0 {
+                        log::warn!("Failed to parse FFmpeg options: {options}");
+                    }
+                }
+                if path.contains("://") {
+                    (a.avformat_network_init)();
+                }
+                let mut fmt: Ptr = (a.avformat_alloc_context)();
+                if fmt.is_null() {
+                    (a.av_dict_free)(&mut dict);
+                    return Err("MP: avformat_alloc_context failed".into());
+                }
+                // Repères de la disposition de FFmpeg 8 avant d'écrire plus
+                // loin : valeurs par défaut d'`avformat_alloc_context`.
+                if let Some(flag) = &interrupt
+                    && get::<c_int>(fmt, FMT_FPS_PROBE_SIZE) == -1
+                    && get::<c_int>(fmt, FMT_ERROR_RECOGNITION) == 1
+                {
+                    set::<unsafe extern "C" fn(Ptr) -> c_int>(fmt, FMT_INTERRUPT, interrupt_cb);
+                    set::<Ptr>(fmt, FMT_INTERRUPT + 8, Arc::as_ptr(flag).cast_mut().cast());
+                }
+                // `avformat_open_input` libère le contexte en cas d'échec.
+                let r = (a.avformat_open_input)(&mut fmt, p.as_ptr(), ifmt, (&raw mut dict).cast());
+                (a.av_dict_free)(&mut dict);
+                if r < 0 {
+                    return Err(a.err("MP: Failed to open media", r));
+                }
+                let mut me = Self {
+                    a,
+                    fmt,
+                    tracks: [None, None],
+                    frame: std::ptr::null_mut(),
+                    eof: false,
+                    sws: std::ptr::null_mut(),
+                    sws_key: (0, 0, -1, -1, -1),
+                    force_full: None,
+                    _interrupt: interrupt,
+                };
+                if (me.a.avformat_find_stream_info)(fmt, std::ptr::null_mut()) < 0 {
+                    return Err(format!("MP: Failed to find stream info for '{path}'"));
+                }
+                me.frame = (me.a.av_frame_alloc)();
+                for (slot, kind) in [(0usize, AVMEDIA_TYPE_VIDEO), (1, AVMEDIA_TYPE_AUDIO)] {
+                    let a = &me.a;
+                    let idx = (a.av_find_best_stream)(fmt, kind, -1, -1, std::ptr::null_mut(), 0);
+                    if idx < 0 {
+                        continue;
+                    }
+                    let st = *get::<*const Ptr>(fmt, FMT_STREAMS).add(idx as usize);
+                    let par = get::<Ptr>(st, ST_CODECPAR);
+                    if get::<c_int>(par, PAR_CODEC_TYPE) != kind {
+                        continue;
+                    }
+                    let codec = (a.avcodec_find_decoder)(get::<c_int>(par, PAR_CODEC_ID));
+                    if codec.is_null() {
+                        continue;
+                    }
+                    let mut ctx = (a.avcodec_alloc_context3)(codec);
+                    if (a.avcodec_parameters_to_context)(ctx, par) < 0
+                        || (a.avcodec_open2)(ctx, codec, std::ptr::null_mut()) < 0
+                    {
+                        (a.avcodec_free_context)(&mut ctx);
+                        continue;
+                    }
+                    me.tracks[slot] = Some(DecTrack {
+                        index: idx,
+                        ctx,
+                        time_base: get::<Rational>(st, ST_TIME_BASE),
+                        packets: Default::default(),
+                        drained: false,
+                        done: false,
+                    });
+                }
+                if me.tracks.iter().all(Option::is_none) {
+                    return Err(format!("MP: Could not initialize audio or video: '{path}'"));
+                }
+                Ok(me)
+            }
+        }
+
+        pub(crate) fn force_range(&mut self, full: Option<bool>) {
+            self.force_full = full;
+        }
+
+        /// `fmt->flags` (vérification des positions).
+        #[cfg(test)]
+        pub(crate) fn format_flags(&self) -> c_int {
+            // SAFETY : contexte ouvert.
+            unsafe { get::<c_int>(self.fmt, FMT_FLAGS) }
+        }
+
+        pub(crate) fn has(&self, video: bool) -> bool {
+            self.tracks[usize::from(!video)].is_some()
+        }
+
+        /// Durée en µs (0 si inconnue).
+        pub(crate) fn duration_us(&self) -> i64 {
+            // SAFETY : contexte ouvert.
+            let d = unsafe { get::<i64>(self.fmt, FMT_DURATION) };
+            if d == AV_NOPTS_VALUE { 0 } else { d.max(0) }
+        }
+
+        /// `fmt->start_time` en µs (0 si inconnu).
+        pub(crate) fn start_us(&self) -> i64 {
+            // SAFETY : contexte ouvert.
+            let s = unsafe { get::<i64>(self.fmt, FMT_START_TIME) };
+            if s == AV_NOPTS_VALUE { 0 } else { s }
+        }
+
+        /// `mp_media_next_packet` : un paquet lu et rangé dans la file de
+        /// son flux ; faux à la fin du fichier ou sur erreur.
+        fn read_packet(&mut self) -> bool {
+            let a = &self.a;
+            // SAFETY : paquet alloué ici, gardé dans une file ou libéré.
+            unsafe {
+                let mut pkt = (a.av_packet_alloc)();
+                let r = (a.av_read_frame)(self.fmt, pkt);
+                if r < 0 {
+                    if r != AVERROR_EOF {
+                        log::warn!("{}", a.err("MP: av_read_frame failed", r));
+                    }
+                    (a.av_packet_free)(&mut pkt);
+                    return false;
+                }
+                let idx = get::<c_int>(pkt, PKT_STREAM_INDEX);
+                match self.tracks.iter_mut().flatten().find(|t| t.index == idx) {
+                    Some(t) if get::<c_int>(pkt, PKT_SIZE) > 0 => t.packets.push_back(pkt),
+                    _ => (a.av_packet_free)(&mut pkt),
+                }
+                true
+            }
+        }
+
+        /// Prochaine image (`video`) ou prochain bloc de son de ce flux,
+        /// dans l'ordre ; `None` à sa fin.
+        pub(crate) fn next(&mut self, video: bool) -> Option<Decoded> {
+            let slot = usize::from(!video);
+            loop {
+                let t = self.tracks[slot].as_ref()?;
+                if t.done {
+                    return None;
+                }
+                let (ctx, tb, frame) = (t.ctx, t.time_base, self.frame);
+                // SAFETY : décodeur ouvert, image allouée.
+                let r = unsafe { (self.a.avcodec_receive_frame)(ctx, frame) };
+                if r >= 0 {
+                    let out = self.convert(video, tb);
+                    // SAFETY : image reçue.
+                    unsafe { (self.a.av_frame_unref)(frame) };
+                    match out {
+                        Some(d) => return Some(d),
+                        None => continue,
+                    }
+                }
+                let t = self.tracks[slot].as_mut()?;
+                if r == AVERROR_EOF {
+                    t.done = true;
+                    return None;
+                }
+                if r != -EAGAIN {
+                    // Erreur de décodage : l'image est sautée.
+                    log::debug!("{}", self.a.err("MP: decode failed", r));
+                }
+                if let Some(mut pkt) = t.packets.pop_front() {
+                    // SAFETY : paquet de la file, libéré après l'envoi.
+                    unsafe {
+                        (self.a.avcodec_send_packet)(ctx, pkt);
+                        (self.a.av_packet_free)(&mut pkt);
+                    }
+                    continue;
+                }
+                if !self.eof {
+                    if !self.read_packet() {
+                        self.eof = true;
+                    }
+                    continue;
+                }
+                if t.drained {
+                    t.done = true;
+                    return None;
+                }
+                t.drained = true;
+                // SAFETY : paquet nul : vide le décodeur.
+                unsafe { (self.a.avcodec_send_packet)(ctx, std::ptr::null_mut()) };
+            }
+        }
+
+        fn convert(&mut self, video: bool, tb: Rational) -> Option<Decoded> {
+            let (a, f) = (&self.a, self.frame);
+            // SAFETY : image décodée valide ; tampons à sa taille.
+            unsafe {
+                // `av_rescale_q` vers la nanoseconde, arrondi au plus près.
+                let ns = |v: i64| {
+                    let (p, c) = (v as i128 * tb.num as i128 * 1_000_000_000, tb.den.max(1) as i128);
+                    (if p >= 0 { (p + c / 2) / c } else { -((-p + c / 2) / c) }) as i64
+                };
+                let raw = get::<i64>(f, FR_BEST_EFFORT);
+                let pts = (raw != AV_NOPTS_VALUE).then(|| ns(raw));
+                let duration = ns(get::<i64>(f, FR_DURATION).max(0));
+                if video {
+                    let (w, h, fmt) =
+                        (get::<c_int>(f, FR_WIDTH), get::<c_int>(f, FR_HEIGHT), get::<c_int>(f, FR_FORMAT));
+                    if w <= 0 || h <= 0 {
+                        return None;
+                    }
+                    let cs = sws_space(get::<c_int>(f, FR_COLORSPACE));
+                    let full = c_int::from(self.force_full.unwrap_or_else(|| get::<c_int>(f, FR_COLOR_RANGE) == 2));
+                    let key = (w, h, fmt, cs, full);
+                    if self.sws.is_null() || self.sws_key != key {
+                        if !self.sws.is_null() {
+                            (a.sws_freeContext)(self.sws);
+                        }
+                        self.sws = (a.sws_getContext)(
+                            w,
+                            h,
+                            fmt,
+                            w,
+                            h,
+                            AV_PIX_FMT_RGBA,
+                            SWS_BICUBIC | SWS_ACCURATE_RND,
+                            std::ptr::null_mut(),
+                            std::ptr::null_mut(),
+                            std::ptr::null_mut(),
+                        );
+                        if self.sws.is_null() {
+                            log::warn!("MP: Failed to initialize scaler");
+                            return None;
+                        }
+                        let table = (a.sws_getCoefficients)(cs);
+                        (a.sws_setColorspaceDetails)(self.sws, table, full, table, 1, 0, 1 << 16, 1 << 16);
+                        self.sws_key = key;
+                    }
+                    let mut rgba = vec![0u8; (w * h * 4) as usize];
+                    let dst = [rgba.as_mut_ptr()];
+                    let stride = [w * 4];
+                    (a.sws_scale)(
+                        self.sws,
+                        field(f, FR_DATA).cast(),
+                        field(f, FR_LINESIZE).cast(),
+                        0,
+                        h,
+                        dst.as_ptr(),
+                        stride.as_ptr(),
+                    );
+                    let key = get::<c_int>(f, FR_FLAGS) & AV_FRAME_FLAG_KEY != 0;
+                    return Some(Decoded::Video { width: w as u32, height: h as u32, rgba, pts, duration, key });
+                }
+                let n = get::<c_int>(f, FR_NB_SAMPLES).max(0) as usize;
+                let ch = get::<c_int>(f, FR_CH_LAYOUT + 4).clamp(1, 8) as usize;
+                let rate = get::<c_int>(f, FR_SAMPLE_RATE);
+                let fmt = get::<c_int>(f, FR_FORMAT);
+                let data = get::<[*const u8; 8]>(f, FR_DATA);
+                let planar = (5..=9).contains(&fmt) || fmt == 11;
+                let sample = |c: usize, i: usize| -> f32 {
+                    let (p, k) = if planar { (data[c], i) } else { (data[0], i * ch + c) };
+                    match fmt {
+                        0 | 5 => (*p.add(k) as f32 - 128.0) / 128.0,
+                        1 | 6 => p.cast::<i16>().add(k).read_unaligned() as f32 / 32768.0,
+                        2 | 7 => p.cast::<i32>().add(k).read_unaligned() as f32 / 2_147_483_648.0,
+                        3 | 8 => p.cast::<f32>().add(k).read_unaligned(),
+                        4 | 9 => p.cast::<f64>().add(k).read_unaligned() as f32,
+                        _ => 0.0,
+                    }
+                };
+                if !(0..=9).contains(&fmt) {
+                    return None;
+                }
+                let planes = (0..ch).map(|c| (0..n).map(|i| sample(c, i)).collect()).collect();
+                Some(Decoded::Audio { rate: rate.max(1) as u32, planes, pts, duration })
+            }
+        }
+
+        /// `seek_to` : position en µs depuis le début du fichier ; files et
+        /// décodeurs vidés.
+        pub(crate) fn seek(&mut self, pos_us: i64) {
+            let a = &self.a;
+            // SAFETY : contexte ouvert ; flux 0 présent (`streams[0]`).
+            unsafe {
+                let flags = if get::<i64>(self.fmt, FMT_DURATION) == AV_NOPTS_VALUE {
+                    AVSEEK_FLAG_FRAME
+                } else {
+                    AVSEEK_FLAG_BACKWARD
+                };
+                let mut target = pos_us;
+                if flags == AVSEEK_FLAG_BACKWARD {
+                    let st = *get::<*const Ptr>(self.fmt, FMT_STREAMS);
+                    let tb = get::<Rational>(st, ST_TIME_BASE);
+                    target = (pos_us as i128 * tb.den as i128 / (tb.num.max(1) as i128 * 1_000_000)) as i64;
+                }
+                let r = (a.av_seek_frame)(self.fmt, 0, target, flags);
+                if r < 0 {
+                    log::warn!("{}", a.err("MP: Failed to seek", r));
+                }
+                for t in self.tracks.iter_mut().flatten() {
+                    (a.avcodec_flush_buffers)(t.ctx);
+                    for mut p in t.packets.drain(..) {
+                        (a.av_packet_free)(&mut p);
+                    }
+                    t.drained = false;
+                    t.done = false;
+                }
+                self.eof = false;
+            }
+        }
+    }
+
+    impl Drop for Reader {
+        fn drop(&mut self) {
+            let a = &self.a;
+            // SAFETY : chaque objet alloué par FFmpeg, libéré une fois.
+            unsafe {
+                for t in self.tracks.iter_mut().flatten() {
+                    for mut p in t.packets.drain(..) {
+                        (a.av_packet_free)(&mut p);
+                    }
+                    (a.avcodec_free_context)(&mut t.ctx);
+                }
+                if !self.frame.is_null() {
+                    (a.av_frame_free)(&mut self.frame);
+                }
+                if !self.sws.is_null() {
+                    (a.sws_freeContext)(self.sws);
+                }
+                (a.avformat_close_input)(&mut self.fmt);
+            }
+        }
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -1747,6 +2285,165 @@ mod tests {
         for (got, want) in c.iter().zip([200u8, 40, 90]) {
             assert!(got.abs_diff(want) <= 4, "{c:?}");
         }
+    }
+
+    /// Deux secondes en x264 + AAC relues par le lecteur de médias :
+    /// durée, couleur, horodatage, son, recherche à l'image clé.
+    #[test]
+    fn lecture_de_media() {
+        let Some(dir) = bin() else { return };
+        let tmp = std::env::temp_dir().join(format!("obs-rs-media-{}.mkv", std::process::id()));
+        let spec = Spec {
+            url: tmp.to_string_lossy().into_owned(),
+            format: None,
+            muxer: String::new(),
+            video: Some(VideoSpec {
+                codec: "libx264".into(),
+                width: 64,
+                height: 48,
+                fps: (30, 1),
+                options: vec![("preset".into(), "veryfast".into()), ("g".into(), "15".into())],
+                color: ColorSpace::Bt709,
+                full_range: false,
+                pix_fmt: "yuv420p".into(),
+            }),
+            audio: vec![AudioSpec {
+                codec: "aac".into(),
+                sample_rate: 48000,
+                channels: 2,
+                bitrate: 160,
+                title: String::new(),
+                options: Vec::new(),
+            }],
+        };
+        let mut w = Writer::open(&dir, &spec).expect("ouverture");
+        let px: Vec<u8> = [200u8, 40, 90, 255].repeat(64 * 48);
+        for f in 0..60 {
+            w.video(&px, 64, 48, f).expect("image");
+        }
+        let tone: Vec<f32> = (0..96000).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+        for k in 0..20 {
+            let part = &tone[k * 4800..(k + 1) * 4800];
+            w.audio(0, &[part, part], (k * 4800) as i64).expect("son");
+        }
+        w.finish().expect("fin");
+        let path = tmp.to_string_lossy().into_owned();
+        let r = MediaReader::open(&dir, &path, "", "", None);
+        let mut r = match r {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                panic!("{e}");
+            }
+        };
+        assert!(r.has(true) && r.has(false));
+        let d = r.duration_us();
+        assert!((1_900_000..=2_150_000).contains(&d), "durée {d}");
+        assert!(r.start_us().abs() < 100_000, "début {}", r.start_us());
+        let mut last = -1i64;
+        let mut n = 0;
+        while let Some(f) = r.next(true) {
+            let MediaFrame::Video { width, height, rgba, pts, duration, key } = f else {
+                panic!("son reçu pour la vidéo")
+            };
+            assert_eq!((width, height), (64, 48));
+            // Matroska : base de temps à la milliseconde.
+            assert!((33_000_000..=34_000_000).contains(&duration), "durée d'image {duration}");
+            assert_eq!(key, n % 15 == 0, "image {n}");
+            let pts = pts.expect("horodatage");
+            assert!(pts > last, "{pts} après {last}");
+            last = pts;
+            if n == 0 {
+                assert!(pts.abs() < 40_000_000, "première image à {pts}");
+                let c = &rgba[(24 * 64 + 32) * 4..][..4];
+                for (got, want) in c.iter().zip([200u8, 40, 90, 255]) {
+                    assert!(got.abs_diff(want) <= 4, "{c:?}");
+                }
+            }
+            n += 1;
+        }
+        assert_eq!(n, 60);
+        assert!((1_900_000_000..2_000_000_000).contains(&last), "dernière image à {last}");
+        let (mut samples, mut energy) = (0usize, 0f64);
+        while let Some(f) = r.next(false) {
+            let MediaFrame::Audio { rate, planes, pts, duration } = f else { panic!("image reçue pour le son") };
+            assert_eq!(rate, 48000);
+            assert!(duration == 0 || (20_000_000..=22_000_000).contains(&duration), "durée {duration}");
+            assert_eq!(planes.len(), 2);
+            assert!(pts.is_some());
+            samples += planes[0].len();
+            energy += planes[0].iter().map(|v| f64::from(*v) * f64::from(*v)).sum::<f64>();
+        }
+        assert!((95_000..=99_000).contains(&samples), "{samples} échantillons");
+        let rms = (energy / samples as f64).sqrt();
+        assert!((0.18..0.24).contains(&rms), "niveau {rms}");
+        // Recherche : recul jusqu'à l'image clé (une toutes les 15 images).
+        r.seek(1_100_000);
+        let Some(MediaFrame::Video { pts: Some(p), .. }) = r.next(true) else { panic!("rien après la recherche") };
+        assert!((950_000_000..=1_110_000_000).contains(&p), "reprise à {p}");
+        let Some(MediaFrame::Audio { .. }) = r.next(false) else { panic!("pas de son après la recherche") };
+        // Gamme imposée : la vidéo limitée relue comme complète perd de son
+        // contraste (`force_range`).
+        r.force_range(Some(true));
+        r.seek(0);
+        let Some(MediaFrame::Video { rgba, .. }) = r.next(true) else { panic!("image") };
+        let c = &rgba[(24 * 64 + 32) * 4..][..3];
+        assert!(c[0] <= 192 && c[1] >= 46, "{c:?}");
+        drop(r);
+        let _ = std::fs::remove_file(&tmp);
+        assert!(MediaReader::open(&dir, &path, "", "", None).is_err());
+    }
+
+    /// Rappel d'interruption posé (positions d'`AVFormatContext` vérifiées
+    /// par `fflags=nobuffer`) : un flux réseau muet est abandonné dès que
+    /// le drapeau se lève.
+    #[test]
+    fn lecture_interrompue() {
+        let Some(dir) = bin() else { return };
+        let tmp = std::env::temp_dir().join(format!("obs-rs-media-int-{}.mkv", std::process::id()));
+        let mut spec = Spec {
+            url: tmp.to_string_lossy().into_owned(),
+            format: None,
+            muxer: String::new(),
+            video: Some(VideoSpec {
+                codec: "libx264".into(),
+                width: 32,
+                height: 32,
+                fps: (30, 1),
+                options: Vec::new(),
+                color: ColorSpace::Bt709,
+                full_range: false,
+                pix_fmt: "yuv420p".into(),
+            }),
+            audio: Vec::new(),
+        };
+        let mut w = Writer::open(&dir, &spec).expect("ouverture");
+        for f in 0..3 {
+            w.video(&[9u8; 32 * 32 * 4], 32, 32, f).expect("image");
+        }
+        w.finish().expect("fin");
+        spec.url.clear();
+        let path = tmp.to_string_lossy().into_owned();
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let r = MediaReader::open(&dir, &path, "", "fflags=nobuffer", Some(flag.clone())).expect("ouverture");
+        // AVFMT_FLAG_NOBUFFER (0x40) lu à la position de `flags`.
+        assert_ne!(r.inner.format_flags() & 0x40, 0);
+        drop(r);
+        let _ = std::fs::remove_file(&tmp);
+        // Flux réseau muet : l'attente s'arrête quand le drapeau se lève.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("tcp://127.0.0.1:{}", l.local_addr().unwrap().port());
+        let keep = std::thread::spawn(move || l.accept().map(|(c, _)| c));
+        let f2 = flag.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            f2.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let t = std::time::Instant::now();
+        let e = MediaReader::open(&dir, &url, "mpegts", "", Some(flag)).err();
+        assert!(e.is_some(), "ouverture interrompue");
+        assert!(t.elapsed() < std::time::Duration::from_secs(3), "{:?}", t.elapsed());
+        drop(keep);
     }
 
     /// Réglage inconnu : refusé avec son nom, rien n'est écrit.

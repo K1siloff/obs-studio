@@ -57,6 +57,8 @@ pub(crate) enum Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MediaOp {
     PlayPause,
+    Play,
+    Pause,
     Restart,
     Stop,
     Next,
@@ -100,6 +102,69 @@ impl SourceHotkeys {
                 }),
             ));
         }
+        ids.retain(|&i| i != obs_hotkey::INVALID_HOTKEY_ID);
+        Self { hotkeys: hk.clone(), ctx, uuid: src.uuid.clone(), name: src.name.clone(), ids }
+    }
+
+    /// Média (`ffmpeg_source_create`) : Relancer, la paire Lecture /
+    /// Pause, Arrêter.
+    pub fn media(hk: &Arc<Hotkeys>, queue: &Queue, src: &Source) -> Self {
+        let ctx = hk.create_context(src.hotkeys.clone());
+        let state = crate::media::hotkey_state(&src.uuid);
+        let send = |op: MediaOp| {
+            let (q, uuid) = (queue.clone(), src.uuid.clone());
+            move || push(&q, Action::Media { uuid: uuid.clone(), op })
+        };
+        let mut ids = Vec::new();
+        let restart = send(MediaOp::Restart);
+        ids.push(hk.register(
+            Some(ctx),
+            RegistererType::Source,
+            None,
+            "MediaSource.Restart",
+            "Relancer",
+            Arc::new(move |_, _, pressed| {
+                if pressed {
+                    restart();
+                }
+            }),
+        ));
+        // `ffmpeg_source_play_hotkey` / `_pause_hotkey` : rien si la
+        // source est déjà dans cet état ou n'est pas affichée.
+        let pair_fn = |play: bool| -> PairFn {
+            let (st, go) = (state.clone(), send(if play { MediaOp::Play } else { MediaOp::Pause }));
+            Arc::new(move |_, _, pressed| {
+                if !pressed || st.playing.load(Ordering::SeqCst) == play || !st.showing.load(Ordering::SeqCst) {
+                    return false;
+                }
+                go();
+                true
+            })
+        };
+        let pair = hk.register_pair(
+            Some(ctx),
+            RegistererType::Source,
+            None,
+            ["MediaSource.Play", "MediaSource.Pause"],
+            ["Lecture", "Pause"],
+            [pair_fn(true), pair_fn(false)],
+        );
+        if let Some(p) = hk.pair(pair) {
+            ids.extend(p.id);
+        }
+        let stop = send(MediaOp::Stop);
+        ids.push(hk.register(
+            Some(ctx),
+            RegistererType::Source,
+            None,
+            "MediaSource.Stop",
+            "Arrêter",
+            Arc::new(move |_, _, pressed| {
+                if pressed {
+                    stop();
+                }
+            }),
+        ));
         ids.retain(|&i| i != obs_hotkey::INVALID_HOTKEY_ID);
         Self { hotkeys: hk.clone(), ctx, uuid: src.uuid.clone(), name: src.name.clone(), ids }
     }

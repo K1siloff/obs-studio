@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 obs-hotkey.workspace = true
+log.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # Poignée d'une fenêtre donnée par son HWND (pages des docks Internet).

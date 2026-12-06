@@ -23,6 +23,8 @@ pub enum Capture {
     Live { rate: u32, channels: u16 },
     /// Pas de moteur pour ce type de source.
     NotPorted(&'static str),
+    /// Source sans périphérique (lecture de médias) : rien reçu encore.
+    Waiting(&'static str),
     /// Le périphérique n'a pas pu être ouvert.
     Failed(String),
 }
@@ -637,6 +639,8 @@ pub struct Strip {
     pub touched: bool,
     /// Volume retenu par le mixeur de la scène au programme.
     pub linked: bool,
+    /// Son reçu d'un lecteur de médias (`obs_source_output_audio`).
+    feed: Option<Arc<Feed>>,
     _stream: Option<cpal::Stream>,
 }
 
@@ -649,11 +653,21 @@ impl Strip {
         fader.source_volume_changed(source.volume);
 
         let chain = Arc::new(Mutex::new(Chain::from_source(source)));
+        let mut feed = None;
         let (stream, capture, channels) = match source.id.as_str() {
             "wasapi_input_capture" => open(source, false, &meter, &chain, output_channels),
             "wasapi_output_capture" => open(source, true, &meter, &chain, output_channels),
             "wasapi_process_output_capture" => (None, Capture::NotPorted("audio d'une application"), output_channels),
-            "ffmpeg_source" | "vlc_source" => (None, Capture::NotPorted("lecture de médias"), output_channels),
+            "ffmpeg_source" => {
+                let f = Arc::new(Feed {
+                    sink: Mutex::new(Sink::new(&source.uuid, &meter, &chain, output_channels, None)),
+                    format: Mutex::new(None),
+                });
+                feeds().insert(source.uuid.clone(), Arc::downgrade(&f));
+                feed = Some(f);
+                (None, Capture::Waiting("lecture de médias"), output_channels)
+            }
+            "vlc_source" => (None, Capture::NotPorted("lecture de médias VLC"), output_channels),
             "browser_source" => (None, Capture::NotPorted("navigateur"), output_channels),
             _ => (None, Capture::NotPorted("capture vidéo"), output_channels),
         };
@@ -674,6 +688,7 @@ impl Strip {
             device: source.settings.get_string("device_id").to_owned(),
             touched: false,
             linked: false,
+            feed,
             _stream: stream,
         }
     }
@@ -758,6 +773,12 @@ impl Strip {
 
     /// Avance l'affichage du vumètre.
     pub fn tick(&mut self, now: Instant, dt: f32, decay: f32) {
+        if let Some(f) = &self.feed
+            && let Some((rate, ch)) = *f.format.lock().unwrap_or_else(|e| e.into_inner())
+        {
+            self.capture = Capture::Live { rate, channels: ch };
+            self.channels = usize::from(ch).min(MAX_AUDIO_CHANNELS).min(self.channels_out()).max(1);
+        }
         let (fresh, idle) = {
             let mut m = self.meter.lock().unwrap_or_else(|e| e.into_inner());
             let idle = m.last_update.is_none_or(|t| now.duration_since(t).as_secs_f32() > 0.5);
@@ -775,6 +796,113 @@ impl Strip {
     pub fn is_live(&self) -> bool {
         matches!(self.capture, Capture::Live { .. })
     }
+
+    fn channels_out(&self) -> usize {
+        self.feed
+            .as_ref()
+            .map_or(MAX_AUDIO_CHANNELS, |f| f.sink.lock().unwrap_or_else(|e| e.into_inner()).output_channels)
+    }
+}
+
+/// Chemin du son d'une source vers le mixage, comme `process_audio` puis
+/// `source_output_audio_data` : balance et mono, filtres audio, vumètre,
+/// pistes des sorties et écoute.
+pub(crate) struct Sink {
+    meter: Arc<Mutex<Meter>>,
+    chain: Arc<Mutex<Chain>>,
+    uuid: String,
+    output_channels: usize,
+    /// Horodatage des paquets, au fil des échantillons (la suppression du
+    /// bruit s'en sert pour repérer les coupures).
+    timestamp: u64,
+    /// Format donné aux filtres : ils suivent celui de la source.
+    info: Option<(u32, usize)>,
+}
+
+impl Sink {
+    fn new(
+        uuid: &str,
+        meter: &Arc<Mutex<Meter>>,
+        chain: &Arc<Mutex<Chain>>,
+        output_channels: usize,
+        info: Option<(u32, usize)>,
+    ) -> Self {
+        Self { meter: meter.clone(), chain: chain.clone(), uuid: uuid.to_owned(), output_channels, timestamp: 1, info }
+    }
+
+    /// Un paquet de `frames` échantillons par canal (`planes`, un par
+    /// canal, rendus vidés de leur contenu traité).
+    pub(crate) fn push(&mut self, planes: &mut Vec<Vec<f32>>, frames: usize, rate: u32) {
+        let n = planes.len().min(MAX_AUDIO_CHANNELS);
+        planes.truncate(n);
+        if n == 0 || frames == 0 {
+            return;
+        }
+        if self.info != Some((rate, n)) {
+            self.chain.lock().unwrap_or_else(|e| e.into_inner()).set_info(AudioInfo { sample_rate: rate, channels: n });
+            self.info = Some((rate, n));
+        }
+        let (balance, mono) = {
+            let m = self.meter.lock().unwrap_or_else(|e| e.into_inner());
+            (m.balance, m.mono)
+        };
+        balance_and_mono(planes, frames, balance, mono, n == 2, self.output_channels);
+        let mut packet = AudioPacket { planes: std::mem::take(planes), frames, timestamp: self.timestamp };
+        self.timestamp += frames as u64 * 1_000_000_000 / rate.max(1) as u64;
+        // Un filtre qui retient l'audio (comme le C qui renvoie NULL) :
+        // la source ne sort rien pour ce paquet.
+        let out = self.chain.lock().unwrap_or_else(|e| e.into_inner()).process(&mut packet);
+        *planes = packet.planes;
+        if !out {
+            return;
+        }
+        let refs: Vec<&[f32]> = planes.iter().map(Vec::as_slice).collect();
+        let mut m = self.meter.lock().unwrap_or_else(|e| e.into_inner());
+        // `source_muted` : sourdine, ou appuyer pour couper / parler.
+        let user_muted = m.muted;
+        let silenced = m.push.muted(now_ns(), user_muted);
+        let levels = m.volmeter.process(&refs, packet.frames as u32, silenced);
+        m.ws_muted = silenced;
+        m.ws.process(&refs, packet.frames, now_ns());
+        m.pending = Some(match m.pending {
+            Some(prev) => merge(prev, levels),
+            None => levels,
+        });
+        m.last_update = Some(Instant::now());
+        drop(m);
+        // Vers les pistes des sorties (enregistrement, diffusion).
+        crate::mixbus::global().push(&self.uuid, planes, packet.frames, rate, silenced);
+        // Écoute : la sourdine n'y change rien (`on_audio_playback`).
+        crate::mixbus::monitor().push(&self.uuid, planes, packet.frames, rate, false);
+    }
+}
+
+/// Son d'une source sans périphérique, poussé par son lecteur.
+pub(crate) struct Feed {
+    sink: Mutex<Sink>,
+    /// Fréquence et canaux du dernier paquet reçu.
+    format: Mutex<Option<(u32, u16)>>,
+}
+
+impl Feed {
+    pub(crate) fn push(&self, mut planes: Vec<Vec<f32>>, rate: u32) {
+        let frames = planes.first().map_or(0, Vec::len);
+        *self.format.lock().unwrap_or_else(|e| e.into_inner()) = Some((rate, planes.len() as u16));
+        self.sink.lock().unwrap_or_else(|e| e.into_inner()).push(&mut planes, frames, rate);
+    }
+}
+
+fn feeds() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, std::sync::Weak<Feed>>> {
+    static FEEDS: std::sync::LazyLock<Mutex<std::collections::HashMap<String, std::sync::Weak<Feed>>>> =
+        std::sync::LazyLock::new(Default::default);
+    let mut m = FEEDS.lock().unwrap_or_else(|e| e.into_inner());
+    m.retain(|_, w| w.strong_count() > 0);
+    m
+}
+
+/// Tranche du mixeur qui reçoit le son de la source `uuid`, s'il y en a.
+pub(crate) fn feed(uuid: &str) -> Option<Arc<Feed>> {
+    feeds().get(uuid).and_then(std::sync::Weak::upgrade)
 }
 
 /// Garde, canal par canal, le plus fort de deux relevés.
@@ -820,17 +948,10 @@ fn open(
     let n = (channels as usize).min(MAX_AUDIO_CHANNELS);
     let shown = n.min(output_channels).max(1);
 
-    // Les filtres audio de la source, au format du périphérique (le moteur
-    // n'a pas encore de rééchantillonnage).
+    // Les filtres audio de la source, au format du périphérique.
     chain.lock().unwrap_or_else(|e| e.into_inner()).set_info(AudioInfo { sample_rate: rate, channels: n });
-    let chain = chain.clone();
-
-    let meter = meter.clone();
-    let uuid = source.uuid.clone();
+    let mut sink = Sink::new(&source.uuid, meter, chain, output_channels, Some((rate, n)));
     let mut planes: Vec<Vec<f32>> = vec![Vec::new(); n];
-    // Horodatage des paquets, au fil des échantillons (la suppression du
-    // bruit s'en sert pour repérer les coupures).
-    let mut timestamp: u64 = 1;
     let stream = device.build_input_stream(
         config.into(),
         move |data: &[f32], _: &cpal::InputCallbackInfo| {
@@ -840,38 +961,8 @@ fn open(
                 plane.clear();
                 plane.extend(data.chunks_exact(channels as usize).map(|f| f[ch]));
             }
-            let (balance, mono) = {
-                let m = meter.lock().unwrap_or_else(|e| e.into_inner());
-                (m.balance, m.mono)
-            };
-            balance_and_mono(&mut planes, frames, balance, mono, channels == 2, output_channels);
-            let mut packet = AudioPacket { planes: std::mem::take(&mut planes), frames, timestamp };
-            timestamp += frames as u64 * 1_000_000_000 / rate.max(1) as u64;
-            // Un filtre qui retient l'audio (comme le C qui renvoie NULL) :
-            // la source ne sort rien pour ce paquet.
-            let out = chain.lock().unwrap_or_else(|e| e.into_inner()).process(&mut packet);
-            planes = packet.planes;
-            if !out {
-                return;
-            }
-            let refs: Vec<&[f32]> = planes.iter().map(Vec::as_slice).collect();
-            let mut m = meter.lock().unwrap_or_else(|e| e.into_inner());
-            // `source_muted` : sourdine, ou appuyer pour couper / parler.
-            let user_muted = m.muted;
-            let silenced = m.push.muted(now_ns(), user_muted);
-            let levels = m.volmeter.process(&refs, packet.frames as u32, silenced);
-            m.ws_muted = silenced;
-            m.ws.process(&refs, packet.frames, now_ns());
-            m.pending = Some(match m.pending {
-                Some(prev) => merge(prev, levels),
-                None => levels,
-            });
-            m.last_update = Some(Instant::now());
-            drop(m);
-            // Vers les pistes des sorties (enregistrement, diffusion).
-            crate::mixbus::global().push(&uuid, &planes, packet.frames, rate, silenced);
-            // Écoute : la sourdine n'y change rien (`on_audio_playback`).
-            crate::mixbus::monitor().push(&uuid, &planes, packet.frames, rate, false);
+            sink.push(&mut planes, frames, rate);
+            planes.resize(n, Vec::new());
         },
         |_| {},
         None,

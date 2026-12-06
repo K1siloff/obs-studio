@@ -446,7 +446,8 @@ impl App {
 }
 
 /// Types que le moteur vidéo rend.
-const RENDERED: [&str; 5] = ["color_source", "image_source", "text_gdiplus", "scene", "group"];
+const RENDERED: [&str; 7] =
+    ["color_source", "image_source", "text_gdiplus", "slideshow", "ffmpeg_source", "scene", "group"];
 /// Sources sans image.
 const AUDIO_ONLY: [&str; 3] = ["wasapi_input_capture", "wasapi_output_capture", "wasapi_process_output_capture"];
 

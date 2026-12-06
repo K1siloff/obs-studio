@@ -1199,10 +1199,12 @@ impl App {
                     doc.edit_source_quiet(&h.uuid, |src| src.hotkeys = data);
                 }
             }
+            // Raccourcis propres au type (média, diaporama) : ajoutés à
+            // ceux du son, la source n'a qu'un objet « hotkeys ».
             for h in &self.source_hk {
                 if touched(&h.uuid) {
                     let data = h.data();
-                    doc.edit_source_quiet(&h.uuid, |src| src.hotkeys = data);
+                    doc.edit_source_quiet(&h.uuid, |src| src.hotkeys.apply(&data));
                 }
             }
         }

@@ -3644,6 +3644,7 @@ dependencies = [
 name = "obs-platform"
 version = "0.1.0"
 dependencies = [
+ "log",
  "obs-hotkey",
  "raw-window-handle",
  "rustls",

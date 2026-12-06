@@ -114,6 +114,7 @@ impl App {
                         let (state, c) = match &s.capture {
                             Capture::Live { .. } => ("Mesurée", METER_GREEN()),
                             Capture::NotPorted(_) => ("Sans moteur", ICON()),
+                            Capture::Waiting(_) => ("En attente", ICON()),
                             Capture::Failed(_) => ("Erreur", INFO()),
                         };
                         ui.label(RichText::new(state).color(c));

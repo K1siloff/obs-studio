@@ -687,6 +687,9 @@ ProfileDir=Essai
     if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
         h.render().expect("rendu wgpu").save(p).unwrap();
     }
+    // La page est plus haute que la fenêtre : le bouton est amené en vue.
+    h.get_by_label("Appliquer").scroll_to_me();
+    h.run_steps(6);
     h.get_by_label("Appliquer").click();
     h.run_steps(3);
     let c = saved(&mut h, &dir);
@@ -3894,6 +3897,292 @@ fn diaporama_rendu_et_raccourcis() {
     rewind(&mut h, 2100);
     h.run_steps(1);
     assert_eq!(px(&h, 100, 50), [255, 0, 0, 255]);
+}
+
+const CLIP: &str = "00000000-0000-4000-8000-0000000000c8";
+
+/// Une seconde en x264 + AAC : 15 images rouges puis 15 bleues, un son de
+/// 440 Hz ; ajoutée à la scène A sous le nom « Clip » (`uuid`). `None` sans les DLL
+/// FFmpeg d'OBS.
+fn media_fixture(uuid: &str, settings: serde_json::Value) -> Option<PathBuf> {
+    use obs_platform::encode::{AudioSpec, ColorSpace, Spec, VideoSpec, Writer};
+    let bin = crate::encoder_props::obs_bin_dir()?;
+    let dir = fixture();
+    let clip = dir.join("clip.mkv");
+    let spec = Spec {
+        url: clip.to_string_lossy().into_owned(),
+        format: None,
+        muxer: String::new(),
+        video: Some(VideoSpec {
+            codec: "libx264".into(),
+            width: 64,
+            height: 48,
+            fps: (30, 1),
+            options: vec![("preset".into(), "veryfast".into())],
+            color: ColorSpace::Bt709,
+            full_range: false,
+            pix_fmt: "yuv420p".into(),
+        }),
+        audio: vec![AudioSpec {
+            codec: "aac".into(),
+            sample_rate: 48000,
+            channels: 2,
+            bitrate: 160,
+            title: String::new(),
+            options: Vec::new(),
+        }],
+    };
+    let mut w = Writer::open(&bin, &spec).ok()?;
+    for f in 0..30 {
+        let c = if f < 15 { [255u8, 0, 0, 255] } else { [0, 0, 255, 255] };
+        w.video(&c.repeat(64 * 48), 64, 48, f).unwrap();
+    }
+    let tone: Vec<f32> = (0..48000).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 48000.0).sin() * 0.5).collect();
+    for k in 0..10 {
+        let part = &tone[k * 4800..(k + 1) * 4800];
+        w.audio(0, &[part, part], (k * 4800) as i64).unwrap();
+    }
+    w.finish().unwrap();
+    let mut settings = settings;
+    settings["local_file"] = clip.to_string_lossy().replace('\\', "/").into();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Clip", "uuid": uuid, "id": "ffmpeg_source", "versioned_id": "ffmpeg_source",
+        "settings": settings, "mixers": 1,
+        "hotkeys": {"MediaSource.Pause": [{"key": "OBS_KEY_F8"}]}
+    }));
+    json["sources"][0]["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!(
+        {"name": "Clip", "source_uuid": uuid, "id": 3, "visible": true, "locked": false}
+    ));
+    std::fs::write(&path, json.to_string()).unwrap();
+    Some(dir)
+}
+
+/// Avance l'interface jusqu'à ce que `f` soit vrai (5 s au plus).
+fn wait_for(h: &mut Harness<'static, App>, what: &str, f: impl Fn(&Harness<'static, App>) -> bool) {
+    let start = std::time::Instant::now();
+    while !f(h) {
+        assert!(start.elapsed().as_secs() < 5, "attendu : {what}");
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Source média lue pour de vrai : activée au programme, images rouges
+/// puis bleues à leur heure, son dans sa tranche, fin qui efface l'image,
+/// Relancer, Pause par sa touche, Arrêter ; raccourcis de la source.
+#[test]
+fn source_media_lecture_reelle() {
+    let Some(dir) = media_fixture(CLIP, serde_json::json!({})) else {
+        eprintln!("DLL FFmpeg d'OBS absentes : test sauté");
+        return;
+    };
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    let out = crate::video::Video::OUTPUT;
+    let px = |h: &Harness<'static, App>| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
+        let i = (24 * w as usize + 32) * 4;
+        [img[i], img[i + 1], img[i + 2]]
+    };
+    let red = |c: [u8; 3]| c[0] > 200 && c[1] < 50 && c[2] < 50;
+    let blue = |c: [u8; 3]| c[0] < 50 && c[1] < 50 && c[2] > 200;
+    let state = |h: &Harness<'static, App>| h.state().video.as_ref().unwrap().media_state(CLIP).unwrap();
+    use crate::media::MediaState;
+    let t0 = std::time::Instant::now();
+    wait_for(&mut h, "image rouge", |h| red(px(h)));
+    assert_eq!(state(&h), MediaState::Playing);
+    let (_, duration) = h.state().video.as_ref().unwrap().media_times(CLIP);
+    assert!((990..=1100).contains(&duration), "durée {duration}");
+    wait_for(&mut h, "image bleue", |h| blue(px(h)));
+    // À sa vitesse : la moitié rouge dure environ une demi-seconde.
+    assert!(t0.elapsed().as_millis() >= 350, "{:?}", t0.elapsed());
+    // Fin : rien d'affiché (« Ne rien afficher lorsque la lecture se
+    // termine »), le fond réapparaît.
+    wait_for(&mut h, "fin du média", |h| state(h) == MediaState::Ended);
+    wait_for(&mut h, "image effacée", |h| px(h) == [0xD1, 0xD1, 0xD1]);
+    // Le son est passé par la tranche du mixeur.
+    let strip = h.state().strips.iter().find(|s| s.uuid == CLIP).expect("tranche du média");
+    assert!(matches!(strip.capture, crate::audio::Capture::Live { rate: 48000, channels: 2 }), "{:?}", strip.capture);
+    // Raccourcis de la source, dans l'ordre d'OBS.
+    let hk = h.state().hotkeys.clone();
+    let ids = h.state().source_hk.iter().find(|s| s.uuid == CLIP).unwrap().ids.clone();
+    let names: Vec<String> = ids.iter().map(|&i| hk.info(i).unwrap().description.to_string()).collect();
+    assert_eq!(names, ["Relancer", "Lecture", "Pause", "Arrêter"]);
+    // Relancer : rejoue depuis le début.
+    h.state()
+        .hk_queue
+        .lock()
+        .unwrap()
+        .push(crate::scene_hotkeys::Action::Media { uuid: CLIP.into(), op: crate::scene_hotkeys::MediaOp::Restart });
+    wait_for(&mut h, "rouge après Relancer", |h| red(px(h)));
+    assert_eq!(state(&h), MediaState::Playing);
+    // Pause (F8, lue dans la source) : l'image et la position restent.
+    hk.query(|_| false);
+    hk.query(|k| k == obs_hotkey::Key::F8);
+    hk.query(|_| false);
+    wait_for(&mut h, "pause", |h| state(h) == MediaState::Paused);
+    let (t1, _) = h.state().video.as_ref().unwrap().media_times(CLIP);
+    let c1 = px(&h);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    h.run_steps(2);
+    assert_eq!(h.state().video.as_ref().unwrap().media_times(CLIP).0, t1);
+    assert_eq!(px(&h), c1);
+    // Contrôles de la barre de contexte (`MediaControls`) de la source
+    // choisie : pas de liste de lecture pour un média, durée affichée.
+    h.state_mut().selected = Some(CLIP.into());
+    h.run_steps(2);
+    assert!(h.query_by_label("Lire le média").is_some());
+    assert!(h.query_by_label("Précédent dans la playlist").is_none());
+    assert!(h.query_by_label("Widget de Navigation dans le Média").is_some());
+    assert!(h.query_by_label("00:00:01").is_some(), "durée affichée");
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    // Arrêter : rien d'affiché, le bouton devient « Redémarrer ».
+    h.get_by_label("Arrêter les médias").click();
+    wait_for(&mut h, "arrêt", |h| state(h) == MediaState::Stopped && px(h) == [0xD1, 0xD1, 0xD1]);
+    assert_eq!(h.query_all_by_label("--:--:--").count(), 2, "temps et durée effacés");
+    h.get_by_label("Redémarrer le média").click();
+    wait_for(&mut h, "rouge après Redémarrer", |h| red(px(h)));
+    assert!(matches!(state(&h), MediaState::Playing | MediaState::Ended));
+    // Arrêter par le raccourci.
+    h.state()
+        .hk_queue
+        .lock()
+        .unwrap()
+        .push(crate::scene_hotkeys::Action::Media { uuid: CLIP.into(), op: crate::scene_hotkeys::MediaOp::Stop });
+    wait_for(&mut h, "arrêt", |h| state(h) == MediaState::Stopped && px(h) == [0xD1, 0xD1, 0xD1]);
+}
+
+/// Entrées média par obs-websocket : état, position, actions refusées ou
+/// faites, événements de lecture et d'action.
+#[test]
+fn source_media_par_websocket() {
+    use crate::ws_server as ws;
+    use serde_json::json;
+    // Un autre uuid : les tests tournent en parallèle et l'entrée du son
+    // d'une source est rangée par uuid.
+    const CLIP2: &str = "00000000-0000-4000-8000-0000000000c7";
+    let Some(dir) = media_fixture(CLIP2, json!({"looping": true})) else {
+        eprintln!("DLL FFmpeg d'OBS absentes : test sauté");
+        return;
+    };
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let cfg = ws::Config {
+        server_enabled: true,
+        server_port: port,
+        auth_required: false,
+        ipv4_only: true,
+        ..ws::Config::default()
+    };
+    let server = ws::Server::start(&cfg, None).unwrap();
+    server.set_ready(true);
+    h.state_mut().ws = Some(server);
+    let client = std::thread::spawn(move || {
+        let mut c = ws_connect(port);
+        let _hello = ws_read(&mut c);
+        ws_send(&mut c, json!({"op": 1, "d": {"rpcVersion": 1}}));
+        let mut seen = Vec::new();
+        ws_until(&mut c, 2, &mut seen);
+        let req = |c: &mut WsClient, kind: &str, data: serde_json::Value, seen: &mut Vec<serde_json::Value>| {
+            seen.clear();
+            ws_send(c, json!({"op": 6, "d": {"requestType": kind, "requestId": kind, "requestData": data}}));
+            ws_until(c, 7, seen)["d"].clone()
+        };
+        let input = json!({"inputName": "Clip"});
+        let mut status = req(&mut c, "GetMediaInputStatus", input.clone(), &mut seen);
+        while status["responseData"]["mediaState"] != "OBS_MEDIA_STATE_PLAYING" {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            status = req(&mut c, "GetMediaInputStatus", input.clone(), &mut seen);
+        }
+        let d = &status["responseData"];
+        assert!(d["mediaDuration"].as_i64().is_some_and(|v| (990..=1100).contains(&v)), "{d}");
+        assert!(d["mediaCursor"].as_i64().is_some(), "{d}");
+        let with = |extra: serde_json::Value| {
+            let mut v = input.clone();
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            v
+        };
+        let r = req(
+            &mut c,
+            "TriggerMediaInputAction",
+            with(json!({"mediaAction": "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_NONE"})),
+            &mut seen,
+        );
+        assert_eq!(r["requestStatus"]["code"], 400);
+        let r = req(
+            &mut c,
+            "TriggerMediaInputAction",
+            with(json!({"mediaAction": "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PAUSE"})),
+            &mut seen,
+        );
+        assert_eq!(r["requestStatus"]["code"], 100);
+        let e = seen.iter().find(|m| m["op"] == 5 && m["d"]["eventType"] == "MediaInputActionTriggered").cloned();
+        let e = e.expect("événement d'action");
+        assert_eq!(e["d"]["eventIntent"], 1 << 8);
+        assert_eq!(
+            e["d"]["eventData"],
+            json!({"inputName": "Clip", "inputUuid": CLIP2, "mediaAction": "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PAUSE"})
+        );
+        let s = req(&mut c, "GetMediaInputStatus", input.clone(), &mut seen);
+        assert_eq!(s["responseData"]["mediaState"], "OBS_MEDIA_STATE_PAUSED");
+        let r = req(&mut c, "SetMediaInputCursor", with(json!({"mediaCursor": -1})), &mut seen);
+        assert_eq!(r["requestStatus"]["code"], 402, "{r}");
+        let r = req(&mut c, "SetMediaInputCursor", with(json!({"mediaCursor": 500})), &mut seen);
+        assert_eq!(r["requestStatus"]["code"], 100);
+        let r = req(&mut c, "OffsetMediaInputCursor", with(json!({"mediaCursorOffset": -10000})), &mut seen);
+        assert_eq!(r["requestStatus"]["code"], 100);
+        let r = req(
+            &mut c,
+            "TriggerMediaInputAction",
+            with(json!({"mediaAction": "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_STOP"})),
+            &mut seen,
+        );
+        assert_eq!(r["requestStatus"]["code"], 100);
+        let s = req(&mut c, "GetMediaInputStatus", input.clone(), &mut seen);
+        assert_eq!(
+            s["responseData"],
+            json!({"mediaState": "OBS_MEDIA_STATE_STOPPED", "mediaDuration": null, "mediaCursor": null})
+        );
+        let r = req(&mut c, "SetMediaInputCursor", with(json!({"mediaCursor": 0})), &mut seen);
+        assert_eq!(r["requestStatus"]["code"], 604);
+        // Relancer : `media_restart` puis `media_started`.
+        let r = req(
+            &mut c,
+            "TriggerMediaInputAction",
+            with(json!({"mediaAction": "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_RESTART"})),
+            &mut seen,
+        );
+        assert_eq!(r["requestStatus"]["code"], 100);
+        let kinds: Vec<String> =
+            seen.iter().filter(|m| m["op"] == 5).map(|m| m["d"]["eventType"].as_str().unwrap().to_owned()).collect();
+        assert!(kinds.contains(&"MediaInputPlaybackStarted".to_owned()), "{kinds:?}");
+        assert!(kinds.contains(&"MediaInputActionTriggered".to_owned()), "{kinds:?}");
+        // Une entrée qui n'est pas un média : état « aucun ».
+        let s = req(&mut c, "GetMediaInputStatus", json!({"inputName": "Fond"}), &mut seen);
+        assert_eq!(s["responseData"]["mediaState"], "OBS_MEDIA_STATE_NONE");
+        c.close(None).ok();
+    });
+    let start = std::time::Instant::now();
+    while !client.is_finished() {
+        assert!(start.elapsed().as_secs() < 30, "client bloqué");
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    client.join().unwrap();
 }
 
 /// Filtres vidéo dans le rendu : rognage puis correction des couleurs

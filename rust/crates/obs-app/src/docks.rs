@@ -630,6 +630,7 @@ fn status(strip: &Strip) -> (String, Color32) {
             if *channels > 1 { "aux" } else { "" }
         ),
         Capture::NotPorted(what) => format!("Pas encore de moteur pour : {what}"),
+        Capture::Waiting(what) => format!("Aucun son reçu ({what})"),
         Capture::Failed(e) => format!("Périphérique : {e}"),
     };
     let mut text =
@@ -643,7 +644,7 @@ fn status(strip: &Strip) -> (String, Color32) {
     }
     let dot = match strip.capture {
         Capture::Live { .. } => METER_GREEN(),
-        Capture::NotPorted(_) => BUTTON(),
+        Capture::NotPorted(_) | Capture::Waiting(_) => BUTTON(),
         Capture::Failed(_) => INFO(),
     };
     (text, dot)

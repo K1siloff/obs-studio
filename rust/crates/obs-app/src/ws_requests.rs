@@ -145,6 +145,11 @@ pub const REQUESTS: &[&str] = &[
     "PauseRecord",
     "ResumeRecord",
     "SplitRecordFile",
+    // Entrées média
+    "GetMediaInputStatus",
+    "SetMediaInputCursor",
+    "OffsetMediaInputCursor",
+    "TriggerMediaInputAction",
     // Interface
     "GetStudioModeEnabled",
     "SetStudioModeEnabled",
@@ -958,6 +963,12 @@ impl App {
             "SetSceneItemBlendMode" => self.ws_set_blend(req),
             "GetVirtualCamStatus" | "ToggleVirtualCam" | "StartVirtualCam" | "StopVirtualCam" => {
                 self.ws_vcam(req.kind.as_str())
+            }
+            "GetMediaInputStatus" | "SetMediaInputCursor" | "OffsetMediaInputCursor" | "TriggerMediaInputAction" => {
+                match self.ws_input(req) {
+                    Ok(i) => self.ws_media(req, &i.s.uuid),
+                    Err(e) => Err(e),
+                }
             }
             "GetReplayBufferStatus"
             | "ToggleReplayBuffer"
@@ -2250,7 +2261,7 @@ impl App {
     /// avant la réponse de la requête qui l'a causé).
     pub(crate) fn ws_output(&mut self, kind: &'static str, data: Value) {
         if self.ws.is_some() {
-            self.ws_out.push((kind, data));
+            self.ws_out.push((sub::OUTPUTS, kind, data));
         }
     }
 
@@ -2514,7 +2525,7 @@ impl App {
     fn ws_events(&mut self) {
         let out = std::mem::take(&mut self.ws_out);
         if !out.is_empty() {
-            self.ws_send(out.into_iter().map(|(k, d)| (sub::OUTPUTS, k, d)).collect());
+            self.ws_send(out);
         }
         let Some(server) = self.ws.as_ref() else { return };
         if !server.wants(sub::ALL) {

@@ -266,6 +266,7 @@ impl App {
                         let (state, c) = match &s.capture {
                             Capture::Live { .. } => ("Mesuré en direct".to_owned(), METER_GREEN()),
                             Capture::NotPorted(w) => (format!("Pas encore de moteur ({w})"), ICON()),
+                            Capture::Waiting(w) => (format!("Aucun son reçu ({w})"), ICON()),
                             Capture::Failed(e) => (e.clone(), INFO()),
                         };
                         ui.label(RichText::new(state).color(c));

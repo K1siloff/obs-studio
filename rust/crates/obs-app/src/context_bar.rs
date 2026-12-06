@@ -3,9 +3,10 @@
 //! Filtres, puis la barre propre à son type (`createContextBarWidget`) :
 //! périphérique audio, fenêtre, écran, caméra à activer, mode de capture de
 //! jeu, fichier image, couleur, police / couleur / texte. Chaque changement
-//! est une étape d'annulation « Changement de propriété ».
-//! Les barres qui demandent le moteur (lecture des médias, actualisation du
-//! navigateur, Interagir) ne sont pas proposées.
+//! est une étape d'annulation « Changement de propriété ». Une source média
+//! locale ou un diaporama a ses contrôles de lecture (`MediaControls`).
+//! Les barres qui demandent le moteur (actualisation du navigateur,
+//! Interagir) ne sont pas proposées.
 
 use crate::App;
 use crate::item_color::Pick;
@@ -200,6 +201,14 @@ impl App {
         p: Option<&Properties>,
         edits: &mut Vec<(&'static str, Edit)>,
     ) {
+        // `createContextBarWidget` : source contrôlable, sauf flux réseau.
+        let network = src.id == "ffmpeg_source" && !eff.get_bool("is_local_file");
+        if matches!(src.id.as_str(), "ffmpeg_source" | "slideshow") {
+            if !network {
+                self.media_controls(ui, src);
+            }
+            return;
+        }
         let editable = self.can_edit();
         ui.add_enabled_ui(editable, |ui| match src.id.as_str() {
             "wasapi_input_capture" | "wasapi_output_capture" => {

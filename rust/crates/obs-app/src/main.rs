@@ -42,6 +42,8 @@ mod journal;
 mod layout;
 mod list_motion;
 mod manage;
+mod media;
+mod media_ui;
 mod missing;
 mod mixbus;
 mod model;
@@ -379,7 +381,7 @@ struct App {
     /// État de l'image précédente, pour les événements.
     ws_prev: Option<ws_requests::WsState>,
     /// Événements des sorties en attente (`OnEvent` → obs-websocket).
-    ws_out: Vec<(&'static str, serde_json::Value)>,
+    ws_out: Vec<(u64, &'static str, serde_json::Value)>,
     /// Suivi des sorties pour leurs événements : diffusion en direct, en
     /// reconnexion ; fichiers d'enregistrement déjà annoncés.
     ws_track: ws_requests::OutputTrack,
@@ -486,6 +488,7 @@ struct App {
     stream_ui: streaming_ui::StreamUi,
     replay_ui: replay_ui::ReplayUi,
     vcam_ui: vcam_ui::VcamUi,
+    media_ctl: media_ui::MediaCtl,
     monitor: monitor::Monitor,
 }
 
@@ -740,6 +743,7 @@ impl App {
             stream_ui: streaming_ui::StreamUi::default(),
             replay_ui: replay_ui::ReplayUi::default(),
             vcam_ui: vcam_ui::VcamUi::default(),
+            media_ctl: media_ui::MediaCtl::default(),
             monitor: monitor::Monitor::default(),
         };
         app.snapping = xform::snapping(app.dir.as_deref());
@@ -957,13 +961,17 @@ impl App {
     fn sync_scene_hotkeys(&mut self) {
         let Ok(l) = &self.loaded else { return };
         self.scene_hk.retain(|h| l.scenes.iter().any(|(s, _)| s.uuid == h.uuid));
-        // Diaporamas : leurs raccourcis vivent avec la source.
-        let shows: Vec<&obs_scene::Source> = l.sources.iter().filter(|s| s.id == "slideshow").collect();
+        // Diaporamas et médias : leurs raccourcis vivent avec la source.
+        let shows: Vec<&obs_scene::Source> =
+            l.sources.iter().filter(|s| matches!(s.id.as_str(), "slideshow" | "ffmpeg_source")).collect();
         self.source_hk.retain(|h| shows.iter().any(|s| s.uuid == h.uuid));
         for s in &shows {
             match self.source_hk.iter_mut().find(|h| h.uuid == s.uuid) {
                 Some(h) => h.name = s.name.clone(),
-                None => self.source_hk.push(scene_hotkeys::SourceHotkeys::slideshow(&self.hotkeys, &self.hk_queue, s)),
+                None if s.id == "slideshow" => {
+                    self.source_hk.push(scene_hotkeys::SourceHotkeys::slideshow(&self.hotkeys, &self.hk_queue, s))
+                }
+                None => self.source_hk.push(scene_hotkeys::SourceHotkeys::media(&self.hotkeys, &self.hk_queue, s)),
             }
         }
         let names = |u: &str| l.source(u).map(|s| s.name.clone());
@@ -1063,6 +1071,7 @@ impl App {
         let (Ok(l), Some(v)) = (&self.loaded, self.video.as_mut()) else { return };
         v.watch_items(l);
         v.tick_slideshows(l);
+        v.tick_media(l);
         // Fondu vers le noir : le programme reste noir.
         if self.ftb.is_some() {
             return;
@@ -1294,6 +1303,7 @@ impl eframe::App for App {
         self.streaming_tick(&ctx);
         self.replay_tick(&ctx);
         self.vcam_tick(&ctx);
+        self.media_tick();
         self.run_fades(now);
         self.hide_from_capture(now);
         self.scene_switcher_tick(&ctx, now);
