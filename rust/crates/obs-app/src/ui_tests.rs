@@ -4926,6 +4926,103 @@ fn filtre_shader_image_precedente() {
     assert_eq!(read(&h, 850, 25), [0, 255, 0, 255], "entrée de l'image précédente");
 }
 
+/// Transition Move (Exeldro) au programme, de A vers B : Carré, dans les
+/// deux scènes, glisse de sa place dans A à sa place dans B ; Fond, seul
+/// dans A, part vers le bord droit en rétrécissant. Puis Move en
+/// transition d'affichage de Carré : il entre par la gauche de sa propre
+/// boîte en grandissant.
+#[test]
+fn transition_move_reelle() {
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Carré", "uuid": "00000000-0000-4000-8000-000000000901", "id": "color_source",
+        "versioned_id": "color_source_v3", "settings": {"color": 0xFF00_00FFu32, "width": 100, "height": 100}
+    }));
+    for (scene, id, x, y) in [("A", 3, 100.0, 700.0), ("B", 1, 300.0, 900.0)] {
+        let sc = json["sources"].as_array_mut().unwrap().iter_mut().find(|s| s["name"] == scene).unwrap();
+        sc["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!({
+            "name": "Carré", "source_uuid": "00000000-0000-4000-8000-000000000901", "id": id, "visible": true,
+            "locked": false, "pos": {"x": x, "y": y}}));
+        sc["settings"]["id_counter"] = id.into();
+    }
+    json["transitions"] = serde_json::json!([{"name": "Déplacement", "id": "move_transition", "settings": {}}]);
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    let out = crate::video::Video::OUTPUT;
+    let read = |h: &Harness<'static, App>, x: u32, y: u32| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
+        let i = ((y * w + x) * 4) as usize;
+        [img[i], img[i + 1], img[i + 2], img[i + 3]]
+    };
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const NONE: [u8; 4] = [0, 0, 0, 0];
+    assert_eq!(read(&h, 150, 750), RED);
+    h.state_mut().doc.as_mut().unwrap().set_transition("Déplacement", 10_000);
+    h.state_mut().refresh();
+    h.state_mut().pick_scene("B".into());
+    h.run_steps(1);
+    h.state_mut().video.as_mut().unwrap().rewind(std::time::Duration::from_secs(5));
+    h.run_steps(1);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        let (w, hh, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
+        image::RgbaImage::from_raw(w, hh, img).unwrap().save(p).unwrap();
+    }
+    // Mi-course (accélération cubique : 50 %) : Carré en (200, 800),
+    // Fond réduit de moitié en (960, 270).
+    assert_eq!(read(&h, 250, 850), RED, "Carré à mi-chemin");
+    assert_eq!(read(&h, 150, 750), NONE, "Carré a quitté sa place dans A");
+    assert_eq!(read(&h, 1440, 540), [0xD1, 0xD1, 0xD1, 255], "Fond réduit");
+    assert_eq!(read(&h, 500, 540), NONE, "Fond parti de la gauche");
+    h.state_mut().video.as_mut().unwrap().rewind(std::time::Duration::from_secs(6));
+    h.run_steps(1);
+    assert_eq!(read(&h, 350, 950), RED);
+    assert_eq!(read(&h, 960, 540), NONE);
+
+    // Move en transition d'affichage de Carré dans B (10 s).
+    let set_visible = |h: &mut Harness<'static, App>, visible: bool| {
+        h.state_mut().doc.as_mut().unwrap().edit_scene_quiet("B", |sc| {
+            let it = sc.items.iter_mut().find(|i| i.id == 1).unwrap();
+            it.visible = visible;
+            it.show_transition = obs_scene::ItemTransition {
+                transition: Some(obs_scene::TransitionRef {
+                    id: "move_transition".into(),
+                    versioned_id: "move_transition".into(),
+                    name: "Move".into(),
+                    settings: obs_data::Data::new(),
+                }),
+                duration: 10_000,
+            };
+        });
+        h.state_mut().refresh();
+        h.run_steps(1);
+    };
+    set_visible(&mut h, false);
+    assert_eq!(read(&h, 350, 950), NONE);
+    set_visible(&mut h, true);
+    h.state_mut().video.as_mut().unwrap().rewind(std::time::Duration::from_secs(5));
+    h.run_steps(1);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT2") {
+        let (w, hh, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
+        image::RgbaImage::from_raw(w, hh, img).unwrap().save(p).unwrap();
+    }
+    // Depuis (0, 50) de sa boîte vers (0, 0), zoom de 0 à 1 : à
+    // mi-course, 50 × 50 en (0, 25) de la boîte.
+    assert_eq!(read(&h, 325, 950), RED);
+    assert_eq!(read(&h, 375, 950), NONE);
+    assert_eq!(read(&h, 325, 910), NONE);
+    h.state_mut().video.as_mut().unwrap().rewind(std::time::Duration::from_secs(6));
+    h.run_steps(1);
+    assert_eq!(read(&h, 375, 950), RED);
+}
+
 /// Filtre shader écrit pour Direct3D : condition flottante, scalaire
 /// rangé dans un vecteur, `float4 + float3` et `lerp(float3, float4, f)`
 /// tronqués, `clamp` aux tailles mêlées, constante locale en taille de

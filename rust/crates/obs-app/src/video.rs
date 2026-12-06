@@ -12,6 +12,8 @@ use std::collections::HashMap;
 
 #[path = "video_filters.rs"]
 mod filters;
+#[path = "video_move.rs"]
+mod moves;
 
 /// Traitement de l'alpha d'une image (`gs_image_alpha_mode`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -316,6 +318,8 @@ pub struct Video {
     filter_states: HashMap<String, filters::FilterState>,
     /// Transitions « User-defined shader », par réglages.
     shader_transitions: HashMap<u64, filters::ShaderTransition>,
+    /// Transitions Move en cours, par clé de lancement.
+    move_plans: HashMap<String, moves::MovePlan>,
     /// Sortie en cours de rendu (enregistrement sélectif) ; `None` pour
     /// l'aperçu, les projecteurs et la caméra virtuelle, qui montrent tout.
     render_for: Option<crate::selective::Output>,
@@ -1017,6 +1021,7 @@ fn instant(id: &str) -> bool {
             | "wipe_transition"
             | STINGER
             | crate::shader_filter::TRANSITION_ID
+            | crate::move_transition::ID
     )
 }
 
@@ -1141,6 +1146,7 @@ fn audio_mix(id: &str, settings: &Data, t: f32) -> (f32, f32) {
             let c = obs_video::cubic_ease_in_out(t);
             (1.0 - c, c)
         }
+        crate::move_transition::ID => crate::move_transition::audio_mix(t),
         "fade_to_color_transition" => {
             let mut s = settings.clone();
             crate::props_transitions::defaults(id, &mut s);
@@ -1312,6 +1318,7 @@ impl Video {
             slide_events: Vec::new(),
             filter_states: HashMap::new(),
             shader_transitions: HashMap::new(),
+            move_plans: HashMap::new(),
             render_for: None,
             fps: (30, 1),
             sdr_white: 300.0,
@@ -1413,6 +1420,7 @@ impl Video {
             }
             keep
         });
+        self.move_plans.retain(|_, p| p.seen + 1 >= frame);
         if !freed.is_empty() {
             self.engine.retain_textures(|id| !freed.contains(&id));
         }
@@ -1807,7 +1815,11 @@ impl Video {
             let trans = match self.item_trans.get(&key) {
                 Some((show, r)) if *show == item.visible => {
                     let t = r.time(now);
-                    if t >= 1.0 { None } else { Some((r.id.clone(), r.settings.clone(), t, r.stinger.clone())) }
+                    if t >= 1.0 {
+                        None
+                    } else {
+                        Some((r.id.clone(), r.settings.clone(), t, r.stinger.clone(), r.start))
+                    }
                 }
                 _ => None,
             };
@@ -1834,7 +1846,25 @@ impl Video {
             // La transition remplace la source, à sa taille, alignée au
             // centre (`obs_sceneitem_do_transition`) : de rien vers la
             // source à l'affichage, de la source vers rien au masquage.
-            if let Some((id, settings, t, sk)) = trans
+            if let Some((id, settings, t, _, start)) = &trans
+                && id == crate::move_transition::ID
+            {
+                let k = format!("{scene_uuid}\u{0}{}\u{0}{start:?}", item.id);
+                let src = moves::MoveSrc::Source(Box::new(src.clone()));
+                let (a, b) = if item.visible { (None, Some(src)) } else { (Some(src), None) };
+                content = self.move_nodes(
+                    l,
+                    depth,
+                    settings,
+                    &k,
+                    *t,
+                    (w, h),
+                    crate::move_transition::SCALE_MAX_ONLY,
+                    a,
+                    b,
+                    (false, false),
+                );
+            } else if let Some((id, settings, t, sk, _)) = trans
                 && (id == STINGER
                     || id == crate::shader_filter::TRANSITION_ID
                     || self.transition_fx(&id, &settings, t).is_some())
@@ -2090,9 +2120,24 @@ impl Video {
         let next = self
             .program_next
             .as_ref()
-            .map(|(b, r)| (b.clone(), r.id.clone(), r.settings.clone(), r.time(now), r.stinger.clone()));
+            .map(|(b, r)| (b.clone(), r.id.clone(), r.settings.clone(), r.time(now), r.stinger.clone(), r.start));
         match next {
-            Some((b_src, id, settings, t, sk)) => {
+            Some((b_src, id, settings, t, _, start)) if id == crate::move_transition::ID => {
+                let k = format!("\u{0}programme\u{0}{start:?}");
+                self.move_nodes(
+                    l,
+                    0,
+                    &settings,
+                    &k,
+                    t.min(1.0),
+                    size,
+                    crate::move_transition::SCALE_MAX_ONLY,
+                    a_src.map(moves::MoveSrc::Prog),
+                    b_src.map(moves::MoveSrc::Prog),
+                    (false, false),
+                )
+            }
+            Some((b_src, id, settings, t, sk, _)) => {
                 let b = self.prog_nodes(l, &b_src);
                 // Scènes à la taille du canevas : la matrice de la
                 // transition est l'identité.
@@ -2561,10 +2606,29 @@ impl Video {
             Some(p) if p.base == base => p,
             _ => preview_scenes(base),
         };
+        let size = (base.width, base.height);
+        if id == crate::move_transition::ID {
+            let (fa, fb) = if shown_b { (PREVIEW_B, PREVIEW_A) } else { (PREVIEW_A, PREVIEW_B) };
+            let (fa, fb) = (moves::MoveSrc::Prog(ProgSrc::live(fa)), moves::MoveSrc::Prog(ProgSrc::live(fb)));
+            let k = format!("\u{0}apercu\u{0}{key}\u{0}{shown_b}");
+            let nodes = self.move_nodes(
+                &pl,
+                0,
+                settings,
+                &k,
+                t.unwrap_or(-1.0),
+                size,
+                crate::move_transition::SCALE_MAX_ONLY,
+                Some(fa),
+                Some(fb),
+                (false, false),
+            );
+            self.preview = Some(pl);
+            return Some((self.draw(ctx, key, size, &nodes)?, size));
+        }
         let a = self.scene_by_uuid(&pl, PREVIEW_A).unwrap_or_default();
         let b = self.scene_by_uuid(&pl, PREVIEW_B).unwrap_or_default();
         let (from, to) = if shown_b { (b, a) } else { (a, b) };
-        let size = (base.width, base.height);
         let nodes = if id == STINGER {
             let pk = preview_stinger_key(key);
             self.ensure_stinger(&pk, "Aperçu", settings, false);

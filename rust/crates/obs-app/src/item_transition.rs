@@ -14,9 +14,9 @@ use obs_data::Data;
 use obs_scene::{ItemTransition, SceneItem, TransitionRef};
 
 /// Types de transitions d'obs-transitions, dans l'ordre où OBS les
-/// enregistre (`obs_enum_transition_types`), puis celle d'obs-shaderfilter
-/// (réécrite ici).
-pub const TYPES: [(&str, &str); 8] = [
+/// enregistre (`obs_enum_transition_types`), puis celles des greffons
+/// réécrits ici (obs-shaderfilter, Move).
+pub const TYPES: [(&str, &str); 9] = [
     ("cut_transition", "Coupure"),
     ("fade_transition", "Fondu"),
     ("swipe_transition", "Balayage"),
@@ -25,6 +25,7 @@ pub const TYPES: [(&str, &str); 8] = [
     ("fade_to_color_transition", "Fondu vers couleur"),
     ("wipe_transition", "Balayage Luma"),
     (crate::shader_filter::TRANSITION_ID, crate::shader_filter::NAME),
+    (crate::move_transition::ID, crate::move_transition::NAME),
 ];
 
 /// Ce qu'un choix du menu change.

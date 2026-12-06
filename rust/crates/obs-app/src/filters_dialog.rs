@@ -302,6 +302,10 @@ impl App {
             lut_dir: pf::lut_dir(),
             vst: selected.as_ref().map(|f| crate::vst_filter::state(&f.uuid)).unwrap_or_default(),
             sources: self.loaded.as_ref().map(crate::shader_filter::enum_sources).unwrap_or_default(),
+            parent_items: self.loaded.as_ref().ok().and_then(|l| {
+                let (_, scene) = l.scenes.iter().find(|(s, _)| s.uuid == d.uuid)?;
+                Some(scene.items.iter().filter_map(|i| l.source(&i.source_uuid).map(|s| s.name.clone())).collect())
+            }),
         };
         // Filtre d'un script : `get_properties` du script, qui écrit
         // lui-même ses réglages.

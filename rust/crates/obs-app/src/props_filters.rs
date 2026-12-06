@@ -80,10 +80,21 @@ const SHADER: FilterType = FilterType {
     obsolete: false,
 };
 
+/// « Move transition override » de Move (`move_transition.rs`) : laisse
+/// passer l'image, ses réglages servent à la transition Move.
+const MOVE_OVERRIDE: FilterType = FilterType {
+    id: crate::move_transition::OVERRIDE_FILTER_ID,
+    versioned: crate::move_transition::OVERRIDE_FILTER_ID,
+    name: crate::move_transition::OVERRIDE_FILTER_NAME,
+    flags: VIDEO,
+    obsolete: false,
+};
+
 /// Filtres d'autres modules qu'une collection peut contenir : reconnus
 /// pour leur nom et leur liste (le filtre shader est rendu et réglable).
 const OTHERS: &[FilterType] = &[
     SHADER,
+    MOVE_OVERRIDE,
     FilterType {
         id: "vst_filter",
         versioned: "vst_filter",
@@ -117,7 +128,7 @@ const OTHERS: &[FilterType] = &[
 /// Types de filtres inscrits (`obs_enum_filter_types`) : obs-filters, puis
 /// le filtre shader.
 pub fn registered() -> impl Iterator<Item = &'static FilterType> {
-    TYPES.iter().chain(std::iter::once(&SHADER))
+    TYPES.iter().chain([&SHADER, &MOVE_OVERRIDE])
 }
 
 /// Types de filtres inscrits par les scripts chargés (`obs_register_source`
@@ -227,7 +238,7 @@ pub fn source_accepts(source: u32, filter: u32) -> bool {
 pub fn addable(async_list: bool, source: u32) -> Vec<&'static FilterType> {
     let mut v: Vec<&FilterType> = TYPES
         .iter()
-        .chain(std::iter::once(&SHADER))
+        .chain([&SHADER, &MOVE_OVERRIDE])
         .chain(script_filters())
         .filter(|t| !t.obsolete && compatible(async_list, source, t.flags))
         .collect();
@@ -255,6 +266,9 @@ pub struct Ctx {
     pub vst: (bool, bool),
     /// Sources puis scènes (`obs_enum_sources`, `obs_enum_scenes`).
     pub sources: Vec<(String, bool)>,
+    /// Sources des éléments de la scène du filtre (`None` : le filtre
+    /// n'est pas sur une scène).
+    pub parent_items: Option<Vec<String>>,
 }
 
 /// `fill_out_plugins` : relu au plus toutes les 3 s (les propriétés sont
@@ -369,6 +383,7 @@ pub fn defaults(versioned: &str, s: &mut Data) -> bool {
         }
         "gpu_delay" | "async_delay_filter" => {}
         "shader_filter" => crate::shader_filter::defaults(s),
+        crate::move_transition::OVERRIDE_FILTER_ID => crate::move_transition::override_defaults(s),
         _ => return false,
     }
     true
@@ -418,6 +433,10 @@ fn key_color_type(p: &mut Properties, red: bool) {
 /// `get_properties` du filtre (versionné), `None` s'il n'est pas porté.
 pub fn properties(versioned: &str, s: &Data, ctx: &Ctx) -> Option<Properties> {
     let _ = s;
+    if versioned == crate::move_transition::OVERRIDE_FILTER_ID {
+        let names: Vec<String> = ctx.sources.iter().map(|(n, _)| n.clone()).collect();
+        return Some(crate::move_transition::override_properties(ctx.parent_items.as_deref(), &names));
+    }
     let mut p = Properties::new();
     let v2 = versioned.ends_with("_v2");
     match versioned {

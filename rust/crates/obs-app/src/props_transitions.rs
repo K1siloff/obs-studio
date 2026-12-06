@@ -58,6 +58,7 @@ pub fn configurable(id: &str) -> bool {
             | "fade_to_color_transition"
             | "wipe_transition"
             | crate::shader_filter::TRANSITION_ID
+            | crate::move_transition::ID
     )
 }
 
@@ -76,6 +77,7 @@ pub fn defaults(id: &str, s: &mut Data) -> bool {
         }
         "swipe_transition" | "slide_transition" | "cut_transition" | "fade_transition" => {}
         crate::shader_filter::TRANSITION_ID => crate::shader_filter::transition_defaults(s),
+        crate::move_transition::ID => crate::move_transition::defaults(s),
         _ => return false,
     }
     true
@@ -95,6 +97,9 @@ fn directions(p: &mut Properties) {
 pub fn properties(id: &str, s: &Data) -> Option<Properties> {
     if id == crate::shader_filter::TRANSITION_ID {
         return Some(crate::shader_filter::transition_properties(s));
+    }
+    if id == crate::move_transition::ID {
+        return Some(crate::move_transition::properties());
     }
     let mut p = Properties::new();
     match id {
