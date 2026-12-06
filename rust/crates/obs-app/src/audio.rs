@@ -537,18 +537,15 @@ impl Chain {
         if UNPORTED_AUDIO_FILTERS.contains(&slot.id.as_str()) {
             return Some("pas encore porté".into());
         }
-        if is_noise_suppress(&slot.id) {
-            if slot.settings.get_string("method") != "rnnoise" {
-                return Some("méthode Speex pas encore portée".into());
-            }
-            if let Some(info) = self.info.filter(|i| i.sample_rate != 48000)
-                && crate::encoder_props::obs_bin_dir().is_none()
-            {
-                return Some(format!(
-                    "périphérique à {} Hz : RNNoise demande 48 kHz, et le rééchantillonneur d'OBS est introuvable",
-                    info.sample_rate
-                ));
-            }
+        if is_noise_suppress(&slot.id)
+            && slot.settings.get_string("method") == "rnnoise"
+            && let Some(info) = self.info.filter(|i| i.sample_rate != 48000)
+            && crate::encoder_props::obs_bin_dir().is_none()
+        {
+            return Some(format!(
+                "périphérique à {} Hz : RNNoise demande 48 kHz, et le rééchantillonneur d'OBS est introuvable",
+                info.sample_rate
+            ));
         }
         None
     }
@@ -1265,8 +1262,7 @@ mod tests {
         assert!(c.problem(1).is_none());
         src.filters[2].settings.set_string("method", "speex");
         c.sync(&src);
-        assert!(c.problem(1).is_some_and(|p| p.contains("Speex")));
-        assert_eq!(c.skipped().len(), 1);
+        assert!(c.problem(1).is_none(), "Speex passe par le moteur");
         src.filters[2].settings.set_string("method", "rnnoise");
         c.sync(&src);
         assert!(c.problem(1).is_none());

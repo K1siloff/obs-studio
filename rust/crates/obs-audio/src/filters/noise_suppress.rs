@@ -1,7 +1,10 @@
-//! `noise-suppress-filter.c`, méthode RNNoise : l'audio est découpé en
-//! tranches de 10 ms, débruité canal par canal, puis rendu avec 10 ms de
-//! retard (horodatage avancé d'autant). Tant que la sortie n'a pas assez
-//! d'échantillons pour le paquet le plus ancien, le filtre ne rend rien.
+//! `noise-suppress-filter.c` : l'audio est découpé en tranches de 10 ms,
+//! débruité canal par canal (préprocesseur de speexdsp sur des entiers
+//! 16 bits, ou RNNoise), puis rendu avec 10 ms de retard (horodatage
+//! avancé d'autant). Tant que la sortie n'a pas assez d'échantillons pour
+//! le paquet le plus ancien, le filtre ne rend rien. Les états des deux
+//! méthodes sont créés ensemble, une fois : changer de méthode garde
+//! l'adaptation de chacune, comme dans OBS.
 //!
 //! Hors de 48 kHz, chaque tranche passe à 48 kHz pour RNNoise puis revient
 //! (`rnn_resampler` / `rnn_resampler_back` du C) : le rééchantillonneur
@@ -10,6 +13,7 @@
 
 use super::{AudioFilter, AudioInfo, AudioPacket};
 use crate::rnnoise::{DenoiseState, FRAME_SIZE};
+use crate::speex::Preprocess;
 use obs_data::Data;
 use std::collections::VecDeque;
 use std::sync::OnceLock;
@@ -49,6 +53,8 @@ pub struct NoiseSuppress {
     input: Vec<VecDeque<f32>>,
     output: Vec<VecDeque<f32>>,
     states: Vec<DenoiseState>,
+    /// `spx_states`
+    spx: Vec<Preprocess>,
     /// Horodatage des paquets passés par `filter_audio` (traitement en place).
     inplace_ts: u64,
     /// Aller vers 48 kHz et retour, hors de 48 kHz.
@@ -56,19 +62,30 @@ pub struct NoiseSuppress {
 }
 
 impl NoiseSuppress {
-    /// `None` hors de ce qui est porté : Speex, ou une fréquence autre que
-    /// 48 kHz sans rééchantillonneur ([`set_resampler_factory`]).
+    /// `None` pour RNNoise hors de 48 kHz sans rééchantillonneur
+    /// ([`set_resampler_factory`]).
     pub fn create(settings: &mut Data, info: AudioInfo) -> Option<Self> {
-        if settings.get_string("method") != "rnnoise" || info.channels == 0 || info.channels > MAX_PREPROC_CHANNELS {
+        if info.channels == 0 || info.channels > MAX_PREPROC_CHANNELS {
             return None;
         }
+        // `audio_resampler_create`, créé quelle que soit la méthode.
         let rnn_resampler = if info.sample_rate == RNNOISE_SAMPLE_RATE {
             None
         } else {
-            let make = FACTORY.get()?;
             let ch = info.channels;
-            Some((make(info.sample_rate, RNNOISE_SAMPLE_RATE, ch)?, make(RNNOISE_SAMPLE_RATE, info.sample_rate, ch)?))
+            FACTORY.get().and_then(|make| {
+                Some((
+                    make(info.sample_rate, RNNOISE_SAMPLE_RATE, ch)?,
+                    make(RNNOISE_SAMPLE_RATE, info.sample_rate, ch)?,
+                ))
+            })
         };
+        if settings.get_string("method") == "rnnoise"
+            && info.sample_rate != RNNOISE_SAMPLE_RATE
+            && rnn_resampler.is_none()
+        {
+            return None;
+        }
         let mut f = Self {
             info,
             suppress_level: 0,
@@ -81,6 +98,7 @@ impl NoiseSuppress {
             input: Vec::new(),
             output: Vec::new(),
             states: Vec::new(),
+            spx: Vec::new(),
             inplace_ts: 0,
             rnn_resampler,
         };
@@ -88,7 +106,7 @@ impl NoiseSuppress {
         Some(f)
     }
 
-    /// Niveau de suppression de Speex (inutilisé par RNNoise).
+    /// Niveau de suppression de Speex, en dB (inutilisé par RNNoise).
     pub fn suppress_level(&self) -> i32 {
         self.suppress_level
     }
@@ -104,6 +122,10 @@ impl NoiseSuppress {
     /// Une tranche de 10 ms : RNNoise attend des échantillons à l'échelle
     /// d'un entier 16 bits.
     fn process(&mut self) {
+        if !self.use_rnnoise {
+            self.process_speexdsp();
+            return;
+        }
         if self.rnn_resampler.is_some() {
             self.process_resampled();
             return;
@@ -125,6 +147,29 @@ impl NoiseSuppress {
 }
 
 impl NoiseSuppress {
+    /// `process_speexdsp` : niveau appliqué à chaque tranche, échantillons
+    /// bornés à ±1 puis tronqués en entiers 16 bits, débruités, ramenés en
+    /// flottants.
+    fn process_speexdsp(&mut self) {
+        const C_32_TO_16: f32 = i16::MAX as f32;
+        const C_16_TO_32: f32 = i16::MAX as f32 + 1.0;
+        let frames = self.frames;
+        let mut seg = vec![0i16; frames];
+        for c in 0..self.channels {
+            self.spx[c].set_noise_suppress(self.suppress_level);
+            for s in seg.iter_mut() {
+                let v = self.input[c].pop_front().unwrap_or(0.0);
+                // Bornes de `process_speexdsp` (un NaN reste NaN).
+                let v = v.clamp(-1.0, 1.0);
+                *s = (v * C_32_TO_16) as i16;
+            }
+            self.spx[c].run(&mut seg);
+            for s in &seg {
+                self.output[c].push_back(f32::from(*s) / C_16_TO_32);
+            }
+        }
+    }
+
     /// `process_rnnoise` avec rééchantillonneur : la tranche de 10 ms passe
     /// à 48 kHz (les 480 derniers échantillons produits, précédés de zéros
     /// s'il en manque), puis revient à la fréquence de la source (les
@@ -174,6 +219,7 @@ impl AudioFilter for NoiseSuppress {
             return;
         }
         self.states = (0..channels).map(|_| DenoiseState::new()).collect();
+        self.spx = (0..channels).map(|_| Preprocess::new(frames, sample_rate)).collect();
         self.input = (0..channels).map(|_| VecDeque::with_capacity(frames * 4)).collect();
         self.output = (0..channels).map(|_| VecDeque::with_capacity(frames * 4)).collect();
     }
@@ -203,8 +249,9 @@ impl AudioFilter for NoiseSuppress {
         if self.states.is_empty() {
             return true;
         }
-        // Speex n'est pas porté : l'audio passe tel quel.
-        if !self.use_rnnoise {
+        // RNNoise hors de 48 kHz sans rééchantillonneur fourni : rien à
+        // faire (le programme en fournit toujours un).
+        if self.use_rnnoise && self.info.sample_rate != RNNOISE_SAMPLE_RATE && self.rnn_resampler.is_none() {
             return true;
         }
         // Horodatage très différent : nouveau flux, on vide les tampons.

@@ -1,10 +1,12 @@
-/* Suppression du bruit (noise-suppress-filter.c) avec RNNoise, compilé tel
- * quel. Seuls les appels au moteur sont remplacés ; le rééchantillonneur
- * n'est jamais appelé à 48 kHz (la seule fréquence comparée). */
+/* Suppression du bruit (noise-suppress-filter.c) avec speexdsp et RNNoise,
+ * compilé tel quel. Seuls les appels au moteur sont remplacés ; le
+ * rééchantillonneur n'est appelé que par RNNoise hors de 48 kHz, jamais
+ * comparé (Speex seul l'est à 44,1 kHz). */
 #include "filters_prelude.h"
 #include <media-io/audio-resampler.h>
 
 #define LIBRNNOISE_ENABLED
+#define LIBSPEEXDSP_ENABLED
 #define obs_source_get_speaker_layout(s) ((void)(s), SPEAKERS_STEREO)
 #define audio_resampler_create(dst, src) ((void)(dst), (void)(src), (audio_resampler_t *)NULL)
 #define audio_resampler_destroy(r) ((void)(r))

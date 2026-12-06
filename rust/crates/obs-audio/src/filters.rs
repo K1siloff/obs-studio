@@ -1,6 +1,7 @@
 //! Filtres audio de base d'OBS (`plugins/obs-filters`) : gain, inversion
 //! de polarité, noise gate, compresseur, limiteur, expandeur, compresseur
-//! ascendant, égaliseur trois bandes et suppression du bruit (RNNoise).
+//! ascendant, égaliseur trois bandes et suppression du bruit (Speex,
+//! RNNoise).
 //!
 //! Chaque filtre reprend les réglages (`update`, avec les valeurs par
 //! défaut de `get_defaults`) et le traitement (`filter_audio`) du C, dans
@@ -13,8 +14,8 @@
 //! d'une autre source : les sources le déposent par [`capture_audio`]
 //! (`source_signal_audio_data`), le compresseur s'y branche par son nom
 //! (`compressor_tick`, [`set_source_names`]). La suppression du bruit
-//! n'est portée qu'avec RNNoise à 48 kHz (Speex et le rééchantillonnage
-//! des autres fréquences restent à faire).
+//! reprend ses deux méthodes, Speex et RNNoise (hors de 48 kHz, RNNoise
+//! passe par le rééchantillonneur fourni par le programme).
 
 mod noise_suppress;
 pub use noise_suppress::{NoiseSuppress, Resample, ResamplerFactory, set_resampler_factory};

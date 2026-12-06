@@ -18,6 +18,7 @@ pub mod filters;
 pub mod format;
 pub mod rnnoise;
 pub mod source;
+mod speex;
 
 pub use controls::{Fader, FaderType, Levels, PeakMeterType, Volmeter, WsMeter};
 pub use engine::{

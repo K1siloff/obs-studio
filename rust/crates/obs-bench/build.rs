@@ -131,6 +131,7 @@ fn main() {
     let filters = root.join("plugins/obs-filters");
     build.include(&filters);
     build.include(filters.join("rnnoise/include"));
+    build.include(manifest.join("c/speexdsp/include"));
     for f in ["filters_simple.c", "filters_compressor.c", "filters_limiter.c", "filters_expander.c", "filters_noise.c"]
     {
         build.file(manifest.join("c").join(f));
@@ -162,6 +163,35 @@ fn main() {
         .files(rnnoise_srcs.iter().map(|f| rnnoise.join("src").join(f)))
         .compile("obs_rnnoise");
     println!("cargo:rerun-if-changed={}", rnnoise.display());
+
+    // speexdsp 1.2.1 d'obs-deps (c/speexdsp, fichiers du préprocesseur),
+    // compilé comme le CMakeLists d'obs-deps : config.h de win32, donc
+    // virgule flottante et FFT smallft.
+    let speexdsp = manifest.join("c/speexdsp");
+    // Types de speexdsp hors de Windows (produits par configure).
+    std::fs::write(
+        generated.join("speexdsp_config_types.h"),
+        "#pragma once\n#include <stdint.h>\ntypedef int16_t spx_int16_t;\ntypedef uint16_t spx_uint16_t;\n\
+         typedef int32_t spx_int32_t;\ntypedef uint32_t spx_uint32_t;\n",
+    )
+    .unwrap();
+    cc::Build::new()
+        .include(speexdsp.join("libspeexdsp"))
+        .include(speexdsp.join("include"))
+        .include(speexdsp.join("include/speex"))
+        .include(speexdsp.join("win32"))
+        .include(&generated)
+        .define("HAVE_CONFIG_H", None)
+        .define("_CRT_SECURE_NO_WARNINGS", None)
+        .warnings(false)
+        .files(
+            ["preprocess.c", "filterbank.c", "fftwrap.c", "smallft.c"]
+                .iter()
+                .map(|f| speexdsp.join("libspeexdsp").join(f)),
+        )
+        .file(manifest.join("c/speexdsp_echo_stub.c"))
+        .compile("obs_speexdsp");
+    println!("cargo:rerun-if-changed={}", speexdsp.display());
 
     if cfg!(windows) {
         // Table touche -> code virtuel Windows : la fonction get_virtual_key

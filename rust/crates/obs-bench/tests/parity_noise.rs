@@ -1,7 +1,9 @@
-//! Parité de la suppression du bruit (`noise-suppress-filter.c` avec
-//! RNNoise) : le filtre d'OBS et RNNoise fourni avec OBS sont compilés tels
-//! quels, et chaque paquet rendu (présence, taille, horodatage,
-//! échantillons) est comparé au bit près.
+//! Parité de la suppression du bruit (`noise-suppress-filter.c` avec ses
+//! deux méthodes) : le filtre d'OBS, RNNoise fourni avec OBS et speexdsp
+//! 1.2.1 d'obs-deps sont compilés tels quels, et chaque paquet rendu
+//! (présence, taille, horodatage, échantillons) est comparé au bit près.
+//! Speex l'est aussi à 44,1 kHz (tranches de 441 échantillons, FFT de 882
+//! points : passes en base 2, 3 et 7).
 //!
 //! Chaque scénario tire un nombre de canaux et une suite de paquets de
 //! tailles variables, avec des horodatages qui suivent les échantillons et
@@ -88,6 +90,18 @@ impl Voice {
     }
 }
 
+/// Méthode d'un scénario : Speex une fois sur deux, RNNoise sinon (par
+/// défaut de la v2, ou nommé).
+fn method_json(rng: &mut Rng, speex: bool) -> String {
+    if speex {
+        r#"{"method": "speex"}"#.to_owned()
+    } else if rng.chance(500) {
+        r#"{"method": "rnnoise"}"#.to_owned()
+    } else {
+        "{}".to_owned()
+    }
+}
+
 fn same(a: f32, b: f32) -> bool {
     a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
 }
@@ -100,16 +114,24 @@ fn suppression_du_bruit_au_bit_pres() {
     for scenario in 0..n {
         let channels = 1 + rng.below(if scenario % 4 == 0 { 8 } else { 2 }) as usize;
         let nan = scenario % 10 == 9;
-        let json = if rng.chance(500) { r#"{"method": "rnnoise"}"#.to_owned() } else { "{}".to_owned() };
-        let info = AudioInfo { sample_rate: 48000, channels };
-        let mut c = CFilter::new("noise_suppress_filter_v2", &json, 48000, channels).expect("filtre C");
+        let speex = scenario % 2 == 1;
+        // Speex à 44,1 kHz un scénario sur trois.
+        let rate = if speex && scenario % 3 == 0 { 44100 } else { 48000 };
+        let json = method_json(&mut rng, speex);
+        let info = AudioInfo { sample_rate: rate, channels };
+        let mut c = CFilter::new("noise_suppress_filter_v2", &json, rate, channels).expect("filtre C");
         let mut d = Data::from_json(&json).expect("JSON");
         let mut r = filters::create("noise_suppress_filter_v2", &mut d, info).expect("filtre Rust");
         let mut voices: Vec<Voice> = (0..channels).map(|_| Voice::new()).collect();
         let mut ts: u64 = 1_000_000 + rng.below(1 << 40);
         for b in 0..60 {
             if rng.chance(40) {
-                let json = format!(r#"{{"suppress_level": {}}}"#, -(rng.below(60) as i64));
+                let level = -(rng.below(60) as i64);
+                let json = if speex {
+                    format!(r#"{{"method": "speex", "suppress_level": {level}}}"#)
+                } else {
+                    format!(r#"{{"suppress_level": {level}}}"#)
+                };
                 c.update(&json);
                 let mut d = Data::from_json(&json).expect("JSON");
                 filters::defaults("noise_suppress_filter_v2", &mut d);
@@ -126,7 +148,10 @@ fn suppression_du_bruit_au_bit_pres() {
             let mut packet = AudioPacket { planes: cp.clone(), frames, timestamp: ts };
             let c_out = c.filter_packet(&mut cp, frames as u32, ts);
             let r_out = r.filter_packet(&mut packet);
-            let ctx = format!("scénario {scenario} paquet {b} ({channels} canaux, {frames} échantillons)");
+            let ctx = format!(
+                "scénario {scenario} paquet {b} ({}, {rate} Hz, {channels} canaux, {frames} échantillons)",
+                if speex { "Speex" } else { "RNNoise" }
+            );
             match c_out {
                 None => {
                     assert!(!r_out, "{ctx} : le C retient l'audio, pas le Rust");
@@ -152,7 +177,7 @@ fn suppression_du_bruit_au_bit_pres() {
             }
             packets += 1;
             // Les horodatages suivent les échantillons, avec de rares sauts.
-            ts += frames as u64 * 1_000_000_000 / 48000;
+            ts += frames as u64 * 1_000_000_000 / u64::from(rate);
             if rng.chance(15) {
                 ts += 1_000_000_000 + rng.below(3_000_000_000);
             } else if rng.chance(10) {
