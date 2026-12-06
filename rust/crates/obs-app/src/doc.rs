@@ -218,6 +218,11 @@ impl Doc {
         }
     }
 
+    /// `save_if_due` écrirait maintenant.
+    pub fn save_due(&self) -> bool {
+        self.dirty && !self.read_only && self.last_change.is_some_and(|t| t.elapsed() >= SAVE_DELAY)
+    }
+
     pub fn save_now(&mut self) {
         if !self.dirty || self.read_only {
             self.dirty = false;

@@ -182,6 +182,16 @@ impl App {
             )),
             _ => None,
         };
+        // Boutons du filtre VST : ouvrir ou fermer l'interface du plug-in.
+        if let Act::Edits(f, edits) = &a
+            && src.filters.iter().any(|x| &x.uuid == f && x.id == crate::vst_filter::ID)
+        {
+            for (k, _) in edits.iter().filter(|(_, e)| matches!(e, Edit::Click)) {
+                if let Some(err) = crate::vst_filter::click(f, k) {
+                    self.notify(err);
+                }
+            }
+        }
         if matches!(a, Act::Close)
             && self.scripts.source_props.as_ref().is_some_and(|(u, _)| src.filters.iter().any(|f| &f.uuid == u))
         {
@@ -290,6 +300,7 @@ impl App {
             base: self.loaded.as_ref().map(|l| (l.base.width, l.base.height)).unwrap_or((1920, 1080)),
             audio_sources: self.sidechain_sources(&d.uuid),
             lut_dir: pf::lut_dir(),
+            vst: selected.as_ref().map(|f| crate::vst_filter::state(&f.uuid)).unwrap_or_default(),
         };
         // Filtre d'un script : `get_properties` du script, qui écrit
         // lui-même ses réglages.

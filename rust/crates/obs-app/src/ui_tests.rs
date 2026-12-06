@@ -7294,3 +7294,90 @@ fn compte_du_site_dans_l_interface() {
     h.run_steps(2);
     assert!(h.state().account.profile().is_none());
 }
+
+/// Filtre « Plug-in VST 2.x » d'obs-vst sur un vrai plug-in (FabFilter
+/// Pro-G, s'il est installé) : chargé avec la collection, le son de la
+/// tranche passe par lui (porte fermée sur un signal faible), son état part
+/// dans la collection (`chunk_data`, `chunk_hash`) et revient au
+/// rechargement ; l'interface s'ouvre par le bouton des propriétés et se
+/// ferme par sa croix.
+#[test]
+fn filtre_vst_reel() {
+    let Some(plugin) = crate::vst_filter::tests::fabfilter("FabFilter Pro-G") else {
+        eprintln!("pas de plug-in VST 2 : test sauté");
+        return;
+    };
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let uuid = "00000000-0000-4000-8000-0000000000d0";
+    let fu = "00000000-0000-4000-8000-0000000000d1";
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Voix", "uuid": uuid, "id": "ffmpeg_source", "versioned_id": "ffmpeg_source", "settings": {},
+        "mixers": 1,
+        "filters": [{"name": "Porte", "uuid": fu, "id": "vst_filter", "versioned_id": "vst_filter",
+                     "settings": {"plugin_path": plugin}}]
+    }));
+    json["sources"][0]["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!(
+        {"name": "Voix", "source_uuid": uuid, "id": 4, "visible": true, "locked": false}
+    ));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let e = crate::vst_filter::effect(fu).expect("plug-in chargé avec la collection");
+    assert!(e.name.contains("Pro-G"), "{}", e.name);
+
+    // Le son de la tranche passe par le plug-in.
+    let frames = 1024;
+    let quiet: Vec<f32> = (0..frames).map(|i| (i as f32 * 0.05).sin() * 0.0005).collect();
+    let rms = |p: &[f32]| (p.iter().map(|v| v * v).sum::<f32>() / p.len() as f32).sqrt();
+    let mut out = Vec::new();
+    {
+        let strip = h.state().strips.iter().find(|s| s.uuid == uuid).expect("tranche de la source");
+        let mut chain = strip.chain.lock().unwrap();
+        chain.set_info(obs_audio::filters::AudioInfo { sample_rate: 44100, channels: 2 });
+        assert_eq!(chain.problem(0), None);
+        assert_eq!(chain.applied(), vec!["Porte".to_owned()]);
+        for _ in 0..80 {
+            let mut p = obs_audio::filters::AudioPacket { planes: vec![quiet.clone(); 2], frames, timestamp: 0 };
+            assert!(chain.process(&mut p));
+            out = p.planes[0].clone();
+        }
+    }
+    assert_eq!(e.sample_rate(), 44100.0, "réglé à la fréquence de la tranche");
+    assert!(rms(&out) < rms(&quiet) * 0.5, "{} → {}", rms(&quiet), rms(&out));
+
+    // État enregistré à l'écriture de la collection, puis relu.
+    assert!(e.num_params() > 0);
+    let v = if e.parameter(0).unwrap() > 0.5 { 0.1 } else { 0.9 };
+    e.set_parameter(0, v);
+    let v = e.parameter(0).unwrap();
+    h.state_mut().vst_save();
+    let c = saved(&mut h, &dir);
+    let src = c.sources().into_iter().find(|s| s.uuid == uuid).unwrap();
+    let s = &src.filters[0].settings;
+    assert!(!s.get_string("chunk_data").is_empty());
+    assert_eq!(s.get_string("chunk_hash"), obs_platform::vst::file_md5(&plugin));
+    assert_eq!(s.get_string("chunk_hash").len(), 32);
+    drop(e);
+    drop(h);
+    assert!(crate::vst_filter::effect(fu).is_none(), "déchargé avec l'application");
+    let mut h = harness(&dir);
+    let e = crate::vst_filter::effect(fu).expect("rechargé");
+    assert!((e.parameter(0).unwrap() - v).abs() < 1e-4, "{:?} au lieu de {v}", e.parameter(0));
+
+    // Interface : bouton des propriétés, puis croix de la fenêtre.
+    h.state_mut().open_filters(uuid);
+    h.run_steps(3);
+    assert!(h.query_by_label("Fermer l'interface graphique du plug-in").is_none());
+    h.get_by_label("Afficher l'interface graphique du plug-in").click();
+    h.run_steps(3);
+    let frame = e.editor_window().expect("interface ouverte");
+    assert!(obs_platform::vst::frame_visible(frame));
+    assert!(h.query_by_label("Fermer l'interface graphique du plug-in").is_some());
+    assert!(h.query_by_label("Afficher l'interface graphique du plug-in").is_none());
+    obs_platform::vst::send_close(frame);
+    h.run_steps(3);
+    assert!(!e.is_editor_open());
+    assert!(!obs_platform::vst::frame_visible(frame));
+    assert!(h.query_by_label("Afficher l'interface graphique du plug-in").is_some());
+}

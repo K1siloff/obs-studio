@@ -23,6 +23,7 @@ pub mod speech;
 pub mod system;
 pub mod text;
 pub mod vcam;
+pub mod vst;
 pub mod wgc;
 pub mod wincap;
 pub mod yuv;

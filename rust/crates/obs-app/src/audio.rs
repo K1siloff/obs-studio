@@ -401,7 +401,7 @@ impl Display {
 }
 
 /// Filtres audio d'OBS qui ne sont pas encore portés.
-const UNPORTED_AUDIO_FILTERS: [&str; 2] = ["vst_filter", "async_delay_filter"];
+const UNPORTED_AUDIO_FILTERS: [&str; 1] = ["async_delay_filter"];
 
 /// Suppression du bruit (versions 1 et 2) : portée avec RNNoise à 48 kHz.
 fn is_noise_suppress(id: &str) -> bool {
@@ -411,11 +411,16 @@ fn is_noise_suppress(id: &str) -> bool {
 /// Filtres audio connus d'OBS, portés ou non ; les autres filtres d'une
 /// source agissent sur l'image.
 pub fn is_audio_filter(id: &str) -> bool {
-    FILTER_IDS.contains(&id) || is_noise_suppress(id) || UNPORTED_AUDIO_FILTERS.contains(&id)
+    FILTER_IDS.contains(&id)
+        || is_noise_suppress(id)
+        || id == crate::vst_filter::ID
+        || UNPORTED_AUDIO_FILTERS.contains(&id)
 }
 
 /// Un filtre audio de la source.
 pub struct FilterSlot {
+    /// Identifiant du filtre (le plug-in VST est rangé à ce nom).
+    pub uuid: String,
     pub name: String,
     pub id: String,
     pub enabled: bool,
@@ -425,9 +430,9 @@ pub struct FilterSlot {
 }
 
 impl FilterSlot {
-    fn new(name: String, id: String, enabled: bool, mut settings: Data) -> Self {
+    fn new(uuid: String, name: String, id: String, enabled: bool, mut settings: Data) -> Self {
         filters::defaults(&id, &mut settings);
-        Self { name, id, enabled, settings, filter: None }
+        Self { uuid, name, id, enabled, settings, filter: None }
     }
 }
 
@@ -448,7 +453,13 @@ impl Chain {
             .iter()
             .filter(|f| is_audio_filter(&f.id))
             .map(|f| {
-                FilterSlot::new(f.name.clone(), crate::doc::filter_type(f).to_owned(), f.enabled, f.settings.clone())
+                FilterSlot::new(
+                    f.uuid.clone(),
+                    f.name.clone(),
+                    crate::doc::filter_type(f).to_owned(),
+                    f.enabled,
+                    f.settings.clone(),
+                )
             })
             .collect();
         Self { info: None, slots }
@@ -460,7 +471,7 @@ impl Chain {
     pub fn sync(&mut self, source: &Source) {
         let want: Vec<&Source> = source.filters.iter().filter(|f| is_audio_filter(&f.id)).collect();
         let same = want.len() == self.slots.len()
-            && want.iter().zip(&self.slots).all(|(f, s)| crate::doc::filter_type(f) == s.id);
+            && want.iter().zip(&self.slots).all(|(f, s)| crate::doc::filter_type(f) == s.id && f.uuid == s.uuid);
         if !same {
             let info = self.info;
             *self = Self::from_source(source);
@@ -498,7 +509,12 @@ impl Chain {
         filters::set_resampler_factory(make_resampler);
         let info = self.info;
         let slot = &mut self.slots[i];
-        slot.filter = info.and_then(|info| filters::create(&slot.id, &mut slot.settings, info));
+        slot.filter = info.and_then(|info| {
+            if slot.id == crate::vst_filter::ID {
+                return Some(Box::new(crate::vst_filter::VstFilter::new(&slot.uuid, info)) as Box<dyn AudioFilter>);
+            }
+            filters::create(&slot.id, &mut slot.settings, info)
+        });
     }
 
     /// Les réglages d'un filtre ont changé : il les relit (`update` d'OBS),
@@ -531,6 +547,9 @@ impl Chain {
     /// passe, ou y passera dès qu'un périphérique est mesuré).
     pub fn problem(&self, i: usize) -> Option<String> {
         let slot = &self.slots[i];
+        if slot.id == crate::vst_filter::ID {
+            return crate::vst_filter::problem(&slot.uuid);
+        }
         if slot.filter.is_some() {
             return None;
         }

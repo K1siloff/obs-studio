@@ -113,6 +113,7 @@ mod vcam;
 mod vcam_ui;
 mod video;
 mod view;
+mod vst_filter;
 mod widgets;
 mod ws_dialog;
 mod ws_requests;
@@ -355,6 +356,8 @@ struct App {
     chat: chat::Chat,
     /// Compte du site (liaison des chaînes).
     account: account::Account,
+    /// Propriétaire des filtres VST de cette application.
+    vst_owner: u64,
     /// Collection en cours de modification (`None` si illisible).
     doc: Option<doc::Doc>,
     renaming: Option<edit::Rename>,
@@ -723,6 +726,7 @@ impl App {
             open_filters_for: env("OBS_RS_FILTERS"),
             chat: chat::Chat::new(ephemeral, env("OBS_RS_CHAT")),
             account: account::Account::new(ephemeral),
+            vst_owner: vst_filter::new_owner(),
             doc: None,
             renaming: None,
             drag: None,
@@ -922,7 +926,9 @@ impl App {
         // `OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING`, enregistrement des
         // scripts puis `CLEANUP` : ils sont détruits avec l'ancienne collection.
         self.scripts_collection_leaving();
-        // Les modifications en attente de l'ancienne collection partent d'abord.
+        // Les modifications en attente de l'ancienne collection partent
+        // d'abord, avec l'état des plug-ins VST.
+        self.vst_save();
         if let Some(d) = self.doc.as_mut() {
             d.save_now();
         }
@@ -938,6 +944,7 @@ impl App {
                     log::info!("{line}");
                 }
                 self.quick = studio_options::load_quick(&d.coll.data, &scene_transition::names(&l));
+                vst_filter::sync(self.vst_owner, Some(&l));
                 self.loaded = Ok(l);
                 self.doc = Some(d);
             }
@@ -945,6 +952,7 @@ impl App {
                 log::error!("Failed to load scene collection '{}': {e}", path.display());
                 self.loaded = Err(e);
                 self.doc = None;
+                vst_filter::sync(self.vst_owner, None);
             }
         }
         self.load_time = t.elapsed();
@@ -1042,6 +1050,7 @@ impl App {
         if let Some(d) = &self.doc {
             self.quick = studio_options::load_quick(&d.coll.data, &scene_transition::names(&l));
         }
+        vst_filter::sync(self.vst_owner, Some(&l));
         self.loaded = Ok(l);
         if let Some(d) = self.doc.as_mut() {
             d.set_current(&self.scene, &self.program);
@@ -1702,6 +1711,7 @@ impl eframe::App for App {
         if self.doc.as_ref().is_some_and(|d| d.is_dirty()) && !self.scripts.list.is_empty() {
             self.save_scripts();
         }
+        self.vst_frame();
         if let Some(d) = self.doc.as_mut() {
             d.save_if_due();
         }
@@ -1793,9 +1803,12 @@ impl eframe::App for App {
 impl Drop for App {
     /// Les modifications en attente sont écrites avant de fermer.
     fn drop(&mut self) {
+        self.vst_save();
         if let Some(d) = self.doc.as_mut() {
             d.save_now();
         }
+        // `vst_destroy` : interfaces fermées, plug-ins déchargés.
+        vst_filter::sync(self.vst_owner, None);
         // `applicationShutdown` : l'atténuation de Windows est rendue.
         if self.ducking_off && self.hotkey_thread.is_some() {
             obs_platform::system::disable_audio_ducking(false);

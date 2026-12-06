@@ -127,7 +127,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Filtres audio : gain, polarité, noise gate, compresseur, limiteur, expandeur, compresseur ascendant, égaliseur, RNNoise, Speex | Fait | |
 | Chaîne latérale du compresseur | Fait | Source cherchée par son nom toutes les 3 s (`compressor_tick`), audio filtré avant volume (silence si coupée) ; au bit près contre le C (banc : captures, coupures, changements de source). Écart : chaque source garde sa fréquence (libobs les ramène à celle de la sortie) et un canal absent reprend le premier |
 | Suppression du bruit Speex, NVIDIA Broadcast | Partiel | Speex porté (préprocesseur de speexdsp 1.2.1 d'obs-deps, FFT smallft), au bit près contre le C compilé, y compris à 44,1 kHz. Manque : NVIDIA Broadcast (le SDK Audio Effects n'est pas installé sur cette machine, rien à vérifier) |
-| VST 2 / VST 3 | Absent | |
+| VST 2 / VST 3 | Fait | Filtre « Plug-in VST 2.x » d'`obs-vst` (`obs-platform/src/vst.rs`, `vst_filter.rs`) : plug-ins cherchés dans les mêmes dossiers et triés comme OBS, chargement (`effIdentify`, `effOpen`, blocs de 512), traitement en place par blocs de 512, interface du plug-in dans sa fenêtre (boutons Afficher / Fermer, ouverture quand il est actif, croix de la fenêtre), état enregistré comme OBS (`chunk_data` en base64, `chunk_hash` = MD5 du fichier) et relu au chargement. Essayé avec FabFilter Pro-G : la porte coupe un signal faible, un réglage changé revient après rechargement. Écart : le plug-in suit la fréquence de la tranche (OBS : celle du mixage). VST 3 : OBS ne le charge pas non plus. |
 | Rééchantillonnage (hors 48 kHz) | Fait | `audio-resampler-ffmpeg.c` repris avec le swresample d'OBS (dispositions d'OBS, matrice mono de libobs) : sources vers la fréquence et les canaux du profil pour les sorties ; RNNoise hors de 48 kHz passe par 48 kHz et revient comme `process_rnnoise` (testé à 44,1 kHz) |
 | Propriétés audio avancées | Fait | tout modifiable et enregistré avec les libellés d'annulation d'OBS ; balance (loi du sinus) et mono forcé appliqués au son capté comme libobs ; décalage de synchronisation et pistes appliqués aux sorties (silence ajouté ou son en attente retiré au changement) ; l'écoute a sa ligne |
 | Écoute (monitoring) vers un casque | Fait | `monitoring-mix.c` de cette version d'OBS : son après filtres, volume du curseur (la sourdine ne coupe pas l'écoute, comme le C), mélange borné à ±1, vers `[Audio] MonitoringDeviceId` (« default » suivi) ; une capture de sortie du même périphérique n'est pas écoutée et, active, retire les sources écoutées de ses pistes (`should_silence_monitored_source`) |
@@ -316,7 +316,7 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 2. Bloc Scènes | 10 | 0 | 0 | 10 |
 | 3. Bloc Sources | 17 | 0 | 0 | 17 |
 | 4. Aperçu et éditeur | 15 | 0 | 1 | 16 |
-| 5. Audio | 15 | 1 | 1 | 17 |
+| 5. Audio | 16 | 1 | 0 | 17 |
 | 6. Transitions | 5 | 0 | 0 | 5 |
 | 7. Commandes et sorties | 7 | 2 | 1 | 10 |
 | 8. Paramètres | 10 | 0 | 0 | 10 |
@@ -326,9 +326,9 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 3 | 12 | 16 |
 | 13. Fond (fiabilité, distribution) | 8 | 0 | 3 | 11 |
 | 14. Motion design | 18 | 0 | 0 | 18 |
-| **Ensemble** | **169** | **6** | **32** | **207** |
+| **Ensemble** | **170** | **6** | **31** | **207** |
 
-Sur 207 fonctions : 169 faites (82 %), 6 partielles (3 %), 32 absentes (15 %).
+Sur 207 fonctions : 170 faites (82 %), 6 partielles (3 %), 31 absentes (15 %).
 
 ## Ordre de travail
 

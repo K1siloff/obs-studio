@@ -76,7 +76,7 @@ const OTHERS: &[FilterType] = &[
     FilterType {
         id: "vst_filter",
         versioned: "vst_filter",
-        name: "VST 2.x Plug-in",
+        name: "Plug-in VST 2.x",
         flags: AUDIO_FILTER,
         obsolete: false,
     },
@@ -233,6 +233,24 @@ pub struct Ctx {
     pub audio_sources: Vec<String>,
     /// `obs_module_file("LUTs")` : dossier des LUT d'OBS installé.
     pub lut_dir: Option<String>,
+    /// Filtre VST : `(vstLoaded, isEditorOpen)`.
+    pub vst: (bool, bool),
+}
+
+/// `fill_out_plugins` : relu au plus toutes les 3 s (les propriétés sont
+/// refaites à chaque image).
+fn vst_plugins() -> Vec<(String, String)> {
+    type Scan = (std::time::Instant, Vec<(String, String)>);
+    static CACHE: std::sync::Mutex<Option<Scan>> = std::sync::Mutex::new(None);
+    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    match &*c {
+        Some((t, l)) if t.elapsed() < std::time::Duration::from_secs(3) => l.clone(),
+        _ => {
+            let l = obs_platform::vst::scan();
+            *c = Some((std::time::Instant::now(), l.clone()));
+            l
+        }
+    }
 }
 
 /// `get_defaults` du filtre ; `false` s'il n'est pas d'obs-filters.
@@ -661,6 +679,24 @@ pub fn properties(versioned: &str, s: &Data, ctx: &Ctx) -> Option<Properties> {
             }
             p.add_float("power", "Puissance", 1.8, 2.6, 0.1);
         }
+        // `vst_properties`, visibilité des boutons comme `vst_changed`.
+        "vst_filter" => {
+            use crate::vst_filter::{CLOSE, OPEN, OPEN_WHEN_ACTIVE};
+            if let Some(l) = p.add_list("plugin_path", "Plug-in VST 2.x", ComboType::List, ComboFormat::String) {
+                l.list_add_string("{Please select a plug-in}", "");
+                for (name, path) in vst_plugins() {
+                    l.list_add_string(&name, &path);
+                }
+            }
+            let (loaded, open) = ctx.vst;
+            if let Some(b) = p.add_button(OPEN, "Afficher l'interface graphique du plug-in", |_, _| false) {
+                b.set_visible(loaded && !open);
+            }
+            if let Some(b) = p.add_button(CLOSE, "Fermer l'interface graphique du plug-in", |_, _| false) {
+                b.set_visible(loaded && open);
+            }
+            p.add_bool(OPEN_WHEN_ACTIVE, "Ouvrir l'interface graphique du plug-in quand il est actif");
+        }
         _ => return None,
     }
     Some(p)
@@ -782,7 +818,17 @@ mod tests {
         let mut s = Data::new();
         s.set_string("presets", "gate");
         assert_eq!(build("expander_filter", &s, &ctx).unwrap().1.get_double("ratio"), 10.0);
-        assert!(build("vst_filter", &Data::new(), &ctx).is_none());
+        // VST : boutons selon l'état du plug-in.
+        let (p, _) = build("vst_filter", &Data::new(), &ctx).unwrap();
+        assert!(!p.get("open_vst_settings").unwrap().visible());
+        assert!(!p.get("close_vst_settings").unwrap().visible());
+        let (p, _) = build("vst_filter", &Data::new(), &Ctx { vst: (true, false), ..ctx.clone() }).unwrap();
+        assert!(p.get("open_vst_settings").unwrap().visible());
+        assert!(!p.get("close_vst_settings").unwrap().visible());
+        assert_eq!(
+            p.get("plugin_path").unwrap().list().unwrap().items[0].name.as_deref(),
+            Some("{Please select a plug-in}")
+        );
 
         let ctx = Ctx { audio_sources: vec!["Micro".into()], ..ctx };
         let (p, _) = build("compressor_filter", &Data::new(), &ctx).unwrap();
