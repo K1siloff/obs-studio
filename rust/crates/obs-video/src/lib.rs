@@ -149,6 +149,9 @@ enum Shader {
     Opaque,
     /// `opaque.effect` : DrawMultiplyTonemap.
     OpaqueTonemap,
+    /// `format_conversion.effect` : techniques « _Reverse » vers une
+    /// texture étendue.
+    Yuv,
 }
 
 impl Shader {
@@ -187,8 +190,75 @@ impl Shader {
             Shader::HdrTonemap => "fs_hdr_tonemap",
             Shader::Opaque => "fs_opaque",
             Shader::OpaqueTonemap => "fs_opaque_tonemap",
+            Shader::Yuv => "fs_yuv",
         }
     }
+}
+
+/// Fonction de transfert d'une technique « _Reverse ».
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum YuvTransfer {
+    /// Valeurs écrites telles quelles (`NV12_Reverse`, `Y800_Limited`…).
+    None,
+    /// `srgb_nonlinear_to_linear` (`P010_SRGB_Reverse`).
+    Srgb,
+    /// `st2084_to_linear_eetf` puis `rec2020_to_rec709` (`*_PQ_Reverse`).
+    Pq,
+    /// `hlg_to_linear` puis `rec2020_to_rec709` (`*_HLG_Reverse`).
+    Hlg,
+}
+
+/// Taille des échantillons d'une image YUV.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum YuvDepth {
+    /// Un octet.
+    Eight,
+    /// 16 bits, les 10 utiles en haut, ramenés à 10 (`PSP010_*_Reverse`).
+    P010,
+    /// 16 bits, les 10 utiles en bas (`PSI010_*_Reverse`, × 65535 / 1023).
+    I010,
+}
+
+/// Technique de luminance seule (`Y800_Limited`, `Y800_Full`) ou YUV.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum YuvKind {
+    Yuv,
+    Y800Limited,
+    Y800Full,
+}
+
+/// Image YUV à convertir sur le GPU (`update_async_texrender`) : plan Y de
+/// `width × height`, Cb/Cr entrelacés de `chroma_width × chroma_height`.
+#[derive(Clone, Copy, Debug)]
+pub struct YuvFrame<'a> {
+    pub width: u32,
+    pub height: u32,
+    /// Un octet par échantillon, ou deux (16 bits petit-boutistes).
+    pub luma: &'a [u8],
+    pub chroma: &'a [u8],
+    pub chroma_width: u32,
+    pub chroma_height: u32,
+    pub depth: YuvDepth,
+    pub kind: YuvKind,
+    pub transfer: YuvTransfer,
+    /// `color_matrix` (lignes de 4), `color_range_min`, `color_range_max`.
+    pub matrix: [f32; 16],
+    pub range_min: [f32; 3],
+    pub range_max: [f32; 3],
+    /// Retournée de haut en bas.
+    pub flip: bool,
+    pub maximum_over_sdr_white_nits: f32,
+    pub hlg_exponent: f32,
+    pub hdr_lw: f32,
+    pub hdr_lmax: f32,
+}
+
+/// Plans d'une image YUV sur le GPU.
+struct YuvPlanes {
+    luma: wgpu::Texture,
+    luma_view: wgpu::TextureView,
+    chroma: wgpu::Texture,
+    chroma_view: wgpu::TextureView,
 }
 
 /// Un élément de l'image, en coordonnées de la cible où il est dessiné.
@@ -532,6 +602,7 @@ pub struct Engine {
     uniforms: wgpu::Buffer,
     textures: HashMap<TexId, Texture>,
     luts: HashMap<TexId, LutTex>,
+    yuv: HashMap<TexId, YuvPlanes>,
     blank_3d: wgpu::TextureView,
     /// Textures intermédiaires réutilisées d'une image à l'autre.
     pool: Vec<Texture>,
@@ -644,6 +715,7 @@ impl Engine {
             uniforms,
             textures: HashMap::new(),
             luts: HashMap::new(),
+            yuv: HashMap::new(),
             blank_3d,
             pool: Vec::new(),
             blank,
@@ -709,6 +781,7 @@ impl Engine {
     pub fn retain_textures(&mut self, mut keep: impl FnMut(TexId) -> bool) {
         self.textures.retain(|id, _| keep(*id));
         self.luts.retain(|id, _| keep(*id));
+        self.yuv.retain(|id, _| keep(*id));
     }
 
     /// LUT d'une image PNG (`make_clut_texture_png`) : cube `width³` en RGBA
@@ -783,6 +856,153 @@ impl Engine {
         };
         self.render(&tex, nodes);
         self.textures.insert(id, tex);
+    }
+
+    /// `update_async_texrender` : convertit une image YUV dans la texture
+    /// `id`, en `GS_RGBA16F` (`convert_video_format` des formats 10 bits et
+    /// des transferts PQ / HLG), gardée jusqu'à la prochaine image.
+    pub fn convert_yuv(&mut self, id: TexId, f: &YuvFrame) {
+        use wgpu::TextureFormat as F;
+        let (w, h) = (f.width.max(1), f.height.max(1));
+        let (cw, ch) = (f.chroma_width.max(1), f.chroma_height.max(1));
+        let (lf, lb, cf, cb) = match f.depth {
+            YuvDepth::Eight => (F::R8Unorm, 1, F::Rg8Unorm, 2),
+            YuvDepth::P010 | YuvDepth::I010 => (F::Rg8Unorm, 2, F::Rgba8Unorm, 4),
+        };
+        if f.luma.len() < (w * h * lb) as usize || (!f.chroma.is_empty() && f.chroma.len() < (cw * ch * cb) as usize) {
+            return;
+        }
+        let fits =
+            |t: &wgpu::Texture, w: u32, h: u32, format: F| t.width() == w && t.height() == h && t.format() == format;
+        if !self.yuv.get(&id).is_some_and(|p| fits(&p.luma, w, h, lf) && fits(&p.chroma, cw, ch, cf)) {
+            let plane = |w: u32, h: u32, format: F| {
+                let t = self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("obs-video plan YUV"),
+                    size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                let v = t.create_view(&wgpu::TextureViewDescriptor::default());
+                (t, v)
+            };
+            let (luma, luma_view) = plane(w, h, lf);
+            let (chroma, chroma_view) = plane(cw, ch, cf);
+            self.yuv.insert(id, YuvPlanes { luma, luma_view, chroma, chroma_view });
+        }
+        let p = &self.yuv[&id];
+        let write = |t: &wgpu::Texture, data: &[u8], w: u32, h: u32, bpp: u32| {
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: t,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &data[..(w * h * bpp) as usize],
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * bpp), rows_per_image: Some(h) },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+        };
+        write(&p.luma, f.luma, w, h, lb);
+        if !f.chroma.is_empty() {
+            write(&p.chroma, f.chroma, cw, ch, cb);
+        }
+        let out = match self.textures.remove(&id) {
+            Some(t) if t.width == w && t.height == h && t.hdr => t,
+            _ => Texture::with_format(&self.device, w, h, "obs-video image YUV", true),
+        };
+        let m = &f.matrix;
+        let transfer = match f.transfer {
+            YuvTransfer::None => 0.0,
+            YuvTransfer::Srgb => 1.0,
+            YuvTransfer::Pq => 2.0,
+            YuvTransfer::Hlg => 3.0,
+        };
+        let u = Uniforms {
+            m: [1.0, 0.0, 0.0, 1.0],
+            t: [0.0, 0.0, w as f32, h as f32],
+            size: [w as f32, h as f32, cw as f32, ch as f32],
+            uv: if f.flip { [0.0, 1.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0, 1.0] },
+            p: [
+                match f.kind {
+                    YuvKind::Yuv => 0.0,
+                    YuvKind::Y800Limited => 1.0,
+                    YuvKind::Y800Full => 2.0,
+                },
+                0.0,
+                0.0,
+                0.0,
+            ],
+            q: [
+                [m[0], m[1], m[2], m[3]],
+                [m[4], m[5], m[6], m[7]],
+                [m[8], m[9], m[10], m[11]],
+                [
+                    f.range_min[0],
+                    f.range_min[1],
+                    f.range_min[2],
+                    match f.depth {
+                        YuvDepth::Eight => 0.0,
+                        YuvDepth::P010 => 1.0,
+                        YuvDepth::I010 => 2.0,
+                    },
+                ],
+                [f.range_max[0], f.range_max[1], f.range_max[2], transfer],
+                [f.maximum_over_sdr_white_nits, f.hlg_exponent, f.hdr_lw, f.hdr_lmax],
+            ],
+            ..Default::default()
+        };
+        self.queue.write_buffer(&self.uniforms, 0, &u.bytes());
+        self.pipeline(Shader::Yuv, Blend::Premultiplied, false, true);
+        let p = &self.yuv[&id];
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &self.uniforms,
+                        offset: 0,
+                        size: std::num::NonZeroU64::new(std::mem::size_of::<Uniforms>() as u64),
+                    }),
+                },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&p.luma_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.point) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&p.chroma_view) },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(self.blank.view(false)),
+                },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.blank_3d) },
+            ],
+        });
+        let mut encoder =
+            self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("obs-video YUV") });
+        {
+            let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("obs-video YUV"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: out.view(false),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            rp.set_pipeline(&self.pipelines[&(Shader::Yuv, Blend::Premultiplied, false, true)]);
+            rp.set_bind_group(0, &group, &[0]);
+            rp.draw(0..4, 0..1);
+        }
+        self.queue.submit([encoder.finish()]);
+        self.textures.insert(id, out);
     }
 
     fn pipeline(&mut self, shader: Shader, blend: Blend, srgb: bool, hdr: bool) -> &wgpu::RenderPipeline {
@@ -1008,9 +1228,10 @@ impl Engine {
     }
 
     /// Relit une cible en RGBA 8 bits (valeurs sRGB), pour les sorties et
-    /// les tests.
+    /// les tests ; une texture étendue en demi-flottants RGBA.
     pub fn read(&self, t: &Texture) -> Vec<u8> {
-        let row = (4 * t.width).div_ceil(256) * 256;
+        let bpp = if t.hdr { 8 } else { 4 };
+        let row = (bpp * t.width).div_ceil(256) * 256;
         let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("obs-video lecture"),
             size: (row * t.height) as u64,
@@ -1040,9 +1261,9 @@ impl Engine {
         slice.map_async(wgpu::MapMode::Read, |_| {});
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         let Ok(mapped) = slice.get_mapped_range() else { return Vec::new() };
-        let mut out = Vec::with_capacity((4 * t.width * t.height) as usize);
+        let mut out = Vec::with_capacity((bpp * t.width * t.height) as usize);
         for y in 0..t.height as usize {
-            out.extend_from_slice(&mapped[y * row as usize..][..4 * t.width as usize]);
+            out.extend_from_slice(&mapped[y * row as usize..][..(bpp * t.width) as usize]);
         }
         out
     }

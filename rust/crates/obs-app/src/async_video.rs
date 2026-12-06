@@ -23,6 +23,8 @@ pub enum Convert {
     C422,
     Pack422,
     C800,
+    P010,
+    I010,
 }
 
 /// `get_convert_type`
@@ -34,6 +36,8 @@ pub fn convert_type(format: Format, full_range: bool, pq: bool) -> Convert {
         Format::I422 => Convert::C422,
         Format::Yvyu | Format::Yuy2 | Format::Uyvy => Convert::Pack422,
         Format::Y800 => Convert::C800,
+        Format::P010 => Convert::P010,
+        Format::I010 => Convert::I010,
         Format::Rgba | Format::Bgra | Format::Bgrx if full_range => Convert::None,
         Format::Rgba | Format::Bgra | Format::Bgrx => Convert::RgbLimited,
     }

@@ -586,6 +586,8 @@ pub struct DecodedView<'a> {
     pub full_range: bool,
     /// `convert_color_space` (matrice, transfert, primaires de l'image).
     pub color_space: crate::yuv::ColorSpace,
+    /// `frame->trc` d'après `color_trc`.
+    pub trc: crate::yuv::Trc,
     pub pts: i64,
 }
 
@@ -2442,6 +2444,8 @@ mod imp {
                 ("rgba", F::Rgba),
                 ("bgra", F::Bgra),
                 ("bgr0", F::Bgrx),
+                ("yuv420p10le", F::I010),
+                ("p010le", F::P010),
             ];
             // SAFETY : création du décodeur, de son image et de son paquet ;
             // libérés par Drop (ou ici en cas d'échec).
@@ -2603,6 +2607,8 @@ mod imp {
                         (_, 0) => h as usize,
                         (Some(F::I420), _) => hh,
                         (Some(F::Nv12), 1) => hh,
+                        (Some(F::I010), _) => hh,
+                        (Some(F::P010), 1) => hh,
                         (Some(F::I422), _) => h as usize,
                         _ => 0,
                     }
@@ -2638,6 +2644,14 @@ mod imp {
                     _ if pri == 9 => hdr,
                     _ => Cs::Default,
                 };
+                // BT709, GAMMA22, GAMMA28, SMPTE170M, SMPTE240M,
+                // IEC61966_2_1 : sRGB ; SMPTE2084 : PQ ; ARIB_STD_B67 : HLG.
+                let trc = match trc {
+                    1 | 4..=7 | 13 => crate::yuv::Trc::Srgb,
+                    16 => crate::yuv::Trc::Pq,
+                    18 => crate::yuv::Trc::Hlg,
+                    _ => crate::yuv::Trc::Default,
+                };
                 out(&super::DecodedView {
                     format,
                     width: w,
@@ -2645,6 +2659,7 @@ mod imp {
                     planes: Planes { data, linesize },
                     full_range: get::<c_int>(f, FR_COLOR_RANGE) == 2,
                     color_space,
+                    trc,
                     pts: get::<i64>(f, FR_PTS),
                 });
                 true

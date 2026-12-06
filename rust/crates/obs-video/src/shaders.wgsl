@@ -808,6 +808,110 @@ fn max_rgb_eetf_linear_to_linear(rgb_linear: vec3<f32>, lw: f32, lmax: f32) -> v
     return rgb_linear * (max_rgb2_linear / max_rgb1_linear);
 }
 
+// ---------------------------------------------------------------- YUV
+
+// update_async_texrender : une image YUV vers une texture GS_RGBA16F avec
+// les techniques « _Reverse » de format_conversion.effect. image : plan Y
+// (un octet, ou deux pour 16 bits : octet bas puis haut) ; image_b : Cb et
+// Cr entrelacés. size = (largeur, hauteur, largeur et hauteur de chroma) ;
+// q0..q2 : color_vec0..2 ; q3.xyz / q4.xyz : color_range_min / _max ;
+// q3.w : 16 bits (1 : P010, 2 : I010) ; q4.w : transfert (0 aucun, 1 sRGB,
+// 2 PQ, 3 HLG) ;
+// q5 = (maximum_over_sdr_white_nits, hlg_exponent, hdr_lw, hdr_lmax) ;
+// p.x : 0 YUV, 1 Y800_Limited, 2 Y800_Full.
+fn yuv_u16(lo: f32, hi: f32) -> f32 {
+    return (round(lo * 255.0) + round(hi * 255.0) * 256.0) / 65535.0;
+}
+
+fn yuv_chroma_at(x: f32, y: f32) -> vec2<f32> {
+    let t = textureLoad(image_b, vec2<i32>(i32(x), i32(y)), 0);
+    if u.q3.w > 0.5 {
+        return vec2<f32>(yuv_u16(t.r, t.g), yuv_u16(t.b, t.a));
+    }
+    return t.rg;
+}
+
+// def_sampler en bilinéaire, borné, poids sur 8 bits de sous-texel :
+// (texel, texel suivant, poids).
+fn yuv_tap(coord: f32, size: f32) -> vec3<f32> {
+    let t = coord * size - 0.5;
+    let f = floor(t);
+    let w = round((t - f) * 256.0) / 256.0;
+    return vec3<f32>(clamp(f, 0.0, size - 1.0), clamp(f + 1.0, 0.0, size - 1.0), w);
+}
+
+fn hlg_to_linear_channel(c: f32) -> f32 {
+    let ln2_i = 1.0 / log(2.0);
+    let m = ln2_i / 0.17883277;
+    let a = -ln2_i * 0.55991073 / 0.17883277;
+    return select((exp2(c * m + a) + 0.28466892) / 12.0, (c * c) / 3.0, c <= 0.5);
+}
+
+fn hlg_to_linear(v: vec3<f32>, exponent: f32) -> vec3<f32> {
+    let rgb = vec3<f32>(hlg_to_linear_channel(v.r), hlg_to_linear_channel(v.g), hlg_to_linear_channel(v.b));
+    let ys = dot(rgb, vec3<f32>(0.2627, 0.678, 0.0593));
+    return rgb * pow(ys, exponent);
+}
+
+fn st2084_to_linear_eetf(rgb: vec3<f32>, lw: f32, lmax: f32) -> vec3<f32> {
+    let lin = vec3<f32>(st2084_to_linear_channel(rgb.r), st2084_to_linear_channel(rgb.g), st2084_to_linear_channel(rgb.b));
+    if lw > lmax {
+        // maxRGB_eetf_pq_to_linear
+        let max1_lin = max(max(lin.r, lin.g), lin.b);
+        let max1_pq = max(max(rgb.r, rgb.g), rgb.b);
+        let max2_lin = st2084_to_linear_channel(eetf_0_lmax(max1_pq, lw, lmax));
+        return lin * (max2_lin / max(6.10352e-5, max1_lin));
+    }
+    return lin;
+}
+
+@fragment
+fn fs_yuv(v: VertOut) -> @location(0) vec4<f32> {
+    let w = u.size.x;
+    let h = u.size.y;
+    let px = min(floor(v.uv.x * w), w - 1.0);
+    let py = min(floor(v.uv.y * h), h - 1.0);
+    let l = textureLoad(image, vec2<i32>(i32(px), i32(py)), 0);
+    var y = l.r;
+    if u.q3.w > 0.5 {
+        y = yuv_u16(l.r, l.g);
+    }
+    if u.p.x > 1.5 {
+        return vec4<f32>(y, y, y, 1.0);
+    }
+    if u.p.x > 0.5 {
+        let g = (255.0 / 219.0) * y - (16.0 / 219.0);
+        return vec4<f32>(g, g, g, 1.0);
+    }
+    // VS420Left_Reverse : chroma décalée d'un demi-texel de luma à droite.
+    let tx = yuv_tap((px + 0.5) / w + 0.5 / w, u.size.z);
+    let ty = yuv_tap((py + 0.5) / h, u.size.w);
+    let a = yuv_chroma_at(tx.x, ty.x);
+    let b = yuv_chroma_at(tx.y, ty.x);
+    let c = yuv_chroma_at(tx.x, ty.y);
+    let d = yuv_chroma_at(tx.y, ty.y);
+    let top = a + (b - a) * tx.z;
+    let bottom = c + (d - c) * tx.z;
+    var yuv = vec3<f32>(y, top + (bottom - top) * ty.z);
+    if u.q3.w > 1.5 {
+        // PSI010_*_Reverse : 10 bits en bas des 16.
+        yuv = yuv * (65535.0 / 1023.0);
+    } else if u.q3.w > 0.5 {
+        // PSP010_*_Reverse : ramené sur 10 bits.
+        yuv = floor(floor(yuv * 65535.0 + 0.5) * 0.015625) / 1023.0;
+    }
+    yuv = clamp(yuv, u.q3.xyz, u.q4.xyz);
+    var rgb = vec3<f32>(dot(u.q0.xyz, yuv) + u.q0.w, dot(u.q1.xyz, yuv) + u.q1.w, dot(u.q2.xyz, yuv) + u.q2.w);
+    if u.q4.w > 2.5 {
+        rgb = rec2020_to_rec709(hlg_to_linear(rgb, u.q5.y) * u.q5.x);
+    } else if u.q4.w > 1.5 {
+        rgb = rec2020_to_rec709(st2084_to_linear_eetf(rgb, u.q5.z, u.q5.w) * u.q5.x);
+    } else if u.q4.w > 0.5 {
+        rgb = srgb_nonlinear_to_linear(rgb);
+    }
+    return vec4<f32>(rgb, 1.0);
+}
+
 // DrawTonemap (crop_filter.effect, default.effect…)
 @fragment
 fn fs_tonemap(v: VertOut) -> @location(0) vec4<f32> {

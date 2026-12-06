@@ -10,7 +10,7 @@ use obs_data::Data;
 use obs_platform::dshow::format as vf;
 use obs_platform::dshowcap::{AudioFormat, AudioSample, Capture, VideoSample};
 use obs_platform::encode::{AudioCodec, AudioDecoder, VideoCodec, VideoDecoder};
-use obs_platform::yuv::{self, ColorSpace, Format, Planes, Range};
+use obs_platform::yuv::{self, ColorSpace, Format, Planes, Range, Trc};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,6 +25,71 @@ pub struct Frame {
     /// Alpha droit (ARGB) : prémultiplié à l'envoi
     /// (`OBS_SOURCE_FRAME_LINEAR_ALPHA`).
     pub straight_alpha: bool,
+    /// Image convertie sur le GPU dans une texture étendue
+    /// (`update_async_texrender`) ; `rgba` est alors vide.
+    pub extended: Option<Extended>,
+}
+
+/// Image d'une texture `GS_RGBA16F` (10 bits, PQ, HLG).
+pub struct Extended {
+    pub planes: yuv::SemiPlanar,
+    pub format: Format,
+    pub transfer: yuv::Transfer,
+    pub trc: Trc,
+    pub params: yuv::Params,
+    pub full_range: bool,
+    pub flip: bool,
+}
+
+impl Extended {
+    /// `convert_video_space` : `GS_CS_709_EXTENDED` (PQ, HLG), dessiné sur
+    /// la sortie sRGB avec `DrawTonemap` ; sinon `GS_CS_SRGB_16F` et `Draw`.
+    pub fn tonemap(&self) -> bool {
+        matches!(self.trc, Trc::Pq | Trc::Hlg)
+    }
+}
+
+/// La conversion de libobs d'une image : RGBA 8 bits sur le processeur,
+/// ou plans gardés pour la texture étendue.
+#[allow(clippy::too_many_arguments)]
+fn make_frame(
+    format: Format,
+    width: u32,
+    height: u32,
+    planes: &Planes,
+    cs: ColorSpace,
+    range: Range,
+    trc: Trc,
+    flip: bool,
+) -> Option<(crate::async_video::Key, Frame)> {
+    let params = yuv::parameters_for_format(cs, range, format);
+    let full = yuv::resolve_range(format, range) == Range::Full;
+    let key = frame_key(format, width, height, full, trc);
+    let frame = match yuv::extended_transfer(format, trc) {
+        Some(transfer) => Frame {
+            width,
+            height,
+            rgba: Vec::new(),
+            straight_alpha: false,
+            extended: Some(Extended {
+                planes: yuv::semi_planar(format, width, height, planes)?,
+                format,
+                transfer,
+                trc,
+                params,
+                full_range: full,
+                flip,
+            }),
+        },
+        None => Frame {
+            width,
+            height,
+            rgba: yuv::convert(format, width, height, planes, &params, full, flip)?,
+            straight_alpha: matches!(format, Format::Bgra | Format::Rgba),
+            extended: None,
+        },
+    };
+    Some((key, frame))
 }
 
 /// Réglages lus à l'activation (`UpdateVideoConfig`, `GetColorSpace`,
@@ -86,6 +151,7 @@ fn convert_video_format(format: i64) -> Option<Format> {
         vf::YVYU => Format::Yvyu,
         vf::YUY2 => Format::Yuy2,
         vf::UYVY | vf::HDYC => Format::Uyvy,
+        vf::P010 => Format::P010,
         _ => return None,
     })
 }
@@ -100,21 +166,16 @@ struct Receiver {
 }
 
 /// Ce qui distingue le cache d'images (`async_texture_changed`).
-fn frame_key(format: Format, width: u32, height: u32, full: bool, cs: ColorSpace) -> crate::async_video::Key {
-    crate::async_video::Key {
-        width,
-        height,
-        convert: crate::async_video::convert_type(format, full, cs == ColorSpace::Pq2100),
-    }
+fn frame_key(format: Format, width: u32, height: u32, full: bool, trc: Trc) -> crate::async_video::Key {
+    crate::async_video::Key { width, height, convert: crate::async_video::convert_type(format, full, trc == Trc::Pq) }
 }
 
 impl Receiver {
     /// `obs_source_output_video2` : l'image part dans la file, horodatée
     /// en ns (`startTime * 100`).
-    fn store(&mut self, start_time: i64, key: crate::async_video::Key, rgba: Vec<u8>, straight_alpha: bool) {
-        let f = Arc::new(Frame { width: key.width, height: key.height, rgba, straight_alpha });
+    fn store(&mut self, start_time: i64, key: crate::async_video::Key, frame: Frame) {
         let ts = (start_time as u64).wrapping_mul(100);
-        self.shared.queue.lock().unwrap_or_else(|e| e.into_inner()).push(ts, key, f);
+        self.shared.queue.lock().unwrap_or_else(|e| e.into_inner()).push(ts, key, Arc::new(frame));
     }
 
     /// `OnEncodedVideoData` : décodeur refait si le codec change.
@@ -147,11 +208,9 @@ impl Receiver {
                     r => r,
                 };
                 let cs = if cs == ColorSpace::Default { v.color_space } else { cs };
-                let params = yuv::parameters(cs, range);
-                let full = yuv::resolve_range(format, range) == Range::Full;
-                if let Some(rgba) = yuv::convert(format, v.width, v.height, &v.planes, &params, full, p.flip) {
-                    let key = frame_key(format, v.width, v.height, full, cs);
-                    out = Some((v.pts, key, rgba, matches!(format, Format::Bgra | Format::Rgba)));
+                // Le transfert vient de l'image (`color_trc`), pas des réglages.
+                if let Some((key, f)) = make_frame(format, v.width, v.height, &v.planes, cs, range, v.trc, p.flip) {
+                    out = Some((v.pts, key, f));
                 }
             })
         });
@@ -159,8 +218,8 @@ impl Receiver {
             log::warn!("Error decoding video");
             return;
         }
-        if let Some((pts, key, rgba, a)) = out {
-            self.store(pts, key, rgba, a);
+        if let Some((pts, key, f)) = out {
+            self.store(pts, key, f);
         }
     }
 
@@ -198,15 +257,13 @@ impl Receiver {
             vf::YV12 => Planes { data: [d, at(size + size / 4), at(size)], linesize: [cx, cx / 2, cx / 2] },
             vf::NV12 => Planes { data: [d, at(size), &[]], linesize: [cx, cx, 0] },
             vf::Y800 => Planes { data: [d, &[], &[]], linesize: [cx, 0, 0] },
+            vf::P010 => Planes { data: [d, at(size * 2), &[]], linesize: [cx * 2, cx * 2, 0] },
             _ => return,
         };
-        let range = p.range;
+        // `Activate` : transfert d'après l'espace (sRGB, PQ, HLG).
         let cs = p.color_space(s.activated_format);
-        let params = yuv::parameters(cs, range);
-        let full = yuv::resolve_range(format, range) == Range::Full;
-        if let Some(rgba) = yuv::convert(format, cx as u32, cy as u32, &planes, &params, full, flip) {
-            let key = frame_key(format, cx as u32, cy as u32, full, cs);
-            self.store(s.start_time, key, rgba, format == Format::Bgra);
+        if let Some((key, f)) = make_frame(format, cx as u32, cy as u32, &planes, cs, p.range, cs.trc(), flip) {
+            self.store(s.start_time, key, f);
         }
     }
 }
@@ -386,6 +443,12 @@ impl Slot {
         }
     }
 
+    /// Une image comme si le périphérique l'avait livrée (tests).
+    #[cfg(test)]
+    pub(crate) fn feed(&self, s: &VideoSample) {
+        Receiver { shared: self.shared.clone(), bin: None, decoder: None, last_rotation: 0 }.video(s);
+    }
+
     /// `QueueActivate` : réglages relus à l'activation.
     fn queue_activate(&self, s: &Data) {
         *self.shared.params.lock().unwrap_or_else(|e| e.into_inner()) = Params::of(s);
@@ -515,6 +578,39 @@ mod tests {
         // Sans FFmpeg d'OBS, l'AAC n'ouvre pas de décodeur.
         a.audio(&sample(&data, AudioFormat::Aac, 2, 48000));
         assert!(a.decoder.is_none());
+    }
+
+    /// P010 : plans gardés pour la texture étendue (PQ par défaut, matrice
+    /// 10 bits) ; NV12 en 709 en RGBA, en 2100 PQ en texture étendue.
+    #[test]
+    fn images_etendues() {
+        let (w, h) = (4u32, 2u32);
+        let size = (w * h) as usize;
+        let data = vec![0u8; size * 3];
+        let planes = Planes { data: [&data, &data[size * 2..], &[]], linesize: [8, 8, 0] };
+        let cs = Params::default().color_space(vf::P010);
+        let (key, f) = make_frame(Format::P010, w, h, &planes, cs, Range::Default, cs.trc(), false).unwrap();
+        let x = f.extended.as_ref().unwrap();
+        assert!(
+            f.rgba.is_empty() && x.tonemap() && x.planes.depth == yuv::Depth::P010 && x.transfer == yuv::Transfer::Pq
+        );
+        assert_eq!(key.convert, crate::async_video::Convert::P010);
+        assert_eq!(x.params, yuv::parameters_for_bpc(ColorSpace::Pq2100, Range::Partial, 10));
+        assert!(!x.full_range);
+        // P010 en 709 : sRGB linéarisé, sans mappage tonal.
+        let (_, f) =
+            make_frame(Format::P010, w, h, &planes, ColorSpace::Bt709, Range::Default, Trc::Srgb, true).unwrap();
+        let x = f.extended.unwrap();
+        assert!(!x.tonemap() && x.flip && x.transfer == yuv::Transfer::Srgb);
+        let nv = vec![128u8; size * 3 / 2];
+        let planes = Planes { data: [&nv, &nv[size..], &[]], linesize: [4, 4, 0] };
+        let (_, f) =
+            make_frame(Format::Nv12, w, h, &planes, ColorSpace::Bt709, Range::Default, Trc::Srgb, false).unwrap();
+        assert!(f.extended.is_none() && f.rgba.len() == size * 4);
+        let (key, f) =
+            make_frame(Format::Nv12, w, h, &planes, ColorSpace::Pq2100, Range::Default, Trc::Pq, false).unwrap();
+        assert_eq!(f.extended.unwrap().transfer, yuv::Transfer::Pq);
+        assert_eq!(key.convert, crate::async_video::Convert::Nv12);
     }
 
     /// Son actif : vrai par défaut, la bascule change la génération.

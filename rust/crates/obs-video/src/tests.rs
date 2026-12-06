@@ -659,6 +659,143 @@ fn espace_etendu_et_mappage_tonal() {
     assert!((p[0] as i32 - 121).abs() <= 1, "{p:?}");
 }
 
+/// Demi-flottant IEEE (petit-boutiste) en `f32`.
+fn half(b: &[u8], i: usize) -> f32 {
+    let h = u16::from_le_bytes([b[i * 2], b[i * 2 + 1]]);
+    let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exp = i32::from((h >> 10) & 0x1f);
+    let man = f32::from(h & 0x3ff);
+    sign * match exp {
+        0 => man / 1024.0 * 2f32.powi(-14),
+        31 => f32::INFINITY,
+        e => (1.0 + man / 1024.0) * 2f32.powi(e - 15),
+    }
+}
+
+/// Image YUV de test : matrice identité (R = Y, G = Cb, B = Cr) sur [0, 1].
+fn yuv_frame<'a>(w: u32, h: u32, luma: &'a [u8], chroma: &'a [u8], cw: u32, ch: u32, wide: bool) -> YuvFrame<'a> {
+    let depth = if wide { YuvDepth::P010 } else { YuvDepth::Eight };
+    let mut matrix = [0.0; 16];
+    for i in 0..4 {
+        matrix[i * 5] = 1.0;
+    }
+    YuvFrame {
+        width: w,
+        height: h,
+        luma,
+        chroma,
+        chroma_width: cw,
+        chroma_height: ch,
+        depth,
+        kind: YuvKind::Yuv,
+        transfer: YuvTransfer::None,
+        matrix,
+        range_min: [0.0; 3],
+        range_max: [1.0; 3],
+        flip: false,
+        maximum_over_sdr_white_nits: 10000.0 / 300.0,
+        hlg_exponent: 0.2,
+        hdr_lw: 0.0,
+        hdr_lmax: 1000.0,
+    }
+}
+
+/// Pixels RGBA flottants de la texture `id` après `convert_yuv`.
+fn yuv_out(e: &mut Engine, f: &YuvFrame) -> Vec<[f32; 4]> {
+    e.convert_yuv(7, f);
+    let b = e.read(&e.textures[&7]);
+    (0..(f.width * f.height) as usize).map(|p| std::array::from_fn(|c| half(&b, p * 4 + c))).collect()
+}
+
+/// `PSP010_*_Reverse` : échantillons 16 bits ramenés à 10, chrominance
+/// filtrée (VS420Left_Reverse), retournement ; NV12 8 bits ; Y800.
+#[test]
+fn conversion_yuv_sur_le_gpu() {
+    let Some(mut e) = engine() else { return };
+    let le = |v: &[u16]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
+    // 4 × 2 en P010 : Y 10 bits décalés de 6 (bits bas parasites ignorés),
+    // une ligne de chroma (Cb 400 puis 600, Cr 100 puis 900).
+    let luma = le(&[64 << 6, 100 << 6 | 63, 512 << 6, 940 << 6, 1 << 6, 2 << 6, 3 << 6, 4 << 6]);
+    let chroma = le(&[400 << 6, 100 << 6, 600 << 6, 900 << 6]);
+    let f = yuv_frame(4, 2, &luma, &chroma, 2, 1, true);
+    let out = yuv_out(&mut e, &f);
+    let near = |a: f32, b: f32| (a - b).abs() <= b.abs() * 1e-3 + 1e-6;
+    let code = |c: f32| c / 1023.0;
+    // Luminance au texel, 10 bits.
+    for (i, c) in [64.0, 100.0, 512.0, 940.0, 1.0, 2.0, 3.0, 4.0].iter().enumerate() {
+        assert!(near(out[i][0], code(*c)), "Y {i} : {} / {}", out[i][0], code(*c));
+        assert_eq!(out[i][3], 1.0);
+    }
+    // Chroma : u = (x + 1)/4 sur 2 texels → x = 0 : premier texel, 1 :
+    // moitié, 2 : second (puis borné) ; Cb 400 → 500 → 600.
+    for (x, cb, cr) in [(0, 400.0, 100.0), (1, 500.0, 500.0), (2, 600.0, 900.0), (3, 600.0, 900.0)] {
+        assert!(near(out[x][1], code(cb)) && near(out[x][2], code(cr)), "x {x} : {:?}", out[x]);
+    }
+    // I010 : 10 bits en bas, chroma filtrée sans retour à 10 bits
+    // (Cb 400 et 601 → 500,5).
+    let luma = le(&[512, 1023, 0, 64, 1, 2, 3, 4]);
+    let chroma = le(&[400, 100, 601, 900]);
+    let out = yuv_out(&mut e, &YuvFrame { depth: YuvDepth::I010, ..yuv_frame(4, 2, &luma, &chroma, 2, 1, true) });
+    assert!(near(out[0][0], code(512.0)) && near(out[1][0], 1.0), "{:?}", &out[..2]);
+    assert!(near(out[1][1], code(500.5)) && near(out[1][2], code(500.0)), "{:?}", out[1]);
+    // Retournée : la ligne du bas en haut.
+    let out = yuv_out(&mut e, &YuvFrame { flip: true, ..f });
+    assert!(near(out[0][0], code(1.0)) && near(out[4][0], code(64.0)), "{:?}", out[0]);
+
+    // Transferts sur un gris 10 bits (512) : la matrice 2020 → 709 garde
+    // le gris.
+    let gray = le(&[512 << 6; 4]);
+    let gc = le(&[512 << 6, 512 << 6]);
+    let g = yuv_frame(2, 2, &gray, &gc, 1, 1, true);
+    let v = f64::from(512.0f32 / 1023.0);
+    let pq = |v: f64| {
+        let c = v.powf(1.0 / 78.84375);
+        ((c - 0.8359375).max(0.0) / (18.8515625 - 18.6875 * c)).powf(1.0 / 0.1593017578)
+    };
+    let hlg = |v: f64| {
+        let l = if v <= 0.5 { v * v / 3.0 } else { (((v - 0.55991073) / 0.17883277).exp() + 0.28466892) / 12.0 };
+        l * l.powf(0.2)
+    };
+    let srgb = |v: f64| ((v + 0.055) / 1.055).powf(2.4);
+    for (t, want) in [
+        (YuvTransfer::Pq, pq(v) * 10000.0 / 300.0),
+        (YuvTransfer::Hlg, hlg(v) * 10000.0 / 300.0),
+        (YuvTransfer::Srgb, srgb(v)),
+    ] {
+        let out = yuv_out(&mut e, &YuvFrame { transfer: t, ..g });
+        let got = out[3];
+        assert!((f64::from(got[0]) - want).abs() <= want * 2e-3, "{t:?} : {got:?} / {want}");
+        assert!(near(got[0], got[1]) && near(got[1], got[2]), "{t:?} : {got:?}");
+    }
+    // EETF (hdr_lw > hdr_lmax) : le blanc PQ (10 000 nits) ramené à la
+    // crête de 1 000 nits.
+    let white = le(&[1023 << 6; 4]);
+    let wc = le(&[1023 << 6, 1023 << 6]);
+    let w = yuv_frame(2, 2, &white, &wc, 1, 1, true);
+    let out = yuv_out(&mut e, &YuvFrame { transfer: YuvTransfer::Pq, hdr_lw: 10000.0, ..w });
+    let want = 1000.0 / 300.0;
+    assert!((out[0][0] - want).abs() <= want * 5e-3, "{:?} / {want}", out[0]);
+
+    // NV12 8 bits : octets / 255, chroma filtrée de même.
+    let y8 = [0u8, 51, 102, 255];
+    let c8 = [10u8, 20, 30, 40];
+    let out = yuv_out(&mut e, &yuv_frame(4, 1, &y8, &c8, 2, 1, false));
+    assert!(
+        near(out[1][0], 51.0 / 255.0) && near(out[1][1], 20.0 / 255.0) && near(out[1][2], 30.0 / 255.0),
+        "{:?}",
+        out[1]
+    );
+    // Y800 partiel en flottant : rien n'est borné (16 → 0, 0 → -16/219).
+    let y800 = [16u8, 235, 0, 128];
+    let out = yuv_out(&mut e, &YuvFrame { kind: YuvKind::Y800Limited, ..yuv_frame(4, 1, &y800, &[], 1, 1, false) });
+    assert!(near(out[0][0], 0.0) && near(out[1][0], 1.0) && near(out[2][0], -16.0 / 219.0), "{out:?}");
+    let out = yuv_out(&mut e, &YuvFrame { kind: YuvKind::Y800Full, ..yuv_frame(4, 1, &y800, &[], 1, 1, false) });
+    assert!(near(out[3][2], 128.0 / 255.0), "{out:?}");
+    // Plan trop court : rien ne change.
+    e.convert_yuv(7, &yuv_frame(64, 64, &y800, &[], 1, 1, false));
+    assert_eq!(e.texture_size(7), Some((4, 1)));
+}
+
 /// Relecture sans attente : l'image arrive après la copie du GPU, identique
 /// à la relecture bloquante.
 #[test]

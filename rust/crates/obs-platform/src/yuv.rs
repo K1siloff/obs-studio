@@ -41,13 +41,178 @@ pub enum Format {
     Bgrx,
     Rgba,
     I422,
+    /// 4:2:0 sur 16 bits (10 utiles, en haut), Cb/Cr entrelacés.
+    P010,
+    /// 4:2:0 planaire sur 16 bits (10 utiles, en bas).
+    I010,
 }
 
 impl Format {
     /// `format_is_yuv`
     pub fn is_yuv(self) -> bool {
-        matches!(self, Self::I420 | Self::Nv12 | Self::Yvyu | Self::Yuy2 | Self::Uyvy | Self::I422)
+        matches!(
+            self,
+            Self::I420 | Self::Nv12 | Self::Yvyu | Self::Yuy2 | Self::Uyvy | Self::I422 | Self::P010 | Self::I010
+        )
     }
+
+    /// Bits par composante (`video_format_get_parameters_for_format`).
+    pub fn bpc(self) -> u32 {
+        if matches!(self, Self::P010 | Self::I010) { 10 } else { 8 }
+    }
+}
+
+/// `enum video_trc`
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Trc {
+    #[default]
+    Default,
+    Srgb,
+    Pq,
+    Hlg,
+}
+
+impl ColorSpace {
+    /// Transfert d'un espace (`DShowInput::Activate`) : PQ et HLG pour le
+    /// 2100, sRGB pour les autres.
+    pub fn trc(self) -> Trc {
+        match self {
+            Self::Pq2100 => Trc::Pq,
+            Self::Hlg2100 => Trc::Hlg,
+            _ => Trc::Srgb,
+        }
+    }
+}
+
+/// Transfert d'une technique « _Reverse » écrite dans une texture étendue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transfer {
+    /// Valeurs telles quelles (formats sans variante PQ / HLG, Y800).
+    None,
+    Srgb,
+    Pq,
+    Hlg,
+}
+
+/// `convert_video_format(format, trc) == GS_RGBA16F` : l'image est
+/// convertie dans une texture étendue, avec la technique de
+/// `select_conversion_technique` ; `None` : RGBA 8 bits.
+///
+/// Le RGB en PQ / HLG reste en 8 bits : OBS copie alors les octets dans
+/// une texture flottante (`gs_texture_set_image`), ce qui ne donne pas
+/// d'image lisible.
+pub fn extended_transfer(format: Format, trc: Trc) -> Option<Transfer> {
+    let hdr = matches!(trc, Trc::Pq | Trc::Hlg);
+    match format {
+        Format::Bgra | Format::Bgrx | Format::Rgba => None,
+        Format::P010 | Format::I010 => Some(match trc {
+            Trc::Pq => Transfer::Pq,
+            Trc::Hlg => Transfer::Hlg,
+            _ => Transfer::Srgb,
+        }),
+        Format::I420 | Format::Nv12 | Format::Yuy2 if hdr => {
+            Some(if trc == Trc::Pq { Transfer::Pq } else { Transfer::Hlg })
+        }
+        _ if hdr => Some(Transfer::None),
+        _ => None,
+    }
+}
+
+/// `maximum_over_sdr_white_nits` et `hlg_exponent` de
+/// `update_async_texrender` (crête HLG bornée à 1 000 nits, BT.2408).
+pub fn hdr_levels(trc: Trc, sdr_white: f32, hdr_nominal_peak: f32) -> (f32, f32) {
+    let hlg_peak = hdr_nominal_peak.min(1000.0);
+    let maximum_nits = if trc == Trc::Hlg { hlg_peak } else { 10000.0 };
+    (maximum_nits / sdr_white, 0.2 + 0.42 * (hlg_peak / 1000.0).log10())
+}
+
+/// Plans d'une image pour la conversion sur le GPU : Y, puis Cb et Cr
+/// entrelacés (vide pour Y800), lignes jointives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SemiPlanar {
+    pub luma: Vec<u8>,
+    pub chroma: Vec<u8>,
+    pub chroma_width: u32,
+    pub chroma_height: u32,
+    pub depth: Depth,
+}
+
+/// Taille des échantillons d'une image YUV.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Depth {
+    Eight,
+    /// 16 bits, 10 utiles en haut.
+    P010,
+    /// 16 bits, 10 utiles en bas.
+    I010,
+}
+
+/// Remet les plans d'une image YUV en Y + Cb/Cr entrelacés, ce que
+/// `upload_raw_frame` envoie au GPU sous d'autres formes de texture
+/// (plans séparés, texels BGRA des formats emballés) : les échantillons
+/// lus par les techniques sont les mêmes. `None` : RGB, ou plan trop court.
+pub fn semi_planar(format: Format, width: u32, height: u32, planes: &Planes) -> Option<SemiPlanar> {
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let (hw, hh) = (w.div_ceil(2), h.div_ceil(2));
+    // `rows` lignes de `len` octets du plan `p`.
+    let rows = |p: usize, len: usize, rows: usize| -> Option<Vec<u8>> {
+        let (d, ls) = (planes.data[p], planes.linesize[p]);
+        if rows > 0 && (rows - 1) * ls + len > d.len() {
+            return None;
+        }
+        let mut out = Vec::with_capacity(len * rows);
+        for y in 0..rows {
+            out.extend_from_slice(&d[y * ls..][..len]);
+        }
+        Some(out)
+    };
+    let (luma, chroma, cw, ch, depth) = match format {
+        Format::P010 => (rows(0, w * 2, h)?, rows(1, hw * 4, hh)?, hw, hh, Depth::P010),
+        Format::I010 => {
+            let (u, v) = (rows(1, hw * 2, hh)?, rows(2, hw * 2, hh)?);
+            let chroma = u
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(v.as_chunks::<2>().0)
+                .flat_map(|(a, b)| [a[0], a[1], b[0], b[1]])
+                .collect();
+            (rows(0, w * 2, h)?, chroma, hw, hh, Depth::I010)
+        }
+        Format::Nv12 => (rows(0, w, h)?, rows(1, hw * 2, hh)?, hw, hh, Depth::Eight),
+        Format::I420 | Format::I422 => {
+            let ch = if format == Format::I422 { h } else { hh };
+            let (u, v) = (rows(1, hw, ch)?, rows(2, hw, ch)?);
+            let chroma = u.iter().zip(&v).flat_map(|(a, b)| [*a, *b]).collect();
+            (rows(0, w, h)?, chroma, hw, ch, Depth::Eight)
+        }
+        Format::Yuy2 | Format::Yvyu | Format::Uyvy => {
+            let (y0, y1, u, v) = match format {
+                Format::Yuy2 => (0, 2, 1, 3),
+                Format::Yvyu => (0, 2, 3, 1),
+                _ => (1, 3, 0, 2),
+            };
+            let packed = rows(0, hw * 4, h)?;
+            let mut luma = Vec::with_capacity(w * h);
+            let mut chroma = Vec::with_capacity(hw * 2 * h);
+            for line in packed.chunks_exact(hw * 4) {
+                for (i, t) in line.as_chunks::<4>().0.iter().enumerate() {
+                    luma.push(t[y0]);
+                    if 2 * i + 1 < w {
+                        luma.push(t[y1]);
+                    }
+                    chroma.extend_from_slice(&[t[u], t[v]]);
+                }
+            }
+            (luma, chroma, hw, h, Depth::Eight)
+        }
+        Format::Y800 => (rows(0, w, h)?, Vec::new(), 1, 1, Depth::Eight),
+        Format::Bgra | Format::Bgrx | Format::Rgba => return None,
+    };
+    Some(SemiPlanar { luma, chroma, chroma_width: cw as u32, chroma_height: ch as u32, depth })
 }
 
 /// `resolve_video_range` : plage partielle par défaut pour le YUV.
@@ -155,9 +320,14 @@ pub fn parameters_for_bpc(cs: ColorSpace, range: Range, bpc: u32) -> Params {
     Params { matrix, range_min, range_max }
 }
 
-/// `video_format_get_parameters_for_format` (formats 8 bits ici).
+/// `video_format_get_parameters_for_format` des formats 8 bits.
 pub fn parameters(cs: ColorSpace, range: Range) -> Params {
     parameters_for_bpc(cs, range, 8)
+}
+
+/// `video_format_get_parameters_for_format`
+pub fn parameters_for_format(cs: ColorSpace, range: Range, format: Format) -> Params {
+    parameters_for_bpc(cs, range, format.bpc())
 }
 
 /// Plans d'une image (`frame.data`, `frame.linesize`).
@@ -330,6 +500,8 @@ pub fn convert(
                 }
             }
         }
+        // 10 bits : seulement par la texture étendue (`semi_planar`).
+        Format::P010 | Format::I010 => return None,
         Format::Bgra | Format::Bgrx | Format::Rgba => {
             let c = chan(0, w, h, 4, 0);
             if !c.fits() || (h - 1) * c.linesize + w * 4 > c.data.len() {
@@ -385,6 +557,62 @@ mod tests {
         assert_eq!(parameters_for_bpc(ColorSpace::Hlg2100, Range::Full, 10).matrix, {
             parameters_for_bpc(ColorSpace::Pq2100, Range::Full, 10).matrix
         });
+    }
+
+    /// Techniques étendues de `select_conversion_technique` et niveaux de
+    /// `update_async_texrender`.
+    #[test]
+    fn transferts_et_niveaux() {
+        use Transfer as T;
+        assert_eq!(extended_transfer(Format::P010, Trc::Srgb), Some(T::Srgb));
+        assert_eq!(extended_transfer(Format::P010, ColorSpace::Pq2100.trc()), Some(T::Pq));
+        assert_eq!(extended_transfer(Format::Nv12, ColorSpace::Hlg2100.trc()), Some(T::Hlg));
+        assert_eq!(extended_transfer(Format::Uyvy, Trc::Pq), Some(T::None));
+        assert_eq!(extended_transfer(Format::Nv12, ColorSpace::Bt709.trc()), None);
+        assert_eq!(extended_transfer(Format::Bgrx, Trc::Pq), None);
+        assert_eq!(resolve_range(Format::P010, Range::Default), Range::Partial);
+        // PQ : 10 000 nits sur le blanc SDR ; HLG : crête bornée à 1 000.
+        let (m, e) = hdr_levels(Trc::Pq, 300.0, 1000.0);
+        assert!((m - 10000.0 / 300.0).abs() < 1e-3 && (e - 0.2).abs() < 1e-6);
+        let (m, e) = hdr_levels(Trc::Hlg, 200.0, 4000.0);
+        assert!((m - 5.0).abs() < 1e-6 && (e - 0.2).abs() < 1e-6);
+        let (_, e) = hdr_levels(Trc::Hlg, 300.0, 400.0);
+        assert!((e - (0.2 + 0.42 * 0.4f32.log10())).abs() < 1e-6);
+        // Matrice 10 bits du P010 : noir 64, blanc 940.
+        let p = parameters_for_format(ColorSpace::Pq2100, Range::Partial, Format::P010);
+        assert!((p.range_min[0] - 64.0 / 1023.0).abs() < 1e-6 && (p.range_max[0] - 940.0 / 1023.0).abs() < 1e-6);
+    }
+
+    /// Plans remis en Y + Cb/Cr entrelacés, lignes jointives.
+    #[test]
+    fn plans_pour_le_gpu() {
+        // P010 2 × 2 avec une marge de 4 octets par ligne.
+        let y = [1u8, 0, 2, 0, 9, 9, 9, 9, 3, 0, 4, 0];
+        let uv = [5u8, 0, 6, 0];
+        let p = Planes { data: [&y, &uv, &[]], linesize: [8, 4, 0] };
+        let s = semi_planar(Format::P010, 2, 2, &p).unwrap();
+        assert_eq!(s.luma, [1, 0, 2, 0, 3, 0, 4, 0]);
+        assert_eq!((s.chroma.as_slice(), s.chroma_width, s.chroma_height, s.depth), (&uv[..], 1, 1, Depth::P010));
+        // I010 : Cb et Cr de 16 bits entrelacés.
+        let (u, v) = ([1u8, 2, 3, 4], [5u8, 6, 7, 8]);
+        let y = [0u8; 16];
+        let p = Planes { data: [&y, &u, &v], linesize: [8, 4, 4] };
+        let s = semi_planar(Format::I010, 4, 2, &p).unwrap();
+        assert_eq!((s.chroma, s.chroma_width, s.depth), (vec![1, 2, 5, 6, 3, 4, 7, 8], 2, Depth::I010));
+        // I420 : U et V entrelacés.
+        let (y, u, v) = ([0u8; 4], [7u8], [8u8]);
+        let p = Planes { data: [&y, &u, &v], linesize: [2, 1, 1] };
+        assert_eq!(semi_planar(Format::I420, 2, 2, &p).unwrap().chroma, [7, 8]);
+        // UYVY 3 × 1 : U Y0 V Y1 | U Y2 V (Y3 absent).
+        let d = [10u8, 1, 20, 2, 30, 3, 40, 4];
+        let p = Planes { data: [&d, &[], &[]], linesize: [8, 0, 0] };
+        let s = semi_planar(Format::Uyvy, 3, 1, &p).unwrap();
+        assert_eq!((s.luma, s.chroma, s.chroma_width, s.chroma_height), (vec![1, 2, 3], vec![10, 20, 30, 40], 2, 1));
+        // Y800 sans chroma ; RGB et plan trop court refusés.
+        let p = Planes { data: [&d, &[], &[]], linesize: [4, 0, 0] };
+        assert!(semi_planar(Format::Y800, 4, 2, &p).unwrap().chroma.is_empty());
+        assert!(semi_planar(Format::Y800, 4, 3, &p).is_none());
+        assert!(semi_planar(Format::Bgra, 1, 1, &p).is_none());
     }
 
     #[test]

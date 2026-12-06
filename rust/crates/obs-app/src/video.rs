@@ -307,6 +307,8 @@ pub struct Video {
     pub fps: (u32, u32),
     /// Blanc SDR du profil, en nits (`obs_get_video_sdr_white_level`).
     pub sdr_white: f32,
+    /// Crête HDR nominale du profil (`obs_get_video_hdr_nominal_peak_level`).
+    pub hdr_peak: f32,
     /// Taille de chaque source rendue, filtres compris
     /// (`obs_source_get_width`).
     sizes: HashMap<String, (u32, u32)>,
@@ -961,6 +963,54 @@ fn media_node(size: (u32, u32), tex: TexId, xf: Affine2, srgb: bool) -> Node {
     }
 }
 
+/// Paramètres de `update_async_texrender` pour une image étendue :
+/// technique de `select_conversion_technique`, matrice de l'image, niveaux
+/// SDR / HDR de la vidéo (`hdr_lw` : `max_luminance`, nul pour un
+/// périphérique).
+fn yuv_frame<'a>(
+    width: u32,
+    height: u32,
+    x: &'a crate::dshow_source::Extended,
+    sdr_white: f32,
+    hdr_peak: f32,
+) -> obs_video::YuvFrame<'a> {
+    use obs_platform::yuv::{Format, Transfer};
+    use obs_video::{YuvKind, YuvTransfer};
+    let (maximum_over_sdr_white_nits, hlg_exponent) = obs_platform::yuv::hdr_levels(x.trc, sdr_white, hdr_peak);
+    obs_video::YuvFrame {
+        width,
+        height,
+        luma: &x.planes.luma,
+        chroma: &x.planes.chroma,
+        chroma_width: x.planes.chroma_width,
+        chroma_height: x.planes.chroma_height,
+        depth: match x.planes.depth {
+            obs_platform::yuv::Depth::Eight => obs_video::YuvDepth::Eight,
+            obs_platform::yuv::Depth::P010 => obs_video::YuvDepth::P010,
+            obs_platform::yuv::Depth::I010 => obs_video::YuvDepth::I010,
+        },
+        kind: match x.format {
+            Format::Y800 if x.full_range => YuvKind::Y800Full,
+            Format::Y800 => YuvKind::Y800Limited,
+            _ => YuvKind::Yuv,
+        },
+        transfer: match x.transfer {
+            Transfer::None => YuvTransfer::None,
+            Transfer::Srgb => YuvTransfer::Srgb,
+            Transfer::Pq => YuvTransfer::Pq,
+            Transfer::Hlg => YuvTransfer::Hlg,
+        },
+        matrix: x.params.matrix,
+        range_min: x.params.range_min,
+        range_max: x.params.range_max,
+        flip: x.flip,
+        maximum_over_sdr_white_nits,
+        hlg_exponent,
+        hdr_lw: 0.0,
+        hdr_lmax: hdr_peak,
+    }
+}
+
 /// `mix_a` / `mix_b` des transitions d'obs-transitions (sans le stinger).
 fn audio_mix(id: &str, settings: &Data, t: f32) -> (f32, f32) {
     match id {
@@ -1126,6 +1176,7 @@ impl Video {
             filter_states: HashMap::new(),
             fps: (30, 1),
             sdr_white: 300.0,
+            hdr_peak: 1000.0,
             sizes: HashMap::new(),
         })
     }
@@ -2590,9 +2641,11 @@ impl Video {
     }
 
     /// `obs_source_render_async_video` d'un périphérique : la dernière
-    /// image, tournée (`async_rotation`) ; rien sans image.
+    /// image, tournée (`async_rotation`) ; rien sans image. Une image
+    /// étendue est d'abord convertie sur le GPU (`update_async_texrender`).
     fn dshow_content(&mut self, uuid: &str) -> Content {
         let frame = self.frame;
+        let (sdr_white, hdr_peak) = (self.sdr_white, self.hdr_peak);
         let Some(slot) = self.dshow.get_mut(uuid) else { return ((0, 0), Vec::new()) };
         slot.seen = frame;
         let Some((serial, f)) = slot.frame() else { return ((0, 0), Vec::new()) };
@@ -2606,7 +2659,9 @@ impl Video {
                     },
                     |(id, _)| id,
                 );
-                if f.straight_alpha && f.rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
+                if let Some(x) = &f.extended {
+                    self.engine.convert_yuv(id, &yuv_frame(f.width, f.height, x, sdr_white, hdr_peak));
+                } else if f.straight_alpha && f.rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
                     let mut px = f.rgba.clone();
                     premultiply(&mut px, Alpha::PremultiplySrgb);
                     self.engine.upload(id, f.width, f.height, &px);
@@ -2620,7 +2675,21 @@ impl Video {
         let rot = slot.rotation();
         let size = if rot % 180 == 0 { (f.width, f.height) } else { (f.height, f.width) };
         let xf = crate::dshow_source::async_rotation(rot, f.width as f32, f.height as f32);
-        (size, vec![media_node((f.width, f.height), id, xf, true)])
+        let node = match &f.extended {
+            // `DrawTonemap` (PQ, HLG) ou `Draw` d'une texture étendue sur la
+            // sortie sRGB.
+            Some(x) => Node::Opaque {
+                xf,
+                width: f.width as f32,
+                height: f.height as f32,
+                tex: id,
+                multiplier: 1.0,
+                tonemap: x.tonemap(),
+                opaque: true,
+            },
+            None => media_node((f.width, f.height), id, xf, true),
+        };
+        (size, vec![node])
     }
 
     /// Pages de réglage du pilote d'un périphérique (`OpenDialog`).
@@ -3030,6 +3099,52 @@ mod tests {
             }
         }
         out
+    }
+
+    /// Image P010 d'un périphérique : file asynchrone, conversion PQ sur le
+    /// GPU (`update_async_texrender`), puis `DrawTonemap` sur la sortie
+    /// sRGB : un gris PQ 10 bits à mi-course (≈ 92 nits).
+    #[test]
+    fn peripherique_p010_vers_la_sortie() {
+        let Some(mut v) = Video::new(None) else {
+            eprintln!("pas de GPU : test sauté");
+            return;
+        };
+        let uuid = "p010-essai";
+        let slot = crate::dshow_source::Slot::new(uuid, None);
+        let le = |v: u16, n: usize| -> Vec<u8> { std::iter::repeat_n(v.to_le_bytes(), n).flatten().collect() };
+        // Y 502 (64 + 876 / 2), Cb et Cr neutres (512), décalés de 6 bits.
+        let data = [le(502 << 6, 8), le(512 << 6, 4)].concat();
+        let p010 = obs_platform::dshow::format::P010;
+        slot.feed(&obs_platform::dshowcap::VideoSample {
+            data: &data,
+            cx: 4,
+            cy_abs: 2,
+            cy_flip: false,
+            format: p010,
+            activated_format: p010,
+            start_time: 0,
+            rotation: 0,
+        });
+        v.dshow.insert(uuid.into(), slot);
+        v.dshow.get_mut(uuid).unwrap().tick(1);
+        let (size, nodes) = v.dshow_content(uuid);
+        assert_eq!(size, (4, 2));
+        assert!(matches!(nodes[..], [Node::Opaque { tonemap: true, .. }]), "{nodes:?}");
+        let t = v.engine.create_target(4, 2);
+        v.engine.render(&t, &nodes);
+        let img = v.engine.read(&t);
+        // st2084(0,5) × 10 000 / 300, Reinhard, puis écrit en sRGB.
+        let c = 0.5f64.powf(1.0 / 78.84375);
+        let nits = ((c - 0.8359375) / (18.8515625 - 18.6875 * c)).powf(1.0 / 0.1593017578);
+        let x = nits * 10000.0 / 300.0;
+        let want = ((x / (1.0 + x)).powf(1.0 / 2.4) * 255.0).round() as i32;
+        for p in img.as_chunks::<4>().0 {
+            assert!(
+                (i32::from(p[0]) - want).abs() <= 2 && p[0] == p[1] && p[1] == p[2] && p[3] == 255,
+                "{p:?} / {want}"
+            );
+        }
     }
 
     #[test]
