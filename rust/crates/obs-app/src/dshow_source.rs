@@ -97,6 +97,8 @@ fn make_frame(
 #[derive(Clone, Debug, Default)]
 struct Params {
     flip: bool,
+    /// `HW_DECODE`
+    hw_decode: bool,
     autorotation: bool,
     color_space: String,
     range: Range,
@@ -111,6 +113,7 @@ impl Params {
         };
         Self {
             flip: s.get_bool("flip_vertically"),
+            hw_decode: s.get_bool("hw_decode"),
             autorotation: s.get_bool("autorotation"),
             color_space: s.get_string("color_space").to_ascii_lowercase(),
             range,
@@ -180,7 +183,9 @@ impl Receiver {
 
     /// `OnEncodedVideoData` : décodeur refait si le codec change.
     fn encoded(&mut self, codec: VideoCodec, s: &VideoSample, p: &Params) {
-        if self.decoder.as_ref().is_some_and(|d| d.codec != codec) {
+        // Refait si le codec change, ou si le décodage matériel voulu n'est
+        // pas celui en place (y compris quand il n'a pas pu être créé).
+        if self.decoder.as_ref().is_some_and(|d| d.codec != codec || d.hw() != p.hw_decode) {
             self.decoder = None;
         }
         if self.decoder.is_none() {
@@ -188,7 +193,7 @@ impl Receiver {
                 log::warn!("Could not initialize video decoder: FFmpeg d'OBS introuvable");
                 return;
             };
-            match VideoDecoder::open(bin, codec) {
+            match VideoDecoder::open(bin, codec, p.hw_decode) {
                 Ok(d) => self.decoder = Some(d),
                 Err(e) => {
                     log::warn!("Could not initialize video decoder: {e}");

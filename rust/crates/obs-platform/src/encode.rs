@@ -634,15 +634,30 @@ pub struct VideoDecoder {
 }
 
 impl VideoDecoder {
-    pub fn open(bin_dir: &Path, codec: VideoCodec) -> Result<Self, String> {
+    /// `ffmpeg_decode_init` ; `use_hw` : décodage matériel s'il en est un
+    /// pour ce codec (`init_hw_decoder`).
+    pub fn open(bin_dir: &Path, codec: VideoCodec, use_hw: bool) -> Result<Self, String> {
         #[cfg(windows)]
         {
-            imp::Decoder::open(bin_dir, codec.decoder_name()).map(|inner| Self { inner, codec })
+            imp::Decoder::open(bin_dir, codec.decoder_name(), use_hw).map(|inner| Self { inner, codec })
         }
         #[cfg(not(windows))]
         {
-            let _ = bin_dir;
+            let _ = (bin_dir, use_hw);
             Err(format!("décodeur {codec:?} disponible sous Windows seulement"))
+        }
+    }
+
+    /// `ffmpeg_decode::hw` : un périphérique de décodage matériel est en
+    /// place.
+    pub fn hw(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.inner.hw()
+        }
+        #[cfg(not(windows))]
+        {
+            false
         }
     }
 
@@ -816,6 +831,12 @@ mod imp {
         av_frame_get_buffer: avutil => fn(Ptr, c_int) -> c_int;
         av_channel_layout_from_string: avutil => fn(Ptr, *const c_char) -> c_int;
         av_opt_get_int: avutil => fn(Ptr, *const c_char, c_int, *mut i64) -> c_int;
+        av_opt_find: avutil => fn(Ptr, *const c_char, *const c_char, c_int, c_int) -> Ptr;
+        av_hwdevice_ctx_create: avutil => fn(*mut Ptr, c_int, *const c_char, Ptr, c_int) -> c_int;
+        av_hwframe_transfer_data: avutil => fn(Ptr, Ptr, c_int) -> c_int;
+        av_buffer_ref: avutil => fn(Ptr) -> Ptr;
+        av_buffer_unref: avutil => fn(*mut Ptr);
+        avcodec_get_hw_config: avcodec => fn(Ptr, c_int) -> Ptr;
         avcodec_find_encoder_by_name: avcodec => fn(*const c_char) -> Ptr;
         avcodec_alloc_context3: avcodec => fn(Ptr) -> Ptr;
         avcodec_free_context: avcodec => fn(*mut Ptr);
@@ -2419,6 +2440,9 @@ mod imp {
         ctx: Ptr,
         frame: Ptr,
         pkt: Ptr,
+        /// `hw_device_ctx` et `hw_frame` du décodage matériel (nuls sinon).
+        hw_device: Ptr,
+        hw_frame: Ptr,
         /// `convert_pixel_format`, résolu par nom (`av_get_pix_fmt`).
         formats: Vec<(c_int, crate::yuv::Format)>,
     }
@@ -2427,7 +2451,7 @@ mod imp {
     unsafe impl Send for Decoder {}
 
     impl Decoder {
-        pub(super) fn open(dir: &Path, name: &str) -> Result<Self, String> {
+        pub(super) fn open(dir: &Path, name: &str, use_hw: bool) -> Result<Self, String> {
             use crate::yuv::Format as F;
             let a = Api::get(dir)?;
             let n = cstr(name)?;
@@ -2465,15 +2489,24 @@ mod imp {
                 let mut ctx = (a.avcodec_alloc_context3)(codec);
                 // `thread_count = 0` : FFmpeg choisit.
                 let _ = a.opt(ctx, "threads", "0");
+                let mut hw_device = if use_hw { init_hw(&a, codec, ctx) } else { std::ptr::null_mut() };
                 let r = (a.avcodec_open2)(ctx, codec, std::ptr::null_mut());
                 if r < 0 {
                     (a.avcodec_free_context)(&mut ctx);
+                    if !hw_device.is_null() {
+                        (a.av_buffer_unref)(&mut hw_device);
+                    }
                     return Err(a.err("avcodec_open2", r));
                 }
                 let frame = (a.av_frame_alloc)();
                 let pkt = (a.av_packet_alloc)();
-                Ok(Self { a, ctx, frame, pkt, formats })
+                let hw_frame = if hw_device.is_null() { std::ptr::null_mut() } else { (a.av_frame_alloc)() };
+                Ok(Self { a, ctx, frame, pkt, hw_device, hw_frame, formats })
             }
+        }
+
+        pub(super) fn hw(&self) -> bool {
+            !self.hw_device.is_null()
         }
 
         /// `ffmpeg_decode_init` par identifiant de codec (son).
@@ -2495,7 +2528,8 @@ mod imp {
                 }
                 let frame = (a.av_frame_alloc)();
                 let pkt = (a.av_packet_alloc)();
-                Ok(Self { a, ctx, frame, pkt, formats: Vec::new() })
+                let null = std::ptr::null_mut();
+                Ok(Self { a, ctx, frame, pkt, hw_device: null, hw_frame: null, formats: Vec::new() })
             }
         }
 
@@ -2582,10 +2616,12 @@ mod imp {
                 if key {
                     set::<c_int>(self.pkt, PKT_FLAGS, get::<c_int>(self.pkt, PKT_FLAGS) | 1);
                 }
+                let hw = self.hw();
+                let out_frame = if hw { self.hw_frame } else { self.frame };
                 let mut ret = (a.avcodec_send_packet)(self.ctx, self.pkt);
                 (a.av_packet_unref)(self.pkt);
                 if ret == 0 {
-                    ret = (a.avcodec_receive_frame)(self.ctx, self.frame);
+                    ret = (a.avcodec_receive_frame)(self.ctx, out_frame);
                 }
                 let got = ret == 0;
                 if ret == -EAGAIN || ret == AVERROR_EOF {
@@ -2596,6 +2632,12 @@ mod imp {
                 }
                 if !got {
                     return true;
+                }
+                // Image rapatriée du GPU. Comme dans OBS, seuls les plans et
+                // la taille passent : horodatage, plage et couleurs sont lus
+                // dans l'image de destination (non précisés).
+                if hw && (a.av_hwframe_transfer_data)(self.frame, out_frame, 0) < 0 {
+                    return false;
                 }
                 let f = self.frame;
                 let (w, h) = (get::<c_int>(f, FR_WIDTH).max(0) as u32, get::<c_int>(f, FR_HEIGHT).max(0) as u32);
@@ -2673,10 +2715,89 @@ mod imp {
             // SAFETY : objets alloués par open, libérés une fois.
             unsafe {
                 (a.av_packet_free)(&mut self.pkt);
-                (a.av_frame_free)(&mut self.frame);
+                if !self.hw_frame.is_null() {
+                    (a.av_frame_free)(&mut self.hw_frame);
+                }
                 (a.avcodec_free_context)(&mut self.ctx);
+                (a.av_frame_free)(&mut self.frame);
+                if !self.hw_device.is_null() {
+                    (a.av_buffer_unref)(&mut self.hw_device);
+                }
             }
         }
+    }
+
+    /// `hw_priority`
+    const HW_PRIORITY: [c_int; 3] = [7 /* D3D11VA */, 4 /* DXVA2 */, 5 /* QSV */];
+
+    /// Position d'`AVCodecContext::hw_device_ctx` : le pointeur juste avant
+    /// `hwaccel_flags`, suivi d'`extra_hw_frames` (FFmpeg 8), lus dans la
+    /// table d'options (`AVOption::offset`) et vérifiés.
+    ///
+    /// # Safety
+    /// `ctx` : contexte tout juste alloué.
+    unsafe fn hw_device_offset(a: &Api, ctx: Ptr) -> Option<usize> {
+        let offset = |name: &str| -> Option<usize> {
+            let n = cstr(name).ok()?;
+            // SAFETY : recherche dans la classe du contexte ; `offset` suit
+            // `name` et `help`.
+            let o = unsafe { (a.av_opt_find)(ctx, n.as_ptr(), std::ptr::null(), 0, 0) };
+            let v = (!o.is_null()).then(|| unsafe { get::<c_int>(o, 16) })?;
+            usize::try_from(v).ok()
+        };
+        let flags = offset("hwaccel_flags")?;
+        let extra = offset("extra_hw_frames")?;
+        // SAFETY : champs du contexte, à l'intérieur de la structure.
+        let empty = |off: usize| unsafe { get::<Ptr>(ctx, off) }.is_null();
+        (flags >= 16 && flags % 8 == 0 && extra == flags + 4 && empty(flags - 8) && empty(flags - 16))
+            .then_some(flags - 8)
+    }
+
+    /// `has_hw_type`
+    ///
+    /// # Safety
+    /// `codec` : décodeur de FFmpeg.
+    unsafe fn has_hw_type(a: &Api, codec: Ptr, kind: c_int) -> bool {
+        for i in 0.. {
+            // SAFETY : configurations du décodeur, `AVCodecHWConfig`
+            // (pix_fmt, methods, device_type).
+            let config = unsafe { (a.avcodec_get_hw_config)(codec, i) };
+            if config.is_null() {
+                break;
+            }
+            // AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX
+            if unsafe { get::<c_int>(config, 4) } & 1 != 0 && unsafe { get::<c_int>(config, 8) } == kind {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `init_hw_decoder` : le premier périphérique de `hw_priority` créé
+    /// est confié au contexte ; nul s'il n'y en a pas.
+    ///
+    /// # Safety
+    /// `ctx` : contexte du décodeur `codec`, pas encore ouvert.
+    unsafe fn init_hw(a: &Api, codec: Ptr, ctx: Ptr) -> Ptr {
+        // SAFETY : garanti par l'appelant.
+        let Some(off) = (unsafe { hw_device_offset(a, ctx) }) else {
+            log::warn!("décodage matériel : disposition d'AVCodecContext inattendue");
+            return std::ptr::null_mut();
+        };
+        for kind in HW_PRIORITY {
+            // SAFETY : garanti par l'appelant.
+            if unsafe { has_hw_type(a, codec, kind) } {
+                let mut hw: Ptr = std::ptr::null_mut();
+                // SAFETY : création d'un périphérique, référence confiée au
+                // contexte (libérée avec lui).
+                if unsafe { (a.av_hwdevice_ctx_create)(&mut hw, kind, std::ptr::null(), std::ptr::null_mut(), 0) } == 0
+                {
+                    unsafe { set::<Ptr>(ctx, off, (a.av_buffer_ref)(hw)) };
+                    return hw;
+                }
+            }
+        }
+        std::ptr::null_mut()
     }
 }
 
@@ -2726,7 +2847,7 @@ mod tests {
             .expect("ffmpeg");
         let _ = std::fs::remove_file(&tmp);
         assert_eq!(raw.stdout.len(), 64 * 48 * 2);
-        let mut d = VideoDecoder::open(&dir, VideoCodec::Mjpeg).expect("décodeur");
+        let mut d = VideoDecoder::open(&dir, VideoCodec::Mjpeg, false).expect("décodeur");
         let mut seen = None;
         assert!(d.decode(&jpg.stdout, 7, |v| {
             let mut planes = Vec::new();
@@ -2740,6 +2861,68 @@ mod tests {
         let (format, w, h, full, pts, planes) = seen.expect("une image");
         assert_eq!((format, w, h, full, pts), (Some(crate::yuv::Format::I422), 64, 48, true, 7));
         assert!(planes == raw.stdout, "plans différents de ceux de ffmpeg");
+    }
+
+    /// Décodage matériel (`init_hw_decoder`) d'un flux H.264 de x264 :
+    /// images NV12 rapatriées du GPU identiques au décodage logiciel de
+    /// ffmpeg ; horodatage et couleurs non transmis, comme dans OBS.
+    #[test]
+    fn decodeur_materiel_h264() {
+        let (Some(dir), Some(ff)) = (bin(), ffmpeg_exe()) else { return };
+        let (w, h, n) = (128usize, 96usize, 60usize);
+        let es = std::process::Command::new(&ff)
+            .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=128x96:rate=30"])
+            .args(["-frames:v", "60", "-c:v", "libx264", "-bf", "0", "-x264-params", "aud=1:keyint=15"])
+            .args(["-pix_fmt", "yuv420p", "-f", "h264", "-"])
+            .output()
+            .expect("ffmpeg");
+        assert!(es.status.success() && !es.stdout.is_empty());
+        let tmp = std::env::temp_dir().join(format!("obs-rs-hw-{}.h264", std::process::id()));
+        std::fs::write(&tmp, &es.stdout).unwrap();
+        let raw = std::process::Command::new(&ff)
+            .args(["-hide_banner", "-loglevel", "error", "-i"])
+            .arg(&tmp)
+            .args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])
+            .output()
+            .expect("ffmpeg");
+        let _ = std::fs::remove_file(&tmp);
+        let size = w * h * 3 / 2;
+        assert_eq!(raw.stdout.len(), size * n);
+        let mut d = VideoDecoder::open(&dir, VideoCodec::H264, true).expect("décodeur");
+        if !d.hw() {
+            eprintln!("pas de décodage matériel H.264 : test sauté");
+            return;
+        }
+        // Unités d'accès, chacune ouverte par son délimiteur (00 00 00 01 09).
+        let s = &es.stdout;
+        let mut starts: Vec<usize> =
+            (0..s.len().saturating_sub(4)).filter(|&i| s[i..i + 5] == [0, 0, 0, 1, 9]).collect();
+        starts.push(s.len());
+        assert_eq!(starts.len(), n + 1);
+        let mut frames = Vec::new();
+        for (i, au) in starts.windows(2).enumerate() {
+            assert!(d.decode(&s[au[0]..au[1]], i as i64, |v| {
+                assert_eq!((v.format, v.width, v.height), (Some(crate::yuv::Format::Nv12), w as u32, h as u32));
+                assert_eq!((v.pts, v.full_range, v.trc), (i64::MIN, false, crate::yuv::Trc::Default));
+                let mut img = Vec::new();
+                for r in 0..h {
+                    img.extend_from_slice(&v.planes.data[0][r * v.planes.linesize[0]..][..w]);
+                }
+                for r in 0..h / 2 {
+                    img.extend_from_slice(&v.planes.data[1][r * v.planes.linesize[1]..][..w]);
+                }
+                frames.push(img);
+            }));
+        }
+        // Décodage parallèle par images (`thread_count = 0`) : les
+        // premières sortent avec un retard d'autant d'images que de fils.
+        assert!(!frames.is_empty(), "aucune image décodée");
+        for (k, img) in frames.iter().enumerate() {
+            let r = &raw.stdout[k * size..][..size];
+            let (y, u, v) = (&r[..w * h], &r[w * h..w * h * 5 / 4], &r[w * h * 5 / 4..]);
+            let uv: Vec<u8> = u.iter().zip(v).flat_map(|(a, b)| [*a, *b]).collect();
+            assert!(img[..w * h] == *y && img[w * h..] == uv[..], "image {k} différente du décodage logiciel");
+        }
     }
 
     /// Du son AC-3 trame par trame : mêmes échantillons, à la valeur
