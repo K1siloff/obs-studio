@@ -2197,6 +2197,21 @@ impl App {
                         }
                         true
                     }
+                    // `proc_get_transition` de Transition Table.
+                    (LProc::Core, "get_transition_table_transition") => {
+                        if let Some(cd) = cd {
+                            let s = |k: &str| match cd.get(k) {
+                                Some(CdVal::Str(Some(v))) => Some(v),
+                                _ => None,
+                            };
+                            let canvas = s("canvas").unwrap_or_else(|| crate::transition_table::MAIN.to_owned());
+                            let (from, to) = (s("from_scene").unwrap_or_default(), s("to_scene").unwrap_or_default());
+                            let (t, ms) = self.transition_table_get(&canvas, &from, &to);
+                            cd.set("transition", CdVal::Str(Some(t)));
+                            cd.set("duration", CdVal::Int(i64::from(ms)));
+                        }
+                        true
+                    }
                     // `javascript_event` d'une source navigateur.
                     (LProc::Source(uuid), "javascript_event") => {
                         let is_browser = self

@@ -123,6 +123,7 @@ mod subtitles;
 mod switch;
 mod theme;
 mod themes;
+mod transition_table;
 mod transitions_dock;
 mod tray;
 #[cfg(test)]
@@ -451,6 +452,8 @@ struct App {
     switcher: scene_switcher::Switcher,
     /// Outils > Minuteur de sortie.
     output_timer: output_timer::OutputTimer,
+    /// Outils > Table des transitions (Transition Table d'Exeldro).
+    ttable: transition_table::TransitionTable,
     switcher_dialog: Option<scene_switcher::Dialog>,
     /// Outils > Sous-titres (expérimental).
     captions: captions::Captions,
@@ -839,6 +842,7 @@ impl App {
             browser_dialog: None,
             switcher: scene_switcher::Switcher::default(),
             output_timer: output_timer::OutputTimer::new(output_timer::Settings::default()),
+            ttable: Default::default(),
             switcher_dialog: None,
             captions: captions::Captions::default(),
             captions_dialog: None,
@@ -1101,6 +1105,7 @@ impl App {
         self.load_captions();
         self.load_scene_switcher();
         self.load_output_timer();
+        self.load_transition_table();
         // `obs_frontend_add_preload_callback` des scripts, puis événements
         // de fin de chargement.
         self.scripts_collection_loaded();
@@ -1673,6 +1678,7 @@ impl eframe::App for App {
             self.follow_game_audio();
         }
         self.follow_clone_audio();
+        self.transition_table_tick();
         let decay = self.profile.as_ref().map_or(DECAY_FAST, |p| p.meter_decay);
         self.follow_program_mix();
         self.audio_activity();
@@ -1918,6 +1924,7 @@ impl eframe::App for App {
         self.captions_window(&ctx);
         self.scene_switcher_window(&ctx);
         self.output_timer_window(&ctx);
+        self.transition_table_window(&ctx);
         self.scripts_window(&ctx);
         self.ws_dialog_window(&ctx);
         // Pages des docks Internet : cachées si leur bloc n'est plus dessiné.

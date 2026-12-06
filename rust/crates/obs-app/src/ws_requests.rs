@@ -1144,6 +1144,35 @@ impl App {
         let vendor = req.string("vendorName")?;
         let kind = req.string("requestType")?;
         let data = if req.contains("requestData") { req.opt_object("requestData", true)? } else { Map::new() };
+        // Transition Table (`obs_module_post_load`) : `get_transition`,
+        // `set_transition`, `get_table`.
+        if vendor == crate::transition_table::MODULE {
+            let d = Data::from_json(&Value::Object(data.clone()).to_string()).unwrap_or_default();
+            let resp = match kind.as_str() {
+                "get_transition" => {
+                    let (t, ms) = self.transition_table_get(
+                        d.get_string("canvas"),
+                        d.get_string("from_scene"),
+                        d.get_string("to_scene"),
+                    );
+                    json!({"transition": t, "duration": ms, "success": true})
+                }
+                // Appliqué au prochain changement de scène, comme le module.
+                "set_transition" => match crate::transition_table::vendor_set(&mut self.ttable.stored.table, &d) {
+                    Ok(()) => {
+                        self.save_transition_table();
+                        json!({"success": true})
+                    }
+                    Err(e) => json!({"error": e, "success": false}),
+                },
+                "get_table" => json!({
+                    "success": true,
+                    "transitions": crate::transition_table::table_json(&self.ttable.stored.table),
+                }),
+                _ => return Err(Reply::err(status::RESOURCE_NOT_FOUND, "No request was found by that name.")),
+            };
+            return Ok(Reply::data(json!({"vendorName": vendor, "requestType": kind, "responseData": resp})));
+        }
         let browser = vendor == "obs-browser" && crate::browser_source::init_config(self.dir.as_deref()).is_some();
         if !browser && vendor != "move" {
             return Err(Reply::err(status::RESOURCE_NOT_FOUND, "No vendor was found by that name."));

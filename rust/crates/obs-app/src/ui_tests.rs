@@ -10121,6 +10121,102 @@ fn filtre_move_directshow_reel() {
     crate::move_filter_app::TEST_CAMERA.with(|c| *c.borrow_mut() = None);
 }
 
+/// Table des transitions dans l'application : les entrées posées deviennent
+/// les transitions forcées des scènes d'après la scène actuelle (et le
+/// changement de scène joue la bonne), rangées dans la collection, suivies
+/// au renommage ; raccourcis « activer » / « désactiver » ; requêtes du
+/// vendeur WebSocket ; fenêtre Outils.
+#[test]
+fn table_des_transitions_reelle() {
+    use crate::transition_table as tt;
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let video = crate::video::Video::new(None);
+    let gpu = video.is_some();
+    h.state_mut().video = video;
+    h.run_steps(3);
+    let private = |h: &Harness<'static, App>, scene: &str| {
+        let l = h.state().loaded.as_ref().unwrap();
+        let p = &l.scene(scene).unwrap().0.private_settings;
+        (p.get_string("transition").to_owned(), p.get_int("transition_duration"))
+    };
+    // Raccourcis du module.
+    let names: Vec<String> = h.state().hotkeys.hotkeys().iter().map(|i| i.name.to_string()).collect();
+    assert!(tt::HOTKEYS.iter().all(|n| names.iter().any(|x| x == n)), "{names:?}");
+    // De A vers B : Fondu 1200 ms ; de n'importe laquelle vers C : Coupure.
+    h.state_mut().transition_table_set(tt::MAIN, "A", "B", "Fondu", 1200);
+    h.state_mut().transition_table_set(tt::MAIN, "N'importe laquelle", "C", "Coupure", 700);
+    h.run_steps(2);
+    assert_eq!(private(&h, "B"), ("Fondu".into(), 1200));
+    assert_eq!(private(&h, "C"), ("Coupure".into(), 700));
+    assert_eq!(private(&h, "A").0, "");
+    // Le changement de scène joue la transition forcée.
+    h.state_mut().pick_scene("B".into());
+    h.run_steps(1);
+    if gpu {
+        let (id, d) = h.state().video.as_ref().unwrap().program_transition().expect("transition en cours");
+        assert_eq!((id.as_str(), d.as_millis()), ("fade_transition", 1200));
+    }
+    h.run_steps(3);
+    // Depuis B : plus rien vers A ni B, toujours Coupure vers C.
+    assert_eq!(private(&h, "B").0, "");
+    assert_eq!(private(&h, "C"), ("Coupure".into(), 700));
+    // Rangée dans la collection.
+    let c = saved(&mut h, &dir);
+    let m = c.data.get_obj("modules").unwrap().get_obj(tt::MODULE).unwrap().clone();
+    assert_eq!(m.get_array("transitions").unwrap().len(), 2);
+    // Renommage de A : la table suit.
+    let a = h.state().loaded.as_ref().unwrap().scene("A").unwrap().0.uuid.clone();
+    h.state_mut().doc.as_mut().unwrap().rename(&a, "Accueil").unwrap();
+    h.state_mut().refresh();
+    let m = h.state().doc.as_ref().unwrap().coll.data.get_obj("modules").unwrap().get_obj(tt::MODULE).unwrap().clone();
+    let froms: Vec<String> =
+        m.get_array("transitions").unwrap().iter().map(|d| d.get_string("from_scene").to_owned()).collect();
+    assert_eq!(froms, ["Accueil", "Any"]);
+    // Désactivée par raccourci : les transitions forcées sont retirées ;
+    // réactivée : recalculées.
+    h.state().hk_queue.lock().unwrap().push(crate::scene_hotkeys::Action::TransitionTable(false));
+    h.run_steps(2);
+    assert_eq!(private(&h, "C").0, "");
+    h.state().hk_queue.lock().unwrap().push(crate::scene_hotkeys::Action::TransitionTable(true));
+    h.run_steps(2);
+    assert_eq!(private(&h, "C").0, "Coupure");
+    // Vendeur WebSocket « transition-table ».
+    let r = h.state_mut().ws_call(
+        "CallVendorRequest",
+        serde_json::json!({"vendorName": "transition-table", "requestType": "get_transition",
+            "requestData": {"canvas": "Main", "from_scene": "B", "to_scene": "C"}}),
+    );
+    assert_eq!(
+        r.data.unwrap()["responseData"],
+        serde_json::json!({"transition": "Coupure", "duration": 700, "success": true})
+    );
+    let r = h.state_mut().ws_call(
+        "CallVendorRequest",
+        serde_json::json!({"vendorName": "transition-table", "requestType": "set_transition",
+            "requestData": {"from_scene": "B", "to_scene": "Accueil", "transition": "Fondu", "duration": 400}}),
+    );
+    assert_eq!(r.data.unwrap()["responseData"]["success"], true);
+    let r = h.state_mut().ws_call(
+        "CallVendorRequest",
+        serde_json::json!({"vendorName": "transition-table", "requestType": "get_table"}),
+    );
+    assert_eq!(r.data.unwrap()["responseData"]["transitions"].as_array().unwrap().len(), 3);
+    // Le module n'applique qu'au prochain changement de scène.
+    assert_eq!(private(&h, "Accueil").0, "");
+    h.state_mut().pick_scene("C".into());
+    h.run_steps(2);
+    h.state_mut().pick_scene("B".into());
+    h.run_steps(2);
+    assert_eq!(private(&h, "Accueil"), ("Fondu".into(), 400));
+    // Fenêtre Outils.
+    h.state_mut().open_transition_table();
+    h.run_steps(4);
+    for label in ["Table des transitions", "Canevas", "Définir", "Matrice", "Exporter", "Importer"] {
+        assert!(h.query_all_by_label_contains(label).next().is_some(), "{label}");
+    }
+}
+
 /// « Source Clone » dans l'application : la cible (hors de toute scène)
 /// est dessinée à l'écran et suit ses changements, réduite par le tampon
 /// vidéo, suivie après un renommage ; elle est montrée avec le clone et

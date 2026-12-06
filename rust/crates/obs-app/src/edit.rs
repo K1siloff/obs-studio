@@ -876,6 +876,11 @@ impl App {
                     self.toggle_output_timer();
                     ui.close();
                 }
+                // `obs_frontend_add_tools_menu_qaction` du module.
+                if ui.button("Table des transitions").clicked() {
+                    self.open_transition_table();
+                    ui.close();
+                }
                 if ui.button("Alertes et widgets").clicked() {
                     self.alerts_ui.open = true;
                     ui.close();
@@ -997,6 +1002,7 @@ impl App {
                 crate::scene_hotkeys::Action::Freeze { filter, op } => {
                     self.freezes.pending.push((filter, op));
                 }
+                crate::scene_hotkeys::Action::TransitionTable(on) => self.set_transition_table_enabled(on),
             }
         }
         if changed {

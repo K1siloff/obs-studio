@@ -2585,6 +2585,12 @@ impl Video {
     }
 
     /// Transition de programme en cours (`0 < t < 1`).
+    /// Type et durée de la transition du programme en cours.
+    #[cfg(test)]
+    pub(crate) fn program_transition(&self) -> Option<(String, std::time::Duration)> {
+        self.program_next.as_ref().map(|(_, r)| (r.id.clone(), r.duration))
+    }
+
     pub fn program_transitioning(&self) -> bool {
         self.program_next.as_ref().is_some_and(|(_, r)| {
             let t = r.time(std::time::Instant::now());

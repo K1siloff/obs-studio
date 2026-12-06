@@ -1010,6 +1010,23 @@ impl Doc {
                 }
             });
         }
+        // `source_rename` de Transition Table : la scène renommée dans les
+        // clés de son canevas.
+        if let Some(modules) = self.coll.data.get_obj("modules").cloned()
+            && modules.get_obj(crate::transition_table::MODULE).is_some()
+            && let Some(src) = self.source_by_uuid(uuid).filter(|s| s.is_scene() || s.is_group())
+        {
+            let canvas = match src.canvas_uuid {
+                Some(cu) => self.coll.canvases().into_iter().find(|c| c.uuid == cu).map(|c| c.name),
+                None => Some(crate::transition_table::MAIN.to_owned()),
+            };
+            let (mut st, _) = crate::transition_table::Stored::load(Some(&modules), &[]);
+            if let Some(c) = canvas
+                && crate::transition_table::rename(&mut st.table, &c, &old, new_name)
+            {
+                self.set_module(crate::transition_table::MODULE, st.to_data());
+            }
+        }
         // `source_clone_save` : la cible d'un « Source Clone » garde son nom.
         let clones: Vec<String> =
             self.coll.sources().into_iter().filter(|s| s.id == crate::source_clone::ID).map(|s| s.uuid).collect();

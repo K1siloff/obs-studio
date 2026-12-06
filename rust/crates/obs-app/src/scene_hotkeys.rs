@@ -63,6 +63,8 @@ pub(crate) enum Action {
     Screenshot(bool),
     /// `ResetStatsHotkey`.
     ResetStats,
+    /// « Transition Table Enable » / « … Disable ».
+    TransitionTable(bool),
     /// Raccourci d'un filtre « Freeze » (`freeze_enable_hotkey`,
     /// `freeze_disable_hotkey`, `freeze_screenshot_hotkey`).
     Freeze { filter: String, op: FreezeOp },
@@ -356,7 +358,7 @@ impl Drop for SourceHotkeys {
 
 pub(crate) type Queue = Arc<Mutex<Vec<Action>>>;
 
-fn push(q: &Queue, a: Action) {
+pub(crate) fn push(q: &Queue, a: Action) {
     q.lock().unwrap_or_else(|e| e.into_inner()).push(a);
 }
 
