@@ -204,6 +204,10 @@ impl App {
                     // `move_source_changed` : la transformation de l'élément
                     // choisi est reprise.
                     self.move_pending.clicks.push((f.clone(), "transform_get".to_owned()));
+                } else if k == "setting_name" {
+                    // `move_value_setting_changed` : la valeur du réglage
+                    // choisi est reprise.
+                    self.move_pending.clicks.push((f.clone(), "setting_refresh".to_owned()));
                 }
             }
         }
@@ -323,6 +327,7 @@ impl App {
             }),
             move_filters: Vec::new(),
             move_target: None,
+            move_value: None,
         };
         let mut ctx_props = ctx_props;
         if let (Some(f), Ok(l)) = (&selected, &self.loaded)
@@ -331,6 +336,12 @@ impl App {
             let (moves, target) = crate::move_filter::props_lists(l, &d.uuid, f.settings.get_string("source"));
             ctx_props.move_filters = moves;
             ctx_props.move_target = target;
+        }
+        if let (Some(f), Ok(l)) = (&selected, &self.loaded)
+            && (f.id == crate::move_filter::VALUE_ID || f.id == crate::move_filter::AUDIO_VALUE_ID)
+        {
+            ctx_props.move_filters = crate::move_filter::props_lists(l, &d.uuid, "").0;
+            ctx_props.move_value = Some(std::sync::Arc::new(crate::move_filter_app::value_ctx(src, f, ctx_props.base)));
         }
         // Filtre d'un script : `get_properties` du script, qui écrit
         // lui-même ses réglages.

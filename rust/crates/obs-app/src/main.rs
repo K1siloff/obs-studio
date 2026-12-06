@@ -1160,14 +1160,20 @@ impl App {
         let Ok(l) = &self.loaded else { return };
         self.scene_hk.retain(|h| l.scenes.iter().any(|(s, _)| s.uuid == h.uuid));
         // Diaporamas et médias : leurs raccourcis vivent avec la source.
+        // Et toute source qui porte un filtre de Move (`move_filter_update`
+        // inscrit ses raccourcis sur elle).
+        let moves = |s: &obs_scene::Source| {
+            !matches!(s.id.as_str(), "scene" | "group") && s.filters.iter().any(|f| move_filter::is_ported(&f.id))
+        };
         let shows: Vec<&obs_scene::Source> = l
             .sources
             .iter()
+            .chain(l.globals.iter().map(|(_, g)| g))
             .filter(|s| {
                 matches!(
                     s.id.as_str(),
                     "slideshow" | "ffmpeg_source" | "vlc_source" | "game_capture" | "browser_source"
-                )
+                ) || moves(s)
             })
             .collect();
         self.source_hk.retain(|h| shows.iter().any(|s| s.uuid == h.uuid));
@@ -1186,7 +1192,10 @@ impl App {
                 None if s.id == "browser_source" => {
                     self.source_hk.push(scene_hotkeys::SourceHotkeys::browser(&self.hotkeys, &self.hk_queue, s))
                 }
-                None => self.source_hk.push(scene_hotkeys::SourceHotkeys::media(&self.hotkeys, &self.hk_queue, s)),
+                None if s.id == "ffmpeg_source" => {
+                    self.source_hk.push(scene_hotkeys::SourceHotkeys::media(&self.hotkeys, &self.hk_queue, s))
+                }
+                None => self.source_hk.push(scene_hotkeys::SourceHotkeys::plain(&self.hotkeys, &self.hk_queue, s)),
             }
         }
         let names = |u: &str| l.source(u).map(|s| s.name.clone());

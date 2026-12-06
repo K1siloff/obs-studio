@@ -6,7 +6,7 @@
 use crate::App;
 use crate::doc::Doc;
 use crate::model::Loaded;
-use crate::move_filter::{self as mf, Event, MediaCmd, MediaState, Order, World};
+use crate::move_filter::{self as mf, Event, MediaCmd, MediaState, Order, ValueTarget, World};
 use crate::video::Video;
 use obs_data::Data;
 use obs_scene::{Canvas, Scene, SceneItem, Source};
@@ -21,7 +21,64 @@ pub(crate) struct AppWorld<'a> {
     pub changed: bool,
 }
 
+/// Source `src` (`filter` : `None`) ou l'un de ses filtres, vue par « Move
+/// Value » : réglages avec leurs valeurs par défaut, propriétés si
+/// `props`.
+pub(crate) fn value_target(src: &Source, filter: Option<&Source>, base: (u32, u32), props: bool) -> ValueTarget {
+    const AUDIO: u32 = 1 << 1;
+    match filter {
+        None => {
+            let built = props.then(|| crate::props::build(&src.versioned_id, &src.settings, base)).flatten();
+            let (props, settings) = match built {
+                Some((p, eff)) => (Some(p), eff),
+                None => (None, crate::props::effective(&src.versioned_id, &src.settings, base)),
+            };
+            let input = !matches!(src.id.as_str(), "scene" | "group");
+            let flags = crate::ws_requests::output_flags(&src.versioned_id);
+            ValueTarget {
+                id: src.id.clone(),
+                settings,
+                props,
+                audio_input: input && flags & AUDIO != 0,
+                volume: src.volume,
+                balance: src.balance,
+            }
+        }
+        Some(f) => {
+            let ty = crate::doc::filter_type(f);
+            let ctx = crate::props_filters::Ctx { base, ..Default::default() };
+            let built = props.then(|| crate::props_filters::build(ty, &f.settings, &ctx)).flatten();
+            let (props, settings) = match built {
+                Some((p, eff)) => (Some(p), eff),
+                None => {
+                    let mut s = f.settings.clone();
+                    crate::props_filters::defaults(ty, &mut s);
+                    (None, s)
+                }
+            };
+            ValueTarget { id: f.id.clone(), settings, props, audio_input: false, volume: f.volume, balance: f.balance }
+        }
+    }
+}
+
+/// Ce que montrent les propriétés du filtre « Move Value » `f` posé sur
+/// `src` : ses filtres, et la cible d'après le nom choisi (le filtre de ce
+/// nom, sinon la source).
+pub(crate) fn value_ctx(src: &Source, f: &Source, base: (u32, u32)) -> mf::ValueCtx {
+    let name = f.settings.get_string("filter");
+    let target = match src.filters.iter().find(|x| x.name == name) {
+        Some(x) if x.uuid == f.uuid => None,
+        found => Some(value_target(src, found, base, true)),
+    };
+    mf::ValueCtx { filters: src.filters.iter().map(|x| x.name.clone()).collect(), target }
+}
+
 impl AppWorld<'_> {
+    fn base_size(&self) -> (u32, u32) {
+        let c = if self.changed { self.doc.base() } else { self.l.base };
+        (c.width, c.height)
+    }
+
     fn sources(&self) -> Vec<Source> {
         let mut v = self.doc.coll.sources();
         v.extend(self.doc.coll.groups());
@@ -164,6 +221,26 @@ impl World for AppWorld<'_> {
             MediaCmd::SetTime(ms) => v.media_set_time(uuid, ms),
         }
     }
+
+    fn value_target(&self, parent: &str, filter: Option<&str>, props: bool) -> Option<ValueTarget> {
+        let src = self.src(parent)?;
+        let f = match filter {
+            Some(u) => Some(src.filters.iter().find(|x| x.uuid == u)?),
+            None => None,
+        };
+        Some(value_target(&src, f, self.base_size(), props))
+    }
+
+    fn edit_value_target(&mut self, parent: &str, filter: Option<&str>, f: &mut dyn FnMut(&mut Data)) {
+        self.changed |= match filter {
+            Some(u) => self.doc.edit_filter_quiet(parent, u, |d| f(d)),
+            None => self.doc.edit_source_quiet(parent, |s| f(&mut s.settings)),
+        };
+    }
+
+    fn set_balance(&mut self, uuid: &str, balance: f32) {
+        self.changed |= self.doc.edit_source_quiet(uuid, |s| s.balance = balance);
+    }
 }
 
 /// Ce qui attend le prochain passage des filtres.
@@ -208,12 +285,12 @@ impl App {
         self.with_moves(|m, w| m.sync(w, &list));
     }
 
-    /// Raccourcis des filtres de Move de chaque scène et groupe.
+    /// Raccourcis des filtres de Move de chaque scène, groupe et source.
     pub(crate) fn move_filters_hotkeys(&mut self) {
         let Ok(l) = &self.loaded else { return };
-        for h in &mut self.scene_hk {
-            let list: Vec<(String, String)> = l
-                .source(&h.uuid)
+        let list = |uuid: &str| -> Vec<(String, String)> {
+            l.source(uuid)
+                .or_else(|| l.globals.iter().map(|(_, g)| g).find(|g| g.uuid == uuid))
                 .map(|s| {
                     s.filters
                         .iter()
@@ -221,8 +298,13 @@ impl App {
                         .map(|f| (f.uuid.clone(), f.name.clone()))
                         .collect()
                 })
-                .unwrap_or_default();
-            h.sync_moves(&list);
+                .unwrap_or_default()
+        };
+        for h in &mut self.scene_hk {
+            h.sync_moves(&list(&h.uuid));
+        }
+        for h in &mut self.source_hk {
+            h.sync_moves(&list(&h.uuid));
         }
     }
 

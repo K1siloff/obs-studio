@@ -4,7 +4,9 @@
 //! « Maintenir », paquets UDP) et le filtre « Move Source »
 //! (`move-source-filter.c`) qui fait glisser un élément de la scène du
 //! filtre vers une autre position, taille, rotation, cadre et rognage, et
-//! change en route sa visibilité, son ordre, son média et son son.
+//! change en route sa visibilité, son ordre, son média et son son ; « Move
+//! Value » (`move-value-filter.c`, dans [`value`]) qui fait glisser un
+//! réglage d'une source ou d'un filtre.
 //!
 //! Les filtres agissent sur la collection par [`World`] : l'application
 //! le fournit, les tests aussi.
@@ -18,6 +20,10 @@ use std::sync::{Arc, mpsc};
 
 pub const SOURCE_ID: &str = "move_source_filter";
 pub const SOURCE_NAME: &str = "Move Source";
+
+mod value;
+mod value_fmt;
+pub use value::{AUDIO_VALUE_ID, MoveValue, VALUE_ID, VALUE_NAME, ValueCtx, value_defaults, value_properties};
 
 /// `is_move_filter`
 pub fn is_move_filter(id: &str) -> bool {
@@ -36,7 +42,7 @@ pub fn is_move_filter(id: &str) -> bool {
 /// Filtres de Move réécrits ici (les autres restent inertes, sans
 /// raccourci ni bouton).
 pub fn is_ported(id: &str) -> bool {
-    id == SOURCE_ID
+    id == SOURCE_ID || value::is_value_filter(id)
 }
 
 const PLUGIN_INFO: &str = "<a href=\"https://obsproject.com/forum/resources/move-transition.913/\">Move Transition</a> (3.2.2) by <a href=\"https://www.exeldro.com\">Exeldro</a>";
@@ -151,6 +157,28 @@ pub trait World {
     fn media_state(&self, uuid: &str) -> MediaState;
     fn media_duration(&self, uuid: &str) -> i64;
     fn media(&mut self, uuid: &str, cmd: MediaCmd);
+    /// Source `parent` (`filter` : `None`) ou l'un de ses filtres, vue par
+    /// « Move Value » ; `props` : propriétés construites aussi.
+    fn value_target(&self, parent: &str, filter: Option<&str>, props: bool) -> Option<ValueTarget>;
+    /// Réglages de cette source ou de ce filtre modifiés puis appliqués
+    /// (`obs_source_update`), sans étape d'annulation.
+    fn edit_value_target(&mut self, parent: &str, filter: Option<&str>, f: &mut dyn FnMut(&mut Data));
+    fn set_balance(&mut self, uuid: &str, balance: f32);
+}
+
+/// Source ou filtre dont « Move Value » fait glisser un réglage.
+#[derive(Clone, Debug, Default)]
+pub struct ValueTarget {
+    /// Identifiant sans version.
+    pub id: String,
+    /// Réglages avec leurs valeurs par défaut (`obs_source_get_settings`).
+    pub settings: Data,
+    /// Propriétés, rappels appliqués (`obs_source_properties`).
+    pub props: Option<Properties>,
+    /// Entrée avec du son : volume et balance proposés.
+    pub audio_input: bool,
+    pub volume: f32,
+    pub balance: f32,
 }
 
 /// Ce qui arrive à un filtre ou à la source qu'il vise.
@@ -571,6 +599,7 @@ pub fn relative_settings(s: &mut Data, bounds: Option<bool>) {
 #[derive(Clone, Debug)]
 pub enum Kind {
     Source(Box<MoveSource>),
+    Value(Box<MoveValue>),
 }
 
 /// Un filtre de Move de la collection.
@@ -657,7 +686,7 @@ impl MoveFilters {
     pub fn sync(&mut self, w: &mut dyn World, filters: &[(String, Source)]) {
         self.list.retain(|f| filters.iter().any(|(p, s)| p == &f.parent && s.uuid == f.uuid));
         for (parent, f) in filters {
-            if f.id != SOURCE_ID {
+            if !is_ported(&f.id) {
                 continue;
             }
             match self.idx(&f.uuid) {
@@ -670,6 +699,7 @@ impl MoveFilters {
                     }
                 }
                 None => {
+                    let value = f.id != SOURCE_ID;
                     self.list.push(Inst {
                         uuid: f.uuid.clone(),
                         parent: parent.clone(),
@@ -677,10 +707,15 @@ impl MoveFilters {
                         // `enabled` part faux (`bzalloc`) : le premier tick voit le
                         // filtre s'activer.
                         base: Base { filter_name: f.name.clone(), ..Base::default() },
-                        kind: Kind::Source(Box::default()),
+                        kind: if value { Kind::Value(Box::default()) } else { Kind::Source(Box::default()) },
                     });
                     let i = self.list.len() - 1;
                     self.update(w, i);
+                    if value {
+                        // `move_value_create` puis `load` : `update` deux fois.
+                        self.update(w, i);
+                        continue;
+                    }
                     // `move_source_load` : texte de la transformation.
                     let bounds = self.target_bounds(w, i);
                     let mut s = self.list[i].settings.clone();
@@ -718,7 +753,10 @@ impl MoveFilters {
     /// Réglages avec leurs valeurs par défaut.
     fn eff(&self, i: usize) -> Data {
         let mut s = self.list[i].settings.clone();
-        source_defaults(&mut s);
+        match self.list[i].kind {
+            Kind::Source(_) => source_defaults(&mut s),
+            Kind::Value(_) => value_defaults(&mut s),
+        }
         s
     }
 
@@ -726,7 +764,7 @@ impl MoveFilters {
     /// (`find_sceneitem`) ; oublié s'il a disparu (`item_remove`).
     fn target(&mut self, w: &dyn World, i: usize) -> Option<(Canvas, SceneItem, Source)> {
         let parent = self.list[i].parent.clone();
-        let Kind::Source(ms) = &mut self.list[i].kind;
+        let Kind::Source(ms) = &mut self.list[i].kind else { return None };
         let (canvas, items) = w.scene(&parent)?;
         if let Some(id) = ms.item {
             if let Some((it, s)) = items.iter().find(|(it, _)| it.id == id) {
@@ -788,6 +826,7 @@ impl MoveFilters {
     pub fn start(&mut self, w: &mut dyn World, i: usize) {
         match self.list[i].kind {
             Kind::Source(_) => self.source_start(w, i),
+            Kind::Value(_) => self.value_start(w, i),
         }
     }
 
@@ -1049,6 +1088,7 @@ impl MoveFilters {
             let parent = self.list[i].parent.clone();
             let target = || match &self.list[i].kind {
                 Kind::Source(ms) => ms.source_name.clone().unwrap_or_default(),
+                Kind::Value(_) => String::new(),
             };
             let target_uuid = w.source_named(&target()).map(|s| s.uuid);
             let trig = match e {
@@ -1083,6 +1123,9 @@ impl MoveFilters {
         match key {
             "move_source_start" | "move_filter_start" => self.start(w, i),
             "transform_get" => self.get_transform(w, i),
+            "value_get" => self.value_get(w, i),
+            "values_get" => self.value_get_all(w, i),
+            "setting_refresh" => self.value_setting_refresh(w, i),
             "switch_to_relative" => {
                 let bounds = self.target_bounds(w, i);
                 let mut s = self.list[i].settings.clone();
@@ -1126,6 +1169,7 @@ impl MoveFilters {
         for i in 0..self.list.len() {
             match self.list[i].kind {
                 Kind::Source(_) => self.source_tick(w, i, seconds),
+                Kind::Value(_) => self.value_tick(w, i, seconds),
             }
         }
     }
@@ -1134,6 +1178,7 @@ impl MoveFilters {
     fn update(&mut self, w: &mut dyn World, i: usize) {
         match self.list[i].kind {
             Kind::Source(_) => self.source_update(w, i),
+            Kind::Value(_) => self.value_update(w, i),
         }
     }
 
@@ -1144,7 +1189,7 @@ impl MoveFilters {
         let mut s = self.eff(i);
         let name = s.get_string("source").to_owned();
         {
-            let Kind::Source(ms) = &mut self.list[i].kind;
+            let Kind::Source(ms) = &mut self.list[i].kind else { return };
             if ms.source_name.as_deref() != Some(name.as_str()) {
                 // `move_source_source_changed` : le nom n'est gardé que si
                 // la source existe.
@@ -1198,7 +1243,7 @@ impl MoveFilters {
             let (p, u) = (self.list[i].parent.clone(), self.list[i].uuid.clone());
             w.set_filter_settings(&p, &u, &user);
         }
-        let Kind::Source(ms) = &mut self.list[i].kind;
+        let Kind::Source(ms) = &mut self.list[i].kind else { return };
         ms.change_visibility = s.get_int("change_visibility");
         ms.curve = s.get_double("curve_match") as f32;
         ms.transform = s.get_bool("transform");
@@ -1220,7 +1265,7 @@ impl MoveFilters {
     /// Ordre changé (`CHANGE_ORDER_*`).
     fn change_order(&mut self, w: &mut dyn World, i: usize) {
         let parent = self.list[i].parent.clone();
-        let Kind::Source(ms) = &self.list[i].kind;
+        let Kind::Source(ms) = &self.list[i].kind else { return };
         let (Some(id), co, op) = (ms.item, ms.change_order, ms.order_position) else { return };
         if co & ORDER_RELATIVE != 0 && op != 0 {
             let step = if op > 0 { Order::Up } else { Order::Down };
@@ -1279,12 +1324,13 @@ impl MoveFilters {
         let parent = self.list[i].parent.clone();
         let co = match &self.list[i].kind {
             Kind::Source(ms) => ms.change_order,
+            Kind::Value(_) => return,
         };
         if co & ORDER_START != 0 {
             self.change_order(w, i);
         }
         let reverse = self.list[i].base.reverse;
-        let Kind::Source(ms) = &mut self.list[i].kind;
+        let Kind::Source(ms) = &mut self.list[i].kind else { return };
         let cv = ms.change_visibility;
         if matches!(cv, VIS_SHOW_START | VIS_SHOW_START_END | VIS_TOGGLE) && !it.visible {
             w.set_visible(&parent, it.id, true);
@@ -1318,11 +1364,11 @@ impl MoveFilters {
             ms.canvas_width = canvas.width;
             ms.canvas_height = canvas.height;
             let s = self.eff(i);
-            let Kind::Source(ms) = &mut self.list[i].kind;
+            let Kind::Source(ms) = &mut self.list[i].kind else { return };
             ms.calc_relative_to(&s);
             ms.audio_fade_from = w.source(&src.uuid).map_or(1.0, |s| s.volume);
         }
-        let Kind::Source(ms) = &mut self.list[i].kind;
+        let Kind::Source(ms) = &mut self.list[i].kind else { return };
         ms.midpoint = false;
     }
 
@@ -1331,7 +1377,7 @@ impl MoveFilters {
         self.ended(w, i);
         let parent = self.list[i].parent.clone();
         let Some((_, it, src)) = self.target(w, i) else { return };
-        let Kind::Source(ms) = &self.list[i].kind;
+        let Kind::Source(ms) = &self.list[i].kind else { return };
         let ms = ms.clone();
         match ms.change_visibility {
             VIS_HIDE_END | VIS_SHOW_START_END => w.set_visible(&parent, it.id, false),
@@ -1360,7 +1406,7 @@ impl MoveFilters {
             self.list[i].base.moving = false;
             return;
         };
-        let Kind::Source(ms) = &mut self.list[i].kind;
+        let Kind::Source(ms) = &mut self.list[i].kind else { return };
         if !ms.midpoint && t >= 0.5 {
             ms.midpoint = true;
             match ms.change_visibility {
@@ -1380,7 +1426,7 @@ impl MoveFilters {
                 w.set_muted(&src.uuid, false);
             }
         }
-        let Kind::Source(ms) = &self.list[i].kind;
+        let Kind::Source(ms) = &self.list[i].kind else { return };
         let ms = ms.clone();
         let ot = t.clamp(0.0, 1.0);
         if ms.audio_fade {
@@ -1532,7 +1578,8 @@ fn udp_visibility(props: &mut Properties, s: &Data, trigger: &str, port: &str, p
 }
 
 /// Déclencheurs de départ : tous ; `stop` : ceux d'arrêt (sans « Load »).
-fn add_triggers(p: &mut obs_properties::Property, stop: bool) {
+/// `source` : ceux de la source visée et de son média aussi.
+fn add_triggers(p: &mut obs_properties::Property, stop: bool, source: bool) {
     let none = if stop {
         "Aucun : arrêt seulement à la fin du mouvement ou quand ce filtre est désactivé"
     } else {
@@ -1545,6 +1592,8 @@ fn add_triggers(p: &mut obs_properties::Property, stop: bool) {
         ("Affichage : quand ce filtre est affiché n'importe où", TRIGGER_SHOW),
         ("Masquage : quand ce filtre n'est plus affiché nulle part", TRIGGER_HIDE),
         ("Activer : quand l'œil devant ce filtre est activé", TRIGGER_ENABLE),
+    ];
+    let sources = [
         ("Activation de la source : quand la source devient visible dans le rendu final", TRIGGER_SOURCE_ACTIVATE),
         (
             "Désactivation de la source : quand la source cesse d'être visible dans le rendu final",
@@ -1555,6 +1604,9 @@ fn add_triggers(p: &mut obs_properties::Property, stop: bool) {
         ("Média démarré : quand le média de la source commence", TRIGGER_MEDIA_STARTED),
         ("Média terminé : quand la lecture du média de la source se termine", TRIGGER_MEDIA_ENDED),
     ];
+    if source {
+        list.extend(sources);
+    }
     if !stop {
         list.push(("Chargement : quand ce filtre est chargé ou modifié", TRIGGER_LOAD));
     }
@@ -1715,7 +1767,7 @@ pub fn source_properties(ctx: &PropsCtx) -> Properties {
     let mut g = Properties::new();
     g.add_bool("enabled_match_moving", "Filtre activé seulement pendant le mouvement");
     if let Some(p) = g.add_list("start_trigger", "Déclencheur de départ", ComboType::List, ComboFormat::Int) {
-        add_triggers(p, false);
+        add_triggers(p, false, true);
         p.set_modified_callback(|props, _, s| {
             udp_visibility(props, s, "start_trigger", "start_trigger_udp_port", "start_trigger_udp_packet")
         });
@@ -1724,7 +1776,7 @@ pub fn source_properties(ctx: &PropsCtx) -> Properties {
     ppts.add_int("start_trigger_udp_port", "Port UDP", 1, 65535, 1);
     ppts.add_text("start_trigger_udp_packet", "Paquet UDP", TextType::Default);
     if let Some(p) = g.add_list("stop_trigger", "Déclencheur d'arrêt", ComboType::List, ComboFormat::Int) {
-        add_triggers(p, true);
+        add_triggers(p, true, true);
         p.set_modified_callback(|props, _, s| {
             udp_visibility(props, s, "stop_trigger", "stop_trigger_udp_port", "stop_trigger_udp_packet")
         });
@@ -1750,6 +1802,65 @@ pub fn source_properties(ctx: &PropsCtx) -> Properties {
     ppts.add_group("actions", "Actions", GroupType::Normal, g);
     ppts.add_text("plugin_info", PLUGIN_INFO, TextType::Info);
     ppts
+}
+
+/// `move_filter_properties` : le bloc commun des filtres de Move (sauf
+/// « Move Source », qui le range dans ses groupes). `moves` : filtres de
+/// Move de la source du filtre.
+fn filter_properties(ppts: &mut Properties, moves: &[String]) {
+    if let Some(p) = ppts.add_int("start_delay", "Délai de départ", 0, 10_000_000, 100) {
+        p.int_set_suffix(Some("ms"));
+    }
+    let mut d = Properties::new();
+    if let Some(p) = d.add_int("duration", "", 0, 10_000_000, 100) {
+        p.int_set_suffix(Some("ms"));
+    }
+    ppts.add_group("custom_duration", "Durée personnalisée", GroupType::Checkable, d);
+    if let Some(p) = ppts.add_int("end_delay", "Délai de fin", 0, 10_000_000, 100) {
+        p.int_set_suffix(Some("ms"));
+    }
+    if let Some(p) = ppts.add_list("easing_match", "Accélération", ComboType::List, ComboFormat::Int) {
+        add_easings(p);
+    }
+    if let Some(p) =
+        ppts.add_list("easing_function_match", "Fonction d'accélération", ComboType::List, ComboFormat::Int)
+    {
+        add_easing_functions(p);
+    }
+    ppts.add_bool("enabled_match_moving", "Filtre activé seulement pendant le mouvement");
+    if let Some(p) = ppts.add_list("start_trigger", "Déclencheur de départ", ComboType::List, ComboFormat::Int) {
+        add_triggers(p, false, false);
+        p.set_modified_callback(|props, _, s| {
+            udp_visibility(props, s, "start_trigger", "start_trigger_udp_port", "start_trigger_udp_packet")
+        });
+    }
+    ppts.add_int("start_trigger_udp_port", "Port UDP", 1, 65535, 1);
+    ppts.add_text("start_trigger_udp_packet", "Paquet UDP", TextType::Default);
+    if let Some(p) = ppts.add_list("stop_trigger", "Déclencheur d'arrêt", ComboType::List, ComboFormat::Int) {
+        add_triggers(p, true, false);
+        p.set_modified_callback(|props, _, s| {
+            udp_visibility(props, s, "stop_trigger", "stop_trigger_udp_port", "stop_trigger_udp_packet")
+        });
+    }
+    ppts.add_int("stop_trigger_udp_port", "Port UDP", 1, 65535, 1);
+    ppts.add_text("stop_trigger_udp_packet", "Paquet UDP", TextType::Default);
+    for (k, label) in [("simultaneous_move", "Mouvement simultané"), ("next_move", "Mouvement suivant")] {
+        if let Some(p) = ppts.add_list(k, label, ComboType::List, ComboFormat::String) {
+            p.list_add_string("Aucun", "");
+            if k == "next_move" {
+                p.list_add_string("Inverser", NEXT_MOVE_REVERSE);
+            }
+            for n in moves {
+                p.list_add_string(n, n);
+            }
+        }
+    }
+    if let Some(p) = ppts.add_list("next_move_on", "Mouvement suivant lancé", ComboType::List, ComboFormat::Int) {
+        p.list_add_int("À la fin du mouvement", NEXT_MOVE_ON_END);
+        p.list_add_int("Par le raccourci", NEXT_MOVE_ON_HOTKEY);
+    }
+    ppts.add_button("move_filter_start", "Démarrer", |_, _| true);
+    ppts.add_text("plugin_info", PLUGIN_INFO, TextType::Info);
 }
 
 #[cfg(test)]

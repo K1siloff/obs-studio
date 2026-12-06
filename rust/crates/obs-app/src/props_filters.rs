@@ -100,12 +100,32 @@ const MOVE_SOURCE: FilterType = FilterType {
     obsolete: false,
 };
 
+/// « Move Value » de Move (`move_filter/value.rs`) : laisse passer l'image
+/// ou le son et fait glisser un réglage de sa source ou d'un autre de ses
+/// filtres. Le filtre audio, sans vidéo, devient asynchrone.
+const MOVE_VALUE: FilterType = FilterType {
+    id: crate::move_filter::VALUE_ID,
+    versioned: crate::move_filter::VALUE_ID,
+    name: crate::move_filter::VALUE_NAME,
+    flags: VIDEO,
+    obsolete: false,
+};
+const MOVE_AUDIO_VALUE: FilterType = FilterType {
+    id: crate::move_filter::AUDIO_VALUE_ID,
+    versioned: crate::move_filter::AUDIO_VALUE_ID,
+    name: crate::move_filter::VALUE_NAME,
+    flags: AUDIO_FILTER,
+    obsolete: false,
+};
+
 /// Filtres d'autres modules qu'une collection peut contenir : reconnus
 /// pour leur nom et leur liste (le filtre shader est rendu et réglable).
 const OTHERS: &[FilterType] = &[
     SHADER,
     MOVE_OVERRIDE,
     MOVE_SOURCE,
+    MOVE_VALUE,
+    MOVE_AUDIO_VALUE,
     FilterType {
         id: "vst_filter",
         versioned: "vst_filter",
@@ -139,7 +159,7 @@ const OTHERS: &[FilterType] = &[
 /// Types de filtres inscrits (`obs_enum_filter_types`) : obs-filters, puis
 /// le filtre shader.
 pub fn registered() -> impl Iterator<Item = &'static FilterType> {
-    TYPES.iter().chain([&SHADER, &MOVE_OVERRIDE, &MOVE_SOURCE])
+    TYPES.iter().chain([&SHADER, &MOVE_OVERRIDE, &MOVE_SOURCE, &MOVE_VALUE, &MOVE_AUDIO_VALUE])
 }
 
 /// Types de filtres inscrits par les scripts chargés (`obs_register_source`
@@ -285,6 +305,8 @@ pub struct Ctx {
     /// Élément visé par un filtre de Move : a un cadre, est un média, a
     /// du son.
     pub move_target: Option<(bool, bool, bool)>,
+    /// Ce que vise un filtre « Move Value ».
+    pub move_value: Option<std::sync::Arc<crate::move_filter::ValueCtx>>,
 }
 
 /// `fill_out_plugins` : relu au plus toutes les 3 s (les propriétés sont
@@ -401,6 +423,7 @@ pub fn defaults(versioned: &str, s: &mut Data) -> bool {
         "shader_filter" => crate::shader_filter::defaults(s),
         crate::move_transition::OVERRIDE_FILTER_ID => crate::move_transition::override_defaults(s),
         crate::move_filter::SOURCE_ID => crate::move_filter::source_defaults(s),
+        crate::move_filter::VALUE_ID | crate::move_filter::AUDIO_VALUE_ID => crate::move_filter::value_defaults(s),
         _ => return false,
     }
     true
@@ -465,6 +488,9 @@ pub fn properties(versioned: &str, s: &Data, ctx: &Ctx) -> Option<Properties> {
             move_filters: ctx.move_filters.clone(),
             target: ctx.move_target,
         }));
+    }
+    if versioned == crate::move_filter::VALUE_ID || versioned == crate::move_filter::AUDIO_VALUE_ID {
+        return Some(crate::move_filter::value_properties(&ctx.move_filters, ctx.move_value.clone()));
     }
     let mut p = Properties::new();
     let v2 = versioned.ends_with("_v2");

@@ -147,6 +147,11 @@ impl World for Fake {
     fn media_duration(&self, _: &str) -> i64 {
         self.duration
     }
+    fn value_target(&self, _: &str, _: Option<&str>, _: bool) -> Option<ValueTarget> {
+        None
+    }
+    fn edit_value_target(&mut self, _: &str, _: Option<&str>, _: &mut dyn FnMut(&mut Data)) {}
+    fn set_balance(&mut self, _: &str, _: f32) {}
     fn media(&mut self, _: &str, cmd: MediaCmd) {
         self.media.push(cmd);
     }

@@ -5009,6 +5009,79 @@ fn filtre_move_source_reel() {
     assert_eq!(h.state().doc.as_ref().unwrap().undo_label().map(str::to_owned), undo, "sans étape d'annulation");
 }
 
+/// Filtre « Move Value » posé sur Carré (une source couleur, pas une
+/// scène) : son raccourci « Teinte », inscrit sur Carré, fait passer sa
+/// couleur du rouge au vert en 10 s, mélangée en lumière linéaire ; le
+/// filtre est activé pendant le mouvement, sans étape d'annulation.
+#[test]
+fn filtre_move_value_reel() {
+    const F: &str = "00000000-0000-4000-8000-000000000912";
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Carré", "uuid": "00000000-0000-4000-8000-000000000901", "id": "color_source",
+        "versioned_id": "color_source_v3", "settings": {"color": 0xFF00_00FFu32, "width": 100, "height": 100},
+        "filters": [{
+            "name": "Teinte", "uuid": F, "id": "move_value_filter", "versioned_id": "move_value_filter",
+            "enabled": false, "settings": {"setting_name": "color", "value_type": 5,
+            "setting_color_alpha": 0xFF00_FF00u32, "duration": 10000, "easing_match": 0}
+        }]
+    }));
+    let sc = json["sources"].as_array_mut().unwrap().iter_mut().find(|s| s["name"] == "A").unwrap();
+    sc["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Carré", "source_uuid": "00000000-0000-4000-8000-000000000901", "id": 3, "visible": true,
+        "locked": false, "pos": {"x": 100.0, "y": 700.0}}));
+    sc["settings"]["id_counter"] = 3.into();
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    let out = crate::video::Video::OUTPUT;
+    let read = |h: &Harness<'static, App>, x: u32, y: u32| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
+        let i = ((y * w + x) * 4) as usize;
+        [img[i], img[i + 1], img[i + 2], img[i + 3]]
+    };
+    let carre = |h: &Harness<'static, App>| {
+        let l = h.state().loaded.as_ref().unwrap();
+        l.sources.iter().find(|s| s.name == "Carré").unwrap().clone()
+    };
+    assert_eq!(read(&h, 150, 750), [255, 0, 0, 255]);
+    // Raccourcis inscrits sur Carré, rangés avec ses autres raccourcis.
+    let hk = h.state().hotkeys.clone();
+    let names: Vec<String> = hk.hotkeys().iter().map(|i| i.name.to_string()).collect();
+    assert!(names.iter().any(|n| n == "Teinte") && names.iter().any(|n| n == "Teinte Hold"), "{names:?}");
+    assert!(h.state().source_hk.iter().any(|s| s.name == "Carré" && s.ids.len() == 2));
+    let undo = h.state().doc.as_ref().unwrap().undo_label().map(str::to_owned);
+    let id = hk.hotkeys().iter().find(|i| i.name == "Teinte").unwrap().id;
+    hk.enable_callback_rerouting(true);
+    hk.trigger_routed_callback(id, true);
+    hk.enable_callback_rerouting(false);
+    h.run_steps(2);
+    assert!(carre(&h).filters[0].enabled, "activé pendant le mouvement");
+    h.state_mut().move_filters_tick(5.0);
+    h.run_steps(1);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        let (w, hh, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
+        image::RgbaImage::from_raw(w, hh, img).unwrap().save(p).unwrap();
+    }
+    // Un peu plus de la moitié : rouge et vert à mi-course en lumière
+    // linéaire (0xBC en sRGB), sans bleu.
+    let [r, g, b, a] = read(&h, 150, 750);
+    assert!((170..=200).contains(&r) && (180..=205).contains(&g) && b == 0 && a == 255, "{r} {g} {b} {a}");
+    h.state_mut().move_filters_tick(6.0);
+    h.run_steps(1);
+    assert_eq!(read(&h, 150, 750), [0, 255, 0, 255], "arrivé au vert");
+    assert_eq!(carre(&h).settings.get_int("color"), 0xFF00_FF00);
+    assert!(!carre(&h).filters[0].enabled, "désactivé à la fin");
+    assert_eq!(h.state().doc.as_ref().unwrap().undo_label().map(str::to_owned), undo, "sans étape d'annulation");
+}
+
 /// Transition Move (Exeldro) au programme, de A vers B : Carré, dans les
 /// deux scènes, glisse de sa place dans A à sa place dans B ; Fond, seul
 /// dans A, part vers le bord droit en rétrécissant. Puis Move en

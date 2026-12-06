@@ -3578,6 +3578,7 @@ dependencies = [
  "obs-platform",
  "obs-properties",
  "obs-scene",
+ "obs-util",
  "obs-video",
  "qrcodegen",
  "raw-window-handle",
