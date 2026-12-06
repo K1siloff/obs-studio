@@ -314,6 +314,8 @@ pub struct Video {
     slide_events: Vec<(String, crate::media::MediaEvent)>,
     /// États des filtres vidéo, par uuid de filtre.
     filter_states: HashMap<String, filters::FilterState>,
+    /// Transitions « User-defined shader », par réglages.
+    shader_transitions: HashMap<u64, filters::ShaderTransition>,
     /// Sortie en cours de rendu (enregistrement sélectif) ; `None` pour
     /// l'aperçu, les projecteurs et la caméra virtuelle, qui montrent tout.
     render_for: Option<crate::selective::Output>,
@@ -1014,6 +1016,7 @@ fn instant(id: &str) -> bool {
             | "fade_to_color_transition"
             | "wipe_transition"
             | STINGER
+            | crate::shader_filter::TRANSITION_ID
     )
 }
 
@@ -1308,6 +1311,7 @@ impl Video {
             audio_channels: 2,
             slide_events: Vec::new(),
             filter_states: HashMap::new(),
+            shader_transitions: HashMap::new(),
             render_for: None,
             fps: (30, 1),
             sdr_white: 300.0,
@@ -1402,6 +1406,13 @@ impl Video {
                 freed.extend(st.textures());
             }
         }
+        self.shader_transitions.retain(|_, st| {
+            let keep = st.seen + 1 >= frame;
+            if !keep {
+                freed.extend(st.textures());
+            }
+            keep
+        });
         if !freed.is_empty() {
             self.engine.retain_textures(|id| !freed.contains(&id));
         }
@@ -1622,6 +1633,7 @@ impl Video {
         self.texts.clear();
         self.images.clear();
         self.filter_states.clear();
+        self.shader_transitions.clear();
         // Les textures des scripts leur appartiennent : elles restent.
         let keep = self.script_tex.clone();
         self.engine.retain_textures(|id| keep.contains(&id));
@@ -1823,10 +1835,12 @@ impl Video {
             // centre (`obs_sceneitem_do_transition`) : de rien vers la
             // source à l'affichage, de la source vers rien au masquage.
             if let Some((id, settings, t, sk)) = trans
-                && (id == STINGER || self.transition_fx(&id, &settings, t).is_some())
+                && (id == STINGER
+                    || id == crate::shader_filter::TRANSITION_ID
+                    || self.transition_fx(&id, &settings, t).is_some())
             {
                 let (a, b) = if item.visible { (None, Some(content)) } else { (Some(content), None) };
-                content = self.transition_nodes(&id, &settings, sk.as_deref(), t, (w, h), a, b);
+                content = self.transition_nodes(l, depth, &id, &settings, sk.as_deref(), t, (w, h), a, b);
             }
             let t = item.transform(canvas, w, h);
             let nested = src.id == "scene";
@@ -2082,7 +2096,7 @@ impl Video {
                 let b = self.prog_nodes(l, &b_src);
                 // Scènes à la taille du canevas : la matrice de la
                 // transition est l'identité.
-                self.transition_nodes(&id, &settings, sk.as_deref(), t.min(1.0), size, a, b)
+                self.transition_nodes(l, 0, &id, &settings, sk.as_deref(), t.min(1.0), size, a, b)
             }
             None => a.unwrap_or_default(),
         }
@@ -2094,6 +2108,8 @@ impl Video {
     #[allow(clippy::too_many_arguments)]
     fn transition_nodes(
         &mut self,
+        l: &Loaded,
+        depth: usize,
         id: &str,
         settings: &Data,
         stinger: Option<&str>,
@@ -2104,6 +2120,9 @@ impl Video {
     ) -> Vec<Node> {
         if id == STINGER {
             return self.stinger_nodes(stinger, t, size, a, b);
+        }
+        if id == crate::shader_filter::TRANSITION_ID {
+            return self.shader_transition_nodes(l, settings, t, size, a, b, depth);
         }
         match self.transition_fx(id, settings, t) {
             Some(fx) => vec![Node::Transition(Box::new(Transition {
@@ -2544,14 +2563,18 @@ impl Video {
         };
         let a = self.scene_by_uuid(&pl, PREVIEW_A).unwrap_or_default();
         let b = self.scene_by_uuid(&pl, PREVIEW_B).unwrap_or_default();
-        self.preview = Some(pl);
         let (from, to) = if shown_b { (b, a) } else { (a, b) };
         let size = (base.width, base.height);
         let nodes = if id == STINGER {
             let pk = preview_stinger_key(key);
             self.ensure_stinger(&pk, "Aperçu", settings, false);
             match t {
-                Some(t) => self.transition_nodes(id, settings, Some(&pk), t, size, Some(from), Some(to)),
+                Some(t) => self.transition_nodes(&pl, 0, id, settings, Some(&pk), t, size, Some(from), Some(to)),
+                None => from,
+            }
+        } else if id == crate::shader_filter::TRANSITION_ID {
+            match t {
+                Some(t) => self.shader_transition_nodes(&pl, settings, t, size, Some(from), Some(to), 0),
                 None => from,
             }
         } else {
@@ -2568,6 +2591,7 @@ impl Video {
                 None => from,
             }
         };
+        self.preview = Some(pl);
         Some((self.draw(ctx, key, size, &nodes)?, size))
     }
 

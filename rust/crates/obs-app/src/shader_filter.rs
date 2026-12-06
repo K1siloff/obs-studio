@@ -16,6 +16,67 @@ pub const ID: &str = "shader_filter";
 /// française.
 pub const NAME: &str = "User-defined shader";
 
+/// `shader_transition` : la transition du même plugin (même nom affiché).
+pub const TRANSITION_ID: &str = "shader_transition";
+
+/// `effect_template_default_transition_image_shader`
+pub const DEFAULT_TRANSITION_SHADER: &str = "
+uniform texture2d image_a;
+uniform texture2d image_b;
+uniform float transition_time = 0.5;
+uniform bool convert_linear = true;
+
+float4 mainImage(VertData v_in) : TARGET
+{
+\tfloat4 a_val = image_a.Sample(textureSampler, v_in.uv);
+\tfloat4 b_val = image_b.Sample(textureSampler, v_in.uv);
+\tfloat4 rgba = lerp(a_val, b_val, transition_time);
+\tif (convert_linear)
+\t\trgba.rgb = srgb_nonlinear_to_linear(rgba.rgb);
+\treturn rgba;
+}
+";
+
+/// Paramètres que la transition pose elle-même (`image_a`, `image_b`,
+/// `transition_time`, `convert_linear`) : ni réglages ni valeurs gardées.
+const TRANSITION_PARAMS: [&str; 4] = ["image_a", "image_b", "transition_time", "convert_linear"];
+
+/// Paramètres réglables de l'effet (`stored_param_list`).
+fn user_params(c: &Compiled, transition: bool) -> impl Iterator<Item = &Param> {
+    c.params.iter().filter(move |p| !(transition && TRANSITION_PARAMS.contains(&p.name.as_str())))
+}
+
+/// Noms des sources puis des scènes de la collection chargée
+/// (`obs_enum_sources`, `obs_enum_scenes`) : listes des textures de la
+/// transition, dont les réglages s'ouvrent hors de la fenêtre des filtres.
+fn source_names() -> &'static Mutex<Vec<String>> {
+    static N: std::sync::OnceLock<Mutex<Vec<String>>> = std::sync::OnceLock::new();
+    N.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Collection (re)chargée : noms relus.
+pub fn sync_sources(l: &crate::model::Loaded) {
+    let (scenes, others): (Vec<_>, Vec<_>) = l.sources.iter().partition(|s| s.is_scene() || s.is_group());
+    *source_names().lock().unwrap_or_else(|e| e.into_inner()) =
+        others.iter().chain(scenes.iter()).map(|s| s.name.clone()).collect();
+}
+
+/// `shader_filter_properties` d'une transition.
+pub fn transition_properties(s: &Data) -> obs_properties::Properties {
+    let names = source_names().lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut p = obs_properties::Properties::new();
+    properties_for(&mut p, s, &names, true);
+    p
+}
+
+/// `shader_transition_defaults` et valeurs par défaut de l'effet.
+pub fn transition_defaults(s: &mut Data) {
+    s.set_default_string("shader_text", DEFAULT_TRANSITION_SHADER);
+    if let Loaded::Ok(c) = load(s) {
+        param_defaults_for(&c, s, true);
+    }
+}
+
 /// `effect_template_begin`
 pub const TEMPLATE_BEGIN: &str = "uniform float4x4 ViewProj;
 uniform texture2d image;
@@ -377,7 +438,7 @@ fn loaded_for() -> &'static Mutex<HashMap<u64, Loaded>> {
 }
 
 /// Ce qui décide du texte de l'effet.
-fn settings_key(s: &Data) -> u64 {
+pub(crate) fn settings_key(s: &Data) -> u64 {
     let from_file = s.get_bool("from_file");
     let text = if from_file { "" } else { s.get_string("shader_text") };
     hash(&format!(
@@ -434,14 +495,20 @@ const TEXTURE_FILTER: &str = "Textures (*.bmp *.tga *.png *.jpeg *.jpg *.gif);;"
 /// `shader_filter_properties` (filtre, pas transition) ; `sources` :
 /// sources puis scènes (`obs_enum_sources`, `obs_enum_scenes`).
 pub fn properties(p: &mut obs_properties::Properties, s: &Data, sources: &[String]) {
+    properties_for(p, s, sources, false);
+}
+
+fn properties_for(p: &mut obs_properties::Properties, s: &Data, sources: &[String], transition: bool) {
     use obs_properties::{ComboFormat, ComboType, GroupType, PathType, PropertyContainer, TextInfoType, TextType};
-    for (k, d) in [
-        ("expand_left", "Extra pixels on left"),
-        ("expand_right", "Extra pixels on right"),
-        ("expand_top", "Extra pixels on top"),
-        ("expand_bottom", "Extra pixels on bottom"),
-    ] {
-        p.add_int(k, d, 0, 9999, 1);
+    if !transition {
+        for (k, d) in [
+            ("expand_left", "Extra pixels on left"),
+            ("expand_right", "Extra pixels on right"),
+            ("expand_top", "Extra pixels on top"),
+            ("expand_bottom", "Extra pixels on bottom"),
+        ] {
+            p.add_int(k, d, 0, 9999, 1);
+        }
     }
     p.add_bool("override_entire_effect", "Use Effect File (.effect)");
     let from_file = s.get_bool("from_file");
@@ -499,6 +566,9 @@ pub fn properties(p: &mut obs_properties::Properties, s: &Data, sources: &[Strin
     let mut slots: Vec<Slot> = Vec::new();
     let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
     for (i, prm) in c.params.iter().enumerate() {
+        if transition && TRANSITION_PARAMS.contains(&prm.name.as_str()) {
+            continue;
+        }
         match prm.group.as_deref().filter(|g| !g.is_empty()) {
             Some(g) => match groups.iter_mut().find(|(n, _)| n == g) {
                 Some((_, v)) => v.push(i),
@@ -732,7 +802,11 @@ fn floats_of(v: &[u8], n: usize) -> Option<Vec<f32>> {
 /// `shader_filter_update` : valeurs par défaut que l'effet donne à ses
 /// paramètres (posées dans les réglages, comme `obs_data_set_default_*`).
 pub fn param_defaults(c: &Compiled, s: &mut Data) {
-    for p in &c.params {
+    param_defaults_for(c, s, false);
+}
+
+fn param_defaults_for(c: &Compiled, s: &mut Data, transition: bool) {
+    for p in user_params(c, transition) {
         let d = &p.default;
         let has = !d.is_empty();
         let slider = p.widget_type.as_deref() == Some("slider");
@@ -874,46 +948,35 @@ fn passes(
         .collect()
 }
 
-/// `shader_filter_tick` puis `shader_filter_render` : taille de sortie et
-/// dessin (la cible du filtre y est `FILTER_INPUT`, une source lue par un
-/// paramètre `SOURCE_REF` + son rang) ; `None` : le filtre passe
-/// (`obs_source_skip_video_filter`).
-pub(crate) fn render(
-    st: &mut State,
+/// Valeurs posées (`gs_effect_set_*`) et textures d'un dessin d'effet.
+type Values = Vec<(String, Vec<u8>)>;
+type Textures = Vec<(String, obs_video::FxTex, bool)>;
+
+/// Valeurs de l'effet (`shader_filter_set_effect_params`) : uniformes du
+/// plugin puis paramètres réglables, textures comprises ; `base` taille de
+/// la cible, `total` avec les marges.
+#[allow(clippy::too_many_arguments)]
+fn shader_values(
+    c: &Compiled,
+    st: &State,
     s: &Data,
     base: (u32, u32),
-    seconds: f32,
-    shown: bool,
+    total: (u32, u32),
+    (left, top): (i32, i32),
+    transition: bool,
     inputs: &mut dyn Inputs,
-) -> Option<((u32, u32), Vec<obs_video::Node>)> {
-    use crate::scripting_lua::gfx::{FILTER_INPUT, SOURCE_REF};
+) -> (Values, Textures) {
+    use crate::scripting_lua::gfx::SOURCE_REF;
     use obs_video::FxTex;
-    let Loaded::Ok(c) = load(s) else { return None };
-    let (bw, bh) = base;
-    if bw == 0 || bh == 0 {
-        return None;
-    }
-    // `shader_filter_update` : marges.
-    let geti = |k: &str| s.get_int(k) as i32;
-    let (left, right, top, bottom) =
-        (geti("expand_left"), geti("expand_right"), geti("expand_top"), geti("expand_bottom"));
-    let tw = left + bw as i32 + right;
-    let th = top + bh as i32 + bottom;
-    if tw <= 0 || th <= 0 {
-        return None;
-    }
-    let total = (tw as u32, th as u32);
-    st.tick(c.key, seconds, shown);
-    let mut s = s.clone();
-    param_defaults(&c, &mut s);
-    let (bwf, bhf) = (bw as f32, bh as f32);
+    let (bwf, bhf) = (base.0 as f32, base.1 as f32);
+    let (tw, th) = (total.0 as f32, total.1 as f32);
     let mut values: Vec<(String, Vec<u8>)> = Vec::new();
     let mut set = |name: &str, v: Vec<u8>| {
         if c.has(name) {
             values.push((name.to_owned(), v));
         }
     };
-    set("uv_scale", f32s(&[tw as f32 / bwf, th as f32 / bhf]));
+    set("uv_scale", f32s(&[tw / bwf, th / bhf]));
     set("uv_offset", f32s(&[-left as f32 / bwf, -top as f32 / bhf]));
     set("uv_pixel_interval", f32s(&[1.0 / bwf, 1.0 / bhf]));
     // `current_time_*` : heure de Windows (UTC pour les millisecondes,
@@ -937,9 +1000,10 @@ pub(crate) fn render(
     set("elapsed_time_show", f32s(&[st.shader_show_time]));
     set("elapsed_time_active", f32s(&[st.shader_active_time]));
     set("elapsed_time_enable", f32s(&[st.elapsed_time - st.shader_enable_time]));
-    set("uv_size", f32s(&[tw as f32, th as f32]));
-    let local = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-    set("local_time", f32s(&[local as f32]));
+    set("uv_size", f32s(&[tw, th]));
+    // `os_gettime_ns() / 1e9` : horloge monotone, pas l'heure Unix (qu'un
+    // `float` ne tiendrait qu'à la minute près).
+    set("local_time", f32s(&[(crate::scripting_lua::gettime_ns() as f64 / 1e9) as f32]));
     // Pas de vumètre branché : le plugin donne 0 sans source audio.
     set("audio_peak", f32s(&[0.0]));
     set("audio_magnitude", f32s(&[0.0]));
@@ -951,7 +1015,7 @@ pub(crate) fn render(
     // Paramètres du shader (`shader_filter_set_effect_params`).
     let mut textures: Vec<(String, FxTex, bool)> = Vec::new();
     let slider = |p: &Param| p.widget_type.as_deref() == Some("slider");
-    for p in &c.params {
+    for p in user_params(c, transition) {
         let n = p.name.as_str();
         match p.kind() {
             ParamType::Bool => values.push((n.into(), i32b(i32::from(s.get_bool(n))))),
@@ -996,6 +1060,42 @@ pub(crate) fn render(
             _ => {}
         }
     }
+    (values, textures)
+}
+
+/// `shader_filter_tick` puis `shader_filter_render` : taille de sortie et
+/// dessin (la cible du filtre y est `FILTER_INPUT`, une source lue par un
+/// paramètre `SOURCE_REF` + son rang) ; `None` : le filtre passe
+/// (`obs_source_skip_video_filter`).
+pub(crate) fn render(
+    st: &mut State,
+    s: &Data,
+    base: (u32, u32),
+    seconds: f32,
+    shown: bool,
+    inputs: &mut dyn Inputs,
+) -> Option<((u32, u32), Vec<obs_video::Node>)> {
+    use crate::scripting_lua::gfx::FILTER_INPUT;
+    use obs_video::FxTex;
+    let Loaded::Ok(c) = load(s) else { return None };
+    let (bw, bh) = base;
+    if bw == 0 || bh == 0 {
+        return None;
+    }
+    // `shader_filter_update` : marges.
+    let geti = |k: &str| s.get_int(k) as i32;
+    let (left, right, top, bottom) =
+        (geti("expand_left"), geti("expand_right"), geti("expand_top"), geti("expand_bottom"));
+    let tw = left + bw as i32 + right;
+    let th = top + bh as i32 + bottom;
+    if tw <= 0 || th <= 0 {
+        return None;
+    }
+    let total = (tw as u32, th as u32);
+    st.tick(c.key, seconds, shown);
+    let mut s = s.clone();
+    param_defaults(&c, &mut s);
+    let (values, mut textures) = shader_values(&c, st, &s, base, total, (left, top), false, inputs);
     // Cible sans alpha prémultiplié (sauf `USE_PM_ALPHA`), étirée aux
     // marges (`get_input_source`).
     let base_fx = crate::scripting_lua::gfx::base_effect(crate::scripting_lua::gfx::EFFECT_DEFAULT)?;
@@ -1025,6 +1125,63 @@ pub(crate) fn render(
         true,
     );
     Some((total, nodes))
+}
+
+/// Mélange d'`obs_transition_video_render2` : ONE, INVSRCALPHA.
+const TRANSITION_BLEND: obs_video::Blend =
+    obs_video::Blend::Funcs { enabled: true, src_c: 1, dst_c: 5, src_a: 1, dst_a: 5, op: 0 };
+
+/// `shader_filter_tick` puis `shader_transition_video_callback` au temps
+/// `t` : A et B rendus à `size` sur fond vidé (absents : texture
+/// transparente), lus tels quels (espace sRGB : `convert_linear`), le
+/// shader dessiné une fois, cible en sRGB. Effet qui ne compile pas : rien
+/// n'est dessiné, comme le plugin.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_transition(
+    st: &mut State,
+    s: &Data,
+    size: (u32, u32),
+    seconds: f32,
+    t: f32,
+    a: Option<Vec<obs_video::Node>>,
+    b: Option<Vec<obs_video::Node>>,
+    inputs: &mut dyn Inputs,
+) -> Vec<obs_video::Node> {
+    use obs_video::FxTex;
+    let Loaded::Ok(c) = load(s) else { return Vec::new() };
+    if size.0 == 0 || size.1 == 0 {
+        return Vec::new();
+    }
+    // `shader_filter_tick` : marges lues dans les réglages (la transition
+    // ne les propose pas : 0), pas de source parente (temps d'affichage et
+    // d'activité à 0).
+    let geti = |k: &str| s.get_int(k) as i32;
+    let (left, right, top, bottom) =
+        (geti("expand_left"), geti("expand_right"), geti("expand_top"), geti("expand_bottom"));
+    let total = ((left + size.0 as i32 + right).max(0) as u32, (top + size.1 as i32 + bottom).max(0) as u32);
+    st.tick(c.key, seconds, true);
+    let mut s = s.clone();
+    param_defaults_for(&c, &mut s, true);
+    let (mut values, mut textures) = shader_values(&c, st, &s, size, total, (left, top), true, inputs);
+    let tex =
+        |n: Option<Vec<obs_video::Node>>| FxTex::Nodes { width: size.0, height: size.1, nodes: n.unwrap_or_default() };
+    if c.has("image") {
+        let half = if t < 0.5 { a.clone() } else { b.clone() };
+        textures.push(("image".into(), tex(half), false));
+    }
+    if c.has("image_a") {
+        textures.push(("image_a".into(), tex(a), false));
+    }
+    if c.has("image_b") {
+        textures.push(("image_b".into(), tex(b), false));
+    }
+    if c.has("convert_linear") {
+        values.push(("convert_linear".into(), i32b(1)));
+    }
+    if c.has("transition_time") {
+        values.push(("transition_time".into(), f32s(&[t])));
+    }
+    passes(&c.effect, c.key, "Draw", &values, &textures, size, TRANSITION_BLEND, true)
 }
 
 #[cfg(test)]

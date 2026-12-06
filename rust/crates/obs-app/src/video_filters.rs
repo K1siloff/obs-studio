@@ -29,6 +29,63 @@ pub(super) struct FilterState {
 
 type ShaderImages = std::collections::HashMap<String, (String, Option<(TexId, (u32, u32))>)>;
 
+/// Transition « User-defined shader » : horloges du shader et images de
+/// ses paramètres, par réglages (`shader_filter::settings_key`).
+#[derive(Default)]
+pub(super) struct ShaderTransition {
+    /// Dernière image d'interface où elle a été rendue.
+    pub(super) seen: u64,
+    last: Option<Instant>,
+    state: crate::shader_filter::State,
+    images: ShaderImages,
+}
+
+impl ShaderTransition {
+    /// Textures que l'état détient.
+    pub(super) fn textures(&self) -> Vec<TexId> {
+        self.images.values().filter_map(|(_, t)| t.map(|t| t.0)).collect()
+    }
+}
+
+impl Video {
+    /// `shader_transition_video_render` au temps `t`, à la taille `size` ;
+    /// `depth` : profondeur du rendu (sources lues par le shader).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn shader_transition_nodes(
+        &mut self,
+        l: &Loaded,
+        settings: &Data,
+        t: f32,
+        size: (u32, u32),
+        a: Option<Vec<Node>>,
+        b: Option<Vec<Node>>,
+        depth: usize,
+    ) -> Vec<Node> {
+        let mut s = settings.clone();
+        crate::shader_filter::transition_defaults(&mut s);
+        let key = crate::shader_filter::settings_key(&s);
+        let mut st = self.shader_transitions.remove(&key).unwrap_or_default();
+        let now = Instant::now();
+        let dt = st.last.map_or(0.0, |p| now.duration_since(p).as_secs_f32());
+        st.last = Some(now);
+        st.seen = self.frame;
+        let mut images = std::mem::take(&mut st.images);
+        let mut inputs = ShaderInputs { v: self, l, images: &mut images, refs: Vec::new() };
+        let nodes = crate::shader_filter::render_transition(&mut st.state, &s, size, dt, t, a, b, &mut inputs);
+        let refs = inputs.refs;
+        st.images = images;
+        self.shader_transitions.insert(key, st);
+        let refs: Vec<Vec<Node>> = refs
+            .iter()
+            .map(|u| match l.source(u).cloned() {
+                Some(src) if depth < 16 => self.content(l, &src, depth + 1).map(|c| c.1).unwrap_or_default(),
+                _ => Vec::new(),
+            })
+            .collect();
+        resolve_script(nodes, &[], (0, 0), &refs)
+    }
+}
+
 /// Images et sources que lit un filtre shader.
 struct ShaderInputs<'a> {
     v: &'a mut Video,

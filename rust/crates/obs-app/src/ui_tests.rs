@@ -4799,6 +4799,80 @@ fn filtre_shader_reel() {
     }
 }
 
+/// Transition « User-defined shader » (obs-shaderfilter) au programme : le
+/// shader par défaut (mélange de A et B, puis `convert_linear`), puis un
+/// shader écrit dans les réglages qui balaie de gauche à droite avec
+/// `transition_time`, `image_a` et `image_b`.
+#[test]
+fn transition_shader_reelle() {
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let wipe = "uniform texture2d image_a;\nuniform texture2d image_b;\nuniform float transition_time = 0.5;\n\
+        uniform bool convert_linear = true;\n\
+        float4 mainImage(VertData v_in) : TARGET\n{\n\
+        \tfloat4 rgba = v_in.uv.x < transition_time ? image_b.Sample(textureSampler, v_in.uv) : image_a.Sample(textureSampler, v_in.uv);\n\
+        \tif (convert_linear)\n\t\trgba.rgb = srgb_nonlinear_to_linear(rgba.rgb);\n\treturn rgba;\n}\n";
+    json["transitions"] = serde_json::json!([
+        {"name": "Shader", "id": "shader_transition", "settings": {}},
+        {"name": "Balayage", "id": "shader_transition", "settings": {"shader_text": wipe}}
+    ]);
+    json["current_transition"] = "Shader".into();
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    let out = crate::video::Video::OUTPUT;
+    let read = |h: &Harness<'static, App>, x: u32, y: u32| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
+        let i = ((y * w + x) * 4) as usize;
+        [img[i], img[i + 1], img[i + 2], img[i + 3]]
+    };
+    assert_eq!(read(&h, 960, 540), [0xD1, 0xD1, 0xD1, 255]);
+    // Shader par défaut, A (gris) vers B (vide) : à mi-course, mélange des
+    // valeurs sRGB avec le transparent, comme le fondu d'OBS.
+    h.state_mut().doc.as_mut().unwrap().set_transition("Shader", 10_000);
+    h.state_mut().refresh();
+    h.state_mut().pick_scene("B".into());
+    h.run_steps(1);
+    h.state_mut().video.as_mut().unwrap().rewind(std::time::Duration::from_secs(5));
+    h.run_steps(1);
+    let mid = read(&h, 960, 540);
+    assert!(mid.iter().zip([105u8, 105, 105, 128]).all(|(a, b)| a.abs_diff(b) <= 6), "{mid:?}");
+    h.state_mut().video.as_mut().unwrap().rewind(std::time::Duration::from_secs(6));
+    h.run_steps(1);
+    assert_eq!(read(&h, 960, 540), [0, 0, 0, 0]);
+    // Balayage de B (vide) vers A (gris) : la partie gauche montre déjà A
+    // (`uv.x < transition_time`), la droite encore B.
+    h.state_mut().doc.as_mut().unwrap().set_transition("Balayage", 10_000);
+    h.state_mut().refresh();
+    h.state_mut().pick_scene("A".into());
+    h.run_steps(1);
+    h.state_mut().video.as_mut().unwrap().rewind(std::time::Duration::from_secs(5));
+    h.run_steps(1);
+    assert_eq!(read(&h, 100, 540), [0xD1, 0xD1, 0xD1, 255], "gauche : A");
+    assert_eq!(read(&h, 1800, 540), [0, 0, 0, 0], "droite : encore B");
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        let (w, hh, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
+        image::RgbaImage::from_raw(w, hh, img).unwrap().save(p).unwrap();
+    }
+    h.state_mut().video.as_mut().unwrap().rewind(std::time::Duration::from_secs(6));
+    h.run_steps(1);
+    assert_eq!(read(&h, 1800, 540), [0xD1, 0xD1, 0xD1, 255]);
+    // Réglages : ceux du filtre sans les marges ni les paramètres que la
+    // transition pose elle-même.
+    let mut s = obs_data::Data::new();
+    crate::props_transitions::defaults("shader_transition", &mut s);
+    let p = crate::props_transitions::properties("shader_transition", &s).unwrap();
+    assert!(p.get("shader_text").is_some() && p.get("from_file").is_some());
+    assert!(p.get("expand_left").is_none() && p.get("transition_time").is_none() && p.get("image_a").is_none());
+    assert!(crate::props_transitions::configurable("shader_transition"));
+}
+
 /// « SDR sur HDR » (600 nits sur un blanc SDR de 300 : ×2) : la correction
 /// des couleurs v2 qui suit est sautée (espace étendu), le rognage dessine
 /// dans l'élément sRGB avec `DrawTonemap` (Reinhard : blanc → 215).

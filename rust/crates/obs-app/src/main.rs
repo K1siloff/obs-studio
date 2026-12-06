@@ -999,6 +999,7 @@ impl App {
                 }
                 self.quick = studio_options::load_quick(&d.coll.data, &scene_transition::names(&l));
                 vst_filter::sync(self.vst_owner, Some(&l));
+                shader_filter::sync_sources(&l);
                 self.loaded = Ok(l);
                 self.doc = Some(d);
             }
@@ -1113,6 +1114,7 @@ impl App {
             self.quick = studio_options::load_quick(&d.coll.data, &scene_transition::names(&l));
         }
         vst_filter::sync(self.vst_owner, Some(&l));
+        shader_filter::sync_sources(&l);
         self.loaded = Ok(l);
         if let Some(d) = self.doc.as_mut() {
             d.set_current(&self.scene, &self.program);

@@ -57,6 +57,7 @@ pub fn configurable(id: &str) -> bool {
             | "obs_stinger_transition"
             | "fade_to_color_transition"
             | "wipe_transition"
+            | crate::shader_filter::TRANSITION_ID
     )
 }
 
@@ -74,6 +75,7 @@ pub fn defaults(id: &str, s: &mut Data) -> bool {
             s.set_default_bool("luma_invert", false);
         }
         "swipe_transition" | "slide_transition" | "cut_transition" | "fade_transition" => {}
+        crate::shader_filter::TRANSITION_ID => crate::shader_filter::transition_defaults(s),
         _ => return false,
     }
     true
@@ -91,6 +93,9 @@ fn directions(p: &mut Properties) {
 /// `track_matte_layout_modified`, `track_matte_enabled_modified`, lus sur
 /// les réglages).
 pub fn properties(id: &str, s: &Data) -> Option<Properties> {
+    if id == crate::shader_filter::TRANSITION_ID {
+        return Some(crate::shader_filter::transition_properties(s));
+    }
     let mut p = Properties::new();
     match id {
         "swipe_transition" => {

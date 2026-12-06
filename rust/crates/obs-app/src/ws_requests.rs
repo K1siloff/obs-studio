@@ -877,6 +877,7 @@ impl App {
             "GetTransitionKindList" => Ok(Reply::data(json!({"transitionKinds": [
                 "cut_transition", "fade_transition", "swipe_transition", "slide_transition",
                 "obs_stinger_transition", "fade_to_color_transition", "wipe_transition",
+                crate::shader_filter::TRANSITION_ID,
             ]}))),
             "GetSceneTransitionList" => Ok(self.ws_transition_list()),
             "GetCurrentSceneTransition" => Ok(self.ws_get_transition()),
