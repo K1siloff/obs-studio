@@ -225,7 +225,7 @@ pub fn rename_in_settings(s: &mut Data, old: &str, new: &str) -> bool {
 /// Élément `name` de la scène ou du groupe `scene`, cherché aussi un
 /// niveau dans ses groupes (`obs_scene_find_source_recursive`) : scène
 /// ou groupe qui le contient, identifiant, visibilité.
-fn find_item(w: &dyn World, scene: &str, name: &str) -> Option<(String, i64, bool)> {
+pub(super) fn find_item(w: &dyn World, scene: &str, name: &str) -> Option<(String, i64, bool)> {
     let (_, items) = w.scene(scene)?;
     for (it, s) in &items {
         if s.name == name {

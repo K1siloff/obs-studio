@@ -9927,3 +9927,64 @@ fn statistiques_reinitialisees() {
     h.run_steps(2);
     assert!(h.state().stats_base.frames.is_none(), "repris à la mesure suivante");
 }
+
+/// « Audio Move » dans l'application : le son reçu par la source (injecté
+/// comme le ferait son lecteur, `source_signal_audio_data`) déplace Carré
+/// à chaque image, sans étape d'annulation ; ses propriétés s'affichent.
+#[test]
+fn filtre_audio_move_reel() {
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let son = "00000000-0000-4000-8000-000000000b51";
+    json["sources"].as_array_mut().unwrap().extend([
+        serde_json::json!({
+            "name": "Carré", "uuid": "00000000-0000-4000-8000-000000000901", "id": "color_source",
+            "versioned_id": "color_source_v3", "settings": {"color": 0xFF00_00FFu32, "width": 100, "height": 100}
+        }),
+        serde_json::json!({
+            "name": "Son", "uuid": son, "id": "ffmpeg_source", "versioned_id": "ffmpeg_source", "settings": {},
+            "filters": [{"name": "Niveau", "uuid": "00000000-0000-4000-8000-000000000b52", "id": "audio_move_filter",
+                "versioned_id": "audio_move_filter", "enabled": true, "settings": {
+                    "value_action": 0, "scene": "A", "sceneitem": "Carré", "transform": 1, "base_value": 20.0}}]
+        }),
+    ]);
+    let sc = json["sources"].as_array_mut().unwrap().iter_mut().find(|s| s["name"] == "A").unwrap();
+    sc["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Carré", "source_uuid": "00000000-0000-4000-8000-000000000901", "id": 3, "visible": true,
+        "locked": false, "pos": {"x": 100.0, "y": 700.0}}));
+    sc["settings"]["id_counter"] = 3.into();
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    h.run_steps(2);
+    assert_eq!(h.state().move_filters.audio.len(), 1);
+    let undo = h.state().doc.as_ref().unwrap().undo_label().map(str::to_owned);
+    let x = |h: &Harness<'static, App>| {
+        let l = h.state().loaded.as_ref().unwrap();
+        let a = l.scenes.iter().find(|(s, _)| s.name == "A").unwrap();
+        a.1.items
+            .iter()
+            .find(|i| i.id == 3)
+            .unwrap()
+            .absolute_pos(obs_scene::Canvas::new(l.base.width, l.base.height))
+            .x
+    };
+    let a = [0.5f32; 480];
+    obs_audio::filters::capture_audio(son, &[&a, &a], 480, false);
+    h.run_steps(2);
+    let level = f64::from(obs_audio::db_to_mul(obs_audio::mul_to_db(0.5)));
+    assert!((f64::from(x(&h)) - (1000.0 * level + 20.0)).abs() < 1e-3, "{}", x(&h));
+    // Moins fort : Carré revient vers la gauche.
+    let b = [0.25f32; 480];
+    obs_audio::filters::capture_audio(son, &[&b, &b], 480, false);
+    h.run_steps(2);
+    let level = f64::from(obs_audio::db_to_mul(obs_audio::mul_to_db(0.25)));
+    assert!((f64::from(x(&h)) - (1000.0 * level + 20.0)).abs() < 1e-3, "{}", x(&h));
+    assert_eq!(h.state().doc.as_ref().unwrap().undo_label().map(str::to_owned), undo, "sans étape d'annulation");
+    h.state_mut().open_filters(son);
+    h.run_steps(4);
+    for label in ["Type de mesure", "Lissage", "Transformation", "Valeur de base", "Facteur", "Seuil"] {
+        assert!(h.query_all_by_label_contains(label).next().is_some(), "{label}");
+    }
+    assert!(h.query_all_by_label_contains("Action au seuil").next().is_none(), "cachée pour une transformation");
+}

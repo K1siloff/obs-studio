@@ -303,9 +303,14 @@ impl App {
             .sources
             .iter()
             .chain(l.globals.iter().map(|(_, g)| g))
-            .flat_map(|s| s.filters.iter().filter(|f| mf::is_ported(&f.id)).map(|f| (s.uuid.clone(), f.clone())))
+            .flat_map(|s| {
+                s.filters
+                    .iter()
+                    .filter(|f| mf::is_ported(&f.id) || f.id == mf::AUDIO_MOVE_ID)
+                    .map(|f| (s.uuid.clone(), f.clone()))
+            })
             .collect();
-        if list.is_empty() && self.move_filters.list.is_empty() {
+        if list.is_empty() && self.move_filters.list.is_empty() && self.move_filters.audio.is_empty() {
             return;
         }
         self.with_moves(|m, w| m.sync(w, &list));
@@ -360,7 +365,7 @@ impl App {
         self.move_pending.seen = Some((active, showing));
         let clicks = std::mem::take(&mut self.move_pending.clicks);
         let keys = std::mem::take(&mut self.move_pending.keys);
-        if self.move_filters.list.is_empty() {
+        if self.move_filters.list.is_empty() && self.move_filters.audio.is_empty() {
             return;
         }
         self.with_moves(|m, w| {
@@ -551,6 +556,59 @@ impl App {
     /// Ce que montrent les propriétés du filtre « Move Action » `f` : listes
     /// de la collection et, pour chaque action, ce que ses réglages
     /// désignent.
+    /// Ce que montrent les listes d'un filtre « Audio Move » : celles de
+    /// « Move Action », puis le canevas, la scène, la source et le filtre
+    /// choisis.
+    pub(crate) fn audio_move_ctx(&self, f: &Source) -> mf::AudioMoveCtx {
+        let a = self.action_ctx(f);
+        let Ok(l) = &self.loaded else { return mf::AudioMoveCtx::default() };
+        let s = &f.settings;
+        let elsewhere = |n: &str| l.canvases.iter().any(|(_, names)| names.iter().any(|x| x == n));
+        let canvas = s.get_string("canvas");
+        // Canevas vide : le principal (`obs_get_main_canvas`).
+        let canvas_scenes = if canvas.is_empty() || canvas == "Main" {
+            Some(
+                l.scenes
+                    .iter()
+                    .filter(|(x, _)| x.is_scene() && !elsewhere(&x.name))
+                    .map(|(x, _)| x.name.clone())
+                    .collect(),
+            )
+        } else {
+            l.canvases.iter().find(|(c, _)| c.name == canvas).map(|(_, n)| n.clone())
+        };
+        let items = l
+            .scenes
+            .iter()
+            .find(|(x, _)| x.name == s.get_string("scene"))
+            .map(|(_, sc)| sc.items.iter().filter_map(|it| l.source(&it.source_uuid).map(|x| x.name.clone())).collect())
+            .unwrap_or_default();
+        let src = self.named_source(s.get_string("source"));
+        let filters = src
+            .as_ref()
+            .map(|x| x.filters.iter().filter(|f| f.id != mf::AUDIO_MOVE_ID).map(|f| f.name.clone()).collect())
+            .unwrap_or_default();
+        let base = (l.base.width, l.base.height);
+        let filter = s.get_string("filter");
+        let props = src.as_ref().and_then(|x| {
+            if filter.is_empty() {
+                value_target(x, None, base, true).props
+            } else {
+                let named = x.filters.iter().find(|f| f.name == filter)?;
+                value_target(x, Some(named), base, true).props
+            }
+        });
+        mf::AudioMoveCtx {
+            canvases: a.canvases,
+            scenes: a.scenes,
+            sources: a.sources,
+            canvas_scenes,
+            items,
+            filters,
+            props,
+        }
+    }
+
     pub(crate) fn action_ctx(&self, f: &Source) -> mf::ActionCtx {
         use crate::move_filter::{ACTION_FRONTEND_HOTKEY, ACTION_SETTING, ACTION_SOURCE_HOTKEY};
         let Ok(l) = &self.loaded else { return mf::ActionCtx::default() };

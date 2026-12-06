@@ -8,7 +8,8 @@
 //! Value » (`move-value-filter.c`, dans [`value`]) qui fait glisser un
 //! réglage d'une source ou d'un filtre ; « Move Action »
 //! (`move-action-filter.c`, dans [`action`]) qui lance une action au
-//! départ et à la fin du mouvement.
+//! départ et à la fin du mouvement ; « Audio Move » (`audio-move.c`, dans
+//! [`audio`]) que le niveau du son de sa source fait agir.
 //!
 //! Les filtres agissent sur la collection par [`World`] : l'application
 //! le fournit, les tests aussi.
@@ -24,6 +25,7 @@ pub const SOURCE_ID: &str = "move_source_filter";
 pub const SOURCE_NAME: &str = "Move Source";
 
 mod action;
+mod audio;
 mod value;
 mod value_fmt;
 pub use action::{
@@ -31,6 +33,7 @@ pub use action::{
     ActionCtx, ActionSide, External, MoveAction, Queued, action_defaults, action_properties, hotkey_end,
     rename_in_settings,
 };
+pub use audio::{AUDIO_MOVE_ID, AUDIO_MOVE_NAME, AudioMove, AudioMoveCtx, audio_move_defaults, audio_move_properties};
 pub use value::{AUDIO_VALUE_ID, MoveValue, VALUE_ID, VALUE_NAME, ValueCtx, value_defaults, value_properties};
 
 /// `is_move_filter`
@@ -349,13 +352,18 @@ fn set_item_values(it: &mut SceneItem, canvas: Canvas, pos: Vec2, rot: f32, scal
     it.pos = obs_scene::item::pos_from_absolute(pos, canvas);
     it.rot = rot;
     it.bounds = obs_scene::item::size_from_absolute(bounds, canvas);
-    it.scale = if it.is_group || it.is_scene {
+    it.scale = relative_scale(it, canvas, scale);
+    it.crop = crop;
+}
+
+/// `item_relative_scale` : échelle du canevas remise en échelle relative.
+fn relative_scale(it: &SceneItem, canvas: Canvas, scale: Vec2) -> Vec2 {
+    if it.is_group || it.is_scene {
         scale
     } else {
         let f = it.scale_ref.y / canvas.height as f32;
         Vec2::new(scale.x * f, scale.y * f)
-    };
-    it.crop = crop;
+    }
 }
 
 fn finite(v: f32) -> f32 {
@@ -688,6 +696,8 @@ pub struct MoveFilters {
     udp: Vec<Udp>,
     /// Actions de « Move Action » à jouer (`obs_queue_task`).
     actions: Vec<Queued>,
+    /// Filtres « Audio Move ».
+    pub audio: Vec<AudioMove>,
 }
 
 impl MoveFilters {
@@ -704,6 +714,7 @@ impl MoveFilters {
     /// source. Un filtre nouveau ou dont les réglages ont changé passe par
     /// son `update` (et `load` à la première fois).
     pub fn sync(&mut self, w: &mut dyn World, filters: &[(String, Source)]) {
+        self.audio_sync(w, filters);
         self.list.retain(|f| filters.iter().any(|(p, s)| p == &f.parent && s.uuid == f.uuid));
         for (parent, f) in filters {
             if !is_ported(&f.id) {
@@ -1202,6 +1213,9 @@ impl MoveFilters {
                 Kind::Value(_) => self.value_tick(w, i, seconds),
                 Kind::Action(_) => self.action_tick(w, i, seconds),
             }
+        }
+        for a in &mut self.audio {
+            a.tick(w);
         }
     }
 
