@@ -325,6 +325,9 @@ pub struct Video {
     pub script_filter_frames: HashMap<String, ((u32, u32), Vec<Node>)>,
     /// Taille de la cible de chaque filtre de script à la dernière image.
     pub filter_inputs: HashMap<String, (u32, u32)>,
+    /// Sources que chaque rendu de script dessine
+    /// (`obs_source_video_render`), par rang.
+    pub script_refs: HashMap<String, Vec<String>>,
     /// Taille de sortie de chaque filtre vidéo à la dernière image.
     filter_outputs: HashMap<String, (u32, u32)>,
     /// Taille propre de chaque source rendue, sans ses filtres.
@@ -1204,6 +1207,7 @@ impl Video {
             script_frames: HashMap::new(),
             script_filter_frames: HashMap::new(),
             filter_inputs: HashMap::new(),
+            script_refs: HashMap::new(),
             filter_outputs: HashMap::new(),
             base_sizes: HashMap::new(),
             script_tex: std::collections::HashSet::new(),
@@ -1218,6 +1222,17 @@ impl Video {
         }
         self.engine.upload(id, width, height, rgba);
         self.script_tex.insert(id);
+    }
+
+    /// Rendu des sources qu'un script dessine (`obs_source_video_render`).
+    fn render_refs(&mut self, l: &Loaded, owner: &str, depth: usize) -> Vec<Vec<Node>> {
+        let refs = self.script_refs.get(owner).cloned().unwrap_or_default();
+        refs.iter()
+            .map(|u| match l.source(u).cloned() {
+                Some(s) if depth < 16 => self.content(l, &s, depth + 1).map(|c| c.1).unwrap_or_default(),
+                _ => Vec::new(),
+            })
+            .collect()
     }
 
     /// `obs_source_get_base_width` / `_height` à la dernière image : taille
@@ -1508,7 +1523,7 @@ impl Video {
     fn content(&mut self, l: &Loaded, src: &Source, depth: usize) -> Option<Content> {
         let raw = self.source_content(l, src, depth)?;
         self.base_sizes.insert(src.uuid.clone(), raw.0);
-        let c = self.apply_filters(l, src, raw);
+        let c = self.apply_filters(l, src, raw, depth);
         self.sizes.insert(src.uuid.clone(), c.0);
         Some(c)
     }
@@ -1635,8 +1650,13 @@ impl Video {
                 let nodes = self.scene_nodes(l, &uuid, &scene, scene.canvas(l.base), depth + 1);
                 Some(((c.width, c.height), nodes))
             }
-            // Type défini par un script Lua (`obs_register_source`).
-            _ => self.script_frames.get(&src.uuid).cloned(),
+            // Type défini par un script Lua (`obs_register_source`), avec
+            // les sources qu'il dessine.
+            _ => {
+                let (size, nodes) = self.script_frames.get(&src.uuid).cloned()?;
+                let refs = self.render_refs(l, &src.uuid, depth);
+                Some((size, filters::resolve_script(nodes, &[], (0, 0), &refs)))
+            }
         }
     }
 

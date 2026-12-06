@@ -6240,10 +6240,20 @@ f.video_render = function(d, effect)
     obs.obs_source_process_filter_end(d.source, d.effect, obs.obs_source_get_base_width(t), obs.obs_source_get_base_height(t))
 end
 obs.obs_register_source(f)
+
+-- Refusés par libobs : transition sans `audio_render`, type déjà pris.
+tr = { id = "trans_lua", type = obs.OBS_SOURCE_TYPE_TRANSITION, output_flags = obs.OBS_SOURCE_VIDEO }
+tr.get_name = function() return "Transition Lua" end
+obs.obs_register_source(tr)
+dup = { id = "color_source", output_flags = obs.OBS_SOURCE_VIDEO }
+dup.get_name = function() return "Couleur Lua" end
+obs.obs_register_source(dup)
 "#
     .replace("INVERT", INVERT_EFFECT);
     let path = own_script(&dir, "filtre.lua", &code);
     let uid = h.state_mut().script_add(&path).expect("script chargé");
+    assert!(crate::scripting_lua::gfx::script_type("trans_lua").is_none());
+    assert!(crate::scripting_lua::gfx::script_type("color_source").is_none());
     // Le type de filtre est proposé dans « Filtres d'effets ».
     let types = crate::props_filters::addable(false, crate::props_filters::VIDEO);
     assert!(types.iter().any(|t| t.id == "inverse_lua" && t.name == "Inverser (Lua)"));
@@ -6283,6 +6293,105 @@ obs.obs_register_source(f)
     // Script retiré : le filtre est détruit.
     h.state_mut().script_remove(uid);
     assert!(h.state().scripts.insts.is_empty());
+}
+
+#[test]
+fn script_dessine_une_autre_source() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    h.state_mut().video = crate::video::Video::new(None);
+    let code = r#"obs = obslua
+bit = require("bit")
+bloc = { id = "bloc_lua", output_flags = bit.bor(obs.OBS_SOURCE_VIDEO, obs.OBS_SOURCE_CUSTOM_DRAW) }
+bloc.get_name = function() return "Bloc Lua" end
+bloc.create = function(settings, source) return {} end
+bloc.get_width = function(d) return 20 end
+bloc.get_height = function(d) return 20 end
+bloc.video_render = function(d, effect)
+    local solid = obs.obs_get_base_effect(obs.OBS_EFFECT_SOLID)
+    obs.gs_effect_set_color(obs.gs_effect_get_param_by_name(solid, "color"), 0xff336699)
+    while obs.gs_effect_loop(solid, "Solid") do
+        obs.gs_draw_sprite(nil, 0, 20, 20)
+    end
+end
+obs.obs_register_source(bloc)
+
+-- Source qui dessine « Bloc » décalé de 20 pixels.
+miroir = { id = "miroir_lua", output_flags = bit.bor(obs.OBS_SOURCE_VIDEO, obs.OBS_SOURCE_CUSTOM_DRAW) }
+miroir.get_name = function() return "Miroir Lua" end
+miroir.create = function(settings, source) return {} end
+miroir.get_width = function(d) return 40 end
+miroir.get_height = function(d) return 20 end
+miroir.video_render = function(d, effect)
+    local s = obs.obs_get_source_by_name("Bloc")
+    obs.gs_matrix_push()
+    obs.gs_matrix_translate3f(20, 0, 0)
+    obs.obs_source_video_render(s)
+    obs.gs_matrix_pop()
+    obs.obs_source_release(s)
+end
+obs.obs_register_source(miroir)
+
+-- Filtre qui rend sa cible dans une texture de rendu puis l'inverse.
+f = { id = "inverse_tr_lua", type = obs.OBS_SOURCE_TYPE_FILTER, output_flags = obs.OBS_SOURCE_VIDEO }
+f.get_name = function() return "Inverser par texture" end
+f.create = function(settings, source)
+    local d = { source = source }
+    obs.obs_enter_graphics()
+    d.effect = obs.gs_effect_create([[INVERT]], nil, nil)
+    d.tr = obs.gs_texrender_create(obs.GS_RGBA, obs.GS_ZS_NONE)
+    obs.obs_leave_graphics()
+    d.amount = obs.gs_effect_get_param_by_name(d.effect, "amount")
+    d.image = obs.gs_effect_get_param_by_name(d.effect, "image")
+    return d
+end
+f.get_width = function(d) return obs.obs_source_get_base_width(obs.obs_filter_get_target(d.source)) end
+f.get_height = function(d) return obs.obs_source_get_base_height(obs.obs_filter_get_target(d.source)) end
+f.video_render = function(d, effect)
+    local t = obs.obs_filter_get_target(d.source)
+    local w, h = obs.obs_source_get_base_width(t), obs.obs_source_get_base_height(t)
+    if w == 0 or h == 0 then return end
+    obs.gs_texrender_reset(d.tr)
+    if obs.gs_texrender_begin(d.tr, w, h) then
+        local c = obs.vec4()
+        obs.gs_clear(obs.GS_CLEAR_COLOR, c, 0, 0)
+        obs.gs_ortho(0, w, 0, h, -100, 100)
+        obs.obs_source_video_render(t)
+        obs.gs_texrender_end(d.tr)
+    end
+    local tex = obs.gs_texrender_get_texture(d.tr)
+    obs.gs_effect_set_texture(d.image, tex)
+    obs.gs_effect_set_float(d.amount, 1.0)
+    while obs.gs_effect_loop(d.effect, "Draw") do
+        obs.gs_draw_sprite(tex, 0, w, h)
+    end
+end
+obs.obs_register_source(f)
+"#
+    .replace("INVERT", INVERT_EFFECT);
+    let path = own_script(&dir, "miroir.lua", &code);
+    h.state_mut().script_add(&path).expect("script chargé");
+    let bloc = add_script_source(&mut h, "bloc_lua", "Bloc");
+    let miroir = add_script_source(&mut h, "miroir_lua", "Miroir");
+    for _ in 0..2 {
+        source_shot(&mut h, &miroir);
+    }
+    let Some((w, _, rgba)) = source_shot(&mut h, &miroir) else { return };
+    assert_eq!(w, 40);
+    // « Bloc » dessiné à droite, rien à gauche.
+    assert!(near(rgba_at(&rgba, w, 30, 10), [0x99, 0x66, 0x33, 255]), "{:?}", rgba_at(&rgba, w, 30, 10));
+    assert_eq!(rgba_at(&rgba, w, 10, 10)[3], 0);
+    // Filtre sur « Bloc » : sa cible rendue dans la texture, inversée.
+    let filter =
+        h.state_mut().doc.as_mut().unwrap().add_filter(&bloc, "inverse_tr_lua", "inverse_tr_lua", "Inverser").unwrap();
+    h.state_mut().refresh();
+    h.run_steps(2);
+    assert!(h.state().scripts.insts.contains_key(&filter));
+    let (w, _, rgba) = (0..4).map(|_| source_shot(&mut h, &bloc)).last().flatten().unwrap();
+    assert!(near(rgba_at(&rgba, w, 10, 10), [0x66, 0x99, 0xCC, 255]), "{:?}", rgba_at(&rgba, w, 10, 10));
+    // Le miroir dessine « Bloc » avec son filtre.
+    let (w, _, rgba) = (0..2).map(|_| source_shot(&mut h, &miroir)).last().flatten().unwrap();
+    assert!(near(rgba_at(&rgba, w, 30, 10), [0x66, 0x99, 0xCC, 255]), "{:?}", rgba_at(&rgba, w, 30, 10));
 }
 
 #[test]

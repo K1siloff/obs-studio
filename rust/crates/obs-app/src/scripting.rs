@@ -134,6 +134,9 @@ pub(crate) struct Scripts {
     pub insts: std::collections::HashMap<String, crate::scripting_sources::Inst>,
     /// Collection tout juste lue : les instances créées reçoivent `load`.
     pub loading_sources: bool,
+    /// Sources rendues par `obs_source_video_render` dans chaque rendu
+    /// de script de l'image.
+    pub frame_refs: std::collections::HashMap<String, Vec<String>>,
     /// Propriétés de la source de script montrée dans sa fenêtre.
     pub source_props: Option<(String, LProps)>,
 }
@@ -155,6 +158,7 @@ impl Default for Scripts {
             ticking: false,
             insts: std::collections::HashMap::new(),
             loading_sources: false,
+            frame_refs: std::collections::HashMap::new(),
             source_props: None,
         }
     }

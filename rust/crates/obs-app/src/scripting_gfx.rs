@@ -156,6 +156,61 @@ fn value_string(v: &Value) -> Option<String> {
     }
 }
 
+/// Types qu'OBS inscrit lui-même (sources, filtres, transitions, scènes).
+fn builtin_type(id: &str) -> bool {
+    const OTHERS: [&str; 9] = [
+        "scene",
+        "group",
+        "cut_transition",
+        "fade_transition",
+        "swipe_transition",
+        "slide_transition",
+        "obs_stinger_transition",
+        "fade_to_color_transition",
+        "wipe_transition",
+    ];
+    crate::doc::ADDABLE.iter().any(|(i, v, _)| *i == id || *v == id)
+        || crate::props_filters::builtin(id)
+        || OTHERS.contains(&id)
+}
+
+/// `obs_register_source_s` : contrôles de libobs avant l'inscription. Une
+/// source Lua a toujours `get_width` et `get_height` et jamais
+/// `audio_render`, obligatoire pour une source composite : une transition
+/// écrite en Lua est refusée, comme dans OBS.
+fn libobs_accepts(id: &str, kind: i64, flags: u32) -> bool {
+    const AUDIO: u32 = 1 << 1;
+    const ASYNC: u32 = 1 << 2;
+    const COMPOSITE: u32 = 1 << 6;
+    if !(0..=3).contains(&kind) {
+        log::warn!("obs_register_source: Tried to register unknown source type: {kind}");
+        return false;
+    }
+    if builtin_type(id) {
+        log::warn!("obs_register_source: Source '{id}' already exists!  Duplicate library?");
+        return false;
+    }
+    let mut flags = flags;
+    if kind == 2 {
+        log::warn!("obs_register_source: get_width ignored registering transition '{id}'");
+        log::warn!("obs_register_source: get_height ignored registering transition '{id}'");
+        flags |= COMPOSITE;
+    }
+    if flags & COMPOSITE != 0 {
+        if flags & AUDIO != 0 {
+            log::warn!("obs_register_source: Source '{id}': Composite sources cannot be audio sources");
+            return false;
+        }
+        if flags & ASYNC != 0 {
+            log::warn!("obs_register_source: Source '{id}': Composite sources cannot be async sources");
+            return false;
+        }
+        log::error!("Required value 'audio_render' for '{id}' not found.  obs_register_source failed.");
+        return false;
+    }
+    true
+}
+
 /// `obs_lua_register_source`
 fn register_source(lua: &Lua, a: &A) -> Result<MultiValue> {
     const F: &str = "obs_lua_register_source";
@@ -199,6 +254,9 @@ fn register_source(lua: &Lua, a: &A) -> Result<MultiValue> {
             Value::Nil => {}
             _ => log::warn!("[Lua] get_callback_from_table_: item '{k}' is not a function"),
         }
+    }
+    if existing.is_none() && !libobs_accepts(id, kind, flags) {
+        return none();
     }
     let name = intern(&name);
     let uid = st(lua).uid;
@@ -256,6 +314,10 @@ const EFFECT_PREMULTIPLIED: i64 = 7;
 /// (`obs_source_process_filter_begin`) : remplacée par le rendu de la
 /// cible quand la chaîne de filtres est dessinée.
 pub const FILTER_INPUT: TexId = (1 << 48) - 1;
+
+/// Rendu d'une autre source (`obs_source_video_render`) : `SOURCE_REF`
+/// plus son rang dans [`Gfx::refs`], remplacé par le rendu de la source.
+pub const SOURCE_REF: TexId = 1 << 47;
 
 /// Fichiers des effets de base (`obs_init_graphics`), dans l'ordre de
 /// `enum obs_base_effect`.
@@ -560,6 +622,10 @@ pub struct Gfx {
     target: (u32, u32),
     /// Filtre en cours de rendu : taille de sa cible.
     filter_input: Option<(u32, u32)>,
+    /// Cible du filtre (`obs_filter_get_target`).
+    filter_target: Option<String>,
+    /// Sources rendues par `obs_source_video_render` pendant ce rendu.
+    pub refs: Vec<String>,
     /// Textures à envoyer au moteur et à détruire.
     pub uploads: Vec<(TexId, u32, u32, Vec<u8>)>,
     pub frees: Vec<TexId>,
@@ -591,6 +657,8 @@ impl Gfx {
         self.viewports.clear();
         self.target = size;
         self.filter_input = filter;
+        self.filter_target = None;
+        self.refs.clear();
         self.pre_opened = None;
         if let Some(e) = effect
             && let Some(t) = self.technique(e, "Draw")
@@ -1014,6 +1082,40 @@ impl Gfx {
             self.technique_end(e);
         }
         self.fb_srgb = prev;
+    }
+
+    /// Cible du filtre rendu (`obs_filter_get_target`).
+    pub fn set_filter_target(&mut self, target: Option<String>) {
+        self.filter_target = target;
+    }
+
+    /// `obs_source_video_render` : la source dessinée avec la matrice en
+    /// cours ; la cible du filtre rendu est sa texture d'entrée.
+    fn source_render(&mut self, uuid: &str) {
+        if !self.drawing {
+            return;
+        }
+        if self.filter_input.is_some() && self.filter_target.as_deref() == Some(uuid) {
+            self.skip_filter();
+            return;
+        }
+        let k = match self.refs.iter().position(|r| r == uuid) {
+            Some(k) => k,
+            None => {
+                self.refs.push(uuid.to_owned());
+                self.refs.len() - 1
+            }
+        };
+        let xf = affine(self.top()).then(&self.to_pixels());
+        self.nodes.push(VNode::Texture {
+            xf,
+            width: 0.0,
+            height: 0.0,
+            tex: SOURCE_REF + k as TexId,
+            blend: Blend::Straight,
+            srgb: self.srgb,
+            point: false,
+        });
     }
 
     /// `obs_source_skip_video_filter` : la cible dessinée telle quelle.
@@ -1584,6 +1686,12 @@ pub fn gfx_fns(lua: &Lua, t: &Table) -> Result<()> {
         let (_, e) = (a.ud::<LSource>(0, "obs_source_t *")?, a.ud::<LEffect>(1, ET)?);
         let (w, h, tech) = (a.n(2)? as u32, a.n(3)? as u32, a.s(4)?);
         gfx(l).gfx.filter_end(e.map(|e| e.0), w, h, tech.as_deref().unwrap_or("Draw"));
+        none()
+    });
+    def!(lua, t, "obs_source_video_render", 1, |l, a| {
+        if let Some(s) = a.ud::<LSource>(0, "obs_source_t *")? {
+            gfx(l).gfx.source_render(&s.0);
+        }
         none()
     });
     def!(lua, t, "obs_source_skip_video_filter", 1, |l, a| {

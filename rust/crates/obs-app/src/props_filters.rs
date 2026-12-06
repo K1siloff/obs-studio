@@ -143,6 +143,11 @@ pub fn info(versioned_or_id: &str) -> Option<&'static FilterType> {
         .or_else(|| script_filters().into_iter().find(|t| t.id == versioned_or_id))
 }
 
+/// Type de filtre inscrit par OBS (pas par un script).
+pub fn builtin(id: &str) -> bool {
+    TYPES.iter().chain(OTHERS).any(|t| t.id == id || t.versioned == id)
+}
+
 /// Le filtre vient-il d'un script ?
 pub fn is_script(versioned_or_id: &str) -> bool {
     script_filters().iter().any(|t| t.id == versioned_or_id)

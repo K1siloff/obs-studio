@@ -270,13 +270,27 @@ impl App {
         // (`obs_source_default_render`) et passé au script ; un filtre
         // reçoit `gs_get_effect()`, aucun à ce moment.
         let pre = (!custom && !filter).then_some(sg::EFFECT_DEFAULT);
-        lua.app_data_mut::<St>()?.gfx.begin(def.flags & SRGB != 0, pre, (w, h), input);
+        // Cible du filtre : le filtre d'avant dans la chaîne, sinon la source.
+        let target = self.scripts.insts.get(uuid).and_then(|i| i.parent.clone()).and_then(|p| {
+            let (ps, _) = self.script_object(&p)?;
+            let k = ps.filters.iter().position(|f| f.uuid == uuid)?;
+            Some(if k > 0 { ps.filters[k - 1].uuid.clone() } else { ps.uuid.clone() })
+        });
+        {
+            let mut st = lua.app_data_mut::<St>()?;
+            st.gfx.begin(def.flags & SRGB != 0, pre, (w, h), input);
+            st.gfx.set_filter_target(target);
+        }
         let effect = match pre {
             Some(e) => Value::UserData(lua.create_userdata(LEffect(e)).ok()?),
             None => Value::Nil,
         };
         self.in_scope(&lua, |l| sl::call::<()>(l, &f, (data, effect), "video_render", def.name));
-        let nodes = lua.app_data_mut::<St>()?.gfx.end();
+        let (nodes, refs) = {
+            let mut st = lua.app_data_mut::<St>()?;
+            (st.gfx.end(), std::mem::take(&mut st.gfx.refs))
+        };
+        self.scripts.frame_refs.insert(uuid.to_owned(), refs);
         Some(((w, h), nodes))
     }
 
@@ -370,9 +384,11 @@ impl App {
             }
         }
         self.script_gfx_flush();
+        let refs = std::mem::take(&mut self.scripts.frame_refs);
         if let Some(v) = self.video.as_mut() {
             v.script_frames = frames;
             v.script_filter_frames = filter_frames;
+            v.script_refs = refs;
         }
     }
 
