@@ -256,6 +256,13 @@ impl World for AppWorld<'_> {
         self.src(uuid).filter(has_audio).map_or(0, |s| s.mixers)
     }
 
+    fn source_size(&self, uuid: &str) -> (u32, u32) {
+        if self.src(uuid).is_some_and(|s| matches!(s.id.as_str(), "scene" | "group")) {
+            return self.base_size();
+        }
+        self.video.as_ref().and_then(|v| v.sizes().get(uuid).copied()).unwrap_or((0, 0))
+    }
+
     fn set_mixers(&mut self, uuid: &str, mixers: u32) {
         if self.src(uuid).is_some_and(|s| has_audio(&s)) {
             self.changed |= self.doc.edit_source_quiet(uuid, |s| s.mixers = mixers);

@@ -990,6 +990,24 @@ impl Doc {
                 }
             });
         }
+        // `move_source_swap_source_rename` : les deux sources de « Move
+        // Source Swap ».
+        let is_swap = |f: &Source| f.id == crate::move_filter::SWAP_ID;
+        let parents: Vec<String> = self
+            .coll
+            .sources()
+            .into_iter()
+            .chain(self.coll.groups())
+            .filter(|s| s.filters.iter().any(is_swap))
+            .map(|s| s.uuid)
+            .collect();
+        for parent in parents {
+            self.edit_source_quiet(&parent, |s| {
+                for f in s.filters.iter_mut().filter(|f| is_swap(f)) {
+                    crate::move_filter::swap_rename_in_settings(&mut f.settings, &old, new_name);
+                }
+            });
+        }
         for key in ["current_scene", "current_program_scene"] {
             if self.coll.data.get_string(key) == old {
                 self.set_top(key, new_name);

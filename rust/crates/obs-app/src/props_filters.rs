@@ -99,6 +99,15 @@ const MOVE_SOURCE: FilterType = FilterType {
     flags: VIDEO,
     obsolete: false,
 };
+/// « Move Source Swap » de Move (`move_filter/swap.rs`) : laisse passer
+/// l'image ; deux éléments de la scène échangent leur place.
+const MOVE_SWAP: FilterType = FilterType {
+    id: crate::move_filter::SWAP_ID,
+    versioned: crate::move_filter::SWAP_ID,
+    name: crate::move_filter::SWAP_NAME,
+    flags: VIDEO,
+    obsolete: false,
+};
 
 /// « Move Value » de Move (`move_filter/value.rs`) : laisse passer l'image
 /// ou le son et fait glisser un réglage de sa source ou d'un autre de ses
@@ -153,11 +162,12 @@ const OTHERS: &[FilterType] = &[
     SHADER,
     MOVE_OVERRIDE,
     MOVE_SOURCE,
+    MOVE_SWAP,
     MOVE_VALUE,
     MOVE_AUDIO_VALUE,
+    AUDIO_MOVE,
     MOVE_ACTION,
     MOVE_AUDIO_ACTION,
-    AUDIO_MOVE,
     FilterType {
         id: "vst_filter",
         versioned: "vst_filter",
@@ -195,11 +205,12 @@ pub fn registered() -> impl Iterator<Item = &'static FilterType> {
         &SHADER,
         &MOVE_OVERRIDE,
         &MOVE_SOURCE,
+        &MOVE_SWAP,
         &MOVE_VALUE,
         &MOVE_AUDIO_VALUE,
+        &AUDIO_MOVE,
         &MOVE_ACTION,
         &MOVE_AUDIO_ACTION,
-        &AUDIO_MOVE,
     ])
 }
 
@@ -352,6 +363,8 @@ pub struct Ctx {
     pub move_action: Option<std::sync::Arc<crate::move_filter::ActionCtx>>,
     /// Ce que montrent les listes d'un filtre « Audio Move ».
     pub audio_move: Option<std::sync::Arc<crate::move_filter::AudioMoveCtx>>,
+    /// Ce que montrent les listes d'un filtre « Move Source Swap ».
+    pub move_swap: Option<std::sync::Arc<crate::move_filter::SwapCtx>>,
 }
 
 /// `fill_out_plugins` : relu au plus toutes les 3 s (les propriétés sont
@@ -471,6 +484,7 @@ pub fn defaults(versioned: &str, s: &mut Data) -> bool {
         crate::move_filter::VALUE_ID | crate::move_filter::AUDIO_VALUE_ID => crate::move_filter::value_defaults(s),
         crate::move_filter::ACTION_ID | crate::move_filter::AUDIO_ACTION_ID => crate::move_filter::action_defaults(s),
         crate::move_filter::AUDIO_MOVE_ID => crate::move_filter::audio_move_defaults(s),
+        crate::move_filter::SWAP_ID => crate::move_filter::swap_defaults(s),
         _ => return false,
     }
     true
@@ -544,6 +558,9 @@ pub fn properties(versioned: &str, s: &Data, ctx: &Ctx) -> Option<Properties> {
     }
     if versioned == crate::move_filter::AUDIO_MOVE_ID {
         return Some(crate::move_filter::audio_move_properties(ctx.audio_move.clone()));
+    }
+    if versioned == crate::move_filter::SWAP_ID {
+        return Some(crate::move_filter::swap_properties(ctx.move_swap.clone()));
     }
     let mut p = Properties::new();
     let v2 = versioned.ends_with("_v2");

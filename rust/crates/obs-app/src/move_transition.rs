@@ -1782,7 +1782,7 @@ fn calc_edge_position(
 }
 
 /// `bezier` d'ordre 2 entre trois points.
-fn bezier(p: [f32; 3], t: f32) -> f32 {
+pub(crate) fn bezier(p: [f32; 3], t: f32) -> f32 {
     let q = 1.0 - t;
     q * (q * p[0] + t * p[1]) + t * (q * p[1] + t * p[2])
 }

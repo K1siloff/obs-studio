@@ -9988,3 +9988,73 @@ fn filtre_audio_move_reel() {
     }
     assert!(h.query_all_by_label_contains("Action au seuil").next().is_none(), "cachée pour une transformation");
 }
+
+/// « Move Source Swap » dans l'application : « Démarrer » échange la
+/// place, l'ordre et, étirés d'après leur taille réelle, l'échelle de deux
+/// éléments de la scène, sans étape d'annulation ; ses propriétés
+/// s'affichent.
+#[test]
+fn filtre_move_source_swap_reel() {
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let (g, d) = ("00000000-0000-4000-8000-000000000c01", "00000000-0000-4000-8000-000000000c02");
+    let sw = "00000000-0000-4000-8000-000000000c05";
+    json["sources"].as_array_mut().unwrap().extend([
+        serde_json::json!({
+            "name": "Gauche", "uuid": g, "id": "color_source", "versioned_id": "color_source_v3",
+            "settings": {"color": 0xFF00_00FFu32, "width": 100, "height": 100}
+        }),
+        serde_json::json!({
+            "name": "Droite", "uuid": d, "id": "color_source", "versioned_id": "color_source_v3",
+            "settings": {"color": 0xFF00_FF00u32, "width": 200, "height": 100}
+        }),
+    ]);
+    let sc = json["sources"].as_array_mut().unwrap().iter_mut().find(|s| s["name"] == "A").unwrap();
+    let items = sc["settings"]["items"].as_array_mut().unwrap();
+    let base = items.len();
+    items.extend([
+        serde_json::json!({"name": "Gauche", "source_uuid": g, "id": 3, "visible": true, "locked": false,
+            "pos": {"x": 100.0, "y": 100.0}}),
+        serde_json::json!({"name": "Droite", "source_uuid": d, "id": 4, "visible": true, "locked": false,
+            "pos": {"x": 1000.0, "y": 500.0}}),
+    ]);
+    sc["settings"]["id_counter"] = 4.into();
+    sc["filters"] = serde_json::json!([{"name": "Échange", "uuid": sw, "id": "move_source_swap_filter",
+        "versioned_id": "move_source_swap_filter", "enabled": false, "settings": {
+            "source1": "Gauche", "source2": "Droite", "duration": 0, "change_order": 1, "stretch": true}}]);
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    // Les tailles réelles viennent du rendu.
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(4);
+    assert_eq!(h.state().video.as_ref().unwrap().sizes().get(d), Some(&(200, 100)));
+    let undo = h.state().doc.as_ref().unwrap().undo_label().map(str::to_owned);
+    let item = |h: &Harness<'static, App>, id: i64| {
+        let l = h.state().loaded.as_ref().unwrap();
+        let a = l.scenes.iter().find(|(s, _)| s.name == "A").unwrap();
+        let k = a.1.items.iter().position(|i| i.id == id).unwrap();
+        let it = &a.1.items[k];
+        let c = obs_scene::Canvas::new(l.base.width, l.base.height);
+        (k, it.absolute_pos(c), it.canvas_scale(c))
+    };
+    assert_eq!((item(&h, 3).0, item(&h, 4).0), (base, base + 1));
+    let a_uuid = h.state().loaded.as_ref().unwrap().scenes.iter().find(|(s, _)| s.name == "A").unwrap().0.uuid.clone();
+    h.state_mut().move_pending.clicks.push((sw.to_owned(), "move_source_start".to_owned()));
+    h.run_steps(2);
+    let ((k3, p3, s3), (k4, p4, s4)) = (item(&h, 3), item(&h, 4));
+    assert_eq!((k3, k4), (base + 1, base), "ordre échangé");
+    assert_eq!((p3.x, p3.y, p4.x, p4.y), (1000.0, 500.0, 100.0, 100.0));
+    // Gauche (100 de large) prend la taille à l'écran de Droite (200).
+    assert!((s3.x - 2.0).abs() < 1e-5 && (s4.x - 0.5).abs() < 1e-5, "{s3:?} {s4:?}");
+    assert_eq!(h.state().doc.as_ref().unwrap().undo_label().map(str::to_owned), undo, "sans étape d'annulation");
+    h.state_mut().open_filters(&a_uuid);
+    h.run_steps(4);
+    for label in ["Étirer", "Courbe", "Visibilité et ordre", "Mouvement simultané"] {
+        assert!(h.query_all_by_label_contains(label).next().is_some(), "{label}");
+    }
+}

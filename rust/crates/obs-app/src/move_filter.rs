@@ -9,7 +9,9 @@
 //! réglage d'une source ou d'un filtre ; « Move Action »
 //! (`move-action-filter.c`, dans [`action`]) qui lance une action au
 //! départ et à la fin du mouvement ; « Audio Move » (`audio-move.c`, dans
-//! [`audio`]) que le niveau du son de sa source fait agir.
+//! [`audio`]) que le niveau du son de sa source fait agir ; « Move Source
+//! Swap » (`move-source-swap-filter.c`, dans [`swap`]) qui échange deux
+//! éléments de la scène.
 //!
 //! Les filtres agissent sur la collection par [`World`] : l'application
 //! le fournit, les tests aussi.
@@ -26,6 +28,7 @@ pub const SOURCE_NAME: &str = "Move Source";
 
 mod action;
 mod audio;
+mod swap;
 mod value;
 mod value_fmt;
 pub use action::{
@@ -34,6 +37,9 @@ pub use action::{
     rename_in_settings,
 };
 pub use audio::{AUDIO_MOVE_ID, AUDIO_MOVE_NAME, AudioMove, AudioMoveCtx, audio_move_defaults, audio_move_properties};
+pub use swap::{
+    MoveSwap, SWAP_ID, SWAP_NAME, SwapCtx, swap_ctx, swap_defaults, swap_properties, swap_rename_in_settings,
+};
 pub use value::{AUDIO_VALUE_ID, MoveValue, VALUE_ID, VALUE_NAME, ValueCtx, value_defaults, value_properties};
 
 /// `is_move_filter`
@@ -53,7 +59,7 @@ pub fn is_move_filter(id: &str) -> bool {
 /// Filtres de Move réécrits ici (les autres restent inertes, sans
 /// raccourci ni bouton).
 pub fn is_ported(id: &str) -> bool {
-    id == SOURCE_ID || value::is_value_filter(id) || action::is_action_filter(id)
+    id == SOURCE_ID || id == SWAP_ID || value::is_value_filter(id) || action::is_action_filter(id)
 }
 
 /// `execute` d'une action de « Move Action » (`move_action_execute`).
@@ -184,6 +190,10 @@ pub trait World {
     fn mixers(&self, uuid: &str) -> u32;
     /// `obs_source_set_audio_mixers` (sans effet sur une source sans son).
     fn set_mixers(&mut self, uuid: &str, mixers: u32);
+    /// `obs_source_get_width` / `obs_source_get_height` (0 sans image).
+    fn source_size(&self, _uuid: &str) -> (u32, u32) {
+        (0, 0)
+    }
 }
 
 /// Source ou filtre dont « Move Value » fait glisser un réglage.
@@ -626,6 +636,7 @@ pub enum Kind {
     Source(Box<MoveSource>),
     Value(Box<MoveValue>),
     Action(Box<MoveAction>),
+    Swap(Box<MoveSwap>),
 }
 
 /// Un filtre de Move de la collection.
@@ -733,6 +744,8 @@ impl MoveFilters {
                     let value = f.id != SOURCE_ID;
                     let kind = if action::is_action_filter(&f.id) {
                         Kind::Action(Box::default())
+                    } else if f.id == SWAP_ID {
+                        Kind::Swap(Box::default())
                     } else if value {
                         Kind::Value(Box::default())
                     } else {
@@ -750,8 +763,9 @@ impl MoveFilters {
                     let i = self.list.len() - 1;
                     self.update(w, i);
                     if value {
-                        // `move_value_create` (`move_action_create`) puis
-                        // `load` : `update` deux fois.
+                        // `move_value_create` (`move_action_create`,
+                        // `move_source_swap_create`) puis `load` : `update`
+                        // deux fois.
                         self.update(w, i);
                         continue;
                     }
@@ -796,6 +810,7 @@ impl MoveFilters {
             Kind::Source(_) => source_defaults(&mut s),
             Kind::Value(_) => value_defaults(&mut s),
             Kind::Action(_) => action_defaults(&mut s),
+            Kind::Swap(_) => swap_defaults(&mut s),
         }
         s
     }
@@ -868,6 +883,7 @@ impl MoveFilters {
             Kind::Source(_) => self.source_start(w, i),
             Kind::Value(_) => self.value_start(w, i),
             Kind::Action(_) => self.action_start(w, i),
+            Kind::Swap(_) => self.swap_start(w, i),
         }
     }
 
@@ -889,6 +905,9 @@ impl MoveFilters {
     fn filter_named(&mut self, w: &dyn World, i: usize, parent: &str, name: &str) -> Option<(String, String)> {
         if let Some((u, _, id)) = w.filters(parent).into_iter().find(|(_, n, _)| n == name) {
             return Some((u, id));
+        }
+        if matches!(self.list[i].kind, Kind::Swap(_)) {
+            return self.swap_alternative(w, i, name);
         }
         let (_, _, src) = self.target(w, i)?;
         w.filters(&src.uuid).into_iter().find(|(_, n, _)| n == name).map(|(u, _, id)| (u, id))
@@ -1127,11 +1146,22 @@ impl MoveFilters {
         }
         for i in 0..self.list.len() {
             let parent = self.list[i].parent.clone();
-            let target = || match &self.list[i].kind {
-                Kind::Source(ms) => ms.source_name.clone().unwrap_or_default(),
-                Kind::Value(_) | Kind::Action(_) => String::new(),
+            // Sources visées : celle de « Move Source », les deux de « Move
+            // Source Swap » (sans les signaux de média).
+            let (names, media) = match &self.list[i].kind {
+                Kind::Source(ms) => ([ms.source_name.clone(), None], true),
+                Kind::Swap(sw) => ([sw.source_name1.clone(), sw.source_name2.clone()], false),
+                Kind::Value(_) | Kind::Action(_) => ([None, None], false),
             };
-            let target_uuid = w.source_named(&target()).map(|s| s.uuid);
+            let uuids: Vec<String> = names.iter().flatten().filter_map(|n| w.source_named(n).map(|s| s.uuid)).collect();
+            let target_uuid = uuids.iter().find(|u| match e {
+                Event::SourceActivate(x) | Event::SourceDeactivate(x) | Event::SourceShow(x) | Event::SourceHide(x) => {
+                    x == *u
+                }
+                Event::MediaStarted(x) | Event::MediaEnded(x) => media && x == *u,
+                _ => false,
+            });
+            let target_uuid = target_uuid.cloned();
             let trig = match e {
                 Event::Activate(u) if *u == parent => TRIGGER_ACTIVATE,
                 Event::Deactivate(u) if *u == parent => TRIGGER_DEACTIVATE,
@@ -1212,6 +1242,7 @@ impl MoveFilters {
                 Kind::Source(_) => self.source_tick(w, i, seconds),
                 Kind::Value(_) => self.value_tick(w, i, seconds),
                 Kind::Action(_) => self.action_tick(w, i, seconds),
+                Kind::Swap(_) => self.swap_tick(w, i, seconds),
             }
         }
         for a in &mut self.audio {
@@ -1225,6 +1256,7 @@ impl MoveFilters {
             Kind::Source(_) => self.source_update(w, i),
             Kind::Value(_) => self.value_update(w, i),
             Kind::Action(_) => self.action_update(w, i),
+            Kind::Swap(_) => self.swap_update(w, i),
         }
     }
 
@@ -1370,7 +1402,7 @@ impl MoveFilters {
         let parent = self.list[i].parent.clone();
         let co = match &self.list[i].kind {
             Kind::Source(ms) => ms.change_order,
-            Kind::Value(_) | Kind::Action(_) => return,
+            Kind::Value(_) | Kind::Action(_) | Kind::Swap(_) => return,
         };
         if co & ORDER_START != 0 {
             self.change_order(w, i);
