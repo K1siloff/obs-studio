@@ -5659,3 +5659,146 @@ fn gestionnaire_de_plugins() {
     assert_eq!(saved[1].sources, ["StreamDeckPlugin_source"]);
     assert!(h.state().notice.as_ref().is_some_and(|(t, _)| t.contains("prochain lancement d'OBS")));
 }
+
+/// Profil « Essai » en 1280x720 pour l'assistant de configuration.
+fn autoconfig_fixture() -> PathBuf {
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(
+        prof.join("basic.ini"),
+        "[General]\nName=Essai\n\n[Video]\nBaseCX=1280\nBaseCY=720\nOutputCX=1280\nOutputCY=720\nFPSType=0\nFPSCommon=30\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n",
+    )
+    .unwrap();
+    dir
+}
+
+/// Pas du harnais jusqu'à la fin des essais (fil réel) ou 60 s.
+fn wait_results(h: &mut Harness<'static, App>) {
+    let start = std::time::Instant::now();
+    while h.query_by_label("Le programme vous recommande ces paramètres :").is_none() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(60), "essais trop longs");
+        assert!(h.query_by_label("L'encodeur n'a pas pu être démarré").is_none(), "échec de l'encodeur");
+        h.run_steps(2);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    h.run_steps(2);
+}
+
+/// Assistant de configuration, enregistrement seul : essai x264 réel
+/// (raccourci), résultats, puis réglages écrits dans `basic.ini`.
+#[test]
+fn assistant_de_configuration_enregistrement() {
+    if crate::outputs::bin_dir().is_none() {
+        return;
+    }
+    let dir = autoconfig_fixture();
+    let mut h = harness_dt(&dir, 0.05);
+    let ms = std::time::Duration::from_millis;
+    h.state_mut().autoconfig_durations = (ms(300), ms(300), ms(300));
+    h.get_by_label("Outils").click();
+    h.run_steps(2);
+    h.get_by_label("Assistant de configuration automatique").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Informations sur l’utilisation").is_some());
+    h.get_by_label("Optimiser pour l’enregistrement, je ne diffuse pas").click();
+    h.run_steps(2);
+    h.get_by_label("Suivant").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Paramètres vidéo").is_some());
+    assert!(
+        h.query_by_value("Garder tel quel (1280x720)").is_some()
+            || h.query_by_label("Garder tel quel (1280x720)").is_some()
+    );
+    // Enregistrement : pas de page Informations de flux.
+    h.get_by_label("Suivant").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Résultat final").is_some());
+    wait_results(&mut h);
+    assert!(h.query_by_label("Encodeur d'enregistrement").is_some());
+    assert!(h.query_by_label("Logiciel (x264)").is_some());
+    assert!(h.query_by_label("Haute qualité, taille de fichier moyenne").is_some());
+    // Base et sortie.
+    assert!(h.query_all_by_label("1280x720").count() >= 2);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Appliquer les paramètres").click();
+    h.run_steps(3);
+    assert!(h.state().autoconfig.is_none());
+    let c =
+        obs_config::Config::open(dir.join("basic/profiles/Essai/basic.ini"), obs_config::OpenType::Existing).unwrap();
+    assert_eq!(c.get_string("Output", "Mode"), Some("Simple"));
+    assert_eq!(c.get_string("SimpleOutput", "RecEncoder"), Some("x264"));
+    assert_eq!(c.get_string("SimpleOutput", "RecQuality"), Some("Small"));
+    assert_eq!(c.get_string("Video", "BaseCX"), Some("1280"));
+    assert_eq!(c.get_string("Video", "FPSType"), Some("0"));
+    assert!(matches!(c.get_string("Video", "FPSCommon"), Some("30" | "60")));
+    // Pas de diffusion : `service.json` n'est pas touché.
+    assert!(!dir.join("basic/profiles/Essai/service.json").exists());
+}
+
+/// Assistant, diffusion vers une adresse personnalisée sans test de bande
+/// passante : la page Informations de flux, puis `service.json`.
+#[test]
+fn assistant_de_configuration_diffusion() {
+    if crate::outputs::bin_dir().is_none() {
+        return;
+    }
+    let dir = autoconfig_fixture();
+    let mut h = harness_dt(&dir, 0.05);
+    let ms = std::time::Duration::from_millis;
+    h.state_mut().autoconfig_durations = (ms(300), ms(300), ms(300));
+    h.state_mut().open_autoconfig();
+    h.run_steps(3);
+    h.get_by_label("Suivant").click();
+    h.run_steps(3);
+    h.get_by_label("Suivant").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Informations de flux").is_some());
+    // Service de la liste sans clé : Suivant reste inactif.
+    assert!(h.state().autoconfig.as_ref().unwrap().st.key.is_empty());
+    h.get_by_label("Suivant").click();
+    h.run_steps(3);
+    assert_eq!(h.state().autoconfig.as_ref().unwrap().page, crate::autoconfig::Page::Stream);
+    h.get_by_role_and_label(egui::Role::ComboBox, "Service").click();
+    h.run_steps(3);
+    h.get_by_label("Personnalisé...").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::Role::TextInput, "Serveur").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::Role::TextInput, "Serveur").type_text("rtmp://127.0.0.1/live");
+    h.run_steps(2);
+    h.get_by_label("Test de la bande passantes pour estimer le débit (peut prendre quelques minutes)").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(egui::Role::SpinButton, "Débit vidéo").is_some());
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Suivant").click();
+    h.run_steps(3);
+    {
+        let w = h.state().autoconfig.as_ref().unwrap();
+        assert_eq!(w.page, crate::autoconfig::Page::Test, "custom={} serveur={:?}", w.st.custom, w.st.custom_server);
+    }
+    wait_results(&mut h);
+    assert!(h.query_by_label("Service").is_none(), "pas de service pour une adresse personnalisée");
+    assert!(h.query_by_label("rtmp://127.0.0.1/live").is_some());
+    assert!(h.query_by_label("Vidéo multipiste").is_some());
+    h.get_by_label("Appliquer les paramètres").click();
+    h.run_steps(3);
+    let s = obs_data::Data::from_json_file(dir.join("basic/profiles/Essai/service.json")).unwrap();
+    assert_eq!(s.get_string("type"), "rtmp_custom");
+    assert_eq!(s.get_obj("settings").unwrap().get_string("server"), "rtmp://127.0.0.1/live");
+    let c =
+        obs_config::Config::open(dir.join("basic/profiles/Essai/basic.ini"), obs_config::OpenType::Existing).unwrap();
+    assert_eq!(c.get_string("SimpleOutput", "StreamEncoder"), Some("x264"));
+    assert_eq!(c.get_string("SimpleOutput", "RecQuality"), Some("Stream"));
+    assert_eq!(c.get_string("Stream1", "EnableMultitrackVideo"), Some("false"));
+    assert!(c.get_int("SimpleOutput", "VBitrate") > 0);
+}

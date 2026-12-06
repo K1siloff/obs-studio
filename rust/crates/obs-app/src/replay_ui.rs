@@ -44,7 +44,7 @@ impl App {
 
     /// `StartReplayBuffer` : `NoSourcesConfirmation`, chemin, place libre.
     pub(crate) fn start_replay(&mut self) {
-        if !self.replay_available() || self.replay_active() {
+        if !self.replay_available() || self.replay_active() || self.autoconfig.is_some() {
             return;
         }
         if self.video_source_count() == 0 {

@@ -83,7 +83,7 @@ impl App {
 
     /// `StartVirtualCam` puis `BasicOutputHandler::StartVirtualCam`.
     pub(crate) fn start_vcam(&mut self) {
-        if !self.vcam_enabled() || self.vcam_active() {
+        if !self.vcam_enabled() || self.vcam_active() || self.autoconfig.is_some() {
             return;
         }
         self.vcam_save_project();

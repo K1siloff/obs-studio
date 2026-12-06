@@ -224,6 +224,54 @@ fn main() {
 
     build.compile("obs_c");
 
+    // Assistant de configuration automatique : les fonctions de calcul
+    // d'`AutoConfigTestPage.cpp`, extraites du fichier tel quel ; seul
+    // `wiz` (la fenêtre Qt) devient un paramètre aux mêmes champs.
+    let wizard = root.join("frontend/wizards/AutoConfigTestPage.cpp");
+    let src = std::fs::read_to_string(&wizard).unwrap().replace("\r\n", "\n");
+    let grab = |from: &str, to: &str| {
+        let a = src.find(from).unwrap_or_else(|| panic!("{from}"));
+        let b = a + src[a..].find(to).unwrap_or_else(|| panic!("{to}"));
+        src[a..b].to_owned()
+    };
+    let math = grab("static long double EstimateBitrateVal", "bool AutoConfigTestPage::TestSoftwareEncoding");
+    let hardware = grab(
+        "void AutoConfigTestPage::FindIdealHardwareResolution()",
+        "void AutoConfigTestPage::TestStreamEncoderThread",
+    )
+    .replacen(
+        "void AutoConfigTestPage::FindIdealHardwareResolution()",
+        "static void FindIdealHardwareResolution(Wiz *wiz)",
+        1,
+    );
+    let closest = grab("void set_closest_res", "void AutoConfigTestPage::FinalizeResults");
+    let cpp = format!(
+        "#include <cmath>\n#include <cstdlib>\n#include <cstddef>\n#include <vector>\nusing namespace std;\n\
+         struct obs_service_resolution {{ int cx; int cy; }};\n\
+         static int g_pcores = 4;\nstatic int os_get_physical_cores(void) {{ return g_pcores; }}\n\
+         struct AutoConfig {{\n\tenum class Type {{ Invalid, Streaming, Recording, VirtualCam }};\n\
+         \tenum class Encoder {{ x264, NVENC, QSV, AMD, Apple, Stream }};\n}};\n\
+         struct Wiz {{\n\tint baseResolutionCX, baseResolutionCY;\n\tAutoConfig::Encoder streamingEncoder;\n\
+         \tAutoConfig::Type type;\n\tint idealBitrate;\n\tint specificFPSNum, specificFPSDen;\n\tbool preferHighFPS;\n\
+         \tint idealResolutionCX, idealResolutionCY, idealFPSNum, idealFPSDen;\n}};\n\
+         {math}\n{hardware}\n{closest}\n\
+         extern \"C\" double ac_c_min_bitrate(int cx, int cy, int n, int d) {{ return (double)EstimateMinBitrate(cx, cy, n, d); }}\n\
+         extern \"C\" double ac_c_upper_bitrate(int cx, int cy, int n, int d) {{ return (double)EstimateUpperBitrate(cx, cy, n, d); }}\n\
+         extern \"C\" void ac_c_calc_base_res(int *cx, int *cy) {{ CalcBaseRes(*cx, *cy); }}\n\
+         extern \"C\" void ac_c_closest(int *cx, int *cy, const int *list, size_t count) {{\n\
+         \tvector<obs_service_resolution> v(count);\n\tfor (size_t i = 0; i < count; i++) {{ v[i].cx = list[i * 2]; v[i].cy = list[i * 2 + 1]; }}\n\
+         \tset_closest_res(*cx, *cy, v.data(), count);\n}}\n\
+         extern \"C\" void ac_c_hardware(int pcores, int bcx, int bcy, int nvenc, int recording, int ideal, int sn, int sd, int prefer, int *out) {{\n\
+         \tg_pcores = pcores;\n\tWiz w = {{}};\n\tw.baseResolutionCX = bcx; w.baseResolutionCY = bcy;\n\
+         \tw.streamingEncoder = nvenc ? AutoConfig::Encoder::NVENC : AutoConfig::Encoder::QSV;\n\
+         \tw.type = recording ? AutoConfig::Type::Recording : AutoConfig::Type::Streaming;\n\
+         \tw.idealBitrate = ideal; w.specificFPSNum = sn; w.specificFPSDen = sd; w.preferHighFPS = prefer != 0;\n\
+         \tFindIdealHardwareResolution(&w);\n\tout[0] = w.idealResolutionCX; out[1] = w.idealResolutionCY; out[2] = w.idealFPSNum; out[3] = w.idealFPSDen;\n}}\n"
+    );
+    std::fs::write(generated.join("autoconfig_math.cpp"), cpp).unwrap();
+    cc::Build::new().cpp(true).warnings(false).file(generated.join("autoconfig_math.cpp")).compile("obs_autoconfig");
+    println!("cargo:rerun-if-changed={}", wizard.display());
+
     println!("cargo:rerun-if-changed=c");
     println!("cargo:rerun-if-changed=build.rs");
 }

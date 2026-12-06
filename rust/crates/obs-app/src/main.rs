@@ -23,6 +23,8 @@
 mod a11y;
 mod async_video;
 mod audio;
+mod autoconfig;
+mod autoconfig_calc;
 mod browser_docks;
 mod chat;
 mod context_bar;
@@ -498,6 +500,11 @@ struct App {
     restart_obs: bool,
     /// « Ajouter une Source » ouvert.
     add_source: Option<source_select::SourceSelect>,
+    /// Outils > Assistant de configuration automatique.
+    autoconfig: Option<autoconfig::Wizard>,
+    /// Durées de ses essais : encodage, début ignoré et mesure de la bande
+    /// passante (5 s, 2,5 s, 10 s comme OBS ; raccourcies par les tests).
+    autoconfig_durations: (Duration, Duration, Duration),
     /// Vignettes des sources (`ThumbnailManager`).
     thumbs: source_select::Thumbs,
     /// Fenêtre « Fichiers manquants » ouverte.
@@ -762,6 +769,8 @@ impl App {
             },
             remux: None,
             add_source: None,
+            autoconfig: None,
+            autoconfig_durations: (Duration::from_secs(5), Duration::from_millis(2500), Duration::from_secs(10)),
             plugins: None,
             plugin_locations: None,
             restart_obs: false,
@@ -1539,6 +1548,7 @@ impl eframe::App for App {
         self.missing_window(&ctx);
         self.add_source_window(&ctx);
         self.plugin_manager_window(&ctx);
+        self.autoconfig_window(&ctx);
         self.context_dialogs(&ctx);
         self.recording_dialogs(&ctx);
         self.streaming_dialogs(&ctx);

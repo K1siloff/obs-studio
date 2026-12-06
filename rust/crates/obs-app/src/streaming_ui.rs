@@ -166,7 +166,8 @@ impl App {
     /// `StartStreaming` : le plan se calcule à part (« Préparation... »),
     /// puis les encodeurs et la connexion partent.
     pub(crate) fn start_streaming(&mut self) {
-        if self.streaming_active() || self.stream_ui.preparing.is_some() {
+        // `disableOutputsRef` : rien pendant l'assistant de configuration.
+        if self.streaming_active() || self.stream_ui.preparing.is_some() || self.autoconfig.is_some() {
             return;
         }
         let Some(ini) = self.profile_ini() else {

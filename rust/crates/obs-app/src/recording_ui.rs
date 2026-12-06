@@ -87,7 +87,8 @@ impl App {
     /// `StartRecording` : chemin valide, place sur le disque, sortie
     /// ouverte ; sinon la boîte d'erreur d'OBS.
     pub(crate) fn start_recording(&mut self) {
-        if self.recording_active() {
+        // `disableOutputsRef` : rien pendant l'assistant de configuration.
+        if self.recording_active() || self.autoconfig.is_some() {
             return;
         }
         let fail = |me: &mut Self, msg: String| {

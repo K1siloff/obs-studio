@@ -205,11 +205,11 @@ fn api_get(url: &str, timeout: u64) -> Option<Value> {
 }
 
 /// Adresse, clé et identifiants d'une connexion.
-type Endpoint = (String, String, Option<(String, String)>);
+pub(crate) type Endpoint = (String, String, Option<(String, String)>);
 
 /// `rtmp_common_url` / `rtmp_common_key` / identifiants : adresse réelle
 /// d'un service de la liste.
-fn common_server(catalog: &Catalog, service: &str, server: &str, key: &str) -> Result<Endpoint, String> {
+pub(crate) fn common_server(catalog: &Catalog, service: &str, server: &str, key: &str) -> Result<Endpoint, String> {
     let get = |k: &str| catalog.ingest(service, k);
     match (service, server) {
         ("Twitch", "auto") => {
@@ -249,7 +249,7 @@ fn common_server(catalog: &Catalog, service: &str, server: &str, key: &str) -> R
 
 /// `apply_video_encoder_settings` / `apply_audio_encoder_settings` de
 /// `rtmp-common.c`.
-fn apply_service(rec: &Value, max_video: i64, video: &mut Data, audio_kbps: &mut i64) {
+pub(crate) fn apply_service(rec: &Value, max_video: i64, video: &mut Data, audio_kbps: &mut i64) {
     if let Some(k) = rec.get("keyint").and_then(Value::as_i64) {
         video.set_int("keyint_sec", k);
     }
@@ -748,6 +748,29 @@ pub struct Streaming {
 impl Streaming {
     /// Ouvre les encodeurs et lance la connexion.
     pub fn start(plan: StreamPlan, bin_dir: &Path) -> Result<Self, String> {
+        Self::start_with(plan, bin_dir, true)
+    }
+
+    /// Diffusion d'essai de l'assistant de configuration (`TestMode`) : ni
+    /// son du mixeur ni rendu, l'appelant envoie les images
+    /// ([`Self::send_video`]) et le silence ([`Self::send_audio`]).
+    pub fn start_test(plan: StreamPlan, bin_dir: &Path) -> Result<Self, String> {
+        Self::start_with(plan, bin_dir, false)
+    }
+
+    /// Image RGBA de la taille du plan, au rang `pts` ; `false` si la file
+    /// de l'encodeur est pleine.
+    pub fn send_video(&self, img: Arc<Vec<u8>>, pts: i64) -> bool {
+        let (w, h) = self.plan.size;
+        self.tx.try_send(Msg::Video(img, w, h, pts)).is_ok()
+    }
+
+    /// Bloc de son (un plan par canal) à l'échantillon `pts`.
+    pub fn send_audio(&self, planes: Vec<Vec<f32>>, pts: i64) -> bool {
+        self.tx.try_send(Msg::Audio(planes, pts)).is_ok()
+    }
+
+    fn start_with(plan: StreamPlan, bin_dir: &Path, mix_audio: bool) -> Result<Self, String> {
         let (encoder, streams) = Encoder::open(bin_dir, &plan.spec)?;
         let stats = Arc::new(StreamStats::default());
         stats.set_state(Some(State::Connecting));
@@ -770,13 +793,15 @@ impl Streaming {
                 .spawn(move || send_loop(&bin, &streams, &p, &q, &st, &c))
                 .map_err(|e| e.to_string())?
         };
-        let sub = audio_subscriber(tx.clone(), plan.mix, started, plan.canvas.sample_rate);
-        let audio = Some(crate::mixbus::hub().subscribe(
-            plan.canvas.sample_rate,
-            plan.canvas.channels as usize,
-            Some(bin_dir.to_owned()),
-            sub,
-        ));
+        let audio = mix_audio.then(|| {
+            let sub = audio_subscriber(tx.clone(), plan.mix, started, plan.canvas.sample_rate);
+            crate::mixbus::hub().subscribe(
+                plan.canvas.sample_rate,
+                plan.canvas.channels as usize,
+                Some(bin_dir.to_owned()),
+                sub,
+            )
+        });
         Ok(Self {
             plan,
             tx,

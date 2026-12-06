@@ -797,7 +797,14 @@ impl App {
             ui.menu_button("Collection de scènes", |ui| self.manage_menu(ui, crate::manage::Kind::Collection));
             ui.menu_button("Outils", |ui| {
                 ui.set_min_width(240.0);
+                // `autoConfigure` (inactif pendant une sortie, `OnActivate`),
                 // `actionOpenPluginManager`, puis les outils des modules.
+                let active =
+                    self.streaming_active() || self.recording_active() || self.replay_active() || self.vcam_active();
+                if ui.add_enabled(!active, egui::Button::new("Assistant de configuration automatique")).clicked() {
+                    self.open_autoconfig();
+                    ui.close();
+                }
                 if ui.button("Gestionnaire de plugins").clicked() {
                     self.open_plugin_manager();
                     ui.close();
