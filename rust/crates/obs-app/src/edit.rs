@@ -4,7 +4,7 @@
 //! raccourcis clavier. Le travail sur le fichier est dans `doc.rs`.
 
 use crate::App;
-use crate::doc::{ADDABLE, Move};
+use crate::doc::Move;
 use crate::theme::*;
 use crate::widgets::icon_button;
 use eframe::egui::{self, Align, Key, Layout, Modifiers, RichText};
@@ -34,11 +34,19 @@ pub enum Cmd {
     RemoveScene(String),
     MoveScene(String, Move),
     Rename(String),
-    AddNew {
+    /// Ouvrir « Ajouter une Source ».
+    AddSourceDialog,
+    /// Nouvelle source d'un type, ajoutée à la scène (`createNew`).
+    CreateSource {
         type_id: &'static str,
-        label: &'static str,
+        visible: bool,
     },
-    AddExisting(String),
+    /// Sources existantes ajoutées à la scène, chacune son étape
+    /// d'annulation (`addExisting`).
+    AddExisting {
+        uuids: Vec<String>,
+        visible: bool,
+    },
     RemoveItem {
         scene: String,
         id: i64,
@@ -244,6 +252,7 @@ impl App {
                 return;
             }
             Cmd::Properties(uuid) => return self.open_properties(&uuid),
+            Cmd::AddSourceDialog => return self.open_add_source(),
             Cmd::Filters(uuid) => return self.open_filters(&uuid),
             Cmd::CustomColor { scene, id } => return self.open_color_dialog(scene, id),
             Cmd::CopyTransition(t) => {
@@ -261,6 +270,8 @@ impl App {
         // Nouvelle source : ses propriétés s'ouvrent, comme dans OBS.
         let mut props_for = None;
         let mut pick = None;
+        // Une scène ajoutée à elle-même (ou à une scène qu'elle contient).
+        let mut nests = false;
         let changed = match cmd {
             Cmd::AddScene => {
                 let name = doc.add_scene("Scène", Some(&scene));
@@ -300,30 +311,39 @@ impl App {
                 self.renaming = Some(Rename { uuid, text: name, focus: true });
                 false
             }
-            Cmd::AddNew { type_id, label } => match doc.add_new_source(&scene, type_id, label) {
-                Some((uuid, _)) => {
-                    let name = doc.coll.sources().into_iter().find(|s| s.uuid == uuid).map(|s| s.name);
-                    log::info!("User added source '{}' ({type_id}) to scene '{scene}'", name.as_deref().unwrap_or(""));
-                    self.renaming = Some(Rename { uuid: uuid.clone(), text: name.unwrap_or_default(), focus: true });
-                    props_for = Some(uuid.clone());
-                    select = Some(uuid);
-                    true
-                }
-                None => false,
-            },
-            Cmd::AddExisting(uuid) => match doc.add_item(&scene, &uuid) {
-                Some(_) => {
-                    if let Some(s) = doc.coll.sources().into_iter().find(|s| s.uuid == uuid) {
-                        log::info!("User added source '{}' ({}) to scene '{scene}'", s.name, s.id);
+            Cmd::CreateSource { type_id, visible } => {
+                // `getNewSourceName` : le nom affiché du type, suivi de 2, 3…
+                let label = crate::source_select::display_name(type_id);
+                match doc.add_new_source(&scene, type_id, label, visible) {
+                    Some((uuid, _)) => {
+                        let name = doc.coll.sources().into_iter().find(|s| s.uuid == uuid).map(|s| s.name);
+                        log::info!(
+                            "User added source '{}' ({type_id}) to scene '{scene}'",
+                            name.as_deref().unwrap_or("")
+                        );
+                        props_for = Some(uuid.clone());
+                        select = Some(uuid);
+                        true
                     }
-                    select = Some(uuid);
-                    true
+                    None => false,
                 }
-                None => {
-                    self.notify("Une scène ne peut pas se contenir elle-même.");
-                    false
+            }
+            Cmd::AddExisting { uuids, visible } => {
+                let mut added = false;
+                for uuid in uuids {
+                    match doc.add_existing(&scene, &uuid, visible) {
+                        Some(_) => {
+                            if let Some(s) = doc.coll.sources().into_iter().find(|s| s.uuid == uuid) {
+                                log::info!("User added source '{}' ({}) to scene '{scene}'", s.name, s.id);
+                            }
+                            select = Some(uuid);
+                            added = true;
+                        }
+                        None => nests = true,
+                    }
                 }
-            },
+                added
+            }
             Cmd::RemoveItem { scene, id, name } => {
                 self.confirm = Some(Confirm::Item { scene, id, name });
                 self.confirm_at = Instant::now();
@@ -456,10 +476,14 @@ impl App {
             | Cmd::CopyTransition(_)
             | Cmd::TransitionProps { .. }
             | Cmd::Properties(_)
+            | Cmd::AddSourceDialog
             | Cmd::Filters(_) => false,
         };
         if changed {
             self.refresh();
+        }
+        if nests {
+            self.notify("Une scène ne peut pas se contenir elle-même.");
         }
         if let Some(s) = pick {
             self.pick_scene(s);
@@ -1204,7 +1228,6 @@ pub fn item_menu(
     }
 }
 
-/// Menu « + » des sources : nouvelle source d'un type, ou source existante.
 /// Source d'un élément de scène, d'après la vue chargée (journal).
 fn item_source<'a>(
     loaded: &'a Result<crate::model::Loaded, String>,
@@ -1215,26 +1238,6 @@ fn item_source<'a>(
     let (_, sc) = l.scene_or_group(scene)?;
     let uuid = &sc.items.iter().find(|i| i.id == id)?.source_uuid;
     l.source(uuid).or_else(|| l.scenes.iter().map(|(s, _)| s).find(|s| &s.uuid == uuid))
-}
-
-pub fn add_source_menu(ui: &mut egui::Ui, existing: &[(String, String, &'static str)], cmd: &mut Option<Cmd>) {
-    ui.set_min_width(250.0);
-    for (type_id, _, label) in ADDABLE {
-        if ui.button(format!("{}  {label}", crate::docks::source_icon(type_id))).clicked() {
-            *cmd = Some(Cmd::AddNew { type_id, label });
-        }
-    }
-    ui.separator();
-    ui.menu_button(format!("{}  Source existante", icon::STACK), |ui| {
-        ui.set_min_width(220.0);
-        egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-            for (uuid, name, glyph) in existing {
-                if ui.button(format!("{glyph}  {name}")).clicked() {
-                    *cmd = Some(Cmd::AddExisting(uuid.clone()));
-                }
-            }
-        });
-    });
 }
 
 /// Bouton cliqué dans la barre d'outils d'une liste.

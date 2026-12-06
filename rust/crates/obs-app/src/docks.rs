@@ -3,9 +3,7 @@
 use crate::App;
 use crate::audio::{Capture, Strip};
 use crate::doc::Move;
-use crate::edit::{
-    Cmd, Drag, DropRow, Rename, Tool, add_source_menu, autoscroll, item_menu, list_toolbar, rename_widget, scene_menu,
-};
+use crate::edit::{Cmd, Drag, DropRow, Rename, Tool, autoscroll, item_menu, list_toolbar, rename_widget, scene_menu};
 use crate::filters_ui::StripAction;
 use crate::item_color::ItemColor;
 use crate::model::{self, Loaded};
@@ -302,9 +300,10 @@ impl App {
 
         if editable {
             let (add, tool) = list_toolbar(&mut bar, self.selected_item().is_some(), "source");
-            // Sources existantes qu'on peut ajouter : toutes sauf la scène elle-même.
-            let existing = addable_sources(l, &scene);
-            egui::Popup::menu(&add).show(|ui| add_source_menu(ui, &existing, &mut act.cmd));
+            // `on_actionAddSource_triggered` : le dialogue « Ajouter une Source ».
+            if add.clicked() {
+                act.cmd = Some(Cmd::AddSourceDialog);
+            }
             if let Some(t) = tool
                 && let Some((sc, id, name)) = self.selected_item()
                 && let Some(uuid) = self.selected.clone()
@@ -883,14 +882,4 @@ impl App {
 /// « 1 scène », « 3 scènes ».
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n > 1 { many } else { one })
-}
-
-/// Sources existantes qu'on peut ajouter à `scene` : toutes sauf la scène
-/// elle-même et les groupes.
-pub(crate) fn addable_sources(l: &Loaded, scene: &str) -> Vec<(String, String, &'static str)> {
-    l.sources
-        .iter()
-        .filter(|s| s.name != scene && !s.is_group())
-        .map(|s| (s.uuid.clone(), s.name.clone(), source_icon(&s.id)))
-        .collect()
 }

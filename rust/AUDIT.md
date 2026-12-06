@@ -188,7 +188,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Filtres (audio et vidéo) | Fait | voir Bloc Sources > Filtres d'une source |
 | Transformer | Fait | voir Aperçu et éditeur |
 | Interagir | Absent | |
-| Ajouter une source | Absent | |
+| Ajouter une source | Fait | dialogue « Ajouter une Source » d'OBS 32 (`OBSBasicSourceSelect`, `source_select.rs`), ouvert par « + » des Sources et le menu de l'aperçu : types triés comme `sortItems` (noms affichés des greffons en français), « Créé récemment » (16 dernières entrées), titre « Obsolète » ; « Ajouter un nouveau … » ou double-clic (nom du type, puis 2, 3…, étape « Ajouter '…' », propriétés ouvertes) ; sources existantes en vignettes rendues par le moteur vidéo (320 × 180 centrées, file de `ThumbnailManager` : 100 ms / 5 s, survol prioritaire), clic, Ctrl+clic, Maj+clic, « Ajouter N existant », glisser sur la fenêtre principale ; « Rendre la source visible » ; raccourcis coupés tant qu'il est ouvert |
 | Propriétés audio avancées | Fait | voir Audio |
 | Statistiques | Fait | interface, disque (durée restante pendant l'enregistrement), carte « Sorties » d'OBS : diffusion (« EN DIRECT » ou « Reconnexion en cours », trames perdues x / total (%), données transmises, débit) et enregistrement (état, données écrites, débit) ; images ignorées (retard d'encodage) et manquées (retard de rendu) de la sortie active |
 | Journal (voir, envoyer) | Fait | visionneuse du journal actuel (relu en direct) ; envoi du journal actuel, du précédent et du dernier rapport de plantage sur le service d'OBS (`LogUploadDialog` : confidentialité, attente, adresse à copier, analyseur, réessayer ; adresse du rapport gardée comme `[CrashHandler]`) |

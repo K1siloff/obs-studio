@@ -2350,6 +2350,35 @@ impl Video {
         Some((id, size))
     }
 
+    /// Vignette d'une source (`ScreenshotObj` des vignettes d'OBS) : image
+    /// ajustée et centrée dans 320 × 180 (`GetScaleAndCenterPos`), fond
+    /// transparent. `refresh` : nouveau rendu ; sinon la dernière image
+    /// rendue, si elle existe encore.
+    pub fn thumbnail(
+        &mut self,
+        ctx: &egui::Context,
+        l: &Loaded,
+        src: &Source,
+        refresh: bool,
+    ) -> Option<egui::TextureId> {
+        use crate::source_select::{THUMB_H, THUMB_W, scale_and_center};
+        let key = format!("thumb:{}", src.uuid);
+        if !refresh {
+            let t = self.targets.get(&key)?;
+            return t.egui.or(t.handle.as_ref().map(|h| h.id()));
+        }
+        let ((w, h), nodes) = self.content(l, src, 0)?;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let (x, y, scale) = scale_and_center((w, h), (THUMB_W, THUMB_H));
+        // `gs_ortho(0, cx, 0, cy)` dans le cadre `scaledWidth` × `scaledHeight`.
+        let (sw, sh) = ((scale * w as f32) as i32, (scale * h as f32) as i32);
+        let m =
+            Affine2 { a: sw as f32 / w as f32, b: 0.0, c: 0.0, d: sh as f32 / h as f32, tx: x as f32, ty: y as f32 };
+        self.draw(ctx, &key, (THUMB_W, THUMB_H), &transformed(nodes, &m))
+    }
+
     /// Rend `nodes` dans la cible `key` de taille `size`.
     fn draw(&mut self, ctx: &egui::Context, key: &str, size: (u32, u32), nodes: &[Node]) -> Option<egui::TextureId> {
         let (w, h) = (size.0.max(1), size.1.max(1));

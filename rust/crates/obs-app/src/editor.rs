@@ -393,13 +393,11 @@ impl App {
     fn preview_menu(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(240.0);
         let mut cmd = None;
-        if self.can_edit()
-            && let Ok(l) = &self.loaded
-        {
-            let existing = crate::docks::addable_sources(l, &self.scene);
-            ui.menu_button(format!("{}  Ajouter une source", icon::PLUS), |ui| {
-                crate::edit::add_source_menu(ui, &existing, &mut cmd)
-            });
+        if self.can_edit() && self.loaded.is_ok() {
+            // `AddSource` : ouvre le dialogue « Ajouter une Source ».
+            if ui.button(format!("{}  Ajouter une source", icon::PLUS)).clicked() {
+                cmd = Some(crate::edit::Cmd::AddSourceDialog);
+            }
             ui.separator();
         }
         // Le mode studio garde l'aperçu allumé (`IsPreviewProgramMode`).

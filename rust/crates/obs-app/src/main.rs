@@ -81,6 +81,7 @@ mod settings_hotkeys;
 mod settings_output;
 mod settings_stream;
 mod slideshow;
+mod source_select;
 mod stinger;
 mod stream_checks;
 mod streaming;
@@ -487,6 +488,10 @@ struct App {
     tray: Option<tray::Tray>,
     /// Fenêtre « Convertir des enregistrements ».
     remux: Option<remux::RemuxDialog>,
+    /// « Ajouter une Source » ouvert.
+    add_source: Option<source_select::SourceSelect>,
+    /// Vignettes des sources (`ThumbnailManager`).
+    thumbs: source_select::Thumbs,
     /// Fenêtre « Fichiers manquants » ouverte.
     missing: Option<missing::Dialog>,
     /// Barre d'outils Sources : propriétés de la source choisie, boîte ouverte.
@@ -748,6 +753,8 @@ impl App {
                 updates::Updater::for_app(journal::data_dir())
             },
             remux: None,
+            add_source: None,
+            thumbs: source_select::Thumbs::default(),
             missing: None,
             ctx_cache: None,
             ctx_dialog: None,
@@ -1388,7 +1395,9 @@ impl eframe::App for App {
 
         // Raccourcis selon le focus (Paramètres > Avancé).
         if self.hotkey_thread.is_some() {
-            let on = settings_advanced::hotkeys_enabled(&self.hotkey_focus, obs_platform::system::app_in_focus());
+            // « Ajouter une Source » ouvert : raccourcis coupés (`DisableHotkeys`).
+            let on = settings_advanced::hotkeys_enabled(&self.hotkey_focus, obs_platform::system::app_in_focus())
+                && self.add_source.is_none();
             if self.hotkeys_on != Some(on) {
                 self.hotkeys.enable_background_press(on);
                 self.hotkeys_on = Some(on);
@@ -1517,6 +1526,7 @@ impl eframe::App for App {
             self.remux = None;
         }
         self.missing_window(&ctx);
+        self.add_source_window(&ctx);
         self.context_dialogs(&ctx);
         self.recording_dialogs(&ctx);
         self.streaming_dialogs(&ctx);

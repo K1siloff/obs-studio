@@ -5452,3 +5452,131 @@ fn webcam_reelle_par_la_camera_virtuelle() {
     finish(&stop);
     writer.join().expect("écrivain");
 }
+
+/// « Ajouter une Source » (`OBSBasicSourceSelect`) : ouvert par « + »,
+/// sources existantes choisies (Ctrl+clic) et ajoutées masquées, puis une
+/// source neuve créée au double-clic sur son type, propriétés ouvertes.
+#[test]
+fn ajouter_une_source_par_le_dialogue() {
+    use crate::source_select::{RECENT, existing};
+    let dir = fixture();
+    let mut h = harness_dt(&dir, 0.05);
+    h.get_by_label("B").click();
+    h.run_steps(3);
+    assert_eq!(h.state().scene, "B");
+    // Récemment créées : la dernière entrée d'abord, pas de scène.
+    let recent: Vec<String> =
+        existing(h.state().loaded.as_ref().unwrap(), RECENT).into_iter().map(|e| e.name).collect();
+    assert_eq!(recent, ["Titre", "Fond"]);
+    h.get_by_label("Ajouter une source").click();
+    h.run_steps(3);
+    assert_eq!(h.state().add_source.as_ref().map(|d| d.kind), Some(RECENT));
+    h.get_by_role_and_label(egui::Role::CheckBox, "Titre").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::Role::CheckBox, "Fond").click_modifiers(egui::Modifiers::COMMAND);
+    h.run_steps(2);
+    assert!(h.query_by_label("Ajouter 2 existant").is_some());
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.run_steps(2);
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    // Changer de type vide la sélection ; la liste suit le type.
+    h.get_by_label("Couleur").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Ajouter un élément existant").is_some());
+    assert!(h.query_by_label("Ajouter un nouveau Couleur").is_some());
+    assert!(h.query_by_role_and_label(egui::Role::CheckBox, "Titre").is_none());
+    h.get_by_label("Texte (GDI+)").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::Role::CheckBox, "Titre").click();
+    h.run_steps(2);
+    h.get_by_label("Rendre la source visible").click();
+    h.run_steps(2);
+    h.get_by_label("Ajouter 1 existant").click();
+    h.run_steps(4);
+    assert!(h.state().add_source.is_none(), "le dialogue se ferme après l'ajout");
+    // Scène sans type de création : pas de « Ajouter un nouveau ».
+    h.get_by_label("Ajouter une source").click();
+    h.run_steps(3);
+    h.get_by_label("Scène").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Ajouter un nouveau").is_none());
+    // Assez d'attente pour que le clic précédent ne compte pas dans le
+    // double-clic.
+    h.run_steps(8);
+    // Double-clic sur « Couleur » : nouvelle source « Couleur ».
+    double_click(&mut h, "Couleur");
+    h.run_steps(4);
+    assert!(h.state().add_source.is_none());
+    assert!(h.query_by_label_contains("Propriétés pour « Couleur »").is_some());
+    let c = saved(&mut h, &dir);
+    assert_eq!(items(&c, "B"), ["Titre", "Couleur"]);
+    let (_, b) = c.scenes().into_iter().find(|(s, _)| s.name == "B").unwrap();
+    assert!(!b.items[0].visible, "ajoutée masquée");
+    assert!(b.items[1].visible);
+    let src = c.sources().into_iter().find(|s| s.name == "Couleur").unwrap();
+    assert_eq!(src.versioned_id, "color_source_v3");
+    assert_eq!(h.state().doc.as_ref().unwrap().undo_label(), Some("Ajouter 'Couleur'"));
+}
+
+/// Vignettes du dialogue rendues par le moteur vidéo (`ScreenshotObj`) :
+/// une source Couleur carrée est ajustée et centrée dans 320 × 180, bandes
+/// transparentes de chaque côté.
+#[test]
+fn vignettes_rendues_par_le_moteur_video() {
+    const FOND: &str = "00000000-0000-4000-8000-0000000000c1";
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.state_mut().doc.as_mut().unwrap().edit_source_quiet(FOND, |s| {
+        s.settings.set_int("width", 400);
+        s.settings.set_int("height", 400);
+    });
+    h.state_mut().refresh();
+    h.run_steps(2);
+    h.get_by_label("Ajouter une source").click();
+    // Une vignette toutes les 100 ms (horloge réelle) tant qu'il en reste
+    // sans image.
+    for _ in 0..40 {
+        h.run_steps(1);
+        if h.state().thumbs.has_image(FOND) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(h.state().thumbs.has_image(FOND));
+    let (w, th, img) = h.state().video.as_ref().unwrap().read(&format!("thumb:{FOND}")).unwrap();
+    assert_eq!((w, th), (320, 180));
+    let px = |x: u32, y: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        [img[i], img[i + 1], img[i + 2], img[i + 3]]
+    };
+    // 400 × 400 → 180 × 180 à partir de x = 70.
+    assert_eq!(px(160, 90), [0xD1, 0xD1, 0xD1, 255]);
+    assert_eq!(px(72, 2), [0xD1, 0xD1, 0xD1, 255]);
+    assert_eq!(px(68, 90), [0, 0, 0, 0]);
+    assert_eq!(px(252, 90), [0, 0, 0, 0]);
+}
+
+/// Source glissée du dialogue sur la fenêtre principale (`sourceDropped`) :
+/// ajoutée à la scène, le dialogue reste ouvert ; lâchée sur le dialogue,
+/// rien.
+#[test]
+fn glisser_une_source_du_dialogue() {
+    let dir = fixture();
+    let mut h = harness_dt(&dir, 0.05);
+    h.get_by_label("Ajouter une source").click();
+    h.run_steps(3);
+    let from = h.get_by_role_and_label(egui::Role::CheckBox, "Fond").rect().center();
+    // Sur le dialogue lui-même : rien.
+    drag(&mut h, from, from + egui::vec2(300.0, 200.0));
+    assert_eq!(items(&saved(&mut h, &dir), "A"), ["Fond", "Titre"]);
+    let from = h.get_by_role_and_label(egui::Role::CheckBox, "Fond").rect().center();
+    drag(&mut h, from, egui::pos2(120.0, 90.0));
+    assert!(h.state().add_source.is_some());
+    assert_eq!(items(&saved(&mut h, &dir), "A"), ["Fond", "Titre", "Fond"]);
+}

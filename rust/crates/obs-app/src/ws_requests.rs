@@ -1507,7 +1507,7 @@ impl App {
         let enabled = if req.contains("sceneItemEnabled") { req.opt_bool("sceneItemEnabled")? } else { true };
         let fail = || Reply::err(status::RESOURCE_CREATION_FAILED, "Creation of the input or scene item failed.");
         let d = self.doc.as_mut().ok_or_else(fail)?;
-        let (uuid, item) = d.add_new_source(&scene.s.name, id, &name).ok_or_else(fail)?;
+        let (uuid, item) = d.add_new_source(&scene.s.name, id, &name, true).ok_or_else(fail)?;
         if let Some(s) = &settings {
             let s = json_data(s);
             d.edit_source_quiet(&uuid, |src| src.settings.apply(&s));

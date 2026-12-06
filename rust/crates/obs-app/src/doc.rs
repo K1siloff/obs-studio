@@ -35,7 +35,8 @@ pub enum Move {
 }
 
 /// Types de sources qu'on peut ajouter (ceux d'OBS sous Windows), avec
-/// l'identifiant versionné qu'OBS 31 écrit.
+/// l'identifiant versionné qu'OBS 31 écrit et le nom affiché en français
+/// (`get_name` des greffons, `fr-FR.ini`, l'anglais à défaut).
 pub const ADDABLE: [(&str, &str, &str); 13] = [
     ("monitor_capture", "monitor_capture", "Capture d'écran"),
     ("window_capture", "window_capture", "Capture de fenêtre"),
@@ -43,13 +44,13 @@ pub const ADDABLE: [(&str, &str, &str); 13] = [
     ("dshow_input", "dshow_input", "Périphérique de capture vidéo"),
     ("wasapi_input_capture", "wasapi_input_capture", "Capture audio (entrée)"),
     ("wasapi_output_capture", "wasapi_output_capture", "Capture audio (sortie)"),
-    ("wasapi_process_output_capture", "wasapi_process_output_capture", "Capture audio d'une application"),
+    ("wasapi_process_output_capture", "wasapi_process_output_capture", "Capture audio de l'application (BÊTA)"),
     ("image_source", "image_source", "Image"),
     ("slideshow", "slideshow_v2", "Diaporama"),
     ("color_source", "color_source_v3", "Couleur"),
     ("text_gdiplus", "text_gdiplus_v3", "Texte (GDI+)"),
-    ("ffmpeg_source", "ffmpeg_source", "Source média"),
-    ("browser_source", "browser_source", "Navigateur"),
+    ("ffmpeg_source", "ffmpeg_source", "Média"),
+    ("browser_source", "browser_source", "Navigateur web"),
 ];
 
 /// `LIBOBS_API_VER` de `obs-config.h` (33.0.1).
@@ -957,6 +958,13 @@ impl Doc {
         self.add_item_as("Ajouter une source", scene, uuid, |_, _| {})
     }
 
+    /// `addExisting` du dialogue « Ajouter une Source » : étape
+    /// « Ajouter '<nom>' » (`Undo.Add`), élément visible ou non.
+    pub fn add_existing(&mut self, scene: &str, uuid: &str, visible: bool) -> Option<i64> {
+        let name = self.kinds().get(uuid).map(|k| k.2.clone())?;
+        self.add_item_as(&format!("Ajouter '{name}'"), scene, uuid, |i, _| i.visible = visible)
+    }
+
     /// `obs_scene_add` puis `setup` sur l'élément neuf, dans l'action
     /// d'annulation `label`.
     fn add_item_as(
@@ -1014,15 +1022,17 @@ impl Doc {
 
     /// Crée une source de ce type (réglages par défaut d'OBS) et l'ajoute en
     /// haut de la scène ; renvoie son UUID et le numéro de l'élément.
-    pub fn add_new_source(&mut self, scene: &str, type_id: &str, name: &str) -> Option<(String, i64)> {
+    pub fn add_new_source(&mut self, scene: &str, type_id: &str, name: &str, visible: bool) -> Option<(String, i64)> {
         let (id, versioned, _) = ADDABLE.iter().find(|(id, _, _)| *id == type_id)?;
         let name = self.unique_name(name);
         let d = self.new_source_data(&name, id, versioned);
         let uuid = d.get_string("uuid").to_owned();
-        self.begin("Ajouter une source");
+        // `Undo.Add` : « Ajouter '<nom>' ».
+        let label = format!("Ajouter '{name}'");
+        self.begin(&label);
         self.push_source(d, "sources");
         // L'ajout de l'élément se fond dans la même action « Annuler ».
-        let item = self.add_item(scene, &uuid)?;
+        let item = self.add_item_as(&label, scene, &uuid, |i, _| i.visible = visible)?;
         Some((uuid, item))
     }
 }
@@ -1456,7 +1466,7 @@ mod tests {
         assert_eq!(items(&d, "A"), vec!["B", "Image"]);
         // A ne peut pas s'imbriquer elle-même, ni B qui la contiendrait.
         assert_eq!(d.add_item("A", A), None);
-        let (uuid, id) = d.add_new_source("B", "color_source", "Couleur").unwrap();
+        let (uuid, id) = d.add_new_source("B", "color_source", "Couleur", true).unwrap();
         assert_eq!(id, 2);
         let s = d.coll.sources().into_iter().find(|s| s.uuid == uuid).unwrap();
         assert_eq!((s.versioned_id.as_str(), s.mixers, s.volume), ("color_source_v3", 0xFF, 1.0));
