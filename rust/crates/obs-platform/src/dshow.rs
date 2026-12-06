@@ -203,12 +203,6 @@ fn encoded_by_name(name: &str) -> bool {
     ["C875", "Prif Streambox", "C835", "Hauppauge HD PVR Capture"].iter().any(|n| name.contains(n))
 }
 
-/// `SetupVideoCapture` : cartes à flux encodé reconnues à leur nom (AVerMedia
-/// C875/C835, Prif Streambox, HD PVR Rocket « IT9910 », HD PVR).
-pub(crate) fn encoded_device(name: &str) -> bool {
-    ["C875", "Prif Streambox", "C835", "IT9910", "Hauppauge HD PVR Capture"].iter().any(|n| name.contains(n))
-}
-
 /// Périphériques de capture vidéo, dans l'ordre de Windows, puis la carte
 /// Elgato si son filtre est installé.
 pub fn video_devices() -> Vec<VideoDevice> {

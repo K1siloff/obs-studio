@@ -182,6 +182,121 @@ pub fn is_delayed_device(config: &VideoConfig) -> bool {
         || name.contains("stream engine")
 }
 
+/// `EncodedDevice` (`dshow-device-defs.hpp`) : flux H.264 et son encodé
+/// d'un périphérique qui sort du MPEG-2, avec les identifiants de paquets
+/// à extraire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EncodedDevice {
+    pub video_format: i64,
+    pub video_pid: u32,
+    pub width: i32,
+    pub height: i32,
+    pub frame_interval: i64,
+    pub audio_format: AudioFormat,
+    pub audio_pid: u32,
+    pub samples_per_sec: u32,
+}
+
+/// `COMMON_ENCODED_*` : 720 × 480 à 59,94 i/s, son à 48 kHz.
+const fn common_encoded(video_pid: u32, audio_format: AudioFormat, audio_pid: u32) -> EncodedDevice {
+    EncodedDevice {
+        video_format: crate::dshow::format::H264,
+        video_pid,
+        width: 720,
+        height: 480,
+        frame_interval: 10_010_000_000 / 60_000,
+        audio_format,
+        audio_pid,
+        samples_per_sec: 48000,
+    }
+}
+
+pub const HD_PVR1: EncodedDevice = common_encoded(0x1011, AudioFormat::Ac3, 0x1100);
+pub const HD_PVR2: EncodedDevice = common_encoded(0x1011, AudioFormat::Aac, 0x1100);
+pub const ROXIO: EncodedDevice = common_encoded(0x1011, AudioFormat::Aac, 0x010F);
+pub const HD_PVR_ROCKET: EncodedDevice = common_encoded(0x07D1, AudioFormat::Aac, 0x07D2);
+pub const AV_LGP: EncodedDevice = common_encoded(68, AudioFormat::Aac, 69);
+
+/// Le périphérique encodé reconnu à son nom au début de
+/// `SetupVideoCapture` (les autres se reconnaissent à leurs broches).
+pub fn encoded_device(name: &str) -> Option<EncodedDevice> {
+    if ["C875", "Prif Streambox", "C835"].iter().any(|n| name.contains(n)) {
+        Some(AV_LGP)
+    } else if name.contains("IT9910") {
+        Some(HD_PVR_ROCKET)
+    } else if name.contains("Hauppauge HD PVR Capture") {
+        Some(HD_PVR1)
+    } else {
+        None
+    }
+}
+
+/// `SetupExceptionVideoCapture` : sans broche de capture vidéo, une
+/// broche « 656 » (HD PVR 2) ou « TS Out » (Roxio).
+pub fn exception_device(has_pin: impl Fn(&str) -> bool) -> Option<EncodedDevice> {
+    if has_pin("656") {
+        Some(HD_PVR2)
+    } else if has_pin("TS Out") {
+        Some(ROXIO)
+    } else {
+        None
+    }
+}
+
+/// `CreateDemuxVideoPin` : le `VIDEOINFOHEADER` (88 octets, à zéro hors
+/// taille, source, durée d'image et compression) ; `None` hors H.264.
+pub fn demux_video_format(d: &EncodedDevice) -> Option<Vec<u8>> {
+    if d.video_format != crate::dshow::format::H264 {
+        return None;
+    }
+    let mut v = vec![0u8; 88];
+    // rcSource.right, rcSource.bottom
+    v[8..12].copy_from_slice(&d.width.to_le_bytes());
+    v[12..16].copy_from_slice(&d.height.to_le_bytes());
+    v[40..48].copy_from_slice(&d.frame_interval.to_le_bytes());
+    // bmiHeader : biSize, biWidth, biHeight, biCompression (`H264`).
+    v[48..52].copy_from_slice(&40u32.to_le_bytes());
+    v[52..56].copy_from_slice(&d.width.to_le_bytes());
+    v[56..60].copy_from_slice(&d.height.to_le_bytes());
+    v[64..68].copy_from_slice(b"H264");
+    Some(v)
+}
+
+/// `AudioFormatToFormatTag`
+pub fn demux_audio_tag(format: AudioFormat) -> Option<u16> {
+    match format {
+        AudioFormat::Aac => Some(0x00ff),
+        AudioFormat::Ac3 => Some(0x2000),
+        AudioFormat::Mpga => Some(0x0050),
+        _ => None,
+    }
+}
+
+/// `CreateDemuxAudioPin` : le `WAVEFORMATEX` (18 octets) en stéréo
+/// 16 bits ; `None` pour un son non encodé.
+pub fn demux_audio_format(d: &EncodedDevice) -> Option<Vec<u8>> {
+    let tag = demux_audio_tag(d.audio_format)?;
+    let mut w = vec![0u8; 18];
+    w[0..2].copy_from_slice(&tag.to_le_bytes());
+    w[2..4].copy_from_slice(&2u16.to_le_bytes());
+    w[4..8].copy_from_slice(&d.samples_per_sec.to_le_bytes());
+    w[14..16].copy_from_slice(&16u16.to_le_bytes());
+    Some(w)
+}
+
+/// `SetRocketEnabled` : instance (code, 0) et `RocketPropStruct` (taille,
+/// trois inconnus, code, un inconnu, activé).
+pub fn rocket_property(enable: bool) -> ([u8; 8], [u8; 28]) {
+    const CODE: u32 = 0x38384001;
+    let mut inst = [0u8; 8];
+    inst[0..4].copy_from_slice(&CODE.to_le_bytes());
+    let mut prop = [0u8; 28];
+    prop[0..4].copy_from_slice(&28u32.to_le_bytes());
+    prop[16..20].copy_from_slice(&CODE.to_le_bytes());
+    prop[24..28].copy_from_slice(&u32::from(enable).to_le_bytes());
+    (inst, prop)
+}
+
 /// Ce que l'activation demande : `UpdateVideoConfig`, la demande de
 /// `UpdateAudioConfig` et le réglage de `SetupBuffering`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -449,7 +564,7 @@ impl Drop for Capture {
 pub(crate) mod imp {
     use super::{
         AudioCallback, AudioCaps, AudioConfig, AudioFormat, AudioMode, AudioRequest, AudioSample, Buffering, Configure,
-        Dialog, Outcome, VideoCallback, VideoConfig, VideoSample,
+        Dialog, EncodedDevice, Outcome, VideoCallback, VideoConfig, VideoSample,
     };
     use crate::dshow::format;
     use crate::dshow::imp::{MediaType, capture_pin, devices, is_direction, pin_caps, pins, video_cap};
@@ -503,6 +618,15 @@ pub(crate) mod imp {
     const WAVE_FORMAT_MPEG: u16 = 0x0050;
     /// `sizeof(WAVEFORMATEX)`
     const WAVEFORMATEX_SIZE: usize = 18;
+    /// `DEMUX_VIDEO_PIN`, `DEMUX_AUDIO_PIN`
+    const DEMUX_VIDEO_PIN: &str = "Demuxer Video Pin";
+    const DEMUX_AUDIO_PIN: &str = "Demuxer Audio Pin";
+    /// `RocketEncoderGUID` et la propriété qui allume l'encodeur.
+    const ROCKET_ENCODER: GUID = GUID::from_u128(0x99100000_a330_11e1_a380_991068640000);
+    const ROCKET_ENABLE_ID: u32 = 0x9910E001;
+    /// `ROCKET_WAIT_TIME_MS` : sans ce délai l'encodeur ne rend rien, ou
+    /// reste allumé jusqu'à ce qu'on le débranche.
+    const ROCKET_WAIT: std::time::Duration = std::time::Duration::from_millis(5000);
 
     // ------------------------------------------------------------------
     // Types de média possédés (`DShow::MediaType`).
@@ -1478,6 +1602,124 @@ pub(crate) mod imp {
         ok
     }
 
+    /// Type de média d'une broche du démultiplexeur (`MediaType` à zéro,
+    /// compression temporelle).
+    fn demux_mt(major: GUID, sub: GUID, formattype: GUID, format: Vec<u8>) -> Mt {
+        Mt { major, sub, temporal: BOOL(1), formattype, format, ..Mt::default() }
+    }
+
+    /// `CreateDemuxVideoPin` / `CreateDemuxAudioPin` : la broche de sortie
+    /// créée sur le démultiplexeur.
+    fn create_demux_pin(demuxer: &IBaseFilter, mt: &Mt, name: &str, what: &str) -> bool {
+        use windows::Win32::Media::DirectShow::IMpeg2Demultiplexer;
+        let Ok(d) = demuxer.cast::<IMpeg2Demultiplexer>() else {
+            log::warn!("CreateDemux{what}Pin: Failed to get IMpeg2Demultiplexer from filter");
+            return false;
+        };
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        let view = mt.view();
+        // SAFETY: type et nom empruntés le temps de l'appel.
+        match unsafe { d.CreateOutputPin(&view, PCWSTR(wide.as_ptr())) } {
+            Ok(_) => true,
+            Err(e) => {
+                log::warn!(
+                    "CreateDemux{what}Pin: Failed to create {} pin on demuxer ({:#x})",
+                    what.to_lowercase(),
+                    e.code().0
+                );
+                false
+            }
+        }
+    }
+
+    /// Fin de `CreateFilters` (le démultiplexeur) puis `CreateDemuxVideoPin`
+    /// et `CreateDemuxAudioPin` ; avec le type de la broche vidéo.
+    fn demuxer_with_pins(info: &EncodedDevice) -> Option<(IBaseFilter, Mt)> {
+        use windows::Win32::Media::MediaFoundation::{
+            CLSID_MPEG2Demultiplexer, MEDIASUBTYPE_DVM, MEDIASUBTYPE_H264, MEDIASUBTYPE_MPEG1AudioPayload,
+            MEDIASUBTYPE_RAW_AAC1,
+        };
+        // SAFETY: création du démultiplexeur MPEG-2 du système.
+        let demuxer: IBaseFilter =
+            match unsafe { CoCreateInstance(&CLSID_MPEG2Demultiplexer, None, CLSCTX_INPROC_SERVER) } {
+                Ok(d) => d,
+                Err(e) => {
+                    log::warn!("Encoded Device: Failed to create demuxer ({:#x})", e.code().0);
+                    return None;
+                }
+            };
+        let Some(vformat) = super::demux_video_format(info) else {
+            log::warn!("CreateDemuxVideoPin: Invalid video format");
+            return None;
+        };
+        let video_mt = demux_mt(MEDIATYPE_Video, MEDIASUBTYPE_H264, FORMAT_VideoInfo, vformat);
+        if !create_demux_pin(&demuxer, &video_mt, DEMUX_VIDEO_PIN, "Video") {
+            return None;
+        }
+        let Some(aformat) = super::demux_audio_format(info) else {
+            log::warn!("CreateDemuxAudioPin: Invalid audio format");
+            return None;
+        };
+        let audio_sub = match info.audio_format {
+            AudioFormat::Aac => MEDIASUBTYPE_RAW_AAC1,
+            AudioFormat::Ac3 => MEDIASUBTYPE_DVM,
+            _ => MEDIASUBTYPE_MPEG1AudioPayload,
+        };
+        let audio_mt = demux_mt(MEDIATYPE_Audio, audio_sub, FORMAT_WaveFormatEx, aformat);
+        if !create_demux_pin(&demuxer, &audio_mt, DEMUX_AUDIO_PIN, "Audio") {
+            return None;
+        }
+        Some((demuxer, video_mt))
+    }
+
+    /// Le démultiplexeur de Windows, sans carte : broches créées avec nos
+    /// types, nommées, et leurs PID acceptés.
+    #[cfg(test)]
+    #[test]
+    fn demultiplexeur_mpeg2() {
+        // SAFETY: COM pour ce fil de test.
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        for info in [super::HD_PVR1, super::HD_PVR2, super::ROXIO, super::HD_PVR_ROCKET, super::AV_LGP] {
+            let (demuxer, video_mt) = demuxer_with_pins(&info).expect("démultiplexeur");
+            assert_eq!(video_mt.format.len(), 88);
+            let v = pin_named(&demuxer, PINDIR_OUTPUT, Some(DEMUX_VIDEO_PIN)).expect("broche vidéo");
+            let a = pin_named(&demuxer, PINDIR_OUTPUT, Some(DEMUX_AUDIO_PIN)).expect("broche son");
+            // Le type proposé par chaque broche est le nôtre.
+            let first = |p: &IPin| {
+                // SAFETY: énumération des types de la broche.
+                let e = unsafe { p.EnumMediaTypes() }.unwrap();
+                let mut t = [std::ptr::null_mut(); 1];
+                // SAFETY: un type rendu, libéré par MediaType.
+                assert_eq!(unsafe { e.Next(&mut t, None) }, windows::Win32::Foundation::S_OK);
+                Mt::from_raw(MediaType(t[0]).get())
+            };
+            let got = first(&v);
+            assert_eq!((got.major, got.sub, got.format), (video_mt.major, video_mt.sub, video_mt.format.clone()));
+            let got = first(&a);
+            assert_eq!(got.major, MEDIATYPE_Audio);
+            assert_eq!(got.format, super::demux_audio_format(&info).unwrap());
+            assert!(HDevice::map_packet_ids(&demuxer, info.video_pid, info.audio_pid));
+        }
+        // SAFETY: fin de COM pour ce fil.
+        unsafe { CoUninitialize() };
+    }
+
+    /// `MapPinToPacketID` : le flux élémentaire de ce PID sur la broche.
+    fn map_pin_to_packet_id(pin: &IPin, pid: u32) -> windows::core::Result<()> {
+        use windows::Win32::Media::DirectShow::{IMPEG2PIDMap, MEDIA_ELEMENTARY_STREAM};
+        let map: IMPEG2PIDMap = pin.cast()?;
+        // SAFETY: un PID lu pendant l'appel.
+        unsafe { map.MapPID(1, &pid, MEDIA_ELEMENTARY_STREAM) }
+    }
+
+    /// `SetRocketEnabled`
+    fn set_rocket_enabled(encoder: &IBaseFilter, enable: bool) -> bool {
+        let Ok(set) = encoder.cast::<IKsPropertySet>() else { return false };
+        let (inst, prop) = super::rocket_property(enable);
+        // SAFETY: instance et propriété locales, de leur taille.
+        unsafe { set.Set(&ROCKET_ENCODER, ROCKET_ENABLE_ID, inst.as_ptr().cast(), 8, prop.as_ptr().cast(), 28) }.is_ok()
+    }
+
     struct HDevice {
         graph: IGraphBuilder,
         builder: ICaptureGraphBuilder2,
@@ -1495,6 +1737,10 @@ pub(crate) mod imp {
         active: bool,
         /// `reactivatePending`, remis à faux à chaque graphe.
         pending: Arc<AtomicBool>,
+        /// `encodedDevice` : la vidéo sort du démultiplexeur.
+        encoded: bool,
+        /// `rocketEncoder` (IT9910), éteint à la destruction.
+        rocket: Option<IBaseFilter>,
     }
 
     impl HDevice {
@@ -1523,6 +1769,8 @@ pub(crate) mod imp {
                     audio_config: AudioConfig::default(),
                     active: false,
                     pending: Arc::new(AtomicBool::new(false)),
+                    encoded: false,
+                    rocket: None,
                 })
             }
         }
@@ -1603,11 +1851,24 @@ pub(crate) mod imp {
                 hdr
             });
             self.config = config;
-            if crate::dshow::encoded_device(&self.config.name) {
-                return Err("encoded device".into());
+            if let Some(info) = super::encoded_device(&self.config.name) {
+                return if self.setup_encoded_video_capture(filter, info, hdr, callback, reactivate) {
+                    Ok(())
+                } else {
+                    Err("Encoded Device: setup failed".into())
+                };
             }
             let rotatable = self.config.name.contains("StreamCam");
-            let pin = capture_pin(&filter, &MEDIATYPE_Video).ok_or("Could not get video pin")?;
+            let Some(pin) = capture_pin(&filter, &MEDIATYPE_Video) else {
+                // `SetupExceptionVideoCapture`
+                let info = super::exception_device(|n| pin_named(&filter, PINDIR_OUTPUT, Some(n)).is_some());
+                if let Some(info) = info
+                    && self.setup_encoded_video_capture(filter, info, hdr, callback, reactivate)
+                {
+                    return Ok(());
+                }
+                return Err("Could not get video pin".into());
+            };
             let stream: IAMStreamConfig = pin.cast().map_err(|_| "Could not get IAMStreamConfig for device")?;
             if self.config.use_default_config {
                 // SAFETY: format par défaut rendu par la broche, libéré par MediaType.
@@ -1673,6 +1934,144 @@ pub(crate) mod imp {
             Ok(())
         }
 
+        /// `SetupEncodedVideoCapture` : barre transversale et encodeur
+        /// trouvés par le médium des broches du périphérique, démultiplexeur
+        /// MPEG-2 dont les broches H.264 et son reçoivent leurs PID ; notre
+        /// filtre reçoit la vidéo du démultiplexeur.
+        fn setup_encoded_video_capture(
+            &mut self,
+            filter: IBaseFilter,
+            info: EncodedDevice,
+            hdr: bool,
+            callback: &Arc<Mutex<VideoCallback>>,
+            reactivate: &Arc<AtomicBool>,
+        ) -> bool {
+            use windows::Win32::Media::KernelStreaming::KSCATEGORY_ENCODER;
+            // `CreateFilters`
+            let warn = |m: &str| {
+                log::warn!("Encoded Device: {m}");
+                false
+            };
+            let Some(input) = pin_named(&filter, PINDIR_INPUT, None) else { return warn("Failed to get input pin") };
+            let Some(output) = pin_named(&filter, PINDIR_OUTPUT, None) else {
+                return warn("Failed to get output pin");
+            };
+            let Some(in_medium) = pin_medium(&input) else { return warn("Failed to get input pin medium") };
+            let out_medium = pin_medium(&output);
+            let Some(crossbar) = filter_by_medium(&AM_KSCATEGORY_CROSSBAR, in_medium) else {
+                return warn("Failed to get crossbar filter");
+            };
+            // Certains n'ont pas de filtre d'encodeur.
+            let encoder = out_medium.and_then(|m| filter_by_medium(&KSCATEGORY_ENCODER, m));
+            let Some((demuxer, video_mt)) = demuxer_with_pins(&info) else { return false };
+            self.config.cx = info.width;
+            self.config.cy_abs = info.height.abs();
+            self.config.cy_flip = info.height < 0;
+            self.config.frame_interval = info.frame_interval;
+            self.config.format = info.video_format;
+            self.config.internal_format = info.video_format;
+            let recv = Arc::new(Mutex::new(Recv {
+                config: self.config.clone(),
+                activated_format: self.config.format,
+                media: video_mt.clone(),
+                encoded: Vec::new(),
+                last_start: 0,
+                last_stop: 0,
+                camera: None,
+                callback: callback.clone(),
+                // `Receive` interroge le filtre vidéo, ici le démultiplexeur.
+                vendor: demuxer.cast::<IKsPropertySet>().ok().map(Vendor),
+                hdr_signal: hdr,
+                pending: self.pending.clone(),
+                reactivate: reactivate.clone(),
+            }));
+            let r = recv.clone();
+            let capture = CaptureFilter::create(PinCaptureInfo {
+                callback: Box::new(move |s| r.lock().unwrap_or_else(|e| e.into_inner()).receive(s)),
+                major: video_mt.major,
+                sub: video_mt.sub,
+            });
+            self.recv = Some(recv);
+            self.video_capture = Some(capture.clone());
+            self.video_filter = Some(demuxer.clone());
+            if let Some(enc) = &encoder
+                && self.config.name.contains("IT9910")
+            {
+                self.rocket = Some(enc.clone());
+                if !set_rocket_enabled(enc, true) {
+                    return false;
+                }
+            }
+            // SAFETY: ajout des filtres au graphe.
+            unsafe {
+                let _ = self.graph.AddFilter(&crossbar, windows::core::w!("Crossbar"));
+                let _ = self.graph.AddFilter(&filter, windows::core::w!("Device"));
+                let _ = self.graph.AddFilter(&demuxer, windows::core::w!("Demuxer"));
+                let _ = self.graph.AddFilter(&capture, windows::core::w!("Capture Filter"));
+                if let Some(enc) = &encoder {
+                    let _ = self.graph.AddFilter(enc, windows::core::w!("Encoder"));
+                }
+            }
+            let success = self.connect_encoded_filters(&filter, &crossbar, encoder.as_ref(), &demuxer)
+                && Self::map_packet_ids(&demuxer, info.video_pid, info.audio_pid);
+            self.encoded = success;
+            success
+        }
+
+        /// `ConnectEncodedFilters`
+        fn connect_encoded_filters(
+            &self,
+            filter: &IBaseFilter,
+            crossbar: &IBaseFilter,
+            encoder: Option<&IBaseFilter>,
+            demuxer: &IBaseFilter,
+        ) -> bool {
+            let warn = |m: &str| {
+                log::warn!("Encoded Device: {m}");
+                false
+            };
+            if !direct_connect(&self.graph, crossbar, filter) {
+                return warn("Failed to connect crossbar to device");
+            }
+            match encoder {
+                Some(enc) => {
+                    if !direct_connect(&self.graph, filter, enc) {
+                        return warn("Failed to connect device to encoder");
+                    }
+                    if !direct_connect(&self.graph, enc, demuxer) {
+                        return warn("Failed to connect encoder to demuxer");
+                    }
+                }
+                None => {
+                    if !direct_connect(&self.graph, filter, demuxer) {
+                        return warn("Failed to connect device to demuxer");
+                    }
+                }
+            }
+            true
+        }
+
+        /// `MapPacketIDs`
+        fn map_packet_ids(demuxer: &IBaseFilter, video: u32, audio: u32) -> bool {
+            let Some(vpin) = pin_named(demuxer, PINDIR_OUTPUT, Some(DEMUX_VIDEO_PIN)) else {
+                log::warn!("Encoded Device: Could not get video pin from demuxer");
+                return false;
+            };
+            let Some(apin) = pin_named(demuxer, PINDIR_OUTPUT, Some(DEMUX_AUDIO_PIN)) else {
+                log::warn!("Encoded Device: Could not get audio pin from demuxer");
+                return false;
+            };
+            if let Err(e) = map_pin_to_packet_id(&vpin, video) {
+                log::warn!("Encoded Device: Failed to map demuxer video pin packet ID ({:#x})", e.code().0);
+                return false;
+            }
+            if let Err(e) = map_pin_to_packet_id(&apin, audio) {
+                log::warn!("Encoded Device: Failed to map demuxer audio pin packet ID ({:#x})", e.code().0);
+                return false;
+            }
+            true
+        }
+
         /// `FindCrossbar` : l'interface trouvée par l'assistant, sinon le
         /// filtre de crossbar dont une broche a le médium de l'entrée.
         fn find_crossbar(&self, filter: &IBaseFilter) -> Option<IBaseFilter> {
@@ -1693,9 +2092,11 @@ pub(crate) mod imp {
             Some(xbar)
         }
 
-        /// `ConnectPins` (barre transversale pour la vidéo seulement).
+        /// `ConnectPins` (barre transversale pour la vidéo d'un périphérique
+        /// non encodé seulement).
         fn connect_pins(&self, kind: &GUID, filter: &IBaseFilter, capture: &IBaseFilter) -> bool {
-            if *kind == MEDIATYPE_Video
+            if !self.encoded
+                && *kind == MEDIATYPE_Video
                 && let Some(xbar) = self.find_crossbar(filter)
                 && !direct_connect(&self.graph, &xbar, filter)
             {
@@ -1875,6 +2276,9 @@ pub(crate) mod imp {
 
         /// `Start`
         fn start(&mut self) -> Outcome {
+            if self.rocket.is_some() {
+                std::thread::sleep(ROCKET_WAIT);
+            }
             // SAFETY: démarrage du graphe.
             match unsafe { self.control.Run() } {
                 Ok(()) => {
@@ -1908,6 +2312,10 @@ pub(crate) mod imp {
                         let _ = e.Reset();
                     }
                 }
+            }
+            if let Some(r) = &self.rocket {
+                std::thread::sleep(ROCKET_WAIT);
+                set_rocket_enabled(r, false);
             }
         }
     }
@@ -2244,6 +2652,53 @@ pub(crate) mod imp {
 mod tests {
     use super::*;
     use crate::dshow::{VideoCap, format};
+
+    /// `dshow-device-defs.hpp`, `CreateDemuxVideoPin`, `CreateDemuxAudioPin`
+    /// et `SetRocketEnabled`.
+    #[test]
+    fn peripheriques_encodes() {
+        assert_eq!(encoded_device("AVerMedia C875 Live Gamer Portable"), Some(AV_LGP));
+        assert_eq!(encoded_device("Prif Streambox"), Some(AV_LGP));
+        assert_eq!(encoded_device("C835"), Some(AV_LGP));
+        assert_eq!(encoded_device("IT9910 HD Capture"), Some(HD_PVR_ROCKET));
+        assert_eq!(encoded_device("Hauppauge HD PVR Capture Device"), Some(HD_PVR1));
+        assert_eq!(encoded_device("Hauppauge HD PVR 2"), None);
+        assert_eq!(exception_device(|n| n == "656"), Some(HD_PVR2));
+        assert_eq!(exception_device(|n| n == "TS Out"), Some(ROXIO));
+        assert_eq!(exception_device(|_| false), None);
+        assert_eq!((HD_PVR1.video_pid, HD_PVR1.audio_pid, HD_PVR1.audio_format), (0x1011, 0x1100, AudioFormat::Ac3));
+        assert_eq!((ROXIO.audio_pid, HD_PVR_ROCKET.video_pid, AV_LGP.audio_pid), (0x010F, 0x07D1, 69));
+        assert_eq!(AV_LGP.frame_interval, 166_833);
+
+        let v = demux_video_format(&HD_PVR2).unwrap();
+        let u32_at = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        assert_eq!(v.len(), 88);
+        assert_eq!((u32_at(&v, 0), u32_at(&v, 4), u32_at(&v, 8), u32_at(&v, 12)), (0, 0, 720, 480));
+        assert_eq!(i64::from_le_bytes(v[40..48].try_into().unwrap()), 166_833);
+        assert_eq!((u32_at(&v, 48), u32_at(&v, 52), u32_at(&v, 56), &v[64..68]), (40, 720, 480, &b"H264"[..]));
+        assert!(v[16..40].iter().chain(&v[60..64]).chain(&v[68..]).all(|b| *b == 0));
+        let other = EncodedDevice { video_format: crate::dshow::format::MJPEG, ..HD_PVR2 };
+        assert_eq!(demux_video_format(&other), None);
+
+        let a = demux_audio_format(&HD_PVR1).unwrap();
+        assert_eq!(a, [0x00, 0x20, 2, 0, 0x80, 0xBB, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0]);
+        assert_eq!(demux_audio_format(&ROXIO).unwrap()[..2], [0xff, 0]);
+        assert_eq!(demux_audio_tag(AudioFormat::Mpga), Some(0x50));
+        assert_eq!(demux_audio_format(&EncodedDevice { audio_format: AudioFormat::Wave16bit, ..ROXIO }), None);
+
+        let (inst, prop) = rocket_property(true);
+        assert_eq!(inst, [0x01, 0x40, 0x38, 0x38, 0, 0, 0, 0]);
+        assert_eq!(u32_at(&prop, 0), 28);
+        assert_eq!((u32_at(&prop, 16), u32_at(&prop, 24)), (0x38384001, 1));
+        assert_eq!(u32_at(&rocket_property(false).1, 24), 0);
+        #[cfg(windows)]
+        {
+            use windows::Win32::Media::MediaFoundation::VIDEOINFOHEADER;
+            assert_eq!(size_of::<VIDEOINFOHEADER>(), 88);
+            assert_eq!(std::mem::offset_of!(VIDEOINFOHEADER, AvgTimePerFrame), 40);
+            assert_eq!(std::mem::offset_of!(VIDEOINFOHEADER, bmiHeader), 48);
+        }
+    }
 
     #[test]
     fn notes_des_formats() {
