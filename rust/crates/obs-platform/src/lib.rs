@@ -8,6 +8,7 @@ pub mod appaudio;
 pub mod capture;
 pub mod crash;
 pub mod dshow;
+pub mod dshow_vendor;
 pub mod dshowcap;
 pub mod encode;
 pub mod ffmpeg;

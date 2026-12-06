@@ -356,6 +356,20 @@ impl Capture {
         }
     }
 
+    /// `reactivateCallback` : vrai une fois quand le signal HDR de la carte
+    /// a changé depuis l'activation ; la source se réactive alors
+    /// (`OnReactivate` → `SetActive(true)`).
+    pub fn take_reactivate(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.inner.reactivate.swap(false, std::sync::atomic::Ordering::AcqRel)
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
     /// Configuration audio retenue par la source (`audioConfig`).
     pub fn audio_config(&self) -> AudioConfig {
         #[cfg(windows)]
@@ -489,8 +503,6 @@ pub(crate) mod imp {
     const WAVE_FORMAT_MPEG: u16 = 0x0050;
     /// `sizeof(WAVEFORMATEX)`
     const WAVEFORMATEX_SIZE: usize = 18;
-    /// `KSPROPSETID_AVER_HDR_PROPERTY` (`device-vendor.cpp`).
-    const KSPROPSETID_AVER_HDR: GUID = GUID::from_u128(0x8a80d56f_fac5_4692_a416_cf20d4a18f47);
 
     // ------------------------------------------------------------------
     // Types de média possédés (`DShow::MediaType`).
@@ -1089,6 +1101,12 @@ pub(crate) mod imp {
     // fil de diffusion comme le fait libdshowcapture.
     unsafe impl Send for Camera {}
 
+    /// Propriétés du pilote de la carte, lues à chaque image.
+    struct Vendor(IKsPropertySet);
+    // SAFETY: interface du filtre de capture, appelée depuis son fil de
+    // diffusion comme le fait libdshowcapture.
+    unsafe impl Send for Vendor {}
+
     struct Recv {
         config: VideoConfig,
         activated_format: i64,
@@ -1098,6 +1116,13 @@ pub(crate) mod imp {
         last_stop: i64,
         camera: Option<Camera>,
         callback: Arc<Mutex<VideoCallback>>,
+        vendor: Option<Vendor>,
+        /// `deviceHdrSignal`
+        hdr_signal: bool,
+        /// `reactivatePending` du périphérique (son compris).
+        pending: Arc<AtomicBool>,
+        /// `reactivateCallback`
+        reactivate: Arc<AtomicBool>,
     }
 
     /// `ConvertVideoSettings`
@@ -1135,12 +1160,27 @@ pub(crate) mod imp {
         }
 
         fn receive(&mut self, sample: &IMediaSample) {
+            if self.pending.load(Ordering::Acquire) {
+                return;
+            }
             let encoded = self.config.format >= format::MJPEG;
             let mut roll = 0i32;
             if let Some(cam) = &self.camera {
                 let mut flags = 0;
                 // SAFETY: lecture d'une propriété de la caméra.
                 let _ = unsafe { cam.0.Get(CameraControl_Roll.0, &mut roll, &mut flags) };
+            }
+            // Signal HDR de la carte changé : encodeur réglé, réactivation
+            // demandée, plus aucun échantillon d'ici là.
+            if let Some(v) = &self.vendor {
+                let hdr = crate::dshow_vendor::imp::is_vendor_video_hdr(&v.0);
+                if hdr != self.hdr_signal {
+                    self.hdr_signal = hdr;
+                    crate::dshow_vendor::imp::set_vendor_video_format(&v.0, hdr);
+                    self.reactivate.store(true, Ordering::Release);
+                    self.pending.store(true, Ordering::Release);
+                    return;
+                }
             }
             // SAFETY: type de média joint à l'échantillon (S_FALSE : nul).
             if let Ok(p) = unsafe { sample.GetMediaType() }
@@ -1205,6 +1245,7 @@ pub(crate) mod imp {
         encoded: Vec<u8>,
         last_start: i64,
         callback: Arc<Mutex<AudioCallback>>,
+        pending: Arc<AtomicBool>,
     }
 
     impl AudioRecv {
@@ -1223,6 +1264,9 @@ pub(crate) mod imp {
         }
 
         fn receive(&mut self, sample: &IMediaSample) {
+            if self.pending.load(Ordering::Acquire) {
+                return;
+            }
             let encoded = self.config.format.encoded();
             // SAFETY: type de média joint à l'échantillon (S_FALSE : nul).
             if let Ok(p) = unsafe { sample.GetMediaType() }
@@ -1434,26 +1478,6 @@ pub(crate) mod imp {
         ok
     }
 
-    /// `SetTonemapperAvermedia` (les commandes Elgato passent par leur
-    /// propre bibliothèque HID).
-    fn avermedia_tonemapper(filter: &IBaseFilter, enable: bool) {
-        let Ok(set) = filter.cast::<IKsPropertySet>() else { return };
-        // `KSPROPERTY_AVER_HW_HDR2SDR` : KSPROPERTY (24 octets) puis Enable.
-        let mut data = [0u8; 28];
-        data[24..28].copy_from_slice(&u32::from(enable).to_le_bytes());
-        // SAFETY: instance et données dans le même tampon, comme l'original.
-        let _ = unsafe {
-            set.Set(
-                &KSPROPSETID_AVER_HDR,
-                2,
-                data[24..].as_ptr() as *const c_void,
-                4,
-                data.as_ptr() as *const c_void,
-                28,
-            )
-        };
-    }
-
     struct HDevice {
         graph: IGraphBuilder,
         builder: ICaptureGraphBuilder2,
@@ -1469,6 +1493,8 @@ pub(crate) mod imp {
         audio_media: Mt,
         audio_config: AudioConfig,
         active: bool,
+        /// `reactivatePending`, remis à faux à chaque graphe.
+        pending: Arc<AtomicBool>,
     }
 
     impl HDevice {
@@ -1496,6 +1522,7 @@ pub(crate) mod imp {
                     audio_media: Mt::default(),
                     audio_config: AudioConfig::default(),
                     active: false,
+                    pending: Arc::new(AtomicBool::new(false)),
                 })
             }
         }
@@ -1559,12 +1586,22 @@ pub(crate) mod imp {
             &mut self,
             config: VideoConfig,
             callback: &Arc<Mutex<VideoCallback>>,
+            reactivate: &Arc<AtomicBool>,
         ) -> Result<(), String> {
             if config.name.is_empty() && config.path.is_empty() {
                 return Err("No video device name or path specified".into());
             }
             let filter = Self::device_filter(&CLSID_VideoInputDeviceCategory, &config.name, &config.path)
                 .ok_or_else(|| format!("Video device '{}': {} not found", config.name, config.path))?;
+            self.pending.store(false, Ordering::Release);
+            // `deviceHdrSignal` : signal HDR de la carte, et l'encodeur du
+            // 4K60 S+ réglé d'après lui (`SetVendorVideoFormat`).
+            let vendor = filter.cast::<IKsPropertySet>().ok();
+            let hdr = vendor.as_ref().is_some_and(|s| {
+                let hdr = crate::dshow_vendor::imp::is_vendor_video_hdr(s);
+                crate::dshow_vendor::imp::set_vendor_video_format(s, hdr);
+                hdr
+            });
             self.config = config;
             if crate::dshow::encoded_device(&self.config.name) {
                 return Err("encoded device".into());
@@ -1614,6 +1651,10 @@ pub(crate) mod imp {
                 last_stop: 0,
                 camera,
                 callback: callback.clone(),
+                vendor: vendor.map(Vendor),
+                hdr_signal: hdr,
+                pending: self.pending.clone(),
+                reactivate: reactivate.clone(),
             }));
             let r = recv.clone();
             let capture = CaptureFilter::create(PinCaptureInfo {
@@ -1695,8 +1736,9 @@ pub(crate) mod imp {
         fn connect_filters(&self) -> bool {
             let mut success = true;
             if let (Some(filter), Some(capture)) = (&self.video_filter, &self.video_capture) {
-                // Tonemappeur matériel pour le SDR, pas pour le P010.
-                avermedia_tonemapper(filter, self.config.format != format::P010);
+                // Mappage tonal matériel pour le format étroit (SDR), pas
+                // pour le large (P010, HDR).
+                crate::dshow_vendor::imp::set_vendor_tonemapper_usage(filter, self.config.format != format::P010);
                 success = self.connect_pins(&MEDIATYPE_Video, filter, capture)
                     || self.render_filters(&MEDIATYPE_Video, filter, capture);
             }
@@ -1793,6 +1835,7 @@ pub(crate) mod imp {
                 encoded: Vec::new(),
                 last_start: 0,
                 callback: callback.clone(),
+                pending: self.pending.clone(),
             }));
             let capture = CaptureFilter::create(PinCaptureInfo {
                 callback: Box::new(move |s| recv.lock().unwrap_or_else(|e| e.into_inner()).receive(s)),
@@ -2002,6 +2045,8 @@ pub(crate) mod imp {
         pub(crate) audio_active: AtomicBool,
         /// `obs_source_async_unbuffered`
         pub(crate) unbuffered: AtomicBool,
+        /// Réactivation demandée par le fil de diffusion.
+        pub(crate) reactivate: Arc<AtomicBool>,
     }
 
     impl Inner {
@@ -2090,7 +2135,7 @@ pub(crate) mod imp {
                 video_failed("Video configuration failed".into());
                 return;
             };
-            if let Err(e) = d.set_video_config(act.video, &self.callback) {
+            if let Err(e) = d.set_video_config(act.video, &self.callback, &self.reactivate) {
                 log::warn!("device.SetVideoConfig failed: {e}");
                 video_failed(e);
                 return;
@@ -2148,6 +2193,7 @@ pub(crate) mod imp {
             audio: Mutex::new(AudioConfig::default()),
             audio_active: AtomicBool::new(true),
             unbuffered: AtomicBool::new(false),
+            reactivate: Arc::new(AtomicBool::new(false)),
         });
         let me = inner.clone();
         let thread = std::thread::Builder::new()

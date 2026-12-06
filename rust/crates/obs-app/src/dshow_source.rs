@@ -436,6 +436,12 @@ impl Slot {
     /// `async_tick` : l'image à montrer à ce rendu (`sys_time` en ns) ;
     /// plus rien quand la source a cessé d'envoyer (`async_active`).
     pub fn tick(&mut self, sys_time: u64) {
+        // `OnReactivate` : le signal HDR de la carte a changé.
+        if self.capture.take_reactivate()
+            && let Some(s) = self.settings.clone()
+        {
+            self.set_active(true, &s);
+        }
         let unbuffered = self.capture.unbuffered();
         let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
         if !q.active() {
