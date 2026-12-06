@@ -1910,7 +1910,7 @@ fn chat_et_activite_animes() {
     }
     h.run_steps(2);
     assert!(h.query_by_label_contains("bonjour tout le monde").is_some());
-    assert!(h.query_by_label_contains("se réabonne").is_some());
+    assert!(h.query_by_label_contains("Réabonnement · 14 mois").is_some());
     if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
         h.render().expect("rendu wgpu").save(p).unwrap();
     }
@@ -8506,4 +8506,83 @@ fn theme_reel() {
             shot(&h, &u, t);
         }
     }
+}
+
+/// Mode performance et tableau de bord : la case du tableau de bord coupe
+/// l'aperçu (plus aucune cible rendue par le moteur), est gardée dans
+/// user.ini, et « Quitter le mode performance » le rallume ; le tableau de
+/// bord fait le bilan des événements du chat.
+#[test]
+fn mode_performance_et_tableau_de_bord() {
+    use egui::accesskit::Role;
+    use obs_chat::{Event, EventKind, Item, Platform};
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(3);
+    let rendered = |h: &Harness<'static, App>| h.state().video.as_ref().unwrap().last_render();
+    let before = rendered(&h);
+    h.run_steps(3);
+    assert!(rendered(&h) > before, "l'aperçu est rendu");
+    let now = std::time::SystemTime::now();
+    {
+        let chat = &mut h.state_mut().chat;
+        chat.follow_offline("chaine");
+        for (user, kind) in [
+            ("Alice", EventKind::Sub { tier: 1 }),
+            ("Carl", EventKind::GiftBomb { tier: 1, count: 5 }),
+            ("Eve", EventKind::Bits { amount: 300 }),
+            ("Rob", EventKind::Raid { viewers: 42 }),
+        ] {
+            chat.apply(Item::Event(Event {
+                platform: Platform::Twitch,
+                channel: "chaine".into(),
+                user: user.into(),
+                kind,
+                message: String::new(),
+                time: now,
+            }));
+        }
+    }
+    h.get_by_role_and_label(Role::Button, "Tableau de bord").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("5 abonnements offerts").is_some());
+    assert!(h.query_by_label("1 (42 spectateurs)").is_some());
+    assert!(h.query_by_label("300").is_some());
+    assert!(h.query_by_label("Direct : Hors ligne").is_some());
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        // Après le fondu d'entrée de la page.
+        h.run_steps(8);
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT3") {
+        h.get_by_role_and_label(Role::Button, "Statistiques").click();
+        h.run_steps(10);
+        h.render().expect("rendu wgpu").save(p).unwrap();
+        h.get_by_role_and_label(Role::Button, "Tableau de bord").click();
+        h.run_steps(10);
+    }
+    h.get_by_role_and_label(Role::CheckBox, "Mode performance").click();
+    h.run_steps(2);
+    assert!(h.state().view.performance);
+    let ini = std::fs::read_to_string(dir.join("user.ini")).unwrap();
+    assert!(ini.contains("ObsRsPerformanceMode=true"), "{ini}");
+    h.get_by_role_and_label(Role::Button, "Éditeur").click();
+    h.run_steps(2);
+    let before = rendered(&h);
+    h.run_steps(5);
+    assert_eq!(rendered(&h), before, "aucun aperçu rendu en mode performance");
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT2") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_role_and_label(Role::Button, "Quitter le mode performance").click();
+    h.run_steps(3);
+    assert!(!h.state().view.performance);
+    let before = rendered(&h);
+    h.run_steps(3);
+    assert!(rendered(&h) > before, "l'aperçu repart");
 }

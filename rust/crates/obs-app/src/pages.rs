@@ -9,14 +9,14 @@ use crate::widgets::db_text;
 use eframe::egui::{self, Align2, FontId, Margin, RichText, Sense, Stroke, Vec2};
 use egui_phosphor::regular as icon;
 
-fn page_title(ui: &mut egui::Ui, title: &str, subtitle: &str) {
+pub(crate) fn page_title(ui: &mut egui::Ui, title: &str, subtitle: &str) {
     ui.label(RichText::new(title).font(medium(22.0)).color(TITLE()));
     ui.label(RichText::new(subtitle).color(ICON()));
     ui.add_space(16.0);
 }
 
 /// Carte : fond de bloc, liseré, titre avec icône.
-fn card<R>(ui: &mut egui::Ui, glyph: &str, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+pub(crate) fn card<R>(ui: &mut egui::Ui, glyph: &str, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
         .fill(SECTION())
         .stroke(Stroke::new(1.0, BORDER()))
@@ -35,17 +35,18 @@ fn card<R>(ui: &mut egui::Ui, glyph: &str, title: &str, add: impl FnOnce(&mut eg
 }
 
 /// Tuile de mesure : grande valeur, libellé dessous.
-fn tile(ui: &mut egui::Ui, width: f32, glyph: &str, value: &str, label: &str, tip: &str) {
+pub(crate) fn tile(ui: &mut egui::Ui, width: f32, glyph: &str, value: &str, label: &str, tip: &str) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 86.0), Sense::hover());
     let p = ui.painter();
     p.rect(rect, 4.0, SECTION(), Stroke::new(1.0, BORDER()), egui::StrokeKind::Inside);
     p.text(rect.left_top() + Vec2::new(16.0, 16.0), Align2::LEFT_TOP, glyph, FontId::proportional(18.0), ACCENT());
     p.text(rect.left_top() + Vec2::new(16.0, 40.0), Align2::LEFT_TOP, value, medium(22.0), TITLE());
     p.text(rect.right_top() + Vec2::new(-16.0, 18.0), Align2::RIGHT_TOP, label, text_font(12.0), ICON());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{label} : {value}")));
     resp.on_hover_text(tip);
 }
 
-fn kv(ui: &mut egui::Ui, k: &str, v: impl Into<String>) {
+pub(crate) fn kv(ui: &mut egui::Ui, k: &str, v: impl Into<String>) {
     ui.label(RichText::new(k).color(ICON()));
     ui.label(RichText::new(v.into()).color(PARAGRAPH()));
     ui.end_row();

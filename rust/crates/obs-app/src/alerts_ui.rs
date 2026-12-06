@@ -66,6 +66,11 @@ impl AlertsUi {
         ui
     }
 
+    /// Début du bilan : le lancement, puis chaque début de direct.
+    pub fn session_start(&self) -> SystemTime {
+        self.session_start
+    }
+
     /// Lance (ou relance) le serveur sur le port choisi.
     pub fn restart(&mut self) {
         self.server = None;

@@ -2685,6 +2685,12 @@ impl Video {
         t.handle.as_ref().map(|h| h.id())
     }
 
+    /// Dernière image où une cible a été rendue (essais).
+    #[cfg(test)]
+    pub(crate) fn last_render(&self) -> u64 {
+        self.targets.values().map(|t| t.frame).max().unwrap_or(0)
+    }
+
     /// Cible déjà rendue à cette image.
     fn fresh(&self, key: &str) -> Option<egui::TextureId> {
         let t = self.targets.get(key).filter(|t| t.frame == self.frame)?;

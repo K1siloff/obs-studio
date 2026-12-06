@@ -708,6 +708,10 @@ impl Chat {
                     || e.user.to_lowercase().contains(&needle)
                     || e.message.to_lowercase().contains(&needle)
                     || describe(&e.kind).to_lowercase().contains(&needle)
+                    || {
+                        let (l, d) = event_label(&e.kind);
+                        format!("{l} {}", d.unwrap_or_default()).to_lowercase().contains(&needle)
+                    }
             })
             .collect();
         let shown = list.len();
@@ -1063,66 +1067,79 @@ pub(crate) fn describe(k: &EventKind) -> String {
 /// Durée de la mise en valeur d'un nouvel événement.
 const FRESH_SECS: f32 = 4.0;
 
-fn event_row(ui: &mut egui::Ui, e: &Event, age: Option<f32>) {
+/// L'événement en libellé court, et son détail (niveau, mois, nombre…),
+/// comme les fils d'activité de Twitch et de StreamElements.
+pub(crate) fn event_label(k: &EventKind) -> (String, Option<String>) {
+    let tier = |t: u8| if t == 0 { "Prime".to_owned() } else { format!("niveau {t}") };
+    match k {
+        EventKind::Sub { tier: t } => ("Abonnement".into(), Some(tier(*t))),
+        EventKind::Resub { tier: t, months } => ("Réabonnement".into(), Some(format!("{months} mois · {}", tier(*t)))),
+        EventKind::GiftBomb { tier: t, count } => {
+            (plural(*count, "abonnement offert", "abonnements offerts"), Some(tier(*t)))
+        }
+        EventKind::Gift { tier: t, recipient } => (format!("Abonnement offert à {recipient}"), Some(tier(*t))),
+        EventKind::Raid { viewers } => ("Raid".into(), Some(plural(*viewers, "spectateur", "spectateurs"))),
+        EventKind::Bits { amount } => (plural(*amount, "bit", "bits"), None),
+        EventKind::Announcement => ("Annonce".into(), None),
+    }
+}
+
+/// Une ligne de l'activité : icône de la famille, pseudo et heure, puis le
+/// libellé et son détail en discret, le message éventuel ; liseré fin
+/// dessous. Un nouvel événement s'éclaire à peine, puis s'éteint.
+pub(crate) fn event_row(ui: &mut egui::Ui, e: &Event, age: Option<f32>) {
     let f = e.kind.family();
-    // Nouvel événement : fond de la couleur de sa famille et repère à
-    // gauche, qui s'éteignent en `FRESH_SECS`.
-    let glow = age.filter(|a| *a < FRESH_SECS).map(|a| {
-        // Vive au début, puis s'éteint ; fixe si les animations sont réduites.
-        if crate::theme::reduced_motion() { 1.0 } else { 1.0 - (a / FRESH_SECS).powi(2) }
-    });
+    let glow = age
+        .filter(|a| *a < FRESH_SECS)
+        .map(|a| if crate::theme::reduced_motion() { 1.0 } else { 1.0 - (a / FRESH_SECS).powi(2) });
     let under = ui.painter().add(egui::Shape::Noop);
     let top = ui.cursor().top();
-    ui.add_space(6.0);
+    ui.add_space(7.0);
+    let (label, detail) = event_label(&e.kind);
+    let t = local(e.time);
+    let today = t.date_naive() == chrono::Local::now().date_naive();
+    let when = if today { t.format("%H:%M").to_string() } else { t.format("%d/%m %H:%M").to_string() };
     ui.horizontal(|ui| {
-        ui.add_space(2.0);
-        let (r, _) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::hover());
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.add_space(4.0);
+        let (r, _) = ui.allocate_exact_size(Vec2::new(16.0, 18.0), Sense::hover());
         ui.painter().text(
             r.center(),
             Align2::CENTER_CENTER,
             family_glyph(f),
-            FontId::proportional(17.0),
+            FontId::proportional(14.0),
             family_color(f),
         );
         ui.vertical(|ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(RichText::new(&e.user).font(chat_bold(13.0)).color(CHAT_TEXT()));
-                ui.label(RichText::new(describe(&e.kind)).font(chat_font(13.0)).color(CHAT_TEXT()));
-            });
-            if !e.message.is_empty() {
-                ui.add(
-                    egui::Label::new(RichText::new(&e.message).font(chat_font(13.0)).italics().color(CHAT_MUTED()))
-                        .wrap(),
-                );
-            }
+            ui.spacing_mut().item_spacing.y = 2.0;
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let t = local(e.time);
-                let today = t.date_naive() == chrono::Local::now().date_naive();
-                let when = if today { t.format("%H:%M").to_string() } else { t.format("%d/%m %H:%M").to_string() };
-                ui.label(RichText::new(platform_glyph(e.platform)).small().color(platform_color(e.platform)));
-                ui.label(RichText::new(format!("{} · {when}", e.channel)).font(chat_font(11.0)).color(CHAT_MUTED()));
+                ui.label(RichText::new(&e.user).font(chat_bold(13.0)).color(CHAT_TEXT()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(&when).font(chat_font(11.0)).color(CHAT_MUTED())).on_hover_text(format!(
+                        "{} · {}",
+                        e.platform.label(),
+                        e.channel
+                    ));
+                });
             });
+            let mut line = label;
+            if let Some(d) = detail {
+                line.push_str(" · ");
+                line.push_str(&d);
+            }
+            ui.add(egui::Label::new(RichText::new(line).font(chat_font(12.0)).color(CHAT_MUTED())).wrap());
+            if !e.message.is_empty() {
+                ui.add(egui::Label::new(RichText::new(&e.message).font(chat_font(12.0)).color(CHAT_TEXT())).wrap());
+            }
         });
     });
-    ui.add_space(6.0);
+    ui.add_space(7.0);
     let y = ui.cursor().top();
     let x = ui.max_rect().x_range();
     if let Some(g) = glow {
         let rect = egui::Rect::from_x_y_ranges(x, top..=y);
-        let c = family_color(f);
-        ui.painter().set(
-            under,
-            egui::Shape::Vec(vec![
-                egui::Shape::rect_filled(rect, 3.0, c.gamma_multiply(0.16 * g)),
-                egui::Shape::rect_filled(
-                    egui::Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())),
-                    1.5,
-                    c.gamma_multiply(g),
-                ),
-            ]),
-        );
+        ui.painter().set(under, egui::Shape::rect_filled(rect, 0.0, CHAT_TEXT().gamma_multiply(0.05 * g)));
         ui.ctx().request_repaint();
     }
     ui.painter().line_segment([egui::pos2(x.min, y), egui::pos2(x.max, y)], Stroke::new(1.0, CHAT_LINE()));

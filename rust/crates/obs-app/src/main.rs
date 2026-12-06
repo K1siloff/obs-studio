@@ -33,6 +33,7 @@ mod caption_sei;
 mod captions;
 mod chat;
 mod context_bar;
+mod dashboard;
 mod doc;
 mod docks;
 mod dshow_source;
@@ -305,6 +306,8 @@ pub(crate) enum Page {
     Settings,
     /// Compte du site (liaison des chaînes).
     Account,
+    /// Tableau de bord du direct.
+    Dashboard,
 }
 
 struct App {
@@ -678,6 +681,7 @@ impl App {
         });
         let page = match env("OBS_RS_PAGE").as_deref() {
             Some("stats") => Page::Stats,
+            Some("tableau") => Page::Dashboard,
             Some("reglages") => Page::Settings,
             _ => Page::Editor,
         };
@@ -1374,6 +1378,10 @@ impl App {
             let on = !(self.studio && self.page == Page::Editor);
             self.set_studio(on);
         }
+        if nav_item(ui, open, icon::GAUGE, "Tableau de bord", self.page == Page::Dashboard, "Tableau de bord").clicked()
+        {
+            self.page = Page::Dashboard;
+        }
         if nav_item(ui, open, icon::CHART_LINE, "Statistiques", self.page == Page::Stats, "Statistiques").clicked() {
             self.page = Page::Stats;
         }
@@ -1699,6 +1707,11 @@ impl eframe::App for App {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::same(24)))
                     .show(ui, |ui| self.settings_page(ui));
+            }
+            Page::Dashboard => {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::same(24)))
+                    .show(ui, |ui| self.dashboard_page(ui));
             }
             Page::Account => {
                 egui::CentralPanel::default()

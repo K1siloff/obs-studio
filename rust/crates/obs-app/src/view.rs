@@ -19,6 +19,10 @@ pub(crate) struct ViewOptions {
     pub grid: bool,
     /// Aperçu activé (`PreviewEnabled`, clic droit > Activer l'aperçu).
     pub preview: bool,
+    /// Mode performance, comme Streamlabs (`ObsRsPerformanceMode`) : plus
+    /// aucun aperçu (éditeur, mode studio, vertical, vue multiple dans les
+    /// docks) ; les sorties et les projecteurs continuent.
+    pub performance: bool,
 }
 
 impl Default for ViewOptions {
@@ -32,12 +36,13 @@ impl Default for ViewOptions {
             always_on_top: false,
             grid: false,
             preview: true,
+            performance: false,
         }
     }
 }
 
 const SECTION: &str = "BasicWindow";
-const KEYS: [&str; 7] = [
+const KEYS: [&str; 8] = [
     "ShowListboxToolbars",
     "ShowContextToolbars",
     "ShowSourceIcons",
@@ -45,6 +50,7 @@ const KEYS: [&str; 7] = [
     "AlwaysOnTop",
     "gridMode",
     "PreviewEnabled",
+    "ObsRsPerformanceMode",
 ];
 
 impl ViewOptions {
@@ -57,6 +63,7 @@ impl ViewOptions {
             self.always_on_top,
             self.grid,
             self.preview,
+            self.performance,
         ][i]
     }
 
@@ -68,7 +75,8 @@ impl ViewOptions {
             3 => &mut self.status_bar,
             4 => &mut self.always_on_top,
             5 => &mut self.grid,
-            _ => &mut self.preview,
+            6 => &mut self.preview,
+            _ => &mut self.performance,
         }
     }
 
@@ -122,6 +130,11 @@ impl App {
         ui.checkbox(&mut v.source_icons, "Icônes de source");
         ui.checkbox(&mut v.status_bar, "Barre d'état");
         ui.separator();
+        ui.checkbox(&mut v.performance, "Mode performance")
+            .on_hover_text("Coupe tous les aperçus pour soulager la carte graphique ; les sorties continuent");
+        if ui.button("Tableau de bord").clicked() {
+            self.page = crate::Page::Dashboard;
+        }
         if ui.button("Statistiques").clicked() {
             self.page = crate::Page::Stats;
         }

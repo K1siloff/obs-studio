@@ -350,8 +350,9 @@ impl App {
         let frame = Rect::from_center_size(area.center(), size);
         let painter = ui.painter_at(area);
         painter.rect_filled(frame, 0.0, Color32::BLACK);
+        let performance = self.view.performance;
         let tex = match (&self.loaded, self.video.as_mut()) {
-            (Ok(l), Some(v)) => v.canvas_output(ui.ctx(), l, &info.uuid),
+            (Ok(l), Some(v)) if !performance => v.canvas_output(ui.ctx(), l, &info.uuid),
             _ => None,
         };
         match tex {
@@ -362,7 +363,7 @@ impl App {
                 painter.text(
                     frame.center(),
                     Align2::CENTER_CENTER,
-                    "Moteur vidéo indisponible",
+                    if performance { "Mode performance : aperçu coupé" } else { "Moteur vidéo indisponible" },
                     egui::FontId::proportional(13.0),
                     ICON(),
                 );

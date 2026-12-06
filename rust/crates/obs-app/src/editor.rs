@@ -182,7 +182,10 @@ impl App {
         let studio = self.studio && !vertical;
 
         // Le cadre rendu ne sert plus qu'au dessin ; la barre n'en a pas besoin.
-        let _frame = if !studio && !self.view.preview {
+        let _frame = if self.view.performance {
+            self.performance_card(ui, area);
+            None
+        } else if !studio && !self.view.preview {
             self.preview_disabled(ui, area);
             None
         } else if studio {
@@ -274,7 +277,7 @@ impl App {
             );
         }
 
-        if studio || self.view.preview {
+        if (studio || self.view.preview) && !self.view.performance {
             self.zoom_bar(ui, zoom_rect, side);
         }
         if bar > 0.0 {
@@ -355,6 +358,30 @@ impl App {
 
     /// Aperçu désactivé : le message d'OBS, et son clic droit pour le
     /// réactiver (`previewDisabledWidget`).
+    /// Mode performance : pas d'aperçu, un rappel et de quoi en sortir.
+    fn performance_card(&mut self, ui: &mut egui::Ui, area: Rect) {
+        let p = ui.painter();
+        p.text(
+            area.center() - Vec2::new(0.0, 46.0),
+            Align2::CENTER_CENTER,
+            icon::GAUGE,
+            FontId::proportional(36.0),
+            ACCENT(),
+        );
+        p.text(area.center() - Vec2::new(0.0, 6.0), Align2::CENTER_CENTER, "Mode performance", medium(16.0), TITLE());
+        p.text(
+            area.center() + Vec2::new(0.0, 18.0),
+            Align2::CENTER_CENTER,
+            "Les aperçus sont coupés pour soulager la carte graphique ; le direct et l'enregistrement continuent.",
+            FontId::proportional(13.0),
+            PARAGRAPH(),
+        );
+        let b = Rect::from_center_size(area.center() + Vec2::new(0.0, 56.0), Vec2::new(220.0, 30.0));
+        if ui.put(b, egui::Button::new("Quitter le mode performance")).clicked() {
+            self.set_view(crate::view::ViewOptions { performance: false, ..self.view });
+        }
+    }
+
     fn preview_disabled(&mut self, ui: &mut egui::Ui, area: Rect) {
         let p = ui.painter();
         p.text(

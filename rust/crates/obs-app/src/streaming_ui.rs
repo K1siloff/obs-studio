@@ -53,7 +53,8 @@ pub(crate) struct StreamUi {
     /// Débit affiché (`UpdateBandwidth`, toutes les deux secondes).
     pub kbps: Option<f64>,
     mark: Option<(u64, Instant)>,
-    seconds: u32,
+    /// Secondes de direct (barre d'état).
+    pub(crate) seconds: u32,
     last_second: Option<Instant>,
     /// Couleur de congestion (`UpdateDroppedFrames`) : 0 excellente à 3
     /// mauvaise ; `None` avant la première mesure.
