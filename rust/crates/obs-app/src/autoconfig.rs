@@ -439,6 +439,7 @@ impl Tester {
                 size: (128, 128),
                 scale_type: canvas.scale_type,
                 encoder_priority: false,
+                extras: Vec::new(),
                 mix: 0,
                 canvas: canvas.clone(),
                 delay: Duration::ZERO,

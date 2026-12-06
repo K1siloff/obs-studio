@@ -11,6 +11,7 @@
 //! qu'OBS reçoit à sa compilation (`TWITCH_CLIENTID`, `YOUTUBE_CLIENTID`,
 //! `RESTREAM_CLIENTID`), absents de ses sources : cela reste fait dans OBS.
 
+use crate::multistream::Destination;
 use crate::services::{CUSTOM_SERVER, Catalog, Recommended};
 use crate::settings::group;
 use crate::settings_general::check;
@@ -101,6 +102,12 @@ pub(crate) struct StreamForm {
     ask_disconnect: bool,
     /// Compte déconnecté à l'instant : OBS l'applique tout de suite.
     pub(crate) disconnected: bool,
+    /// Multistream : autres plateformes (`multistream.json` du profil).
+    pub multi: Vec<Destination>,
+    multi_original: Vec<Destination>,
+    /// Clés des destinations affichées en clair.
+    multi_shown: Vec<bool>,
+    profile_dir: PathBuf,
 }
 
 /// `FindProtocol` d'une adresse personnalisée.
@@ -230,7 +237,12 @@ impl StreamForm {
             channel: c.get_string("YouTube", "ChannelName").map(str::to_owned),
             ask_disconnect: false,
             disconnected: false,
+            multi: crate::multistream::load(profile_dir),
+            multi_original: Vec::new(),
+            multi_shown: Vec::new(),
+            profile_dir: profile_dir.to_owned(),
         };
+        form.multi_original = form.multi.clone();
         form.attach_auth();
         if !form.multitrack_available() {
             form.now.multitrack = false;
@@ -240,7 +252,7 @@ impl StreamForm {
     }
 
     pub fn any(&self) -> bool {
-        self.now != self.original
+        self.now != self.original || self.multi != self.multi_original
     }
 
     /// `FindProtocol`.
@@ -385,6 +397,9 @@ impl StreamForm {
     /// `SaveStream1Settings` + `SaveService` : `service.json` refait à neuf,
     /// puis `[Stream1]`.
     pub fn save(&self, c: &mut Config) -> std::io::Result<()> {
+        if self.multi != self.multi_original {
+            crate::multistream::save(&self.profile_dir, &self.multi)?;
+        }
         let n = &self.now;
         let mut s = Data::new();
         let id = match n.kind {
@@ -862,6 +877,8 @@ pub(crate) fn stream_page(ui: &mut egui::Ui, f: &mut StreamForm) {
         }
     }
 
+    multistream_group(ui, f);
+
     if f.ask_ignore {
         let mut answer = None;
         egui::Modal::new(egui::Id::unique("ignorer-recommandations")).show(ui.ctx(), |ui| {
@@ -887,6 +904,145 @@ pub(crate) fn stream_page(ui: &mut egui::Ui, f: &mut StreamForm) {
             f.now.ignore_recommended = yes;
         }
     }
+}
+
+/// Multistream : chaque plateforme de plus, avec son service (ou son
+/// adresse), son serveur et sa clé ; les mêmes encodeurs servent toutes.
+fn multistream_group(ui: &mut egui::Ui, f: &mut StreamForm) {
+    use crate::multistream::{CUSTOM, label as dest_label};
+    use egui_phosphor::regular as icon;
+    group(ui, "Multistream", |ui| {
+        ui.label(
+            RichText::new(
+                "Diffusez en même temps sur d'autres plateformes. L'image est encodée une seule fois avec les \
+                 réglages du service principal, puis envoyée à chacune : prévoyez le débit montant pour toutes.",
+            )
+            .small()
+            .color(ICON()),
+        );
+        ui.add_space(8.0);
+        f.multi_shown.resize(f.multi.len(), false);
+        let names = f.catalog.names(false);
+        let mut remove = None;
+        for (i, d) in f.multi.iter_mut().enumerate() {
+            let n = i + 1;
+            let was = f.multi_original.get(i);
+            egui::Frame::new()
+                .stroke(egui::Stroke::new(1.0, BORDER()))
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::same(12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let mut on = d.enabled;
+                        check(ui, &mut on, was.is_none_or(|w| w.enabled), &format!("Activer la destination {n}"));
+                        d.enabled = on;
+                        ui.label(RichText::new(dest_label(d)).font(medium(14.0)).color(TITLE()));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let b = ui.button(format!("{}  Retirer", icon::TRASH));
+                            b.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::Role::Button,
+                                    true,
+                                    format!("Retirer la destination {n}"),
+                                )
+                            });
+                            if b.clicked() {
+                                remove = Some(i);
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    egui::Grid::new(("multistream", i)).num_columns(2).spacing([16.0, 8.0]).min_col_width(150.0).show(
+                        ui,
+                        |ui| {
+                            label(ui, "Nom", was.is_none_or(|w| w.name != d.name));
+                            text_field(ui, &mut d.name, &format!("Nom de la destination {n}"));
+                            ui.end_row();
+                            label(ui, "Service", was.is_none_or(|w| w.service != d.service));
+                            let shown =
+                                if d.service == CUSTOM { "Personnalisé...".to_owned() } else { d.service.clone() };
+                            let mut pick = None;
+                            let r = egui::ComboBox::from_id_salt(("multistream-service", i))
+                                .selected_text(shown)
+                                .width(300.0)
+                                .height(380.0)
+                                .show_ui(ui, |ui| {
+                                    if ui.selectable_label(d.service == CUSTOM, "Personnalisé...").clicked() {
+                                        pick = Some(CUSTOM.to_owned());
+                                    }
+                                    for s in &names {
+                                        if ui.selectable_label(d.service == *s, s).clicked() {
+                                            pick = Some(s.clone());
+                                        }
+                                    }
+                                });
+                            r.response.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::Role::ComboBox,
+                                    true,
+                                    format!("Service de la destination {n}"),
+                                )
+                            });
+                            if let Some(s) = pick
+                                && s != d.service
+                            {
+                                d.server = if s == CUSTOM {
+                                    String::new()
+                                } else {
+                                    f.catalog.servers(&s).first().map(|(_, u)| u.clone()).unwrap_or_default()
+                                };
+                                d.service = s;
+                            }
+                            ui.end_row();
+                            label(ui, "Serveur", was.is_none_or(|w| w.server != d.server));
+                            if d.service == CUSTOM {
+                                text_field(ui, &mut d.server, &format!("Serveur de la destination {n}"));
+                            } else {
+                                let servers = f.catalog.servers(&d.service);
+                                let shown = servers
+                                    .iter()
+                                    .find(|(_, u)| *u == d.server)
+                                    .map_or(d.server.clone(), |(n, _)| n.clone());
+                                let r = egui::ComboBox::from_id_salt(("multistream-serveur", i))
+                                    .selected_text(shown)
+                                    .width(300.0)
+                                    .height(380.0)
+                                    .show_ui(ui, |ui| {
+                                        for (name, u) in &servers {
+                                            if u != CUSTOM_SERVER && ui.selectable_label(*u == d.server, name).clicked()
+                                            {
+                                                d.server.clone_from(u);
+                                            }
+                                        }
+                                    });
+                                r.response.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::Role::ComboBox,
+                                        true,
+                                        format!("Serveur de la destination {n}"),
+                                    )
+                                });
+                            }
+                            ui.end_row();
+                            label(ui, "Clé de stream", was.is_none_or(|w| w.key != d.key));
+                            secret(ui, &mut d.key, &mut f.multi_shown[i], &format!("Clé de la destination {n}"));
+                            ui.end_row();
+                        },
+                    );
+                });
+            ui.add_space(8.0);
+        }
+        if let Some(i) = remove {
+            f.multi.remove(i);
+            f.multi_shown.remove(i);
+        }
+        let add = ui.button(format!("{}  Ajouter une destination", icon::PLUS));
+        add.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Ajouter une destination"));
+        if add.clicked() {
+            f.multi.push(Destination { enabled: true, service: CUSTOM.to_owned(), ..Destination::default() });
+        }
+    });
 }
 
 /// Lignes du compte lié (`OnOAuthStreamKeyConnected`) à la place de la clé.

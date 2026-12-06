@@ -75,6 +75,8 @@ pub struct StreamPlan {
     /// x264 et les encodeurs d'FFmpeg la laissent à 0, et les sous-titres
     /// partent alors avec n'importe quelle image (`add_caption`).
     pub encoder_priority: bool,
+    /// Multistream : autres plateformes servies par les mêmes encodeurs.
+    pub extras: Vec<crate::multistream::Extra>,
 }
 
 /// Encodeurs d'OBS qui renseignent `packet->priority`.
@@ -417,6 +419,7 @@ pub fn plan(
         akbps = 160;
     }
     let tgt = target(&protocol, &server, &key, auth.as_ref().map(|(u, p)| (u.as_str(), p.as_str())), keyint_sec)?;
+    let extras = crate::multistream::resolve(&crate::multistream::load(profile_dir), &catalog, keyint_sec);
     let delay_on = c.get_bool("Output", "DelayEnable");
     let delay = if delay_on {
         Duration::from_secs(
@@ -465,6 +468,7 @@ pub fn plan(
         reconnect,
         service: if s.kind == Kind::Common { s.service.clone() } else { protocol.clone() },
         encoder_priority: sets_priority(&vid),
+        extras,
     })
 }
 
@@ -740,6 +744,30 @@ enum Msg {
     Stop,
 }
 
+/// Une plateforme de plus (multistream) pendant la diffusion.
+pub struct ExtraOut {
+    pub name: String,
+    /// Protocole, vide si la connexion n'a pas pu être préparée.
+    pub protocol: String,
+    pub stats: Arc<StreamStats>,
+    /// Échec déjà signalé à l'écran.
+    pub reported: bool,
+    queue: Option<Arc<PacketQueue>>,
+    sender: Option<JoinHandle<()>>,
+}
+
+impl ExtraOut {
+    /// Message d'échec (connexion refusée, adresse invalide…).
+    pub fn failure(&self) -> Option<String> {
+        self.stats
+            .error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(_, m)| m.strip_prefix("Échec de la connexion au serveur").unwrap_or(m).trim().to_owned())
+    }
+}
+
 /// Diffusion en cours.
 pub struct Streaming {
     pub plan: StreamPlan,
@@ -758,6 +786,8 @@ pub struct Streaming {
     /// d'envoi en garde aussi une référence.
     #[cfg_attr(not(test), allow(dead_code))]
     captions: Arc<Mutex<crate::caption_sei::Track>>,
+    /// Multistream : les autres plateformes.
+    pub extras: Vec<ExtraOut>,
 }
 
 impl Streaming {
@@ -795,18 +825,57 @@ impl Streaming {
 
     fn start_with(plan: StreamPlan, bin_dir: &Path, mix_audio: bool) -> Result<Self, String> {
         let (encoder, streams) = Encoder::open(bin_dir, &plan.spec)?;
+        let streams = Arc::new(streams);
         let stats = Arc::new(StreamStats::default());
         stats.set_state(Some(State::Connecting));
-        let queue = Arc::new(PacketQueue::default());
-        queue.lock().has_video = plan.spec.video.is_some();
+        let new_queue = || {
+            let q = Arc::new(PacketQueue::default());
+            q.lock().has_video = plan.spec.video.is_some();
+            q
+        };
+        let queue = new_queue();
         let cancel = Arc::new(AtomicBool::new(false));
+        // Multistream : une file et un fil d'envoi par plateforme.
+        let mut extras = Vec::new();
+        for x in &plan.extras {
+            let st = Arc::new(StreamStats::default());
+            let (protocol, queue, sender) = match &x.target {
+                Ok(t) => {
+                    st.set_state(Some(State::Connecting));
+                    let q = new_queue();
+                    let mut p = plan.clone();
+                    p.target = t.clone();
+                    p.service.clone_from(&x.name);
+                    p.extras.clear();
+                    let (q2, st2, c, bin, streams) =
+                        (q.clone(), st.clone(), cancel.clone(), bin_dir.to_owned(), streams.clone());
+                    let h = std::thread::Builder::new()
+                        .name("obs-rs envoi multistream".into())
+                        .spawn(move || {
+                            let none = Mutex::new(crate::caption_sei::Track::default());
+                            send_loop(&bin, &streams, &p, &q2, &st2, &c, &none);
+                        })
+                        .map_err(|e| e.to_string())?;
+                    (t.protocol.clone(), Some(q), Some(h))
+                }
+                Err(e) => {
+                    log::warn!("Multistream: {} skipped: {e}", x.name);
+                    st.fail("Échec de la connexion", e.clone());
+                    st.finished.store(true, Ordering::Release);
+                    (String::new(), None, None)
+                }
+            };
+            extras.push(ExtraOut { name: x.name.clone(), protocol, stats: st, reported: false, queue, sender });
+        }
         let (tx, rx) = sync_channel::<Msg>(256);
         let started = Instant::now();
         let enc = {
-            let (q, st, delay) = (queue.clone(), stats.clone(), plan.delay);
+            let mut qs = vec![queue.clone()];
+            qs.extend(extras.iter().filter_map(|x| x.queue.clone()));
+            let (st, delay) = (stats.clone(), plan.delay);
             std::thread::Builder::new()
                 .name("obs-rs encodage diffusion".into())
-                .spawn(move || encode_loop(encoder, &rx, &q, &st, delay))
+                .spawn(move || encode_loop(encoder, &rx, &qs, &st, delay))
                 .map_err(|e| e.to_string())?
         };
         let captions = Arc::new(Mutex::new(crate::caption_sei::Track::default()));
@@ -844,7 +913,13 @@ impl Streaming {
             pump: FramePump::default(),
             stopping: false,
             captions,
+            extras,
         })
+    }
+
+    /// Files de toutes les connexions : la principale, puis le multistream.
+    fn queues(&self) -> impl Iterator<Item = &Arc<PacketQueue>> {
+        std::iter::once(&self.queue).chain(self.extras.iter().filter_map(|x| x.queue.as_ref()))
     }
 
     pub fn elapsed(&self) -> Duration {
@@ -882,7 +957,9 @@ impl Streaming {
             let _ = self.tx.send(Msg::Stop);
         }
         if force || self.plan.delay.is_zero() {
-            self.queue.close(force);
+            for q in self.queues() {
+                q.close(force);
+            }
         }
         if force {
             self.cancel.store(true, Ordering::Release);
@@ -906,7 +983,9 @@ impl Streaming {
     /// Fils rejoints ; l'erreur éventuelle.
     pub fn join(mut self) -> Option<(String, String)> {
         self.cancel.store(true, Ordering::Release);
-        self.queue.close(true);
+        for q in self.queues() {
+            q.close(true);
+        }
         if let Some(id) = self.audio.take() {
             crate::mixbus::hub().unsubscribe(id);
         }
@@ -917,6 +996,11 @@ impl Streaming {
         if let Some(s) = self.sender.take() {
             let _ = s.join();
         }
+        for x in &mut self.extras {
+            if let Some(s) = x.sender.take() {
+                let _ = s.join();
+            }
+        }
         self.stats.error.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
@@ -924,7 +1008,9 @@ impl Streaming {
 impl Drop for Streaming {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
-        self.queue.close(true);
+        for q in self.queues() {
+            q.close(true);
+        }
         if let Some(id) = self.audio.take() {
             crate::mixbus::hub().unsubscribe(id);
         }
@@ -948,12 +1034,23 @@ fn audio_subscriber(tx: SyncSender<Msg>, mix: usize, started: Instant, rate: u32
 }
 
 /// Fil d'encodage : images et son vers les encodeurs, paquets vers la file.
-fn encode_loop(mut enc: Encoder, rx: &Receiver<Msg>, q: &PacketQueue, stats: &StreamStats, delay: Duration) {
+/// Chaque paquet part dans toutes les files (multistream).
+fn encode_loop(mut enc: Encoder, rx: &Receiver<Msg>, qs: &[Arc<PacketQueue>], stats: &StreamStats, delay: Duration) {
     let mut v0: Option<i64> = None;
+    let push = |p: Packet| {
+        if let Some((last, rest)) = qs.split_last() {
+            for q in rest {
+                q.push(p.clone(), delay);
+            }
+            last.push(p, delay);
+        }
+    };
     let fail = |e: String| {
         log::warn!("Stream encoder error: {e}");
         stats.fail("Erreur d'encodage", format!("Une erreur d'encodeur s'est produite durant le streaming :\n\n{e}"));
-        q.close(true);
+        for q in qs {
+            q.close(true);
+        }
     };
     while let Ok(msg) = rx.recv() {
         let r = match msg {
@@ -975,18 +1072,20 @@ fn encode_loop(mut enc: Encoder, rx: &Receiver<Msg>, q: &PacketQueue, stats: &St
             if p.video {
                 stats.frames.fetch_add(1, Ordering::Relaxed);
             }
-            q.push(p, delay);
+            push(p);
         }
     }
     match enc.finish() {
         Ok(rest) => {
             for p in rest {
-                q.push(p, delay);
+                push(p);
             }
         }
         Err(e) => log::warn!("Stream encoder flush: {e}"),
     }
-    q.close(false);
+    for q in qs {
+        q.close(false);
+    }
 }
 
 /// Attend `d`, ou moins si l'arrêt est demandé.
@@ -1478,6 +1577,7 @@ ABitrate=128
             reconnect: None,
             service: "RTMP".into(),
             encoder_priority: false,
+            extras: Vec::new(),
         };
         let mut s = Streaming::start_test(plan, &bin).unwrap();
         let img = Arc::new(vec![128u8; 320 * 240 * 4]);

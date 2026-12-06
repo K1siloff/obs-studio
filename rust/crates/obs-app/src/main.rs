@@ -58,6 +58,7 @@ mod mixbus;
 mod model;
 mod monitor;
 mod motion;
+mod multistream;
 mod multiview;
 mod output_timer;
 mod outputs;

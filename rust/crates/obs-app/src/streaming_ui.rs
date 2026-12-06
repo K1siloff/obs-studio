@@ -209,6 +209,11 @@ impl App {
                 let (rec, replay) =
                     (self.user_flag("RecordWhenStreaming"), self.user_flag("ReplayBufferWhileStreaming"));
                 log::info!("Streaming to {} ({})", s.plan.service, s.plan.target.protocol);
+                for x in &s.extras {
+                    if !x.protocol.is_empty() {
+                        log::info!("Multistream to {} ({})", x.name, x.protocol);
+                    }
+                }
                 let ui = &mut self.stream_ui;
                 ui.stream = Some(s);
                 ui.kbps = None;
@@ -305,6 +310,21 @@ impl App {
             if !s.stopping {
                 s.flush(|rb, w| v.output_read(rb, w), false);
             }
+        }
+        // Multistream : une plateforme qui échoue est signalée une fois ; les
+        // autres continuent.
+        let mut failed = Vec::new();
+        if let Some(s) = self.stream_ui.stream.as_mut() {
+            for x in s.extras.iter_mut().filter(|x| !x.reported) {
+                if let Some(e) = x.failure() {
+                    x.reported = true;
+                    failed.push(format!("Multistream : « {} » ne diffuse pas ({e})", x.name));
+                }
+            }
+        }
+        for m in failed {
+            log::warn!("{m}");
+            self.notify(m);
         }
         let Some(st) = self.stream_ui.stream.as_ref().map(|s| s.stats.clone()) else { return };
         // `StreamingStart`, puis signaux `reconnect` / `reconnect_success`.
@@ -551,6 +571,23 @@ impl App {
         };
         ui.painter().rect_filled(rect.shrink(1.0), 2.0, c);
         resp.on_hover_text("Qualité de la connexion");
+        // Multistream : une pastille par plateforme de plus.
+        for x in s.extras.iter().rev() {
+            let (c, what) = match (x.failure(), x.stats.state()) {
+                (Some(e), _) => (egui::Color32::from_rgb(0xD0, 0x2F, 0x2F), format!("échec : {e}")),
+                (None, Some(State::Live)) => (egui::Color32::from_rgb(0x2E, 0xB8, 0x4A), "en direct".to_owned()),
+                (None, Some(State::Reconnecting { attempt, .. } | State::Retrying { attempt })) => {
+                    (egui::Color32::from_rgb(0xE8, 0x9A, 0x1E), format!("reconnexion (tentative n° {attempt})"))
+                }
+                (None, _) => (ICON(), "connexion...".to_owned()),
+            };
+            ui.add_space(8.0);
+            let r = ui.label(egui::RichText::new(&x.name).small().color(PARAGRAPH()));
+            let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+            ui.painter().circle_filled(dot.center(), 3.5, c);
+            let proto = if x.protocol.is_empty() { String::new() } else { format!(" ({})", x.protocol) };
+            r.on_hover_text(format!("Multistream vers {}{proto} : {what}", x.name));
+        }
         // `UpdateDroppedFrames` : seulement une fois des images envoyées.
         let total = s.stats.frames.load(Ordering::Relaxed);
         if total > 0 {

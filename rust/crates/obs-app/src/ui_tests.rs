@@ -7381,3 +7381,177 @@ fn filtre_vst_reel() {
     assert!(!obs_platform::vst::frame_visible(frame));
     assert!(h.query_by_label("Afficher l'interface graphique du plug-in").is_some());
 }
+
+/// Multistream réel : le service principal et une seconde plateforme
+/// (deux serveurs RTMP locaux, le FFmpeg d'OBS en écoute) reçoivent la même
+/// image H.264 et le même son AAC ; une troisième destination sans adresse
+/// échoue seule, signalée, sans couper les autres.
+#[test]
+fn multistream_reel() {
+    let Some(bin) = crate::outputs::bin_dir() else {
+        eprintln!("OBS introuvable : test sauté");
+        return;
+    };
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(
+        prof.join("basic.ini"),
+        "[General]\nName=Essai\n\n[Video]\nBaseCX=320\nBaseCY=180\nOutputCX=160\nOutputCY=90\nFPSCommon=30\n\n\
+         [Output]\nMode=Simple\n\n[SimpleOutput]\nStreamEncoder=x264\nVBitrate=600\nABitrate=128\n",
+    )
+    .unwrap();
+    let port = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let (p1, p2) = (port(), port());
+    let main = format!("rtmp://127.0.0.1:{p1}/live");
+    let second = format!("rtmp://127.0.0.1:{p2}/live");
+    std::fs::write(
+        prof.join("service.json"),
+        format!(r#"{{"type":"rtmp_custom","settings":{{"server":"{main}","key":"cle"}}}}"#),
+    )
+    .unwrap();
+    use crate::multistream::{CUSTOM, Destination};
+    crate::multistream::save(
+        &prof,
+        &[
+            Destination {
+                name: "Seconde".into(),
+                enabled: true,
+                service: CUSTOM.into(),
+                server: second.clone(),
+                key: "cle2".into(),
+            },
+            Destination { name: "Cassée".into(), enabled: true, service: CUSTOM.into(), ..Default::default() },
+            Destination {
+                name: "Coupée".into(),
+                enabled: false,
+                service: CUSTOM.into(),
+                server: "rtmp://127.0.0.1:1/x".into(),
+                key: "k".into(),
+            },
+        ],
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n",
+    )
+    .unwrap();
+    let listen = |url: String| {
+        let b = bin.clone();
+        std::thread::spawn(move || obs_platform::encode::probe_with(&b, &url, &[("listen", "1"), ("timeout", "20")]))
+    };
+    let rx1 = listen(format!("{main}/cle"));
+    let rx2 = listen(format!("{second}/cle2"));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    h.get_by_label("Commencer le streaming").click();
+    h.run_steps(1);
+    if h.state().stream_ui.ask == Some(crate::streaming_ui::Ask::NoSources) {
+        h.get_by_label("Oui").click();
+        h.run_steps(1);
+    }
+    let live = |h: &Harness<'static, App>| {
+        h.state().stream_ui.stream.as_ref().is_some_and(|s| {
+            s.stats.was_live.load(Ordering::Acquire)
+                && s.extras.iter().any(|x| x.name == "Seconde" && x.stats.was_live.load(Ordering::Acquire))
+        })
+    };
+    let t0 = std::time::Instant::now();
+    while !live(&h) {
+        assert!(t0.elapsed().as_secs() < 15, "{:?}", h.state().stream_ui.error);
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        h.run_steps(1);
+    }
+    {
+        let s = h.state().stream_ui.stream.as_ref().unwrap();
+        let names: Vec<&str> = s.extras.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(names, ["Seconde", "Cassée"], "la destination coupée ne part pas");
+        assert!(s.extras[1].failure().is_some());
+    }
+    for _ in 0..60 {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        h.run_steps(1);
+    }
+    assert!(h.query_by_label("Seconde").is_some(), "pastille de la plateforme");
+    assert!(h.query_by_label_contains("« Cassée » ne diffuse pas").is_some(), "échec signalé");
+    assert!(h.state().streaming_active(), "le reste continue");
+    h.get_by_label("Arrêter le streaming").click();
+    h.run_steps(1);
+    let t0 = std::time::Instant::now();
+    while h.state().streaming_active() {
+        assert!(t0.elapsed().as_secs() < 15);
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        h.run_steps(1);
+    }
+    assert!(h.state().stream_ui.error.is_none(), "{:?}", h.state().stream_ui.error);
+    for rx in [rx1, rx2] {
+        let (fmt, got) = rx.join().unwrap().expect("réception");
+        assert_eq!(fmt, "flv");
+        assert!(got.iter().any(|(n, c)| n == "h264" && *c >= 30), "{got:?}");
+        assert!(got.iter().any(|(n, c)| n == "aac" && *c >= 30), "{got:?}");
+    }
+}
+
+/// Paramètres > Stream, section Multistream : une destination ajoutée,
+/// nommée, avec son adresse et sa clé, puis « Appliquer » : le fichier du
+/// profil la garde, clé chiffrée ; « Retirer » la supprime.
+#[test]
+fn parametres_multistream() {
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(prof.join("basic.ini"), "[General]\nName=Essai\n").unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n",
+    )
+    .unwrap();
+    let mut h = harness_dt(&dir, 0.05);
+    h.set_size(egui::vec2(1500.0, 1400.0));
+    h.state_mut().page = crate::Page::Settings;
+    h.run_steps(4);
+    h.get_by_label("Stream (flux)").click();
+    h.run_steps(3);
+    h.get_by_label("Ajouter une destination").scroll_to_me();
+    h.run_steps(2);
+    h.get_by_label("Ajouter une destination").click();
+    h.run_steps(3);
+    for (field, text) in
+        [("Nom de la destination 1", "YouTube"), ("Serveur de la destination 1", "rtmp://a.rtmp.youtube.com/live2")]
+    {
+        h.get_by_label(field).click();
+        h.run_steps(1);
+        h.get_by_label(field).type_text(text);
+        h.run_steps(2);
+    }
+    let key = "Clé de la destination 1";
+    h.get_by_role_and_label(egui::accesskit::Role::PasswordInput, key).click();
+    h.run_steps(1);
+    h.get_by_role_and_label(egui::accesskit::Role::PasswordInput, key).type_text("cle-yt");
+    h.run_steps(2);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Appliquer").click();
+    h.run_steps(3);
+    let text = std::fs::read_to_string(prof.join(crate::multistream::FILE)).unwrap();
+    assert!(!text.contains("cle-yt"));
+    let got = crate::multistream::load(&prof);
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        (got[0].name.as_str(), got[0].server.as_str(), got[0].key.as_str(), got[0].enabled),
+        ("YouTube", "rtmp://a.rtmp.youtube.com/live2", "cle-yt", true)
+    );
+    h.get_by_label("Retirer la destination 1").click();
+    h.run_steps(3);
+    h.get_by_label("Appliquer").click();
+    h.run_steps(3);
+    assert!(crate::multistream::load(&prof).is_empty());
+}

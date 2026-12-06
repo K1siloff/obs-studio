@@ -970,8 +970,12 @@ mod imp {
         api: Api,
     }
 
-    // SAFETY : copies propres à cet objet, lues par un seul fil à la fois.
+    // SAFETY : copies propres à cet objet ; après leur création, elles ne
+    // sont plus que lues (`avcodec_parameters_copy` vers chaque conteneur),
+    // y compris par plusieurs fils d'envoi à la fois (multistream).
     unsafe impl Send for Streams {}
+    // SAFETY : voir ci-dessus.
+    unsafe impl Sync for Streams {}
 
     impl Drop for Streams {
         fn drop(&mut self) {

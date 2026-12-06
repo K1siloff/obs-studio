@@ -230,7 +230,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Barre latérale | Fait | |
 | Disposition de l'éditeur modifiable | Fait | dispositions + détachement |
 | Fenêtre « Passer en direct » (titre, catégorie, plateformes) | Absent | |
-| Multistream (plusieurs plateformes en même temps) | Absent | |
+| Multistream (plusieurs plateformes en même temps) | Fait | Paramètres > Stream, section « Multistream » (`multistream.rs`) : destinations de plus (service de la liste d'OBS avec ses serveurs, ou adresse saisie RTMP, RTMPS, SRT, RIST), clé masquée, chacune activable ; rangées dans `multistream.json` du profil, clés chiffrées par DPAPI. En direct, l'image est encodée une fois et chaque plateforme a sa file, ses pertes et ses reconnexions (`streaming.rs`) : une destination en échec est signalée et n'arrête pas les autres ; pastille d'état par plateforme dans la barre d'état. Essayé avec deux serveurs RTMP locaux qui reçoivent H.264 et AAC. Les limites du service principal (débit maximal) s'appliquent à tous. |
 | Double sortie horizontale / verticale | Absent | |
 | Enregistrement sélectif | Absent | |
 | Alertes (boîte d'alertes) | Absent | |
@@ -322,13 +322,13 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 8. Paramètres | 10 | 0 | 0 | 10 |
 | 9. Fenêtres et dialogues d'OBS | 16 | 0 | 1 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 14 | 0 | 2 | 16 |
-| 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
+| 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 4 | 0 | 9 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 3 | 12 | 16 |
 | 13. Fond (fiabilité, distribution) | 8 | 0 | 3 | 11 |
 | 14. Motion design | 18 | 0 | 0 | 18 |
-| **Ensemble** | **170** | **6** | **31** | **207** |
+| **Ensemble** | **171** | **6** | **30** | **207** |
 
-Sur 207 fonctions : 170 faites (82 %), 6 partielles (3 %), 31 absentes (15 %).
+Sur 207 fonctions : 171 faites (83 %), 6 partielles (3 %), 30 absentes (14 %).
 
 ## Ordre de travail
 
