@@ -871,7 +871,7 @@ impl App {
                     self.toggle_output_timer();
                     ui.close();
                 }
-                if ui.button("Alertes").clicked() {
+                if ui.button("Alertes et widgets").clicked() {
                     self.alerts_ui.open = true;
                     ui.close();
                 }

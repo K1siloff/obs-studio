@@ -1,12 +1,15 @@
 //! Overlays servis par le logiciel, comme les widgets de Streamlabs et de
 //! StreamElements : des pages web locales (`http://127.0.0.1:<port>/…`)
 //! affichées par une source Navigateur, qui reçoivent les événements du
-//! chat en direct (flux `text/event-stream`).
+//! chat en direct par WebSocket (`/ws`). Pas de flux `text/event-stream`
+//! pour les pages : Chromium n'ouvre que 6 connexions HTTP à la fois vers un
+//! même hôte, et chaque flux en garde une ; au-delà de 6 widgets, les
+//! suivants attendraient sans fin. `/flux` reste pour les autres clients.
 //!
-//! Première page : la boîte d'alertes (`/alertes`) — abonnements,
-//! réabonnements, abonnements offerts, raids et bits, chacun avec son
-//! message, son image (GIF animé compris), son son et sa durée. Les
-//! réglages sont gardés dans `%APPDATA%\obs-rs-studio\alertes.json` ; le
+//! La boîte d'alertes (`/alertes`) — abonnements, réabonnements,
+//! abonnements offerts, raids et bits, chacun avec son message, son image
+//! (GIF animé compris), son son et sa durée — et les widgets
+//! ([`crate::overlay_widgets`]). Les réglages sont gardés dans `%APPDATA%\obs-rs-studio\alertes.json` ; le
 //! serveur ne sert que les fichiers qui y sont choisis.
 
 use obs_chat::{Event, EventKind};
@@ -80,6 +83,7 @@ pub struct Settings {
     /// Couleur du texte et des mots mis en valeur (`#rrggbb`).
     pub text_color: String,
     pub accent: String,
+    pub widgets: crate::overlay_widgets::Widgets,
 }
 
 impl Default for Settings {
@@ -96,6 +100,7 @@ impl Default for Settings {
             font_size: 42,
             text_color: "#ffffff".into(),
             accent: "#a970ff".into(),
+            widgets: Default::default(),
         }
     }
 }
@@ -248,8 +253,12 @@ pub struct Server {
     pub port: u16,
     subs: Subscribers,
     settings: Arc<RwLock<Settings>>,
+    /// Données des widgets (`/etat`), par clé.
+    state: State,
     stop: Arc<AtomicBool>,
 }
+
+type State = Arc<RwLock<serde_json::Map<String, Value>>>;
 
 impl Server {
     /// Écoute sur `127.0.0.1:port` (0 : un port libre, pour les essais).
@@ -259,7 +268,8 @@ impl Server {
         let subs: Subscribers = Arc::default();
         let settings = Arc::new(RwLock::new(settings));
         let stop = Arc::new(AtomicBool::new(false));
-        let (s2, set2, stop2) = (subs.clone(), settings.clone(), stop.clone());
+        let state: State = Arc::default();
+        let (s2, set2, st2, stop2) = (subs.clone(), settings.clone(), state.clone(), stop.clone());
         std::thread::Builder::new()
             .name("overlays".into())
             .spawn(move || {
@@ -268,13 +278,14 @@ impl Server {
                         break;
                     }
                     let Ok(c) = c else { continue };
-                    let (s3, set3) = (s2.clone(), set2.clone());
-                    let _ = std::thread::Builder::new().name("overlay".into()).spawn(move || serve(c, &s3, &set3));
+                    let (s3, set3, st3) = (s2.clone(), set2.clone(), st2.clone());
+                    let _ =
+                        std::thread::Builder::new().name("overlay".into()).spawn(move || serve(c, &s3, &set3, &st3));
                 }
             })
             .map_err(|e| e.to_string())?;
         log::info!("Overlays: http://127.0.0.1:{port}/alertes");
-        Ok(Self { port, subs, settings, stop })
+        Ok(Self { port, subs, settings, state, stop })
     }
 
     pub fn url(&self, page: &str) -> String {
@@ -286,7 +297,14 @@ impl Server {
         self.send(&json!({"type": "reglages"}));
     }
 
-    fn send(&self, v: &Value) {
+    /// Donnée d'un widget, gardée pour les pages qui s'ouvrent ensuite.
+    pub fn publish(&self, key: &str, v: Value) {
+        self.state.write().unwrap_or_else(|e| e.into_inner()).insert(key.to_owned(), v.clone());
+        self.send(&json!({"type": "etat", "cle": key, "valeur": v}));
+    }
+
+    /// Message à toutes les pages ouvertes.
+    pub fn send(&self, v: &Value) {
         let line = v.to_string();
         // Une page fermée (ou trop lente) quitte la liste.
         self.subs.lock().unwrap_or_else(|e| e.into_inner()).retain(|tx| tx.try_send(line.clone()).is_ok());
@@ -348,17 +366,23 @@ fn mime(path: &str) -> &'static str {
 }
 
 /// Une requête : la page, son flux, ses réglages, ses fichiers.
-fn serve(stream: TcpStream, subs: &Subscribers, settings: &RwLock<Settings>) {
+fn serve(stream: TcpStream, subs: &Subscribers, settings: &RwLock<Settings>, state: &State) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut r = BufReader::new(stream);
     let mut line = String::new();
     if r.read_line(&mut line).is_err() {
         return;
     }
+    let mut ws_key = None;
     loop {
         let mut h = String::new();
         if r.read_line(&mut h).map_or(true, |n| n == 0) || h.trim().is_empty() {
             break;
+        }
+        if let Some((k, v)) = h.split_once(':')
+            && k.trim().eq_ignore_ascii_case("sec-websocket-key")
+        {
+            ws_key = Some(v.trim().to_owned());
         }
     }
     let mut parts = line.split_whitespace();
@@ -372,8 +396,40 @@ fn serve(stream: TcpStream, subs: &Subscribers, settings: &RwLock<Settings>) {
         "/alertes" => respond(&mut s, "200 OK", "text/html; charset=utf-8", ALERTS_HTML.as_bytes()),
         "/reglages" => {
             let st = settings.read().unwrap_or_else(|e| e.into_inner()).clone();
-            let v = json!({"font_size": st.font_size, "text_color": st.text_color, "accent": st.accent});
+            let v = json!({"font_size": st.font_size, "text_color": st.text_color, "accent": st.accent,
+                           "widgets": st.widgets});
             respond(&mut s, "200 OK", "application/json", v.to_string().as_bytes());
+        }
+        "/etat" => {
+            let v = Value::Object(state.read().unwrap_or_else(|e| e.into_inner()).clone());
+            respond(&mut s, "200 OK", "application/json", v.to_string().as_bytes());
+        }
+        "/ws" => {
+            let Some(key) = ws_key else {
+                return respond(&mut s, "400 Bad Request", "text/plain", b"");
+            };
+            let _ = s.set_read_timeout(None);
+            let head = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+                 Sec-WebSocket-Accept: {}\r\n\r\n",
+                tungstenite::handshake::derive_accept_key(key.as_bytes())
+            );
+            if s.write_all(head.as_bytes()).is_err() {
+                return;
+            }
+            let mut ws = tungstenite::WebSocket::from_raw_socket(s, tungstenite::protocol::Role::Server, None);
+            let (tx, rx): (SyncSender<String>, Receiver<String>) = sync_channel(64);
+            subs.lock().unwrap_or_else(|e| e.into_inner()).push(tx);
+            loop {
+                let out = match rx.recv_timeout(Duration::from_secs(15)) {
+                    Ok(m) => tungstenite::Message::text(m),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => tungstenite::Message::Ping(Vec::new().into()),
+                    Err(_) => return,
+                };
+                if ws.send(out).is_err() {
+                    return;
+                }
+            }
         }
         "/flux" => {
             let _ = s.set_read_timeout(None);
@@ -411,7 +467,10 @@ fn serve(stream: TcpStream, subs: &Subscribers, settings: &RwLock<Settings>) {
                 None => respond(&mut s, "404 Not Found", "text/plain", b""),
             }
         }
-        _ => respond(&mut s, "404 Not Found", "text/plain", b""),
+        p => match p.strip_prefix('/').and_then(crate::overlay_widgets::html) {
+            Some(page) => respond(&mut s, "200 OK", "text/html; charset=utf-8", page.as_bytes()),
+            None => respond(&mut s, "404 Not Found", "text/plain", b""),
+        },
     }
 }
 
@@ -461,12 +520,14 @@ function next() {
   }, a.duration * 1000);
 }
 function listen() {
-  const es = new EventSource('/flux');
-  es.onmessage = e => {
+  const ws = new WebSocket('ws://' + location.host + '/ws');
+  ws.onopen = () => settings();
+  ws.onmessage = e => {
     const a = JSON.parse(e.data);
     if (a.type === 'reglages') settings();
     if (a.type === 'alerte') { queue.push(a); next(); }
   };
+  ws.onclose = () => setTimeout(listen, 2000);
 }
 settings();
 listen();
@@ -527,7 +588,7 @@ mod tests {
         let srv = Server::start(0, st).unwrap();
         let (head, body) = get(srv.port, "/alertes");
         assert!(head.starts_with("HTTP/1.1 200") && head.contains("text/html"));
-        assert!(String::from_utf8_lossy(&body).contains("new EventSource('/flux')"));
+        assert!(String::from_utf8_lossy(&body).contains("new WebSocket("));
         let (_, body) = get(srv.port, "/reglages");
         assert!(String::from_utf8_lossy(&body).contains("\"font_size\":42"));
         let (head, body) = get(srv.port, "/fichier/sub/image");
@@ -561,5 +622,33 @@ mod tests {
         assert_eq!(v["image"], "/fichier/sub/image");
         assert_eq!(v["html"], "<span class=\"hl\">Spectateur</span> vient de s&#39;abonner !");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn websocket_des_pages() {
+        let srv = Server::start(0, Settings::default()).unwrap();
+        let mut pages = Vec::new();
+        // Plus de 6 pages à la fois (la limite de Chromium pour les flux).
+        for _ in 0..8 {
+            let s = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
+            let (ws, resp) = tungstenite::client(format!("ws://127.0.0.1:{}/ws", srv.port), s).unwrap();
+            assert_eq!(resp.status(), 101);
+            pages.push(ws);
+        }
+        let t0 = std::time::Instant::now();
+        while srv.listeners() < 8 {
+            assert!(t0.elapsed().as_secs() < 5);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        srv.publish("compte", json!(3));
+        for ws in &mut pages {
+            let m = ws.read().unwrap();
+            let v: Value = serde_json::from_str(m.to_text().unwrap()).unwrap();
+            assert_eq!(v, json!({"type": "etat", "cle": "compte", "valeur": 3}));
+        }
+        let (_, body) = get(srv.port, "/etat");
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({"compte": 3}));
+        let (head, body) = get(srv.port, "/roue");
+        assert!(head.starts_with("HTTP/1.1 200") && String::from_utf8_lossy(&body).contains("<canvas"));
+        assert!(get(srv.port, "/ws").0.starts_with("HTTP/1.1 400"), "sans poignée de main");
     }
 }

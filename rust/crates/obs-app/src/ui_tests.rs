@@ -5169,6 +5169,9 @@ fn tampon_de_relecture_reel() {
 /// La file de la caméra virtuelle est unique sur la machine.
 #[cfg(windows)]
 static VCAM: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Les essais qui ouvrent des pages dans CEF passent l'un après l'autre :
+/// ensemble, les pages de l'un n'arrivent pas à se charger.
+static CEF: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(windows)]
 #[test]
@@ -7054,6 +7057,7 @@ fn capture_de_jeu_reelle() {
 /// raccourci.
 #[test]
 fn source_navigateur_reelle() {
+    let _cef = CEF.lock().unwrap_or_else(|e| e.into_inner());
     let Some(files) = crate::video::browser_files_dir() else {
         eprintln!("OBS absent : test sauté");
         return;
@@ -7194,7 +7198,8 @@ fn source_navigateur_reelle() {
         });
     }
     wait(&mut h, [255, 255, 0, 255], "clic dans la fenêtre Interagir");
-    h.state_mut().browser_exit();
+    // Sans arrêter le moteur : les autres essais du processus s'en servent.
+    h.state_mut().browser_close();
     assert!(!h.state().video.as_ref().unwrap().has_browsers());
 }
 
@@ -8060,6 +8065,7 @@ const SEARCH_PAUSE: std::time::Duration = std::time::Duration::from_millis(350);
 fn boite_alertes_reelle() {
     use egui::accesskit::Role;
     use obs_chat::{Event, EventKind, Item, Platform};
+    let _cef = CEF.lock().unwrap_or_else(|e| e.into_inner());
     let Some(files) = crate::video::browser_files_dir() else {
         eprintln!("OBS absent : test sauté");
         return;
@@ -8093,7 +8099,7 @@ fn boite_alertes_reelle() {
         app.alerts_ui.open = true;
     }
     h.run_steps(2);
-    h.get_by_role_and_label(Role::Button, "Ajouter la boîte d'alertes à la scène").click();
+    h.get_by_role_and_label(Role::Button, "Ajouter à la scène : Alertes").click();
     h.run_steps(2);
     let (uuid, url_set) = {
         let doc = h.state().doc.as_ref().unwrap();
@@ -8164,4 +8170,186 @@ fn boite_alertes_reelle() {
         image::RgbaImage::from_raw(f.width, f.height, px.to_vec()).unwrap().save(p).unwrap();
     }
     assert_eq!(count(&h, [255, 0, 0]), 0, "l'abonnement est parti");
+}
+
+/// Widgets réels : la fenêtre « Alertes et widgets » ajoute chaque page en
+/// source Navigateur, CEF les ouvre, et le chat les fait vivre : couleur
+/// du pseudo puis suppression du message, barre d'objectif à moitié après
+/// cinq abonnements, compteur changé par `!mort` d'un modérateur, liste
+/// d'événements, générique, roue arrêtée sur la case tirée, emote qui monte.
+#[test]
+fn widgets_reels() {
+    use egui::accesskit::Role;
+    use obs_chat::{Event, EventKind, Item, Message, Part, Platform};
+    use obs_platform::screen::Pixels;
+    let _cef = CEF.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(files) = crate::video::browser_files_dir() else {
+        eprintln!("OBS absent : test sauté");
+        return;
+    };
+    if !obs_platform::cef::files_present(&files) {
+        eprintln!("CEF d'OBS absent : test sauté");
+        return;
+    }
+    let dir = fixture();
+    let red = dir.join("emote.png");
+    image::RgbaImage::from_pixel(64, 64, image::Rgba([255, 0, 0, 255])).save(&red).unwrap();
+    let mut st = crate::overlay::Settings { accent: "#ff0000".into(), ..Default::default() };
+    st.sub.enabled = false;
+    st.sub.image = red.to_string_lossy().into_owned();
+    st.widgets.credits_speed = 600;
+    st.widgets.wheel = vec!["Pile".into(), "Face".into()];
+    let srv = crate::overlay::Server::start(0, st.clone()).unwrap();
+    let emote_url = srv.url("fichier/sub/image");
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    {
+        let app = h.state_mut();
+        app.video = Some(v);
+        app.alerts_ui.server = Some(srv);
+        app.alerts_ui.settings = st;
+        app.alerts_ui.open = true;
+    }
+    h.run_steps(2);
+    let mut uuids = std::collections::HashMap::new();
+    for p in &crate::overlay_widgets::PAGES[1..] {
+        h.get_by_role_and_label(Role::Tab, &format!("Onglet {}", p.title)).click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::Button, &format!("Ajouter à la scène : {}", p.title)).click();
+        h.run_steps(2);
+        let url = h.state().alerts_ui.server.as_ref().unwrap().url(p.path);
+        let doc = h.state().doc.as_ref().unwrap();
+        let s = doc.coll.sources().into_iter().find(|s| s.settings.get_string("url") == url).expect("source ajoutée");
+        assert_eq!(s.settings.get_int("width"), p.size.0);
+        uuids.insert(p.path, s.uuid.clone());
+    }
+    let start = std::time::Instant::now();
+    while h.state().alerts_ui.server.as_ref().unwrap().listeners() < 7 {
+        h.run_steps(1);
+        let n = h.state().alerts_ui.server.as_ref().unwrap().listeners();
+        assert!(start.elapsed().as_secs() < 90, "pages jamais abonnées : {n} sur 7");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // Pixels d'une page : (largeur, hauteur, RGBA).
+    let frame = |h: &Harness<'static, App>, page: &str| -> Option<(usize, usize, Vec<u8>)> {
+        let f = h.state().video.as_ref().unwrap().browser_frame(&uuids[page])?;
+        let Pixels::Rgba8(px) = &f.pixels else { return None };
+        Some((f.width as usize, f.height as usize, px.to_vec()))
+    };
+    let count = |h: &Harness<'static, App>, page: &str, test: &dyn Fn(usize, usize, &[u8]) -> bool| -> usize {
+        frame(h, page).map_or(0, |(w, _, px)| {
+            px.as_chunks::<4>().0.iter().enumerate().filter(|(i, p)| test(i % w, i / w, &p[..])).count()
+        })
+    };
+    let red = |_: usize, _: usize, p: &[u8]| p[0] > 230 && p[1] < 30 && p[2] < 30 && p[3] > 230;
+    let green = |_: usize, _: usize, p: &[u8]| p[0] < 40 && p[1] > 215 && p[2] < 40 && p[3] > 230;
+    let wait = |h: &mut Harness<'static, App>, what: &str, ok: &dyn Fn(&Harness<'static, App>) -> bool| {
+        let start = std::time::Instant::now();
+        loop {
+            h.run_steps(1);
+            if ok(h) {
+                return;
+            }
+            assert!(start.elapsed().as_secs() < 30, "jamais vu : {what}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    let now = std::time::SystemTime::now();
+    let msg = |id: &str, user: &str, color: [u8; 3], badges: &[&str], text: &str| {
+        Item::Message(Message {
+            platform: Platform::Twitch,
+            channel: "chaine".into(),
+            id: id.into(),
+            user_id: format!("u{id}"),
+            user: user.into(),
+            color: Some(color),
+            badges: badges.iter().map(|b| (*b).to_owned()).collect(),
+            parts: vec![Part::Text(text.into())],
+            bits: 0,
+            time: now,
+        })
+    };
+    wait(&mut h, "compteur à 0", &|h| count(h, "compteur", &red) > 0);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    h.run_steps(2);
+    let red_digits0 = count(&h, "compteur", &red);
+    {
+        let chat = &mut h.state_mut().chat;
+        chat.follow_offline("chaine");
+        chat.apply(msg("1", "Verte", [0, 255, 0], &[], "bonjour le stream"));
+        chat.apply(msg("2", "Modo", [80, 80, 255], &["moderator"], "!mort"));
+        for (i, user) in ["Alice", "Bruno", "Chloé", "Dan", "Eve"].iter().enumerate() {
+            let kind = if i == 4 { EventKind::GiftBomb { tier: 1, count: 1 } } else { EventKind::Sub { tier: 1 } };
+            chat.apply(Item::Event(Event {
+                platform: Platform::Twitch,
+                channel: "chaine".into(),
+                user: (*user).into(),
+                kind,
+                message: String::new(),
+                time: now,
+            }));
+        }
+    }
+    wait(&mut h, "pseudo vert dans le chat", &|h| count(h, "chat", &green) >= 30);
+    assert_eq!(h.state().alerts_ui.settings.widgets.goal_current, 5);
+    assert_eq!(h.state().alerts_ui.settings.widgets.counter_value, 1);
+    // Objectif 5 / 10 : le remplissage s'arrête au milieu de la barre.
+    wait(&mut h, "barre à moitié", &|h| {
+        let Some((w, hh, px)) = frame(h, "objectif") else { return false };
+        let y = hh * 3 / 4;
+        let row: Vec<usize> = (0..w).filter(|&x| red(x, y, &px[(y * w + x) * 4..][..4])).collect();
+        row.last().is_some_and(|&x| (300..=340).contains(&x)) && row.first().is_some_and(|&x| x < 40)
+    });
+    wait(&mut h, "compteur à 1", &|h| {
+        let n = count(h, "compteur", &red);
+        n > 0 && n != red_digits0
+    });
+    wait(&mut h, "liste d'événements", &|h| count(h, "evenements", &red) >= 200);
+    wait(&mut h, "générique", &|h| count(h, "credits", &red) >= 50);
+    // Le message supprimé par la modération quitte le chat à l'écran.
+    h.state_mut().chat.apply(Item::Deleted {
+        platform: Platform::Twitch,
+        channel: "chaine".into(),
+        user_id: None,
+        message_id: Some("1".into()),
+    });
+    wait(&mut h, "message supprimé", &|h| count(h, "chat", &green) == 0);
+    // Mur d'emotes.
+    {
+        let s = h.state().alerts_ui.server.as_ref().unwrap();
+        let Item::Message(m) = msg("3", "Emote", [255, 255, 255], &[], "") else { unreachable!() };
+        s.send(&crate::overlay_widgets::chat_json(
+            &m,
+            &[crate::chat::Piece::Emote { code: "Rouge".into(), url: emote_url.clone() }],
+        ));
+    }
+    wait(&mut h, "emote qui monte", &|h| count(h, "emotes", &red) >= 40 * 40);
+    // Roue : arrêtée, la case sous l'aiguille est celle tirée (la case 0 a
+    // la couleur de mise en valeur, la case 1 est orange), et le résultat
+    // s'écrit dessous.
+    h.get_by_role_and_label(Role::Tab, "Onglet Roue").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Lancer la roue").click();
+    h.run_steps(2);
+    let won = h.state().alerts_ui.last_spin.clone().expect("tirage");
+    wait(&mut h, "résultat de la roue", &|h| count(h, "roue", &|_, y, p| y > 625 && red(0, 0, p)) >= 100);
+    let (w, _, px) = frame(&h, "roue").unwrap();
+    let p = &px[(150 * w + 310) * 4..][..3];
+    if won == "Pile" {
+        assert!(p[0] > 230 && p[1] < 30 && p[2] < 30, "case 0 sous l'aiguille : {p:?}");
+    } else {
+        assert_eq!(won, "Face");
+        assert!(p[0] > 230 && (130..=180).contains(&p[1]) && p[2] < 30, "case 1 sous l'aiguille : {p:?}");
+    }
+    if let Some(d) = std::env::var_os("OBS_RS_TEST_SHOT_DIR") {
+        let d = std::path::PathBuf::from(d);
+        for page in uuids.keys() {
+            let (w, hh, px) = frame(&h, page).unwrap();
+            image::RgbaImage::from_raw(w as u32, hh as u32, px).unwrap().save(d.join(format!("{page}.png"))).unwrap();
+        }
+        h.render().expect("rendu wgpu").save(d.join("fenetre.png")).unwrap();
+    }
 }

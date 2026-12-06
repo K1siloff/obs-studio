@@ -234,7 +234,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Double sortie horizontale / verticale | Fait | Dock « Vertical » (`vertical.rs`) : la sortie du canevas, sa scène, son enregistrement (fichier « … (vertical).mkv » avec les réglages d'enregistrement du profil, à la taille du canevas). Une destination du Multistream peut être « Verticale » : elle part du canevas vertical avec son propre encodeur à sa taille (réglages du stream principal), démarre et s'arrête avec le stream, et les suivantes partagent son image ; échecs signalés sans couper l'horizontal. Enregistrement sélectif appliqué aussi. Essayé : fichier vertical 720×1280 relu, deux serveurs RTMP locaux reçoivent l'horizontal et le vertical en H.264 + AAC |
 | Enregistrement sélectif | Fait | Clic droit d'une source > « Visible dans » : Stream et enregistrement, Stream seulement, Enregistrement seulement (`selective.rs`, avec son étape d'annulation) ; rangé dans les réglages privés de l'élément, qu'OBS garde. Le moteur rend le programme à part pour chaque sortie : le stream sans les éléments réservés à l'enregistrement, l'enregistrement et le tampon de relecture sans ceux réservés au stream ; l'aperçu, les projecteurs et la caméra virtuelle montrent tout. Icône dans la liste des sources. Vérifié pixel par pixel sur le rendu de chaque sortie. |
 | Alertes (boîte d'alertes) | Fait | Outils > « Alertes » (`alerts_ui.rs`) : le logiciel sert la boîte d'alertes en local (`overlay.rs`, `http://127.0.0.1:4460/alertes`, port réglable), page montrée par une source Navigateur ajoutée en un clic à la scène affichée. Abonnement, réabonnement, abonnements offerts, raid et bits des chaînes suivies dans le Chat partent en alertes, l'une après l'autre : image (PNG, GIF, JPEG, WebP) au-dessus du texte, son et volume, durée, message avec {nom}, {mois}, {nombre}… mis en valeur, taille et couleurs, bits minimum ; chaque sorte se coupe et s'essaie (« Tester »). Réglages dans `alertes.json`. Essayé avec le vrai CEF d'OBS : l'essai et un raid arrivé par le chat font paraître leur image dans le rendu de la source. Les follows et les dons viendront avec le compte du site |
-| Widgets : objectifs, liste d'événements, chat à l'écran, compteur, crédits, roue, mur d'emotes | Absent | |
+| Widgets : objectifs, liste d'événements, chat à l'écran, compteur, crédits, roue, mur d'emotes | Fait | Outils > « Alertes et widgets », un onglet par page servie en local (`overlay_widgets.rs`), ajoutée en un clic comme source Navigateur ; les pages reçoivent le direct par WebSocket (pas de flux SSE : Chromium n'en garde que 6 par hôte). Chat à l'écran (couleurs des pseudos, emotes Twitch, Kick, 7TV, BTTV, FFZ, messages supprimés ou chat vidé retirés, disparition réglable) ; liste des derniers événements ; objectif d'abonnements (offerts compris) ou de bits qui avance tout seul ; compteur changé dans la fenêtre ou par une commande du chat (streamer et modérateurs) ; générique de fin qui défile les abonnés, réabonnés, offerts, raids et bits depuis le début du direct ; roue tirée au hasard par le logiciel (la page tourne jusqu'à la case tirée) ; mur d'emotes. Taille du texte et couleurs communes, réglages dans `alertes.json`. Essayé avec le vrai CEF d'OBS, les 7 pages ouvertes ensemble et vérifiées pixel par pixel. Les follows et les dons viendront avec le compte du site |
 | Thèmes / overlays prêts à l'emploi | Absent | |
 | Tableau de bord, mode performance | Absent | |
 | Moments forts (highlighter), clips | Absent | |
@@ -253,7 +253,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Follows Twitch | Absent | compte requis (EventSub) |
 | Dons (StreamElements, Streamlabs, PayPal) | Absent | |
 | Alertes à l'écran | Fait | la boîte d'alertes de la section 11 (source Navigateur servie en local), alimentée par les événements du Chat |
-| Overlays et widgets | Absent | |
+| Overlays et widgets | Fait | les widgets de la section 11, servis en local et alimentés par le Chat |
 | Bot de chat (commandes, minuteurs, points de fidélité) | Absent | |
 | Demandes de musique (media request) | Absent | |
 | Statistiques de la chaîne (viewers, follows) | Absent | |
@@ -322,13 +322,13 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 8. Paramètres | 10 | 0 | 0 | 10 |
 | 9. Fenêtres et dialogues d'OBS | 16 | 0 | 1 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 14 | 0 | 2 | 16 |
-| 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 8 | 0 | 5 | 13 |
-| 12. StreamElements (SE.Live) et multi-chat | 2 | 3 | 11 | 16 |
+| 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 9 | 0 | 4 | 13 |
+| 12. StreamElements (SE.Live) et multi-chat | 3 | 3 | 10 | 16 |
 | 13. Fond (fiabilité, distribution) | 8 | 0 | 3 | 11 |
 | 14. Motion design | 18 | 0 | 0 | 18 |
-| **Ensemble** | **177** | **6** | **24** | **207** |
+| **Ensemble** | **179** | **6** | **22** | **207** |
 
-Sur 207 fonctions : 177 faites (86 %), 6 partielles (3 %), 24 absentes (12 %).
+Sur 207 fonctions : 179 faites (86 %), 6 partielles (3 %), 22 absentes (11 %).
 
 ## Ordre de travail
 

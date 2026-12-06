@@ -206,8 +206,35 @@ pub struct Chat {
     rooms_asked: HashMap<String, String>,
     third_tx: Sender<(Option<String>, obs_chat::extra::EmoteSet)>,
     third_rx: Receiver<(Option<String>, obs_chat::extra::EmoteSet)>,
-    /// Événements arrivés depuis le dernier [`Chat::take_fresh`] (alertes).
-    fresh: Vec<Event>,
+    /// Ce qui est arrivé depuis le dernier [`Chat::take_fresh`] (overlays).
+    fresh: Vec<Fresh>,
+}
+
+/// Ce que le chat envoie aux overlays (alertes et widgets).
+#[derive(Clone, Debug)]
+pub(crate) enum Fresh {
+    Event(Event),
+    /// Message, avec ses emotes (Twitch, Kick, 7TV, BTTV, FFZ) en adresses.
+    Message {
+        msg: Message,
+        parts: Vec<Piece>,
+    },
+    /// Messages supprimés : ceux d'une personne, ou un seul.
+    Deleted {
+        user_id: Option<String>,
+        message_id: Option<String>,
+    },
+    /// Chat d'une chaîne vidé.
+    Cleared {
+        channel: String,
+    },
+}
+
+/// Morceau d'un message pour les overlays.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Piece {
+    Text(String),
+    Emote { code: String, url: String },
 }
 
 /// Emotes tierces connues pour un message.
@@ -281,7 +308,7 @@ impl Chat {
     }
 
     /// Événements arrivés depuis l'appel précédent.
-    pub fn take_fresh(&mut self) -> Vec<Event> {
+    pub(crate) fn take_fresh(&mut self) -> Vec<Fresh> {
         std::mem::take(&mut self.fresh)
     }
 
@@ -330,16 +357,60 @@ impl Chat {
         self.last_save = Instant::now();
     }
 
+    /// Le message en texte et emotes : celles de la plateforme, puis les
+    /// mots qui sont des emotes 7TV, BTTV ou FFZ de la chaîne ou globales.
+    fn pieces(&self, m: &Message) -> Vec<Piece> {
+        let extra = Extra { room: self.third_rooms.get(&m.channel), global: &self.third_global };
+        let mut out = Vec::new();
+        let mut run = String::new();
+        let flush = |run: &mut String, out: &mut Vec<Piece>| {
+            if !run.is_empty() {
+                out.push(Piece::Text(std::mem::take(run)));
+            }
+        };
+        for part in &m.parts {
+            match part {
+                Part::Text(t) => {
+                    for (i, word) in t.split(' ').enumerate() {
+                        if i > 0 {
+                            run.push(' ');
+                        }
+                        match extra.url(word) {
+                            Some(u) if !word.is_empty() => {
+                                flush(&mut run, &mut out);
+                                out.push(Piece::Emote { code: word.to_owned(), url: u.clone() });
+                            }
+                            _ => run.push_str(word),
+                        }
+                    }
+                }
+                Part::Emote { id, code } => {
+                    flush(&mut run, &mut out);
+                    out.push(Piece::Emote { code: code.clone(), url: m.platform.emote_url(id) });
+                }
+            }
+        }
+        flush(&mut run, &mut out);
+        out
+    }
+
+    /// Les événements gardés (activité), du plus ancien au plus récent.
+    pub(crate) fn events(&self) -> impl DoubleEndedIterator<Item = &Event> {
+        self.events.iter()
+    }
+
     pub(crate) fn apply(&mut self, item: Item) {
         match item {
             Item::Message(msg) => {
+                let parts = self.pieces(&msg);
+                self.fresh.push(Fresh::Message { msg: msg.clone(), parts });
                 self.lines.push_back(Line { msg, deleted: false, at: Some(Instant::now()) });
                 while self.lines.len() > MAX_MESSAGES {
                     self.lines.pop_front();
                 }
             }
             Item::Event(e) => {
-                self.fresh.push(e.clone());
+                self.fresh.push(Fresh::Event(e.clone()));
                 self.events.push_back(e);
                 self.events_at.push_back(Some(Instant::now()));
                 while self.events.len() > MAX_EVENTS {
@@ -349,6 +420,7 @@ impl Chat {
                 self.events_dirty = true;
             }
             Item::Deleted { platform, channel, user_id, message_id } => {
+                self.fresh.push(Fresh::Deleted { user_id: user_id.clone(), message_id: message_id.clone() });
                 for l in &mut self.lines {
                     let m = &l.msg;
                     if m.platform == platform
@@ -361,6 +433,7 @@ impl Chat {
                 }
             }
             Item::Cleared { platform, channel } => {
+                self.fresh.push(Fresh::Cleared { channel: channel.clone() });
                 for l in &mut self.lines {
                     if l.msg.platform == platform && l.msg.channel == channel {
                         l.deleted = true;
@@ -807,7 +880,7 @@ const DEFAULT_COLORS: [[u8; 3]; 15] = [
     [0x00, 0xff, 0x7f],
 ];
 
-fn default_color(name: &str) -> [u8; 3] {
+pub(crate) fn default_color(name: &str) -> [u8; 3] {
     let h = name.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
     DEFAULT_COLORS[h as usize % DEFAULT_COLORS.len()]
 }
@@ -821,7 +894,7 @@ fn luminance([r, g, b]: [u8; 3]) -> f32 {
 }
 
 /// Éclaircit une couleur de pseudo trop sombre pour le fond du chat.
-fn readable(mut c: [u8; 3]) -> [u8; 3] {
+pub(crate) fn readable(mut c: [u8; 3]) -> [u8; 3] {
     for _ in 0..10 {
         if luminance(c) >= 0.18 {
             break;
@@ -971,7 +1044,7 @@ fn plural(n: u32, one: &str, many: &str) -> String {
 }
 
 /// Ce que l'événement dit, après le pseudo.
-fn describe(k: &EventKind) -> String {
+pub(crate) fn describe(k: &EventKind) -> String {
     match k {
         EventKind::Sub { tier } => format!("s'abonne{}", tier_text(*tier)),
         EventKind::Resub { tier, months } => format!("se réabonne{} : {months} mois", tier_text(*tier)),

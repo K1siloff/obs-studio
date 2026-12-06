@@ -251,11 +251,17 @@ impl App {
     /// `OBS_FRONTEND_EVENT_EXIT` puis `obs_module_unload` : pages fermées,
     /// boucle du moteur quittée.
     pub(crate) fn browser_exit(&mut self) {
+        self.browser_close();
+        obs_platform::cef::shutdown();
+    }
+
+    /// `obsExit` envoyé aux pages, puis pages fermées ; le moteur reste
+    /// (il ne redémarre pas dans le même processus).
+    pub(crate) fn browser_close(&mut self) {
         self.browser_event("obsExit", "null");
         if let Some(v) = self.video.as_mut() {
             v.close_browsers();
         }
-        obs_platform::cef::shutdown();
     }
 }
 
