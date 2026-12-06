@@ -90,11 +90,22 @@ const MOVE_OVERRIDE: FilterType = FilterType {
     obsolete: false,
 };
 
+/// « Move Source » de Move (`move_filter.rs`) : laisse passer l'image et
+/// fait glisser un élément de sa scène.
+const MOVE_SOURCE: FilterType = FilterType {
+    id: crate::move_filter::SOURCE_ID,
+    versioned: crate::move_filter::SOURCE_ID,
+    name: crate::move_filter::SOURCE_NAME,
+    flags: VIDEO,
+    obsolete: false,
+};
+
 /// Filtres d'autres modules qu'une collection peut contenir : reconnus
 /// pour leur nom et leur liste (le filtre shader est rendu et réglable).
 const OTHERS: &[FilterType] = &[
     SHADER,
     MOVE_OVERRIDE,
+    MOVE_SOURCE,
     FilterType {
         id: "vst_filter",
         versioned: "vst_filter",
@@ -128,7 +139,7 @@ const OTHERS: &[FilterType] = &[
 /// Types de filtres inscrits (`obs_enum_filter_types`) : obs-filters, puis
 /// le filtre shader.
 pub fn registered() -> impl Iterator<Item = &'static FilterType> {
-    TYPES.iter().chain([&SHADER, &MOVE_OVERRIDE])
+    TYPES.iter().chain([&SHADER, &MOVE_OVERRIDE, &MOVE_SOURCE])
 }
 
 /// Types de filtres inscrits par les scripts chargés (`obs_register_source`
@@ -269,6 +280,11 @@ pub struct Ctx {
     /// Sources des éléments de la scène du filtre (`None` : le filtre
     /// n'est pas sur une scène).
     pub parent_items: Option<Vec<String>>,
+    /// Filtres de Move de la source du filtre puis de la source visée.
+    pub move_filters: Vec<String>,
+    /// Élément visé par un filtre de Move : a un cadre, est un média, a
+    /// du son.
+    pub move_target: Option<(bool, bool, bool)>,
 }
 
 /// `fill_out_plugins` : relu au plus toutes les 3 s (les propriétés sont
@@ -384,6 +400,7 @@ pub fn defaults(versioned: &str, s: &mut Data) -> bool {
         "gpu_delay" | "async_delay_filter" => {}
         "shader_filter" => crate::shader_filter::defaults(s),
         crate::move_transition::OVERRIDE_FILTER_ID => crate::move_transition::override_defaults(s),
+        crate::move_filter::SOURCE_ID => crate::move_filter::source_defaults(s),
         _ => return false,
     }
     true
@@ -435,7 +452,19 @@ pub fn properties(versioned: &str, s: &Data, ctx: &Ctx) -> Option<Properties> {
     let _ = s;
     if versioned == crate::move_transition::OVERRIDE_FILTER_ID {
         let names: Vec<String> = ctx.sources.iter().map(|(n, _)| n.clone()).collect();
-        return Some(crate::move_transition::override_properties(ctx.parent_items.as_deref(), &names));
+        return Some(crate::move_transition::override_properties(
+            ctx.parent_items.as_deref(),
+            &names,
+            &ctx.move_filters,
+        ));
+    }
+    if versioned == crate::move_filter::SOURCE_ID {
+        return Some(crate::move_filter::source_properties(&crate::move_filter::PropsCtx {
+            scene: ctx.parent_items.is_some(),
+            items: ctx.parent_items.clone().unwrap_or_default(),
+            move_filters: ctx.move_filters.clone(),
+            target: ctx.move_target,
+        }));
     }
     let mut p = Properties::new();
     let v2 = versioned.ends_with("_v2");

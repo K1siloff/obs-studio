@@ -63,6 +63,8 @@ mod mixbus;
 mod model;
 mod monitor;
 mod motion;
+mod move_filter;
+mod move_filter_app;
 mod move_transition;
 mod multistream;
 mod multiview;
@@ -516,6 +518,9 @@ struct App {
     audio_ctl: Vec<audio::AudioCtl>,
     /// Raccourcis de chaque scène et groupe, et ce qu'ils demandent.
     scene_hk: Vec<scene_hotkeys::SceneHotkeys>,
+    /// Filtres de Move de la collection et ce qui les attend.
+    move_filters: move_filter::MoveFilters,
+    move_pending: move_filter_app::Pending,
     /// Raccourcis propres aux sources (diaporamas).
     source_hk: Vec<scene_hotkeys::SourceHotkeys>,
     hk_queue: scene_hotkeys::Queue,
@@ -849,6 +854,8 @@ impl App {
             ducking_off: false,
             audio_ctl: Vec::new(),
             scene_hk: Vec::new(),
+            move_filters: Default::default(),
+            move_pending: Default::default(),
             source_hk: Vec::new(),
             hk_queue: Default::default(),
             frontend_hk: None,
@@ -1037,6 +1044,8 @@ impl App {
         self.audio_ctl.clear();
         self.scene_hk.clear();
         self.source_hk.clear();
+        self.move_filters = Default::default();
+        self.move_pending = Default::default();
         self.scene = match &self.loaded {
             Ok(l) if l.scene(&l.current_scene).is_some() => l.current_scene.clone(),
             Ok(l) => l.order.first().cloned().unwrap_or_default(),
@@ -1048,6 +1057,7 @@ impl App {
         self.fades.clear();
         self.rebuild_strips();
         self.sync_scene_hotkeys();
+        self.move_filters_sync();
         // `LoadQuickTransitions` : raccourcis repris de zéro.
         if let Some(f) = self.frontend_hk.as_mut() {
             f.sync_quick(&[]);
@@ -1126,6 +1136,7 @@ impl App {
         self.rebuild_strips();
         self.sync_scene_hotkeys();
         self.sync_quick_hotkeys();
+        self.move_filters_sync();
     }
 
     /// `ClearHotkeys` puis `CreateHotkeys` : raccourcis de l'interface,
@@ -1188,6 +1199,7 @@ impl App {
                 }
             }
         }
+        self.move_filters_hotkeys();
     }
 
     fn true_peak(&self) -> bool {
@@ -1631,6 +1643,7 @@ impl eframe::App for App {
         self.replay_tick(&ctx);
         self.vcam_tick(&ctx);
         self.media_tick();
+        self.move_filters_tick(dt);
         self.run_fades(now);
         self.hide_from_capture(now);
         self.scene_switcher_tick(&ctx, now);

@@ -320,6 +320,8 @@ pub struct Video {
     shader_transitions: HashMap<u64, filters::ShaderTransition>,
     /// Transitions Move en cours, par clé de lancement.
     move_plans: HashMap<String, moves::MovePlan>,
+    /// Filtres de Move que les transitions Move lancées ont déclenchés.
+    move_events: Vec<crate::move_filter::Event>,
     /// Sortie en cours de rendu (enregistrement sélectif) ; `None` pour
     /// l'aperçu, les projecteurs et la caméra virtuelle, qui montrent tout.
     render_for: Option<crate::selective::Output>,
@@ -1319,6 +1321,7 @@ impl Video {
             filter_states: HashMap::new(),
             shader_transitions: HashMap::new(),
             move_plans: HashMap::new(),
+            move_events: Vec::new(),
             render_for: None,
             fps: (30, 1),
             sdr_white: 300.0,
@@ -3628,6 +3631,11 @@ impl Video {
     pub(crate) fn screen_frame(&self, uuid: &str) -> Option<(std::sync::Arc<obs_platform::screen::Frame>, (u32, u32))> {
         let s = self.screens.get(uuid)?;
         Some((s.current.as_ref()?.1.clone(), s.size()))
+    }
+
+    /// Déclencheurs des filtres de Move émis par les transitions Move.
+    pub(crate) fn take_move_events(&mut self) -> Vec<crate::move_filter::Event> {
+        std::mem::take(&mut self.move_events)
     }
 
     /// Signaux média émis depuis la dernière image, par source.

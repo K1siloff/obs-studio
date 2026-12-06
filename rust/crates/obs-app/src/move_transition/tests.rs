@@ -144,6 +144,35 @@ fn filtre_de_surcharge() {
     assert_eq!(plan_of(&l).items.len(), 3);
 }
 
+/// Départ de la transition : « Move sortant » sur A et ses éléments qui
+/// sortent, « Move entrant » sur B et ceux qui entrent, « Move apparié »
+/// sur Carré, puis le filtre que nomme la surcharge de Carré. Celle de
+/// Logo (qui entre seul) ne lance rien : le plugin lit ce réglage dans
+/// ceux de A, absents.
+#[test]
+fn declencheurs_des_filtres_move() {
+    use crate::move_filter::Event;
+    let f = r#"{"name": "S1", "id": "move_transition_override_filter", "versioned_id": "move_transition_override_filter",
+        "uuid": "f1", "enabled": true, "settings": {"source": "Logo", "start_move_match_in": "X"}},
+      {"name": "S2", "id": "move_transition_override_filter", "versioned_id": "move_transition_override_filter",
+        "uuid": "f2", "enabled": true, "settings": {"source": "Carré", "start_move_match_to": "Glisser"}}"#;
+    let l = collection(f);
+    let (a, b) = views(&l);
+    let p = plan_of(&l);
+    let s = |x: &str| x.to_owned();
+    assert_eq!(
+        filter_events(&p, Some(&a), Some(&b)),
+        [
+            Event::MoveOut(s("a")),
+            Event::MoveIn(s("b")),
+            Event::MoveOut(s("fond")),
+            Event::MoveMatch(s("carre")),
+            Event::Start { scene: Some(s("b")), source: s("carre"), name: s("Glisser") },
+            Event::MoveIn(s("logo")),
+        ]
+    );
+}
+
 /// `render2_item` à mi-course : Carré apparié à mi-chemin (matrices de A
 /// et de B mêlées), Fond qui sort réduit de moitié vers le bord droit,
 /// Logo qui entre du bord gauche.

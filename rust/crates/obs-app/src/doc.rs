@@ -949,10 +949,13 @@ impl Doc {
             self.order().into_iter().map(|n| if n == old { new_name.to_owned() } else { n }).collect();
         self.set_order(&order);
         self.rename_in_canvases(&old, new_name);
-        // `move_filter_source_rename` : les filtres « Move transition
-        // override » qui visaient l'ancien nom suivent.
-        let is_target =
-            |f: &Source| f.id == crate::move_transition::OVERRIDE_FILTER_ID && f.settings.get_string("source") == old;
+        // `move_filter_source_rename`, `move_source_source_rename` : les
+        // filtres « Move transition override » et « Move Source » qui
+        // visaient l'ancien nom suivent.
+        let is_target = |f: &Source| {
+            (f.id == crate::move_transition::OVERRIDE_FILTER_ID || f.id == crate::move_filter::SOURCE_ID)
+                && f.settings.get_string("source") == old
+        };
         let parents: Vec<String> = self
             .coll
             .sources()
@@ -1541,8 +1544,9 @@ mod tests {
         assert_eq!(items(&d, "A")[1], "Discussion");
     }
 
-    /// `move_filter_source_rename` : le filtre de surcharge de Move qui
-    /// visait « Image » suit son nouveau nom, et l'annulation le rend.
+    /// `move_filter_source_rename`, `move_source_source_rename` : le filtre
+    /// de surcharge et le filtre « Move Source » qui visaient « Image »
+    /// suivent son nouveau nom, et l'annulation le rend.
     #[test]
     fn renommer_suit_le_filtre_de_surcharge_move() {
         let mut d = doc();
@@ -1554,12 +1558,17 @@ mod tests {
             )
             .unwrap(),
         );
-        d.edit_source_quiet(A, |s| s.filters.push(f));
-        let target = |d: &Doc| d.source_by_uuid(A).unwrap().filters[0].settings.get_string("source").to_owned();
+        let mut m = f.clone();
+        m.uuid = "00000000-0000-4000-8000-0000000000f2".into();
+        m.id = crate::move_filter::SOURCE_ID.into();
+        d.edit_source_quiet(A, |s| s.filters.extend([f, m]));
+        let target = |d: &Doc| -> Vec<String> {
+            d.source_by_uuid(A).unwrap().filters.iter().map(|f| f.settings.get_string("source").to_owned()).collect()
+        };
         d.rename(IMG, "Photo").unwrap();
-        assert_eq!(target(&d), "Photo");
+        assert_eq!(target(&d), ["Photo", "Photo"]);
         assert!(d.undo());
-        assert_eq!(target(&d), "Image");
+        assert_eq!(target(&d), ["Image", "Image"]);
     }
 
     #[test]

@@ -978,6 +978,9 @@ impl App {
                         v.browser_refresh(&uuid);
                     }
                 }
+                crate::scene_hotkeys::Action::MoveFilter { filter, hold, pressed } => {
+                    self.move_pending.keys.push((filter, hold, pressed));
+                }
             }
         }
         if changed {

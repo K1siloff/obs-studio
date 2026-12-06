@@ -522,7 +522,9 @@ pub fn override_defaults(s: &mut Data) {
 /// `move_override_filter_properties` : `parent` est la source du filtre,
 /// `items` les noms des sources de ses éléments si c'est une scène,
 /// `sources` les noms de toutes les sources et scènes.
-pub fn override_properties(items: Option<&[String]>, sources: &[String]) -> Properties {
+/// `moves` : filtres de Move de la scène du filtre puis de la source
+/// visée (`prop_list_add_move_source_filter`).
+pub fn override_properties(items: Option<&[String]>, sources: &[String], moves: &[String]) -> Properties {
     let mut ppts = Properties::new();
     if let Some(items) = items
         && let Some(p) = ppts.add_list("source", "Source", ComboType::List, ComboFormat::String)
@@ -571,6 +573,16 @@ pub fn override_properties(items: Option<&[String]>, sources: &[String]) -> Prop
     let mut c = Properties::new();
     c.add_float_slider("curve_match", "Courbe", -2.0, 2.0, 0.01);
     g.add_group("curve_override_match", "Remplacer la courbe", GroupType::Checkable, c);
+    let start_move = |g: &mut Properties, k: &str, label: &str| {
+        if let Some(p) = g.add_list(k, label, ComboType::Editable, ComboFormat::String) {
+            p.list_add_string("", "");
+            for n in moves {
+                p.list_add_string(n, n);
+            }
+        }
+    };
+    start_move(&mut g, "start_move_match_from", "Lancer le mouvement (depuis)");
+    start_move(&mut g, "start_move_match_to", "Lancer le mouvement (vers)");
     ppts.add_group("move_match", "Éléments appariés", GroupType::Normal, g);
     for (key, label, dir) in
         [("move_in", "Éléments qui apparaissent", "in"), ("move_out", "Éléments qui disparaissent", "out")]
@@ -604,10 +616,42 @@ pub fn override_properties(items: Option<&[String]>, sources: &[String]) -> Prop
         let mut c = Properties::new();
         c.add_float_slider(&format!("curve_{dir}"), "Courbe", -2.0, 2.0, 0.01);
         g.add_group(&format!("curve_override_{dir}"), "Remplacer la courbe", GroupType::Checkable, c);
+        start_move(&mut g, &format!("start_move_match_{dir}"), "Lancer le mouvement");
         ppts.add_group(key, label, GroupType::Normal, g);
     }
     ppts.add_text("plugin_info", PLUGIN_INFO, TextType::Info);
     ppts
+}
+
+/// Filtres de Move que le départ de la transition déclenche
+/// (`move_start_init`) : « Move sortant » sur la scène A, « Move entrant »
+/// sur B, puis pour chaque élément « Move apparié », « entrant » ou
+/// « sortant » sur sa source, et les filtres nommés par les surcharges.
+pub fn filter_events(plan: &Plan, a: Option<&View>, b: Option<&View>) -> Vec<crate::move_filter::Event> {
+    use crate::move_filter::Event;
+    let mut out = Vec::new();
+    if let Some(a) = a {
+        out.push(Event::MoveOut(a.source.uuid.clone()));
+    }
+    if let Some(b) = b {
+        out.push(Event::MoveIn(b.source.uuid.clone()));
+    }
+    for item in &plan.items {
+        let (sa, sb) = (item.a.as_ref().map(|i| &i.source.uuid), item.b.as_ref().map(|i| &i.source.uuid));
+        if item.matched() {
+            for u in [sa, sb.filter(|b| Some(*b) != sa)].into_iter().flatten() {
+                out.push(Event::MoveMatch(u.clone()));
+            }
+        } else if let Some(u) = sb {
+            out.push(Event::MoveIn(u.clone()));
+        } else if let Some(u) = sa {
+            out.push(Event::MoveOut(u.clone()));
+        }
+        for (scene, source, name) in &item.start_moves {
+            out.push(Event::Start { scene: scene.clone(), source: source.clone(), name: name.clone() });
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------- appariement
@@ -680,6 +724,10 @@ pub struct MoveItem {
     /// `bounds_crop_b`).
     pub bounds_crop_a: Crop,
     pub bounds_crop_b: Crop,
+    /// Filtres de Move nommés par les filtres de surcharge, à lancer au
+    /// départ (`sceneitem_start_move`) : scène de l'élément, sa source,
+    /// nom du filtre.
+    pub start_moves: Vec<(Option<String>, String, String)>,
 }
 
 impl MoveItem {
@@ -701,6 +749,7 @@ impl MoveItem {
             flip_v: false,
             bounds_crop_a: Crop::default(),
             bounds_crop_b: Crop::default(),
+            start_moves: Vec::new(),
         }
     }
     fn matched(&self) -> bool {
@@ -1313,6 +1362,13 @@ fn apply_settings(item: &mut MoveItem, st: &Settings) {
     }
     let sa = item.a.as_ref().and_then(override_settings);
     let sb = item.b.as_ref().and_then(override_settings);
+    let start_move = |item: &mut MoveItem, b: bool, name: &str| {
+        let it = if b { item.b.as_ref() } else { item.a.as_ref() };
+        if let Some(it) = it.filter(|_| !name.is_empty()) {
+            let start = (it.scene.as_ref().map(|s| s.uuid.clone()), it.source.uuid.clone(), name.to_owned());
+            item.start_moves.push(start);
+        }
+    };
     let set_name = |item: &mut MoveItem, s: &str| {
         if !s.is_empty() {
             item.transition_name = Some(s.to_owned());
@@ -1367,6 +1423,8 @@ fn apply_settings(item: &mut MoveItem, st: &Settings) {
             } else if vb != NO_OVERRIDE {
                 item.end_percentage = 100 - vb as i32;
             }
+            start_move(item, false, a.get_string("start_move_match_from"));
+            start_move(item, true, b.get_string("start_move_match_to"));
         }
         (Some(s), None) | (None, Some(s)) => {
             // Réglages de A (côté sortie) ou de B (côté entrée).
@@ -1415,6 +1473,12 @@ fn apply_settings(item: &mut MoveItem, st: &Settings) {
             let v = s.get_int(&pick(&format!("end_delay_match_{side}"), &format!("end_delay_{dir}")));
             if v != NO_OVERRIDE {
                 item.end_percentage = 100 - v as i32;
+            }
+            // Côté entrée sans appariement : le plugin lit le réglage dans
+            // ceux de A, absents, et ne lance rien.
+            if side_a || matched {
+                let name = s.get_string(&pick(&format!("start_move_match_{side}"), &format!("start_move_match_{dir}")));
+                start_move(item, !side_a, name);
             }
         }
         (None, None) => {}

@@ -33,6 +33,9 @@ pub(crate) enum Action {
     Transition,
     /// `TriggerQuickTransition` : transition rapide par son identifiant.
     Quick(i64),
+    /// Raccourci d'un filtre de Move : « Démarrer » (`hold` faux) ou
+    /// « Maintenir ».
+    MoveFilter { filter: String, hold: bool, pressed: bool },
     /// Raccourci média d'une source (diaporama).
     Media { uuid: String, op: MediaOp },
     /// Capture de jeu en mode raccourci : la fenêtre au premier plan à
@@ -268,6 +271,15 @@ fn push(q: &Queue, a: Action) {
     q.lock().unwrap_or_else(|e| e.into_inner()).push(a);
 }
 
+/// Raccourcis d'un filtre de Move, inscrits sur sa source
+/// (`move_filter_update`) : le nom du filtre, et « <nom> Hold ».
+struct MoveHotkeys {
+    filter: String,
+    name: String,
+    start: HotkeyId,
+    hold: HotkeyId,
+}
+
 struct ItemHotkeys {
     id: i64,
     pair: PairId,
@@ -288,6 +300,7 @@ pub(crate) struct SceneHotkeys {
     pub is_scene: bool,
     select: Option<HotkeyId>,
     items: Vec<ItemHotkeys>,
+    moves: Vec<MoveHotkeys>,
 }
 
 impl SceneHotkeys {
@@ -324,6 +337,7 @@ impl SceneHotkeys {
             is_scene: src.is_scene(),
             select,
             items: Vec::new(),
+            moves: Vec::new(),
         };
         s.sync(src, scene, names);
         s
@@ -383,11 +397,45 @@ impl SceneHotkeys {
         }
     }
 
+    /// Filtres de Move de la scène (uuid, nom) : un filtre renommé
+    /// reprend ses raccourcis sous le nouveau nom.
+    pub fn sync_moves(&mut self, list: &[(String, String)]) {
+        let hk = self.hotkeys.clone();
+        self.moves.retain(|m| {
+            let keep = list.iter().any(|(u, n)| *u == m.filter && *n == m.name);
+            if !keep {
+                hk.unregister(m.start);
+                hk.unregister(m.hold);
+            }
+            keep
+        });
+        for (uuid, name) in list {
+            if self.moves.iter().any(|m| m.filter == *uuid) {
+                continue;
+            }
+            let f = |hold: bool| -> obs_hotkey::HotkeyFn {
+                let (q, filter) = (self.queue.clone(), uuid.clone());
+                Arc::new(move |_, _, pressed| {
+                    if hold || pressed {
+                        push(&q, Action::MoveFilter { filter: filter.clone(), hold, pressed });
+                    }
+                })
+            };
+            let hold_name = format!("{name} Hold");
+            let start = hk.register(Some(self.ctx), RegistererType::Source, None, name, name, f(false));
+            let hold = hk.register(Some(self.ctx), RegistererType::Source, None, &hold_name, &hold_name, f(true));
+            self.moves.push(MoveHotkeys { filter: uuid.clone(), name: name.clone(), start, hold });
+        }
+    }
+
     /// Raccourcis dans l'ordre d'enregistrement.
     pub fn ids(&self) -> Vec<HotkeyId> {
         let mut ids: Vec<HotkeyId> = self.select.into_iter().collect();
         for it in &self.items {
             ids.extend(self.hotkeys.pair(it.pair).map(|p| p.id).unwrap_or_default());
+        }
+        for m in &self.moves {
+            ids.extend([m.start, m.hold]);
         }
         ids.retain(|&i| i != obs_hotkey::INVALID_HOTKEY_ID);
         ids.sort_unstable();

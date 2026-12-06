@@ -126,6 +126,7 @@ impl Video {
             let over = va.as_ref().and_then(|v| v.1.as_ref()).or_else(|| vb.as_ref().and_then(|v| v.1.as_ref()));
             let cx = mt::Ctx { l, over };
             let plan = mt::plan(&cx, &st, va.as_ref().map(|v| &v.0), vb.as_ref().map(|v| &v.0), flips);
+            self.move_events.extend(mt::filter_events(&plan, va.as_ref().map(|v| &v.0), vb.as_ref().map(|v| &v.0)));
             self.move_plans.insert(key.to_owned(), MovePlan { plan, seen: self.frame, stingers: HashSet::new() });
         }
         let Some(mut mp) = self.move_plans.remove(key) else { return Vec::new() };

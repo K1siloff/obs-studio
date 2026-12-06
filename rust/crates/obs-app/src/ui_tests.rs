@@ -4926,6 +4926,89 @@ fn filtre_shader_image_precedente() {
     assert_eq!(read(&h, 850, 25), [0, 255, 0, 255], "entrée de l'image précédente");
 }
 
+/// Filtre « Move Source » sur la scène A : son raccourci « Glisser »
+/// (inscrit sur la scène, avec « Glisser Hold ») fait glisser Carré de
+/// (100, 700) à (500, 700) en 10 s ; le filtre est activé pendant le
+/// mouvement puis désactivé, sans étape d'annulation.
+#[test]
+fn filtre_move_source_reel() {
+    const F: &str = "00000000-0000-4000-8000-000000000911";
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Carré", "uuid": "00000000-0000-4000-8000-000000000901", "id": "color_source",
+        "versioned_id": "color_source_v3", "settings": {"color": 0xFF00_00FFu32, "width": 100, "height": 100}
+    }));
+    let sc = json["sources"].as_array_mut().unwrap().iter_mut().find(|s| s["name"] == "A").unwrap();
+    sc["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Carré", "source_uuid": "00000000-0000-4000-8000-000000000901", "id": 3, "visible": true,
+        "locked": false, "pos": {"x": 100.0, "y": 700.0}}));
+    sc["settings"]["id_counter"] = 3.into();
+    sc["filters"] = serde_json::json!([{
+        "name": "Glisser", "uuid": F, "id": "move_source_filter", "versioned_id": "move_source_filter",
+        "enabled": false, "settings": {"source": "Carré", "duration": 10000, "easing_match": 0,
+        "pos": {"x": 500.0, "x_sign": " ", "y": 700.0, "y_sign": " "},
+        "scale": {"x": 1.0, "x_sign": " ", "y": 1.0, "y_sign": " "}}
+    }]);
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    let out = crate::video::Video::OUTPUT;
+    let read = |h: &Harness<'static, App>, x: u32, y: u32| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
+        let i = ((y * w + x) * 4) as usize;
+        [img[i], img[i + 1], img[i + 2], img[i + 3]]
+    };
+    let enabled = |h: &Harness<'static, App>| {
+        let l = h.state().loaded.as_ref().unwrap();
+        l.sources.iter().find(|s| s.name == "A").unwrap().filters[0].enabled
+    };
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    // Fond de la scène A, sous Carré.
+    const GREY: [u8; 4] = [0xD1, 0xD1, 0xD1, 255];
+    assert_eq!(read(&h, 150, 750), RED);
+    assert!(!enabled(&h));
+    // Le texte de la transformation est écrit au chargement.
+    let text = h.state().loaded.as_ref().unwrap().sources.iter().find(|s| s.name == "A").unwrap().filters[0]
+        .settings
+        .get_string("transform_text")
+        .to_owned();
+    assert!(text.starts_with("pos: x 500.0 y 700.0"), "{text}");
+    let hk = h.state().hotkeys.clone();
+    let names: Vec<String> = hk.hotkeys().iter().map(|i| i.name.to_string()).collect();
+    assert!(names.iter().any(|n| n == "Glisser") && names.iter().any(|n| n == "Glisser Hold"), "{names:?}");
+    let undo = h.state().doc.as_ref().unwrap().undo_label().map(str::to_owned);
+    let id = hk.hotkeys().iter().find(|i| i.name == "Glisser").unwrap().id;
+    hk.enable_callback_rerouting(true);
+    hk.trigger_routed_callback(id, true);
+    hk.enable_callback_rerouting(false);
+    h.run_steps(2);
+    assert!(enabled(&h), "activé pendant le mouvement");
+    h.state_mut().move_filters_tick(5.0);
+    h.run_steps(1);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        let (w, hh, img) = h.state().video.as_ref().unwrap().read(out).unwrap();
+        image::RgbaImage::from_raw(w, hh, img).unwrap().save(p).unwrap();
+    }
+    // Un peu plus de la moitié (les images du test comptent aussi) :
+    // Carré entre (300, 700) et (330, 700).
+    assert_eq!(read(&h, 360, 750), RED, "Carré à mi-chemin");
+    assert_eq!(read(&h, 150, 750), GREY, "Carré a quitté sa place");
+    assert_eq!(read(&h, 470, 750), GREY);
+    h.state_mut().move_filters_tick(6.0);
+    h.run_steps(1);
+    assert_eq!(read(&h, 550, 750), RED, "arrivé");
+    assert_eq!(read(&h, 360, 750), GREY);
+    assert!(!enabled(&h), "désactivé à la fin");
+    assert_eq!(h.state().doc.as_ref().unwrap().undo_label().map(str::to_owned), undo, "sans étape d'annulation");
+}
+
 /// Transition Move (Exeldro) au programme, de A vers B : Carré, dans les
 /// deux scènes, glisse de sa place dans A à sa place dans B ; Fond, seul
 /// dans A, part vers le bord droit en rétrécissant. Puis Move en

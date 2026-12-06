@@ -38,6 +38,17 @@ impl App {
     pub(crate) fn media_tick(&mut self) {
         let Some(v) = self.video.as_mut() else { return };
         let events = v.media_events();
+        // Déclencheurs « Média démarré » et « Média terminé » des filtres
+        // de Move.
+        for (uuid, e) in &events {
+            match e {
+                MediaEvent::Started => {
+                    self.move_pending.events.push(crate::move_filter::Event::MediaStarted(uuid.clone()))
+                }
+                MediaEvent::Ended => self.move_pending.events.push(crate::move_filter::Event::MediaEnded(uuid.clone())),
+                _ => {}
+            }
+        }
         if events.is_empty() || self.ws.is_none() {
             return;
         }

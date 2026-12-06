@@ -192,6 +192,21 @@ impl App {
                 }
             }
         }
+        // Boutons des filtres de Move : passés aux filtres à l'image
+        // suivante.
+        if let Act::Edits(f, edits) = &a
+            && src.filters.iter().any(|x| &x.uuid == f && crate::move_filter::is_ported(&x.id))
+        {
+            for (k, e) in edits {
+                if matches!(e, Edit::Click) {
+                    self.move_pending.clicks.push((f.clone(), k.clone()));
+                } else if k == "source" {
+                    // `move_source_changed` : la transformation de l'élément
+                    // choisi est reprise.
+                    self.move_pending.clicks.push((f.clone(), "transform_get".to_owned()));
+                }
+            }
+        }
         if matches!(a, Act::Close)
             && self.scripts.source_props.as_ref().is_some_and(|(u, _)| src.filters.iter().any(|f| &f.uuid == u))
         {
@@ -306,7 +321,17 @@ impl App {
                 let (_, scene) = l.scenes.iter().find(|(s, _)| s.uuid == d.uuid)?;
                 Some(scene.items.iter().filter_map(|i| l.source(&i.source_uuid).map(|s| s.name.clone())).collect())
             }),
+            move_filters: Vec::new(),
+            move_target: None,
         };
+        let mut ctx_props = ctx_props;
+        if let (Some(f), Ok(l)) = (&selected, &self.loaded)
+            && (f.id == crate::move_filter::SOURCE_ID || f.id == crate::move_transition::OVERRIDE_FILTER_ID)
+        {
+            let (moves, target) = crate::move_filter::props_lists(l, &d.uuid, f.settings.get_string("source"));
+            ctx_props.move_filters = moves;
+            ctx_props.move_target = target;
+        }
         // Filtre d'un script : `get_properties` du script, qui écrit
         // lui-même ses réglages.
         let script = selected.as_ref().is_some_and(|f| pf::is_script(&f.id));
