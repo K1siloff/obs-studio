@@ -29,6 +29,8 @@ pub(super) struct FilterState {
     shader_prev: Previous,
     /// Filtre « Freeze » : image figée.
     pub(super) freeze: Option<Frozen>,
+    /// Filtre « Composite Blur » : noyau gaussien, temps de l'animation.
+    blur: Option<crate::composite_blur::State>,
 }
 
 /// `gs_texrender` du filtre « Freeze » : l'image figée, sa taille, et
@@ -253,6 +255,7 @@ impl FilterState {
         out.extend(self.shader_images.values().filter_map(|i| i.tex.map(|t| t.0)));
         out.extend(self.shader_prev.tex.iter().flatten().flatten());
         out.extend(self.freeze.as_ref().map(|f| f.tex));
+        out.extend(self.blur.as_ref().and_then(|b| b.scratch));
         out
     }
 }
@@ -1090,6 +1093,82 @@ impl Video {
                     ["mask_left", "mask_right", "mask_top", "mask_bottom"].map(|k| s.get_double(k) as f32 / 100.0)
                 });
                 (Some(Draw::Freeze { uuid: f.uuid.clone(), mask }), size, Space::Srgb)
+            }
+            // `composite_blur_video_tick`, `_render` : passes dessinées
+            // comme le dessin d'un filtre de script.
+            crate::composite_blur::ID => {
+                use crate::composite_blur as cb;
+                let mut blur = st.blur.take().unwrap_or_default();
+                let c = cb::Settings::of(&s);
+                if tick {
+                    blur.tick(&c, dt);
+                }
+                let mut images = std::mem::take(&mut st.shader_images);
+                let mut prev = std::mem::take(&mut st.shader_prev);
+                if prev.frame != self.frame {
+                    prev.frame = self.frame;
+                    prev.read = 1 - prev.read;
+                }
+                // `gs_texture_create_from_file` : image du masque sans
+                // prémultiplication.
+                let mask_image = (c.mask_type == cb::MASK_IMAGE && !c.mask_image.is_empty())
+                    .then(|| self.image_file(&format!("{}\u{0}flou", f.uuid), &c.mask_image, Alpha::Straight, false))
+                    .flatten()
+                    .map(|(t, _)| FxTex::Tex(t));
+                let mut inputs = ShaderInputs {
+                    v: self,
+                    l,
+                    images: &mut images,
+                    refs: Vec::new(),
+                    prev: Some(&mut prev),
+                    parent: Some(parent),
+                };
+                // Source rendue à sa taille sur fond transparent.
+                let mut source = |name: &str| -> Option<FxTex> {
+                    use crate::scripting_lua::gfx::SOURCE_REF;
+                    if name.is_empty() {
+                        return None;
+                    }
+                    let (k, size) = crate::shader_filter::Inputs::source(&mut inputs, name)?;
+                    let node = Node::Texture {
+                        xf: Affine2::IDENTITY,
+                        width: 0.0,
+                        height: 0.0,
+                        tex: SOURCE_REF + k as TexId,
+                        blend: Blend::Straight,
+                        srgb: true,
+                        point: false,
+                    };
+                    Some(FxTex::Nodes { width: size.0, height: size.1, nodes: vec![node] })
+                };
+                let background = source(&c.background);
+                let mask = match c.mask_type {
+                    cb::MASK_SOURCE => source(&c.mask_source),
+                    cb::MASK_IMAGE => mask_image,
+                    _ => None,
+                };
+                let vector = (c.algo == cb::ALGO_GAUSSIAN && c.kind == cb::TYPE_VECTOR)
+                    .then(|| source(&c.vector_source))
+                    .flatten();
+                let input = crate::shader_filter::Inputs::previous(&mut inputs, 0, size).map(|p| p.1);
+                let temporal = (c.algo == cb::ALGO_TEMPORAL)
+                    .then(|| crate::shader_filter::Inputs::previous(&mut inputs, 1, size))
+                    .flatten();
+                let refs = inputs.refs;
+                let scratch = *blur.scratch.get_or_insert_with(|| {
+                    self.next_id += 1;
+                    self.next_id - 1
+                });
+                let io = |input| cb::Io { input, background, mask, vector, temporal, scratch: Some(scratch) };
+                let r = input.and_then(|input| cb::render(&mut blur, &s, size, &io(input)));
+                st.blur = Some(blur);
+                st.shader_images = images;
+                st.shader_prev = prev;
+                self.script_refs.insert(f.uuid.clone(), refs);
+                match r {
+                    Some(r) => (Some(Draw::Script(f.uuid.clone(), r.nodes, r.captures)), r.size, Space::Srgb),
+                    None => (None, size, space),
+                }
             }
             // `shader_filter_tick`, `_render` : trois passes dessinées
             // comme le dessin d'un filtre de script.

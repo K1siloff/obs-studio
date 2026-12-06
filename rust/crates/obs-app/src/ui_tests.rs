@@ -10361,6 +10361,128 @@ fn downstream_keyer_reel() {
     }
 }
 
+/// Composite Blur dans l'application : la scène B (un carré rouge) floutée
+/// sur le GPU au-dessus du fond gris de A par chaque algorithme (bord du
+/// carré mêlé, loin du bord intact), masque de rognage qui rend la cible au
+/// bord, origine posée au milieu de la cible, paire de raccourcis sur la
+/// scène (filtre désactivé, descriptions suivant le nom).
+#[test]
+fn composite_blur_reel() {
+    use crate::composite_blur as cb;
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let carre = "00000000-0000-4000-8000-000000000e01";
+    let flou = "00000000-0000-4000-8000-000000000e02";
+    let b = "00000000-0000-4000-8000-00000000000b";
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({"name": "Carré", "uuid": carre,
+        "id": "color_source", "versioned_id": "color_source_v3",
+        "settings": {"color": 0xFF00_00FFu32, "width": 100, "height": 100}}));
+    json["sources"][1]["settings"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"name": "Carré", "source_uuid": carre, "id": 1, "visible": true, "locked": false}));
+    json["sources"][0]["settings"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"name": "B", "source_uuid": b, "id": 3, "visible": true, "locked": false}));
+    json["sources"][1]["filters"] = serde_json::json!([{"name": "Flou", "uuid": flou, "id": cb::ID,
+        "versioned_id": cb::ID, "enabled": true,
+        "settings": {"blur_algorithm": 1, "blur_type": 1, "radius": 10.0}}]);
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let video = crate::video::Video::new(None);
+    let gpu = video.is_some();
+    h.state_mut().video = video;
+    h.run_steps(3);
+    let px = |h: &Harness<'static, App>, x: usize, y: usize| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(crate::video::Video::OUTPUT).unwrap();
+        let i = (y * w as usize + x) * 4;
+        [img[i], img[i + 1], img[i + 2]]
+    };
+    let set = |h: &mut Harness<'static, App>, json: &str| {
+        let settings = obs_data::Data::from_json(json).unwrap();
+        h.state_mut().doc.as_mut().unwrap().edit_source_quiet(b, |s| {
+            s.filters[0].settings = settings;
+        });
+        h.state_mut().refresh();
+        h.run_steps(3);
+    };
+    const GRIS: [u8; 3] = [209, 209, 209];
+    // Bord du carré mêlé au fond ; centre rouge ; loin du bord, le fond.
+    // Le module floute des couleurs en alpha droit (bord assombri, comme
+    // dans OBS) : à x = 100, alpha 0,46 → (174, 156, 156) sur le gris.
+    let blurred = |p: [u8; 3]| p[0] > p[1] + 5 && (40..200).contains(&p[1]) && p[1] == p[2];
+    let red = |p: [u8; 3]| p[0] >= 250 && p[1] <= 6;
+    // Origine et centre posés au milieu de la cible (`video_tick`).
+    let origin = |h: &Harness<'static, App>| {
+        let l = h.state().loaded.as_ref().unwrap();
+        let f = &l.source(b).unwrap().filters[0];
+        (f.settings.get_double("pixelate_origin_x"), f.settings.get_double("center_y"))
+    };
+    assert_eq!(origin(&h), (960.0, 540.0));
+    if gpu {
+        assert!(red(px(&h, 50, 50)), "{:?}", px(&h, 50, 50));
+        assert!(blurred(px(&h, 100, 50)), "gaussien {:?}", px(&h, 100, 50));
+        assert_eq!(px(&h, 140, 50), GRIS);
+    }
+    // Boîte, Dual Kawase : bord mêlé aussi.
+    for (name, s) in [
+        ("boîte", r#"{"blur_algorithm": 2, "blur_type": 1, "radius": 10.0, "passes": 2}"#),
+        ("kawase", r#"{"blur_algorithm": 3, "kawase_passes": 10.0}"#),
+        ("tilt-shift", r#"{"blur_algorithm": 2, "blur_type": 5, "radius": 10.0, "tilt_shift_width": 0.1}"#),
+    ] {
+        set(&mut h, s);
+        if gpu {
+            assert!(red(px(&h, 50, 50)), "{name} {:?}", px(&h, 50, 50));
+            assert!(blurred(px(&h, 100, 50)), "{name} {:?}", px(&h, 100, 50));
+        }
+    }
+    // Pixellisation en carrés de 40 depuis le milieu (960, 540) : avec le
+    // `mod` du module, la case de x 120 à 160 lit le centre x = 100 (le
+    // bord), d'un bout à l'autre.
+    set(&mut h, r#"{"blur_algorithm": 4, "radius": 40.0, "pixelate_origin_x": 960.0, "pixelate_origin_y": 540.0}"#);
+    if gpu {
+        let (l, r) = (px(&h, 125, 40), px(&h, 155, 40));
+        assert_eq!(l, r);
+        assert!(blurred(l), "pixellisation {l:?}");
+    }
+    // Temporel : l'image tenue rejoint la cible.
+    set(&mut h, r#"{"blur_algorithm": 5}"#);
+    h.run_steps(4);
+    if gpu {
+        assert!(red(px(&h, 50, 50)), "temporel {:?}", px(&h, 50, 50));
+    }
+    // Masque de rognage (20 % de chaque côté) : au bord, la cible nette.
+    set(&mut h, r#"{"blur_algorithm": 1, "blur_type": 1, "radius": 10.0, "effect_mask": 1}"#);
+    if gpu {
+        assert_eq!(px(&h, 100, 50), GRIS);
+        assert!(red(px(&h, 99, 50)));
+    }
+    set(&mut h, r#"{"blur_algorithm": 1, "blur_type": 1, "radius": 10.0}"#);
+    // La paire de raccourcis vit sur la scène B.
+    let desc = |h: &Harness<'static, App>, n: &str| {
+        h.state().hotkeys.hotkeys().into_iter().find(|i| i.name == n).map(|i| i.description.to_string())
+    };
+    assert_eq!(desc(&h, "CompositeBlur.Enable").as_deref(), Some("Activer Flou"));
+    assert_eq!(desc(&h, "CompositeBlur.Disable").as_deref(), Some("Désactiver Flou"));
+    h.state()
+        .hk_queue
+        .lock()
+        .unwrap()
+        .push(crate::scene_hotkeys::Action::CompositeBlur { filter: flou.to_owned(), on: false });
+    h.run_steps(3);
+    assert!(!h.state().loaded.as_ref().unwrap().source(b).unwrap().filters[0].enabled);
+    if gpu {
+        assert_eq!(px(&h, 100, 50), GRIS);
+    }
+    // Renommé : descriptions reprises.
+    h.state_mut().doc.as_mut().unwrap().edit_source_quiet(b, |s| s.filters[0].name = "Doux".into());
+    h.state_mut().refresh();
+    h.run_steps(2);
+    assert_eq!(desc(&h, "CompositeBlur.Enable").as_deref(), Some("Activer Doux"));
+}
+
 /// « Source Clone » dans l'application : la cible (hors de toute scène)
 /// est dessinée à l'écran et suit ses changements, réduite par le tampon
 /// vidéo, suivie après un renommage ; elle est montrée avec le clone et

@@ -1004,6 +1004,9 @@ impl App {
                 }
                 crate::scene_hotkeys::Action::TransitionTable(on) => self.set_transition_table_enabled(on),
                 crate::scene_hotkeys::Action::Dsk { keyer, op } => self.dsk_hotkey(keyer, op),
+                crate::scene_hotkeys::Action::CompositeBlur { filter, on } => {
+                    changed |= self.composite_blur_hotkey(&filter, on);
+                }
             }
         }
         if changed {

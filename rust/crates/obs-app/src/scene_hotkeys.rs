@@ -70,6 +70,9 @@ pub(crate) enum Action {
     /// Raccourci d'un filtre « Freeze » (`freeze_enable_hotkey`,
     /// `freeze_disable_hotkey`, `freeze_screenshot_hotkey`).
     Freeze { filter: String, op: FreezeOp },
+    /// Paire d'un filtre « Composite Blur » (`composite_blur_enable_hotkey`,
+    /// `_disable_hotkey`).
+    CompositeBlur { filter: String, on: bool },
 }
 
 /// Raccourcis du filtre « Freeze ».
@@ -132,8 +135,9 @@ impl SourceHotkeys {
         self.ids.retain(|&i| i != obs_hotkey::INVALID_HOTKEY_ID);
     }
 
-    /// Filtres « Freeze » de la source (uuid, activé).
-    pub fn sync_freezes(&mut self, list: &[(String, bool)]) {
+    /// Filtres « Freeze » et « Composite Blur » de la source (uuid, activé,
+    /// nom d'un Composite Blur).
+    pub fn sync_freezes(&mut self, list: &[FilterToggle]) {
         let before: Vec<HotkeyId> = self.freezes.iter().flat_map(|f| f.ids(&self.hotkeys)).collect();
         sync_freeze_hotkeys(&self.hotkeys, &self.queue, self.ctx, &mut self.freezes, list);
         self.ids.retain(|i| !before.contains(i));
@@ -369,13 +373,26 @@ const FREEZE_ENABLE: &str = "Activer le gel";
 const FREEZE_DISABLE: &str = "Désactiver le gel";
 const FREEZE_SCREENSHOT: &str = "Capture d'écran du filtre de gel";
 
+/// `CompositeBlurFilter.Enable`, `.Disable` suivis du nom du filtre.
+fn blur_descriptions(name: &str) -> [String; 2] {
+    [format!("Activer {name}"), format!("Désactiver {name}")]
+}
+
+/// Filtre dont les raccourcis vivent sur sa source : uuid, activé, et pour
+/// un « Composite Blur » son nom (`None` : « Freeze »).
+pub(crate) type FilterToggle = (String, bool, Option<String>);
+
 /// Raccourcis d'un filtre « Freeze », inscrits sur sa source
 /// (`freeze_tick`) : la paire « Freeze.Enable » / « Freeze.Disable », et
-/// « Freeze.Screenshot ».
+/// « Freeze.Screenshot » ; ou d'un filtre « Composite Blur »
+/// (`composite_blur_video_tick`) : la paire « CompositeBlur.Enable » /
+/// « CompositeBlur.Disable », décrite avec le nom du filtre.
 struct FreezeHotkeys {
     filter: String,
     pair: PairId,
     shot: HotkeyId,
+    /// Nom d'un « Composite Blur » (descriptions de sa paire).
+    blur: Option<String>,
     /// `obs_source_enabled` du filtre vu par le fil des raccourcis.
     enabled: Arc<AtomicBool>,
 }
@@ -383,7 +400,9 @@ struct FreezeHotkeys {
 impl FreezeHotkeys {
     fn ids(&self, hk: &Hotkeys) -> Vec<HotkeyId> {
         let mut v = hk.pair(self.pair).map(|p| p.id.to_vec()).unwrap_or_default();
-        v.push(self.shot);
+        if self.shot != obs_hotkey::INVALID_HOTKEY_ID {
+            v.push(self.shot);
+        }
         v
     }
 }
@@ -395,22 +414,61 @@ fn sync_freeze_hotkeys(
     queue: &Queue,
     ctx: ContextId,
     freezes: &mut Vec<FreezeHotkeys>,
-    list: &[(String, bool)],
+    list: &[FilterToggle],
 ) {
     freezes.retain(|f| {
-        let keep = list.iter().any(|(u, _)| *u == f.filter);
+        let keep = list.iter().any(|(u, _, b)| *u == f.filter && b.is_some() == f.blur.is_some());
         if !keep {
             hk.unregister_pair(f.pair);
-            hk.unregister(f.shot);
+            if f.shot != obs_hotkey::INVALID_HOTKEY_ID {
+                hk.unregister(f.shot);
+            }
         }
         keep
     });
-    for (uuid, enabled) in list {
-        if let Some(f) = freezes.iter().find(|f| f.filter == *uuid) {
+    for (uuid, enabled, blur) in list {
+        if let Some(f) = freezes.iter_mut().find(|f| f.filter == *uuid) {
             f.enabled.store(*enabled, Ordering::SeqCst);
+            // `composite_blur_rename` : descriptions reprises du nom.
+            if let Some(name) = blur
+                && f.blur.as_ref() != Some(name)
+            {
+                let [a, b] = blur_descriptions(name);
+                hk.pair_set_descriptions(f.pair, [&a, &b]);
+                f.blur = Some(name.clone());
+            }
             continue;
         }
         let flag = Arc::new(AtomicBool::new(*enabled));
+        if let Some(name) = blur {
+            let f = |on: bool| -> PairFn {
+                let (q, flag, filter) = (queue.clone(), flag.clone(), uuid.clone());
+                Arc::new(move |_, _, pressed| {
+                    if !pressed || flag.load(Ordering::SeqCst) == on {
+                        return false;
+                    }
+                    push(&q, Action::CompositeBlur { filter: filter.clone(), on });
+                    true
+                })
+            };
+            let [a, b] = blur_descriptions(name);
+            let pair = hk.register_pair(
+                Some(ctx),
+                RegistererType::Source,
+                None,
+                ["CompositeBlur.Enable", "CompositeBlur.Disable"],
+                [&a, &b],
+                [f(true), f(false)],
+            );
+            freezes.push(FreezeHotkeys {
+                filter: uuid.clone(),
+                pair,
+                shot: obs_hotkey::INVALID_HOTKEY_ID,
+                blur: Some(name.clone()),
+                enabled: flag,
+            });
+            continue;
+        }
         let f = |on: bool| -> PairFn {
             let (q, flag, filter) = (queue.clone(), flag.clone(), uuid.clone());
             Arc::new(move |_, _, pressed| {
@@ -441,7 +499,7 @@ fn sync_freeze_hotkeys(
         };
         let shot =
             hk.register(Some(ctx), RegistererType::Source, None, "Freeze.Screenshot", FREEZE_SCREENSHOT, shot_fn);
-        freezes.push(FreezeHotkeys { filter: uuid.clone(), pair, shot, enabled: flag });
+        freezes.push(FreezeHotkeys { filter: uuid.clone(), pair, shot, blur: None, enabled: flag });
     }
 }
 
@@ -615,8 +673,8 @@ impl SceneHotkeys {
         sync_move_hotkeys(&self.hotkeys, &self.queue, self.ctx, &mut self.moves, list);
     }
 
-    /// Filtres « Freeze » de la scène (uuid, activé).
-    pub fn sync_freezes(&mut self, list: &[(String, bool)]) {
+    /// Filtres « Freeze » et « Composite Blur » de la scène.
+    pub fn sync_freezes(&mut self, list: &[FilterToggle]) {
         sync_freeze_hotkeys(&self.hotkeys, &self.queue, self.ctx, &mut self.freezes, list);
     }
 

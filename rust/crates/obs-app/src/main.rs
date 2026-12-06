@@ -33,6 +33,7 @@ mod caption_sei;
 mod captions;
 mod chat;
 mod collab;
+mod composite_blur;
 mod context_bar;
 mod dashboard;
 mod doc;
@@ -1207,7 +1208,9 @@ impl App {
         // inscrit ses raccourcis sur elle).
         let moves = |s: &obs_scene::Source| {
             !matches!(s.id.as_str(), "scene" | "group")
-                && s.filters.iter().any(|f| move_filter::is_ported(&f.id) || f.id == freeze_filter::ID)
+                && s.filters
+                    .iter()
+                    .any(|f| move_filter::is_ported(&f.id) || f.id == freeze_filter::ID || f.id == composite_blur::ID)
         };
         let shows: Vec<&obs_scene::Source> = l
             .sources
@@ -1698,6 +1701,7 @@ impl eframe::App for App {
         self.follow_clone_audio();
         self.transition_table_tick();
         self.downstream_keyer_tick();
+        self.composite_blur_tick();
         let decay = self.profile.as_ref().map_or(DECAY_FAST, |p| p.meter_decay);
         self.follow_program_mix();
         self.audio_activity();

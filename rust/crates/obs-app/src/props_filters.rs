@@ -174,6 +174,15 @@ const FREEZE: FilterType = FilterType {
     obsolete: false,
 };
 
+/// « Composite Blur » de FiniteSingularity (`composite_blur.rs`).
+const COMPOSITE_BLUR: FilterType = FilterType {
+    id: crate::composite_blur::ID,
+    versioned: crate::composite_blur::ID,
+    name: crate::composite_blur::NAME,
+    flags: VIDEO,
+    obsolete: false,
+};
+
 /// Filtres d'autres modules qu'une collection peut contenir : reconnus
 /// pour leur nom et leur liste (le filtre shader est rendu et réglable).
 const OTHERS: &[FilterType] = &[
@@ -188,6 +197,7 @@ const OTHERS: &[FilterType] = &[
     MOVE_AUDIO_ACTION,
     MOVE_DIRECTSHOW,
     FREEZE,
+    COMPOSITE_BLUR,
     FilterType {
         id: "vst_filter",
         versioned: "vst_filter",
@@ -343,7 +353,7 @@ pub fn source_accepts(source: u32, filter: u32) -> bool {
 pub fn addable(async_list: bool, source: u32) -> Vec<&'static FilterType> {
     let mut v: Vec<&FilterType> = TYPES
         .iter()
-        .chain([&SHADER, &MOVE_OVERRIDE])
+        .chain([&SHADER, &MOVE_OVERRIDE, &FREEZE, &COMPOSITE_BLUR])
         .chain(script_filters())
         .filter(|t| !t.obsolete && compatible(async_list, source, t.flags))
         .collect();
@@ -511,6 +521,7 @@ pub fn defaults(versioned: &str, s: &mut Data) -> bool {
         crate::move_filter::SWAP_ID => crate::move_filter::swap_defaults(s),
         crate::move_filter::DIRECTSHOW_ID => crate::move_filter::directshow_defaults(s),
         crate::freeze_filter::ID => crate::freeze_filter::defaults(s),
+        crate::composite_blur::ID => crate::composite_blur::defaults(s),
         _ => return false,
     }
     true
@@ -590,6 +601,9 @@ pub fn properties(versioned: &str, s: &Data, ctx: &Ctx) -> Option<Properties> {
     }
     if versioned == crate::freeze_filter::ID {
         return Some(crate::freeze_filter::properties());
+    }
+    if versioned == crate::composite_blur::ID {
+        return Some(crate::composite_blur::properties(&ctx.sources));
     }
     if versioned == crate::move_filter::DIRECTSHOW_ID {
         return Some(crate::move_filter::directshow_properties(ctx.move_directshow.clone()));
@@ -945,6 +959,8 @@ mod tests {
         let names: Vec<&str> = addable(false, img).iter().map(|t| t.name).collect();
         assert_eq!(names.first(), Some(&"Accentuer"));
         assert!(names.contains(&"Incrustation par chrominance (Chroma Key)"));
+        // Filtres des modules réécrits : Freeze, Composite Blur.
+        assert!(names.contains(&"Freeze") && names.contains(&"Composite Blur"));
         assert!(!names.contains(&"Gain") && !names.contains(&"Retard vidéo (asynchrone)"));
         let mut sorted = names.clone();
         sorted.sort();

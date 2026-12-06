@@ -324,10 +324,21 @@ impl App {
     /// et l'état activé que voient leurs paires.
     pub(crate) fn freeze_hotkeys(&mut self) {
         let Ok(l) = &self.loaded else { return };
-        let list = |uuid: &str| -> Vec<(String, bool)> {
+        // Et les filtres « Composite Blur » : leur paire vit aussi sur la
+        // source.
+        let list = |uuid: &str| -> Vec<crate::scene_hotkeys::FilterToggle> {
             l.source(uuid)
                 .or_else(|| l.globals.iter().map(|(_, g)| g).find(|g| g.uuid == uuid))
-                .map(|s| s.filters.iter().filter(|f| f.id == ID).map(|f| (f.uuid.clone(), f.enabled)).collect())
+                .map(|s| {
+                    s.filters
+                        .iter()
+                        .filter_map(|f| match f.id.as_str() {
+                            ID => Some((f.uuid.clone(), f.enabled, None)),
+                            crate::composite_blur::ID => Some((f.uuid.clone(), f.enabled, Some(f.name.clone()))),
+                            _ => None,
+                        })
+                        .collect()
+                })
                 .unwrap_or_default()
         };
         for h in &mut self.scene_hk {
