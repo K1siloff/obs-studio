@@ -430,6 +430,47 @@ macro_rules! vec_fields {
 vec_fields!(LVec3, x, y, z);
 vec_fields!(LVec4, x, y, z, w);
 
+/// `struct matrix4` : ses lignes `x`, `y`, `z`, `t` sont des `vec4` du
+/// script ; `m.x` rend la ligne elle-même (le pointeur de SWIG), qu'un
+/// `vec4_set(m.x, …)` change donc dans la matrice.
+#[derive(Clone, Debug)]
+pub struct LMat4 {
+    rows: [AnyUserData; 4],
+}
+
+impl LMat4 {
+    /// `new_matrix4` de SWIG : tout à zéro.
+    pub(crate) fn new(l: &Lua) -> Result<Self> {
+        let r = || l.create_userdata(LVec4::default());
+        Ok(Self { rows: [r()?, r()?, r()?, r()?] })
+    }
+
+    pub(crate) fn get(&self) -> M4 {
+        self.rows.each_ref().map(|r| r.borrow::<LVec4>().map(|v| [v.x, v.y, v.z, v.w]).unwrap_or_default())
+    }
+
+    pub(crate) fn set(&self, m: &M4) {
+        for (r, row) in self.rows.iter().zip(m) {
+            if let Ok(mut v) = r.borrow_mut::<LVec4>() {
+                (v.x, v.y, v.z, v.w) = (row[0], row[1], row[2], row[3]);
+            }
+        }
+    }
+}
+
+impl UserData for LMat4 {
+    fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
+        for (i, name) in ["x", "y", "z", "t"].into_iter().enumerate() {
+            f.add_field_method_get(name, move |_, m| Ok(m.rows[i].clone()));
+            f.add_field_method_set(name, move |_, m, v: AnyUserData| {
+                let src = *v.borrow::<LVec4>()?;
+                *m.rows[i].borrow_mut::<LVec4>()? = src;
+                Ok(())
+            });
+        }
+    }
+}
+
 /// `gs_image_file_ex_t`
 #[derive(Default)]
 pub struct LImage {
@@ -458,12 +499,68 @@ impl UserData for LImage {
 
 // ------------------------------------------------------------ dessins
 
-type M4 = [[f32; 4]; 4];
+pub(crate) type M4 = [[f32; 4]; 4];
 const IDENT: M4 = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
 
 fn row_mul(r: [f32; 4], m: &M4) -> [f32; 4] {
     let c = |j: usize| r[0] * m[0][j] + r[1] * m[1][j] + r[2] * m[2][j] + r[3] * m[3][j];
     [c(0), c(1), c(2), c(3)]
+}
+
+/// `matrix4_mul`
+fn mul_4x4(m1: &M4, m2: &M4) -> M4 {
+    [row_mul(m1[0], m2), row_mul(m1[1], m2), row_mul(m1[2], m2), row_mul(m1[3], m2)]
+}
+
+fn transpose(m: &M4) -> M4 {
+    std::array::from_fn(|i| std::array::from_fn(|j| m[j][i]))
+}
+
+/// `get_3x3_submatrix` : sans la ligne `i` ni la colonne `j`.
+fn submatrix(m: &M4, i: usize, j: usize) -> [f32; 9] {
+    let mut d = [0.0; 9];
+    let mut k = 0;
+    for (ti, row) in m.iter().enumerate() {
+        for (tj, v) in row.iter().enumerate() {
+            if ti != i && tj != j {
+                d[k] = *v;
+                k += 1;
+            }
+        }
+    }
+    d
+}
+
+/// `get_3x3_determinant`
+fn det3(m: &[f32; 9]) -> f32 {
+    (m[0] * ((m[4] * m[8]) - (m[7] * m[5]))) - (m[1] * ((m[3] * m[8]) - (m[6] * m[5])))
+        + (m[2] * ((m[3] * m[7]) - (m[6] * m[4])))
+}
+
+/// `matrix4_determinant`
+fn determinant(m: &M4) -> f32 {
+    let mut result = 0.0f32;
+    let mut sign = 1.0f32;
+    for n in 0..4 {
+        result += m[0][n] * det3(&submatrix(m, 0, n)) * sign;
+        sign = -sign;
+    }
+    result
+}
+
+/// `matrix4_inv` : `None` si le déterminant est presque nul.
+fn inverse(m: &M4) -> Option<M4> {
+    let det = determinant(m);
+    if det.abs() < 0.0005 {
+        return None;
+    }
+    // `dstv[j].ptr[i]` : cofacteur (i, j) divisé par le déterminant.
+    Some(std::array::from_fn(|j| {
+        std::array::from_fn(|i| {
+            let sign = 1 - ((i + j) % 2) as i32 * 2;
+            det3(&submatrix(m, i, j)) * sign as f32 / det
+        })
+    }))
 }
 
 /// `matrix4_mul_4x3_only`
@@ -485,6 +582,11 @@ fn scale_i(v: [f32; 3], m: &M4) -> M4 {
 /// `matrix4_rotate_aa_i` : quaternion de l'axe et de l'angle
 /// (`quat_from_axisang`, axe non normalisé) puis `matrix4_from_quat`.
 fn rotate_aa_i(x: f32, y: f32, z: f32, angle: f32, m: &M4) -> M4 {
+    mul_4x3(&axisang_matrix(x, y, z, angle), m)
+}
+
+/// `matrix4_from_axisang` : `quat_from_axisang` puis `matrix4_from_quat`.
+fn axisang_matrix(x: f32, y: f32, z: f32, angle: f32) -> M4 {
     let half = angle * 0.5;
     let s = half.sin();
     let q = [x * s, y * s, z * s, half.cos()];
@@ -493,13 +595,38 @@ fn rotate_aa_i(x: f32, y: f32, z: f32, angle: f32, m: &M4) -> M4 {
     let (xx, yy, zz) = (q[0] * q[0] * k, q[1] * q[1] * k, q[2] * q[2] * k);
     let (xy, xz, yz) = (q[0] * q[1] * k, q[0] * q[2] * k, q[1] * q[2] * k);
     let (wx, wy, wz) = (q[3] * q[0] * k, q[3] * q[1] * k, q[3] * q[2] * k);
-    let r = [
+    [
         [1.0 - (yy + zz), xy + wz, xz - wy, 0.0],
         [xy - wz, 1.0 - (xx + zz), yz + wx, 0.0],
         [xz + wy, yz - wx, 1.0 - (xx + yy), 0.0],
         [0.0, 0.0, 0.0, 1.0],
-    ];
-    mul_4x3(&r, m)
+    ]
+}
+
+/// Matrice d'un argument (`struct matrix4 *`).
+fn mat_arg(a: &A, i: usize) -> Result<Option<M4>> {
+    Ok(a.ud::<LMat4>(i, "struct matrix4 *")?.map(|m| m.get()))
+}
+
+/// Écrit `m` dans la matrice de l'argument `i` (rien pour `nil`).
+fn mat_out(a: &A, i: usize, m: &M4) -> Result<()> {
+    if let Some(d) = a.ud::<LMat4>(i, "struct matrix4 *")? {
+        d.set(m);
+    }
+    Ok(())
+}
+
+fn vec3_arg(a: &A, i: usize) -> Result<Option<[f32; 3]>> {
+    Ok(a.ud::<LVec3>(i, "struct vec3 *")?.map(|v| [v.x, v.y, v.z]))
+}
+
+/// Matrice de translation de `matrix4_translate3v` / `4v`.
+fn translation(t: [f32; 4]) -> M4 {
+    [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], t]
+}
+
+fn scaling(v: [f32; 3]) -> M4 {
+    [[v[0], 0.0, 0.0, 0.0], [0.0, v[1], 0.0, 0.0], [0.0, 0.0, v[2], 0.0], [0.0, 0.0, 0.0, 1.0]]
 }
 
 /// Partie plane de la matrice (projection orthographique : `z` n'a pas
@@ -1494,6 +1621,12 @@ pub fn gfx_fns(lua: &Lua, t: &Table) -> Result<()> {
         gfx(l).gfx.set_val(p, bytes);
         none()
     });
+    def!(lua, t, "gs_effect_set_matrix4", 2, |l, a| {
+        let (p, m) = (a.ud::<LParam>(0, PT_)?, mat_arg(a, 1)?);
+        let bytes = m.map(|m| m.iter().flatten().flat_map(|f| f.to_le_bytes()).collect());
+        gfx(l).gfx.set_val(p, bytes);
+        none()
+    });
     def!(lua, t, "gs_effect_set_color", 2, |l, a| {
         let (p, c) = (a.ud::<LParam>(0, PT_)?, a.n(1)? as u32);
         // `vec4_from_rgba` : octets R, V, B, A du plus faible au plus fort.
@@ -1754,6 +1887,119 @@ pub fn gfx_fns(lua: &Lua, t: &Table) -> Result<()> {
         let g = &mut gfx(l).gfx;
         let m = *g.top();
         *g.top() = rotate_aa_i(x, y, z, r, &m);
+        none()
+    });
+
+    def!(lua, t, "gs_matrix_transpose", 0, |l, a| {
+        let g = &mut gfx(l).gfx;
+        let m = *g.top();
+        *g.top() = transpose(&m);
+        none()
+    });
+    def!(lua, t, "gs_matrix_set", 1, |l, a| {
+        if let Some(m) = mat_arg(a, 0)? {
+            *gfx(l).gfx.top() = m;
+        }
+        none()
+    });
+    def!(lua, t, "gs_matrix_get", 1, |l, a| {
+        let m = *gfx(l).gfx.top();
+        mat_out(a, 0, &m)?;
+        none()
+    });
+    def!(lua, t, "gs_matrix_mul", 1, |l, a| {
+        if let Some(m) = mat_arg(a, 0)? {
+            let g = &mut gfx(l).gfx;
+            let top = *g.top();
+            *g.top() = mul_4x4(&m, &top);
+        }
+        none()
+    });
+
+    // `struct matrix4` (`graphics/matrix4.h`).
+    def!(lua, t, "matrix4", 0, |l, a| LMat4::new(l));
+    def!(lua, t, "matrix4_identity", 1, |l, a| {
+        mat_out(a, 0, &IDENT)?;
+        none()
+    });
+    def!(lua, t, "matrix4_copy", 2, |l, a| {
+        if let Some(m) = mat_arg(a, 1)? {
+            mat_out(a, 0, &m)?;
+        }
+        none()
+    });
+    def!(lua, t, "matrix4_mul", 3, |l, a| {
+        if let (Some(m1), Some(m2)) = (mat_arg(a, 1)?, mat_arg(a, 2)?) {
+            mat_out(a, 0, &mul_4x4(&m1, &m2))?;
+        }
+        none()
+    });
+    def!(lua, t, "matrix4_determinant", 1, |l, a| ok(mat_arg(a, 0)?.map_or(0.0, |m| determinant(&m)) as f64));
+    def!(lua, t, "matrix4_inv", 2, |l, a| {
+        let Some(m) = mat_arg(a, 1)? else { return no() };
+        match inverse(&m) {
+            Some(d) => {
+                mat_out(a, 0, &d)?;
+                ok(true)
+            }
+            None => ok(false),
+        }
+    });
+    def!(lua, t, "matrix4_transpose", 2, |l, a| {
+        if let Some(m) = mat_arg(a, 1)? {
+            mat_out(a, 0, &transpose(&m))?;
+        }
+        none()
+    });
+    def!(lua, t, "matrix4_translate3f", 5, |l, a| {
+        let v = [a.n(2)? as f32, a.n(3)? as f32, a.n(4)? as f32, 1.0];
+        if let Some(m) = mat_arg(a, 1)? {
+            mat_out(a, 0, &mul_4x4(&m, &translation(v)))?;
+        }
+        none()
+    });
+    def!(lua, t, "matrix4_translate3v", 3, |l, a| {
+        if let (Some(m), Some(v)) = (mat_arg(a, 1)?, vec3_arg(a, 2)?) {
+            mat_out(a, 0, &mul_4x4(&m, &translation([v[0], v[1], v[2], 1.0])))?;
+        }
+        none()
+    });
+    def!(lua, t, "matrix4_translate4v", 3, |l, a| {
+        if let (Some(m), Some(v)) = (mat_arg(a, 1)?, a.ud::<LVec4>(2, "struct vec4 *")?) {
+            mat_out(a, 0, &mul_4x4(&m, &translation([v.x, v.y, v.z, v.w])))?;
+        }
+        none()
+    });
+    def!(lua, t, "matrix4_rotate_aa4f", 6, |l, a| {
+        let r = axisang_matrix(a.n(2)? as f32, a.n(3)? as f32, a.n(4)? as f32, a.n(5)? as f32);
+        if let Some(m) = mat_arg(a, 1)? {
+            mat_out(a, 0, &mul_4x4(&m, &r))?;
+        }
+        none()
+    });
+    def!(lua, t, "matrix4_scale3f", 5, |l, a| {
+        let v = [a.n(2)? as f32, a.n(3)? as f32, a.n(4)? as f32];
+        if let Some(m) = mat_arg(a, 1)? {
+            mat_out(a, 0, &mul_4x4(&m, &scaling(v)))?;
+        }
+        none()
+    });
+    def!(lua, t, "matrix4_scale", 3, |l, a| {
+        if let (Some(m), Some(v)) = (mat_arg(a, 1)?, vec3_arg(a, 2)?) {
+            mat_out(a, 0, &mul_4x4(&m, &scaling(v)))?;
+        }
+        none()
+    });
+    def!(lua, t, "matrix4_translate3v_i", 3, |l, a| {
+        if let (Some(v), Some(m)) = (vec3_arg(a, 1)?, mat_arg(a, 2)?) {
+            mat_out(a, 0, &translate_i(v, &m))?;
+        }
+        none()
+    });
+    def!(lua, t, "matrix4_scale_i", 3, |l, a| {
+        if let (Some(v), Some(m)) = (vec3_arg(a, 1)?, mat_arg(a, 2)?) {
+            mat_out(a, 0, &scale_i(v, &m))?;
+        }
         none()
     });
 

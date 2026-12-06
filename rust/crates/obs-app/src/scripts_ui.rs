@@ -25,7 +25,14 @@ pub(crate) struct Dialog {
     /// Lien de la description ou d'un bouton URL à confirmer : titre,
     /// texte, adresse.
     pub confirm: Option<(String, String, String)>,
+    /// Onglet : 0 Scripts, 1 Paramètres Python.
+    pub tab: u8,
+    /// « Python est déjà chargé » à montrer (texte du message).
+    pub python_notice: Option<String>,
 }
+
+/// `PythonSettings.PythonInstallPath64bit`
+const PYTHON_PATH_LABEL: &str = "Chemin d'installation de Python (64 bits)";
 
 /// Propriétés du script choisi.
 pub(crate) struct View {
@@ -359,7 +366,7 @@ impl App {
             .map_or(0, |c| c.get_int("scripts-tool", "prevScriptRow"));
         let sorted = self.scripts_sorted();
         let selected = usize::try_from(row).ok().and_then(|r| sorted.get(r)).map(|s| s.0);
-        self.scripts_dialog = Some(Dialog { selected: None, view: None, confirm: None });
+        self.scripts_dialog = Some(Dialog { selected: None, view: None, confirm: None, tab: 0, python_notice: None });
         self.scripts_select(selected);
     }
 
@@ -393,6 +400,51 @@ impl App {
         }
         let d = crate::encoder_props::obs_bin_dir()?.join("../../data/obs-plugins/frontend-tools/scripts");
         d.exists().then_some(d)
+    }
+
+    /// `on_pythonPathBrowse_clicked`
+    fn scripts_python_browse(&mut self) {
+        let cur = self.python_path();
+        let mut dlg = rfd::FileDialog::new().set_title(PYTHON_PATH_LABEL);
+        if !cur.is_empty() {
+            dlg = dlg.set_directory(&cur);
+        }
+        let Some(dir) = dlg.pick_folder() else { return };
+        let new = dir.to_string_lossy().replace(char::from(92), "/");
+        self.scripts_python_path_chosen(&cur, &new);
+    }
+
+    /// Dossier de Python choisi : gardé dans `user.ini`, puis Python est
+    /// chargé (s'il ne l'est pas encore) et les scripts Python rechargés.
+    pub(crate) fn scripts_python_path_chosen(&mut self, cur: &str, new: &str) {
+        if new.is_empty() {
+            return;
+        }
+        if let Some(p) = user_ini(self)
+            && let Ok(mut c) = Config::open(&p, OpenType::Always)
+        {
+            c.set_string("Python", crate::scripting_python::CONFIG_KEY, new);
+            let _ = c.save();
+        }
+        if let Some(v) = crate::scripting_python::version() {
+            if cur != new
+                && let Some(d) = self.scripts_dialog.as_mut()
+            {
+                d.python_notice = Some(format!(
+                    "Une copie de Python {v} est déjà chargée. Pour charger la version de Python nouvellement sélectionnée, veuillez redémarrer OBS."
+                ));
+            }
+            return;
+        }
+        if !crate::scripting_python::load(new) {
+            return;
+        }
+        let python: Vec<u64> = self.scripts.list.iter().filter(|s| s.python).map(|s| s.uid).collect();
+        for uid in python {
+            self.script_reload(uid);
+        }
+        let selected = self.scripts_dialog.as_ref().and_then(|d| d.selected);
+        self.scripts_select(selected);
     }
 
     /// `on_addScripts_clicked`
@@ -491,6 +543,12 @@ impl App {
             .map(|s| s.desc.clone())
             .unwrap_or_default();
         let settings = selected.and_then(|u| self.scripts.list.iter().find(|s| s.uid == u)).map(|s| s.settings_data());
+        let python_path = self.python_path();
+        // `updatePythonVersionLabel`
+        let python_version = match crate::scripting_python::version() {
+            Some(v) => format!("Version de Python chargée : {v}"),
+            None => "Python n'est pas chargé actuellement".to_owned(),
+        };
         let mut open = true;
         let mut action: Option<&str> = None;
         let mut pick: Option<Option<u64>> = None;
@@ -517,6 +575,29 @@ impl App {
                         });
                     });
                 egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut d.tab, 0, "Scripts");
+                        ui.selectable_value(&mut d.tab, 1, "Paramètres Python");
+                    });
+                    ui.separator();
+                    if d.tab == 1 {
+                        ui.label(RichText::new(PYTHON_PATH_LABEL).color(TITLE()));
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            let mut p = python_path.clone();
+                            ui.add(
+                                egui::TextEdit::singleline(&mut p)
+                                    .interactive(false)
+                                    .desired_width((ui.available_width() - 110.0).max(200.0)),
+                            );
+                            if ui.button("Parcourir").on_hover_text("Parcourir le chemin Python").clicked() {
+                                action = Some("python-browse");
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(&python_version).color(PARAGRAPH()));
+                        return;
+                    }
                     let h = ui.available_height();
                     let left_w = 520.0;
                     ui.horizontal_top(|ui| {
@@ -692,6 +773,22 @@ impl App {
                 }
             }
         }
+        if let Some(msg) = d.python_notice.clone() {
+            let mut done = false;
+            egui::Modal::new(egui::Id::unique("scripts-python-charge")).show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.label(RichText::new("Python est déjà chargé").color(TITLE()).strong());
+                ui.add_space(6.0);
+                ui.label(&msg);
+                ui.add_space(10.0);
+                if ui.button("OK").clicked() {
+                    done = true;
+                }
+            });
+            if done {
+                d.python_notice = None;
+            }
+        }
         if let Some(l) = link
             && http_url(&l)
         {
@@ -718,6 +815,7 @@ impl App {
             Some("reload") => self.scripts_reload_clicked(),
             Some("defaults") => self.scripts_defaults_clicked(),
             Some("log") => self.scripts_log_open = true,
+            Some("python-browse") => self.scripts_python_browse(),
             Some("edit") => {
                 if let Some(s) = self
                     .scripts_dialog

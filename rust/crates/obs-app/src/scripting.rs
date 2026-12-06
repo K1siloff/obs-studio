@@ -29,7 +29,7 @@ pub const MODULE: &str = "scripts-tool";
 /// `SCRIPT_DIR` d'OBS sous Windows (modules C des scripts).
 const SCRIPT_DIR: &str = "../../data/obs-scripting/64bit";
 /// `obs_scripting_supported_formats`
-pub const FORMATS: &[&str] = &["lua"];
+pub const FORMATS: &[&str] = &["lua", "py"];
 
 /// Un script (`struct obs_lua_script`).
 pub(crate) struct Script {
@@ -40,6 +40,9 @@ pub(crate) struct Script {
     pub dir: String,
     pub settings: Rc<RefCell<Node>>,
     pub desc: String,
+    /// Script Python (`OBS_SCRIPT_LANG_PYTHON`) : son état Lua est caché
+    /// sous `obspython`.
+    pub python: bool,
     /// Chargé : son état Lua.
     pub lua: Option<Lua>,
     f_props: Option<Function>,
@@ -139,6 +142,8 @@ pub(crate) struct Scripts {
     pub frame_refs: std::collections::HashMap<String, Vec<String>>,
     /// Propriétés de la source de script montrée dans sa fenêtre.
     pub source_props: Option<(String, LProps)>,
+    /// Chargement de Python déjà tenté au démarrage.
+    pub python_tried: bool,
 }
 
 impl Default for Scripts {
@@ -160,6 +165,7 @@ impl Default for Scripts {
             loading_sources: false,
             frame_refs: std::collections::HashMap::new(),
             source_props: None,
+            python_tried: false,
         }
     }
 }
@@ -214,7 +220,85 @@ fn read_utf8(path: &str) -> Option<Vec<u8>> {
     Some(b)
 }
 
+/// Départ d'un script chargé (`load_lua_script` / `load_python_script`) :
+/// `script_defaults`, `script_description`, `script_tick` retenu, puis
+/// `script_load`. Rend les fonctions gardées et la description.
+fn script_start(l: &Lua, settings: &LData, python: bool) -> ([Option<Function>; 4], String) {
+    let warn = |m: String| sl::log_from(l, sl::LOG_WARNING, &m);
+    let g = l.globals();
+    let func = |n: &str| match g.get::<Value>(n) {
+        Ok(Value::Function(f)) => Some(f),
+        _ => None,
+    };
+    let mut funcs = [func("script_properties"), func("script_update"), func("script_save"), None];
+    if let Some(f) = func("script_defaults")
+        && let Err(e) = f.call::<()>(settings.clone())
+    {
+        warn(format!("Error calling script_defaults: {}", sl::error_text(&e)));
+    }
+    let mut desc = String::new();
+    if let Some(f) = func("script_description") {
+        match f.call::<Value>(()) {
+            // `lua_tostring` : texte ou nombre ; Python : texte seulement
+            // (`PyUnicode_AsUTF8String`).
+            Ok(Value::String(s)) => desc = s.to_string_lossy(),
+            Ok(v @ (Value::Integer(_) | Value::Number(_))) if !python => {
+                desc = l.coerce_string(v).ok().flatten().map(|s| s.to_string_lossy()).unwrap_or_default()
+            }
+            Ok(_) => {}
+            Err(e) => warn(format!("Error calling script_defaults: {}", sl::error_text(&e))),
+        }
+    }
+    // Python retient `script_tick` avant `script_load`, Lua après.
+    if python {
+        funcs[3] = func("script_tick");
+    }
+    if let Some(f) = func("script_load")
+        && let Err(e) = f.call::<()>(settings.clone())
+    {
+        warn(format!("Error calling script_load: {}", sl::error_text(&e)));
+    }
+    if !python {
+        funcs[3] = func("script_tick");
+    }
+    (funcs, desc)
+}
+
 impl App {
+    /// Python chargé au démarrage si son dossier est réglé (`InitScripts`),
+    /// une seule fois.
+    pub(crate) fn python_autoload(&mut self) {
+        if self.scripts.python_tried || crate::scripting_python::loaded() {
+            return;
+        }
+        self.scripts.python_tried = true;
+        let path = self.python_path();
+        if !path.is_empty() {
+            crate::scripting_python::load(&path);
+        }
+    }
+
+    /// Appels venus des autres fils Python, servis avec l'état d'un script
+    /// Python chargé.
+    pub(crate) fn python_serve_threads(&mut self) {
+        let Some(lua) = self.scripts.list.iter().find(|s| s.python && s.lua.is_some()).and_then(|s| s.lua.clone())
+        else {
+            return;
+        };
+        for p in crate::scripting_python::take_pending() {
+            self.in_scope(&lua, |l| p.answer(Some(l)));
+        }
+    }
+
+    /// `[Python] Path64bit` de `user.ini`.
+    pub(crate) fn python_path(&self) -> String {
+        self.dir
+            .as_ref()
+            .and_then(|d| obs_config::Config::open(d.join("user.ini"), obs_config::OpenType::Existing).ok())
+            .and_then(|c| c.get_string("Python", crate::scripting_python::CONFIG_KEY).map(str::to_owned))
+            .unwrap_or_default()
+    }
+
     // ------------------------------------------------------------ portée
 
     /// Appel dans un script : l'hôte est branché le temps de l'appel ;
@@ -429,10 +513,11 @@ impl App {
     /// `obs_script_create`
     pub(crate) fn script_create(&mut self, path: &str, settings: Option<&Data>) -> Option<Script> {
         let ext = path.rfind('.').map(|i| &path[i + 1..]);
-        if ext != Some("lua") {
+        if ext != Some("lua") && ext != Some("py") {
             log::warn!("Unsupported/unknown script type: {path}");
             return None;
         }
+        let python = ext == Some("py");
         let (file, dir) = match path.rfind('/') {
             Some(i) if !path.is_empty() => (path[i + 1..].to_owned(), path[..=i].to_owned()),
             _ => (path.to_owned(), String::new()),
@@ -450,6 +535,7 @@ impl App {
             dir,
             settings: Rc::new(RefCell::new(Node::Obj(data))),
             desc: String::new(),
+            python,
             lua: None,
             f_props: None,
             f_update: None,
@@ -461,26 +547,29 @@ impl App {
         Some(s)
     }
 
-    /// `obs_lua_script_load` : chargé, puis `script_update`.
+    /// `obs_lua_script_load` / `obs_python_script_load` : chargé, puis
+    /// `script_update` ; un script Python attend que Python soit chargé.
     fn script_load(&mut self, s: &mut Script) {
-        if s.lua.is_some() {
+        if s.lua.is_some() || (s.python && !crate::scripting_python::loaded()) {
             return;
         }
-        let Some((lua, funcs, desc)) = self.load_lua_script(s) else { return };
+        let loaded = if s.python { self.load_python_script(s) } else { self.load_lua_script(s) };
+        let Some((lua, funcs, desc)) = loaded else { return };
         s.lua = Some(lua);
         [s.f_props, s.f_update, s.f_save, s.f_tick] = funcs;
         s.desc = desc;
         s.tick_seq = sl::next_seq_pub();
-        log::info!("[obs-scripting]: Loaded lua script: {}", s.file);
+        log::info!("[obs-scripting]: Loaded {} script: {}", if s.python { "python" } else { "lua" }, s.file);
         self.script_update_with(s, None);
     }
 
-    /// `load_lua_script`
-    fn load_lua_script(&mut self, s: &Script) -> Option<(Lua, [Option<Function>; 4], String)> {
+    /// État Lua d'un script (`obslua` pas encore installé).
+    fn script_state(&self, s: &Script) -> Lua {
         let lua = obs_platform::lua::new_state();
         lua.set_app_data(St {
             uid: s.uid,
             file: s.file.clone(),
+            lang: if s.python { "Python" } else { "Lua" },
             cbs: Vec::new(),
             current: None,
             log: self.scripts.log.clone(),
@@ -490,6 +579,33 @@ impl App {
             sources: Vec::new(),
             gfx: Default::default(),
         });
+        lua
+    }
+
+    /// `load_python_script` : module importé dans Python, ses fonctions
+    /// `script_*` posées dans l'état Lua caché, puis le même départ qu'un
+    /// script Lua.
+    fn load_python_script(&mut self, s: &Script) -> Option<(Lua, [Option<Function>; 4], String)> {
+        let lua = self.script_state(s);
+        let (file, dir) = (s.file.clone(), s.dir.clone());
+        let settings = LData::shared(s.settings.clone());
+        let ok = self.in_scope(&lua, |l| {
+            if let Err(e) = sl::install(l) {
+                sl::log_from(l, sl::LOG_WARNING, &format!("Error executing startup script: {}", sl::error_text(&e)));
+                return None;
+            }
+            if !crate::scripting_python::load_module(l, &file, &dir) {
+                return None;
+            }
+            Some(script_start(l, &settings, true))
+        });
+        let (funcs, desc) = ok?;
+        Some((lua, funcs, desc))
+    }
+
+    /// `load_lua_script`
+    fn load_lua_script(&mut self, s: &Script) -> Option<(Lua, [Option<Function>; 4], String)> {
+        let lua = self.script_state(s);
         let (path, dir) = (s.path.clone(), s.dir.clone());
         let settings = LData::shared(s.settings.clone());
         let ok = self.in_scope(&lua, |l| {
@@ -537,35 +653,7 @@ impl App {
             if rets.len() == 1 && matches!(rets.front(), Some(Value::Boolean(false))) {
                 return None;
             }
-            let g = l.globals();
-            let func = |n: &str| match g.get::<Value>(n) {
-                Ok(Value::Function(f)) => Some(f),
-                _ => None,
-            };
-            let funcs = [func("script_properties"), func("script_update"), func("script_save"), None];
-            if let Some(f) = func("script_defaults")
-                && let Err(e) = f.call::<()>(settings.clone())
-            {
-                warn(format!("Error calling script_defaults: {}", sl::error_text(&e)));
-            }
-            let mut desc = String::new();
-            if let Some(f) = func("script_description") {
-                match f.call::<Value>(()) {
-                    // `lua_tostring` : texte ou nombre.
-                    Ok(Value::String(s)) => desc = s.to_string_lossy(),
-                    Ok(v @ (Value::Integer(_) | Value::Number(_))) => desc = l.coerce_string(v).ok().flatten().map(|s| s.to_string_lossy()).unwrap_or_default(),
-                    Ok(_) => {}
-                    Err(e) => warn(format!("Error calling script_defaults: {}", sl::error_text(&e))),
-                }
-            }
-            if let Some(f) = func("script_load")
-                && let Err(e) = f.call::<()>(settings.clone())
-            {
-                warn(format!("Error calling script_load: {}", sl::error_text(&e)));
-            }
-            let mut funcs = funcs;
-            funcs[3] = func("script_tick");
-            Some((funcs, desc))
+            Some(script_start(l, &settings, false))
         });
         let (funcs, desc) = ok?;
         Some((lua, funcs, desc))
@@ -590,7 +678,10 @@ impl App {
         let uid = s.uid;
         self.scripts.hk_queue.lock().unwrap_or_else(|e| e.into_inner()).retain(|e| e.0 != uid);
         drop(lua);
-        log::info!("[obs-scripting]: Unloaded lua script: {}", s.file);
+        if s.python {
+            crate::scripting_python::unloaded(uid);
+        }
+        log::info!("[obs-scripting]: Unloaded {} script: {}", if s.python { "python" } else { "lua" }, s.file);
     }
 
     /// `obs_script_reload` : déchargé, file vidée, rechargé.
@@ -608,6 +699,9 @@ impl App {
     /// `obs_script_destroy`
     fn script_destroy(&mut self, mut s: Script) {
         self.script_unload(&mut s);
+        if s.python {
+            crate::scripting_python::destroyed(s.uid);
+        }
     }
 
     /// `obs_lua_script_update`
@@ -777,6 +871,7 @@ impl App {
     /// `load_script_data` (avant les sources, `on_preload`), puis les
     /// rappels d'enregistrement avec `saving = false` (`on_load`).
     pub(crate) fn load_scripts(&mut self) {
+        self.python_autoload();
         let modules = self.doc.as_ref().and_then(|d| d.coll.data.get_obj("modules").cloned()).unwrap_or_default();
         let entries: Vec<(String, Data)> = modules
             .get_array(MODULE)
@@ -913,6 +1008,7 @@ impl App {
     /// À chaque image : raccourcis, signaux et événements, `script_tick`,
     /// rappels d'image et minuteurs (`lua_tick`).
     pub(crate) fn scripts_tick(&mut self, ctx: &eframe::egui::Context) {
+        self.python_serve_threads();
         if self.scripts.list.iter().all(|s| s.lua.is_none()) {
             self.scripts.watch = None;
             self.scripts.last_tick = None;

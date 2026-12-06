@@ -6552,3 +6552,268 @@ fn script_pause_d_obs_et_fenetre() {
     let ini = obs_config::Config::open(dir.join("user.ini"), obs_config::OpenType::Existing).unwrap();
     assert_eq!(ini.get_int("scripts-tool", "prevScriptRow"), 0);
 }
+
+/// Dossier d'un Python que charge OBS (3.6 à 3.12) : `OBS_RS_TEST_PYTHON`,
+/// sinon l'installation par utilisateur de python.org.
+fn test_python_dir() -> Option<String> {
+    let has_dll = |d: &Path| (6..=12).any(|m| d.join(format!("python3{m}.dll")).exists());
+    if let Ok(d) = std::env::var("OBS_RS_TEST_PYTHON")
+        && has_dll(Path::new(&d))
+    {
+        return Some(d);
+    }
+    let base = PathBuf::from(std::env::var("LOCALAPPDATA").ok()?).join("Programs").join("Python");
+    (6..=12).rev().map(|m| base.join(format!("Python3{m}"))).find(|d| has_dll(d)).map(|d| d.to_string_lossy().into())
+}
+
+const PYTHON_SCRIPT: &str = r#"import sys
+import threading
+import obspython as obs
+
+compteur = 0
+
+def script_description():
+    return "<b>Script Python</b> d'essai"
+
+def script_defaults(settings):
+    obs.obs_data_set_default_int(settings, "n", 5)
+
+def script_properties():
+    props = obs.obs_properties_create()
+    obs.obs_properties_add_int(props, "n", "Nombre", 0, 100, 1)
+    obs.obs_properties_add_button(props, "bouton", "Appuyer", appui)
+    return props
+
+def appui(props, prop):
+    print("bouton appuyé")
+    return True
+
+def tic():
+    global compteur
+    compteur += 1
+    if compteur == 2:
+        obs.timer_remove(tic)
+        print("minuteur retiré après", compteur)
+
+def boum():
+    obs.remove_current_callback()
+    raise ValueError("exprès")
+
+def travail():
+    s = obs.obs_frontend_get_current_scene()
+    print("fil :", obs.obs_source_get_name(s))
+    obs.obs_source_release(s)
+
+def script_load(settings):
+    print("chargé, n =", obs.obs_data_get_int(settings, "n"))
+    print("dossier :", script_path() == __script_dir__, script_path().endswith("/"))
+    noms = obs.obs_frontend_get_scene_names()
+    print("scènes :", type(noms).__name__, ", ".join(noms))
+    a = obs.obs_frontend_get_current_scene()
+    b = obs.obs_frontend_get_current_scene()
+    print("même scène :", a == b, obs.obs_source_get_name(a))
+    obs.obs_source_release(a)
+    obs.obs_source_release(b)
+    v = obs.vec2()
+    v.x = 1.5
+    v.y = 2
+    print("vec2 :", v.x, type(v.y).__name__)
+    d = obs.obs_data_create()
+    obs.obs_data_set_double(d, "r", 2.0)
+    print("double :", obs.obs_data_get_double(d, "r"))
+    obs.obs_data_release(d)
+    print("constantes :", obs.LOG_WARNING, obs.OBS_FRONTEND_EVENT_SCENE_CHANGED, obs.OBS_INVALID_HOTKEY_ID)
+    print("pas de sources Python :", hasattr(obs, "obs_register_source"))
+    obs.script_log(obs.LOG_WARNING, "avertissement\nsur deux lignes")
+    sys.stdout.write("morceau ")
+    print("final")
+    try:
+        obs.obs_data_get_int(42, "x")
+    except TypeError as e:
+        print("TypeError :", e)
+    obs.timer_add(tic, 1)
+    obs.timer_add(boum, 1)
+    threading.Thread(target=travail).start()
+
+def script_update(settings):
+    print("mise à jour, n =", obs.obs_data_get_int(settings, "n"))
+
+def script_unload():
+    print("déchargé")
+"#;
+
+#[test]
+fn script_python_obspython() {
+    let Some(py) = test_python_dir() else {
+        eprintln!("Python 3.6 à 3.12 introuvable : essai sauté");
+        return;
+    };
+    assert!(crate::scripting_python::load(&py), "Python chargé depuis son dossier");
+    assert!(crate::scripting_python::version().is_some_and(|v| v.starts_with("3.")));
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let path = own_script(&dir, "essai_python.py", PYTHON_SCRIPT);
+    let uid = h.state_mut().script_add(&path).expect("script Python chargé");
+    let log = script_log(&h);
+    let s = h.state().scripts.list.iter().find(|s| s.uid == uid).unwrap();
+    assert_eq!(s.desc, "<b>Script Python</b> d'essai");
+    assert!(s.python);
+    for want in [
+        "[essai_python.py] chargé, n = 5",
+        "[essai_python.py] dossier : True True",
+        "[essai_python.py] scènes : list A, B, C",
+        "[essai_python.py] même scène : True A",
+        "[essai_python.py] vec2 : 1.5 float",
+        "[essai_python.py] double : 2.0",
+        "[essai_python.py] constantes : 200 8 18446744073709551615",
+        "[essai_python.py] pas de sources Python : False",
+        "[essai_python.py] avertissement\n[essai_python.py] sur deux lignes",
+        "[essai_python.py] morceau final",
+        "[essai_python.py] TypeError : Error in obs_data_get_int (arg 1)",
+        "[essai_python.py] mise à jour, n = 5",
+    ] {
+        assert!(log.contains(want), "« {want} » manque :\n{log}");
+    }
+    // Propriétés et bouton (rappel Python, vrai : la vue se recharge).
+    let props = h.state_mut().script_properties(uid);
+    assert!(props.root.borrow().get("n").is_some() && props.root.borrow().get("bouton").is_some());
+    assert!(h.state_mut().script_button(uid, &props, "bouton"));
+    assert!(script_log(&h).contains("[essai_python.py] bouton appuyé"));
+    // Minuteurs : `tic` deux fois puis retiré, `boum` lève une fois.
+    for _ in 0..6 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        h.run_steps(1);
+    }
+    let log = script_log(&h);
+    assert!(log.contains("[essai_python.py] minuteur retiré après 2"), "{log}");
+    // Fil Python : servi par le fil d'OBS, sans script en cours.
+    assert!(log.contains("[Unknown Script] fil : A"), "{log}");
+    assert_eq!(log.matches("minuteur retiré").count(), 1, "{log}");
+    assert!(log.contains("[essai_python.py] Traceback (most recent call last):"), "{log}");
+    assert_eq!(log.matches("ValueError: exprès").count(), 1, "{log}");
+    assert!(h.state().scripts_log_open, "erreur : le journal du script s'ouvre");
+    // Rechargé : le module est relu (`PyImport_ReloadModule`).
+    h.state_mut().script_reload(uid);
+    assert_eq!(script_log(&h).matches("chargé, n = 5").count(), 2);
+    h.state_mut().script_remove(uid);
+    assert!(script_log(&h).contains("[essai_python.py] déchargé"));
+    // `url-text.py` d'OBS : l'adresse (un fichier, lu par urllib) remplit
+    // la source de texte choisie, au bouton « Refresh ».
+    std::fs::write(dir.join("texte.txt"), "Bonjour depuis Python").unwrap();
+    let before = script_log(&h).len();
+    let url = format!("file:///{}", dir.join("texte.txt").to_string_lossy().replace(char::from(92), "/"));
+    let uid = h.state_mut().script_add(&obs_script(&dir, "url-text.py")).expect("url-text.py chargé");
+    let mut d = obs_data::Data::new();
+    d.set_string("url", &url);
+    d.set_string("source", "Titre");
+    h.state_mut().script_update(uid, Some(&d));
+    let props = h.state_mut().script_properties(uid);
+    assert_eq!(props.root.borrow().get("source").unwrap().list_item_count(), 1, "une source de texte : Titre");
+    assert!(!h.state_mut().script_button(uid, &props, "button"));
+    assert_eq!(source_text(&h, "Titre"), "Bonjour depuis Python");
+    let after = script_log(&h)[before..].to_owned();
+    assert!(!after.contains("Traceback"), "{after}");
+    // Onglet « Paramètres Python » : version chargée ; un autre dossier
+    // est gardé mais demande de redémarrer.
+    h.state_mut().open_scripts();
+    h.run_steps(3);
+    h.get_by_label("Paramètres Python").click();
+    h.run_steps(2);
+    let v = crate::scripting_python::version().unwrap();
+    h.get_by_label(&format!("Version de Python chargée : {v}"));
+    h.state_mut().scripts_python_path_chosen(&py, "C:/Autre/Python");
+    h.run_steps(2);
+    h.get_by_label("Python est déjà chargé");
+    let ini = obs_config::Config::open(dir.join("user.ini"), obs_config::OpenType::Existing).unwrap();
+    assert_eq!(ini.get_string("Python", "Path64bit"), Some("C:/Autre/Python"));
+}
+
+/// Effet HLSL qui rend la couleur `mul(float4(1, 0, 0, 0), m)`.
+const MATRIX_EFFECT: &str = "uniform float4x4 ViewProj;
+uniform float4x4 m;
+struct VertData { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+VertData VSDefault(VertData v_in)
+{
+    VertData v_out;
+    v_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+    v_out.uv = v_in.uv;
+    return v_out;
+}
+float4 PSMat(VertData v_in) : TARGET
+{
+    return mul(float4(1.0, 0.0, 0.0, 0.0), m);
+}
+technique Draw { pass { vertex_shader = VSDefault(v_in); pixel_shader = PSMat(v_in); } }
+";
+
+#[test]
+fn script_matrix4_et_effet() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    h.state_mut().video = crate::video::Video::new(None);
+    std::fs::write(dir.join("mat.effect"), MATRIX_EFFECT).unwrap();
+    let file = dir.join("mat.effect").to_string_lossy().replace(char::from(92), "/");
+    let code = r#"obs = obslua
+bit = require("bit")
+local m = obs.matrix4()
+obs.matrix4_identity(m)
+obs.matrix4_scale3f(m, m, 2, 4, 8)
+obs.matrix4_translate3f(m, m, 1, 2, 3)
+print("t : " .. m.t.x .. " " .. m.t.y .. " " .. m.t.z .. " " .. m.t.w)
+print("det : " .. obs.matrix4_determinant(m))
+local inv = obs.matrix4()
+print("inverse : " .. tostring(obs.matrix4_inv(inv, m)) .. " " .. inv.x.x .. " " .. inv.t.x)
+local p = obs.matrix4()
+obs.matrix4_mul(p, m, inv)
+print("produit : " .. p.x.x .. " " .. p.y.y .. " " .. p.t.x .. " " .. p.t.w)
+local z = obs.matrix4()
+print("nulle : " .. tostring(obs.matrix4_inv(inv, z)))
+obs.vec4_set(z.y, 5, 6, 7, 8)
+local tr = obs.matrix4()
+obs.matrix4_transpose(tr, z)
+print("transposée : " .. tr.x.y .. " " .. tr.y.x)
+src = { id = "mat_lua", output_flags = bit.bor(obs.OBS_SOURCE_VIDEO, obs.OBS_SOURCE_CUSTOM_DRAW) }
+src.get_name = function() return "Matrice Lua" end
+src.create = function(settings, source)
+    local d = {}
+    obs.obs_enter_graphics()
+    d.effect = obs.gs_effect_create_from_file("FICHIER", nil)
+    obs.obs_leave_graphics()
+    d.m = obs.matrix4()
+    obs.vec4_set(d.m.x, 0.25, 0, 0, 0)
+    obs.vec4_set(d.m.y, 0.5, 0, 0, 0)
+    obs.vec4_set(d.m.z, 0.75, 0, 0, 0)
+    obs.vec4_set(d.m.t, 1, 0, 0, 0)
+    return d
+end
+src.get_width = function(d) return 16 end
+src.get_height = function(d) return 16 end
+src.video_render = function(d, effect)
+    obs.gs_matrix_push()
+    local saved = obs.matrix4()
+    obs.gs_matrix_get(saved)
+    obs.gs_matrix_set(saved)
+    obs.gs_effect_set_matrix4(obs.gs_effect_get_param_by_name(d.effect, "m"), d.m)
+    while obs.gs_effect_loop(d.effect, "Draw") do
+        obs.gs_draw_sprite(nil, 0, 16, 16)
+    end
+    obs.gs_matrix_pop()
+end
+obs.obs_register_source(src)
+"#
+    .replace("FICHIER", &file);
+    let path = own_script(&dir, "matrice.lua", &code);
+    h.state_mut().script_add(&path).expect("script chargé");
+    let log = script_log(&h);
+    for want in
+        ["t : 1 2 3 1", "det : 64", "inverse : true 0.5 -0.5", "produit : 1 1 0 1", "nulle : false", "transposée : 5 0"]
+    {
+        assert!(log.contains(want), "« {want} » manque :\n{log}");
+    }
+    let uuid = add_script_source(&mut h, "mat_lua", "Matrice");
+    let Some((w, _, rgba)) = h.state_mut().video.as_mut().and_then(|v| v.script_frame_rgba(&uuid)) else {
+        return;
+    };
+    // `mul(ligne, m)` lit la première colonne de chaque ligne de `m`.
+    assert!(near(rgba_at(&rgba, w, 8, 8), [64, 128, 191, 255]), "{:?}", rgba_at(&rgba, w, 8, 8));
+}

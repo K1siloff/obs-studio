@@ -102,6 +102,22 @@ impl ScriptLog {
         }
     }
 
+    /// `script_log_va` sans script : `[Unknown Script] message`.
+    pub fn add_unknown(&mut self, level: i32, msg: &str) {
+        let line = format!("[Unknown Script] {msg}");
+        match level {
+            l if l <= LOG_ERROR => log::error!("{line}"),
+            l if l <= LOG_WARNING => log::warn!("{line}"),
+            l if l <= LOG_INFO => log::info!("{line}"),
+            _ => log::debug!("{line}"),
+        }
+        self.text.push('\n');
+        self.text.push_str(&line);
+        if level <= LOG_WARNING {
+            self.popup = true;
+        }
+    }
+
     pub fn clear(&mut self) {
         self.text.clear();
     }
@@ -423,6 +439,8 @@ pub type HkQueue = Arc<Mutex<Vec<(u64, u64, bool)>>>;
 pub struct St {
     pub uid: u64,
     pub file: String,
+    /// « Lua » ou « Python » (`script->type` dans le journal).
+    pub lang: &'static str,
     /// Dossier du script (`script_path()`), avec `/`.
     /// Du plus ancien au plus récent ; la recherche part du plus récent
     /// (`first_callback` est la tête de liste en C).
@@ -493,12 +511,12 @@ pub fn call<R: mlua::FromLuaMulti>(
     match f.call::<R>(args) {
         Ok(r) => Some(r),
         Err(e) => {
-            let (log, file) = {
+            let (log, file, lang) = {
                 let s = st(lua);
-                (s.log.clone(), s.file.clone())
+                (s.log.clone(), s.file.clone(), s.lang)
             };
             log.borrow_mut().add(
-                "Lua",
+                lang,
                 &file,
                 LOG_WARNING,
                 &format!("Failed to call {what} for {display}: {}", error_text(&e)),
@@ -518,11 +536,11 @@ pub fn call_cb<R: mlua::FromLuaMulti>(lua: &Lua, id: u64, args: impl IntoLuaMult
 }
 
 pub fn log_from(lua: &Lua, level: i32, msg: &str) {
-    let (log, file) = {
+    let (log, file, lang) = {
         let s = st(lua);
-        (s.log.clone(), s.file.clone())
+        (s.log.clone(), s.file.clone(), s.lang)
     };
-    log.borrow_mut().add("Lua", &file, level, msg);
+    log.borrow_mut().add(lang, &file, level, msg);
 }
 
 // ------------------------------------------------------------ arguments
@@ -2050,6 +2068,19 @@ fn misc_fns(lua: &Lua, t: &Table) -> Result<()> {
         }
         if !rest.is_empty() {
             log_from(l, level, rest);
+        }
+        none()
+    });
+
+    // `blog` (`wrap_blog`) : le journal d'OBS, sans nom de script.
+    def!(lua, t, "blog", 2, |l, a| {
+        let level = a.i(0)? as i32;
+        let msg = a.s(1)?.unwrap_or_default();
+        match level {
+            l if l <= LOG_ERROR => log::error!("{msg}"),
+            l if l <= LOG_WARNING => log::warn!("{msg}"),
+            l if l <= LOG_INFO => log::info!("{msg}"),
+            _ => log::debug!("{msg}"),
         }
         none()
     });

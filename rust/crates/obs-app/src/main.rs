@@ -78,6 +78,7 @@ mod scene_switcher;
 mod scene_transition;
 mod scripting;
 mod scripting_lua;
+mod scripting_python;
 mod scripting_sources;
 mod scripts_ui;
 mod services;
