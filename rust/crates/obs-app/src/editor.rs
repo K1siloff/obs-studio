@@ -492,8 +492,17 @@ impl App {
 }
 
 /// Types que le moteur vidéo rend.
-const RENDERED: [&str; 8] =
-    ["color_source", "image_source", "text_gdiplus", "slideshow", "ffmpeg_source", "vlc_source", "scene", "group"];
+const RENDERED: [&str; 9] = [
+    "color_source",
+    "image_source",
+    "text_gdiplus",
+    "slideshow",
+    "ffmpeg_source",
+    "vlc_source",
+    "scene",
+    "group",
+    crate::source_clone::ID,
+];
 /// Sources sans image.
 const AUDIO_ONLY: [&str; 3] = ["wasapi_input_capture", "wasapi_output_capture", "wasapi_process_output_capture"];
 

@@ -31,6 +31,7 @@ pub fn source_icon(id: &str) -> &'static str {
         "ffmpeg_source" | "vlc_source" => icon::FILM_STRIP,
         "color_source" => icon::PALETTE,
         "text_gdiplus" | "text_ft2_source" => icon::TEXT_T,
+        crate::source_clone::ID => icon::COPY,
         _ => icon::SQUARE,
     }
 }

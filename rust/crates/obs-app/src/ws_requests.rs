@@ -196,6 +196,7 @@ pub fn output_flags(versioned: &str) -> u32 {
         "text_ft2_source" => VIDEO | CAP_OBSOLETE | CUSTOM_DRAW,
         "text_ft2_source_v2" => VIDEO | DEPRECATED | CUSTOM_DRAW,
         "browser_source" => VIDEO | AUDIO | CUSTOM_DRAW | INTERACTION | DO_NOT_DUPLICATE | SRGB,
+        crate::source_clone::ID => VIDEO | CUSTOM_DRAW | AUDIO,
         _ => 0,
     }
 }

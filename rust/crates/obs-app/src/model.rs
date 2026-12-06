@@ -484,6 +484,9 @@ pub fn has_audio(s: &Source) -> bool {
         // `obs_source_audio_active` : faux quand l'activation n'a pas de son.
         "dshow_input" => crate::dshow_source::audio_active(&s.uuid),
         "game_capture" | "window_capture" => s.settings.get_bool("capture_audio"),
+        // « Audio » de « Source Clone » ; la tranche n'apparaît que si la
+        // cible a du son (`App::clone_audio_target`).
+        crate::source_clone::ID => s.settings.get_bool("audio"),
         _ => false,
     }
 }
@@ -499,6 +502,7 @@ pub fn type_label(id: &str) -> &'static str {
         "browser_source" => "Navigateur",
         "image_source" => "Image",
         "slideshow" | "slideshow_v2" => "Diaporama",
+        crate::source_clone::ID => crate::source_clone::NAME,
         "dshow_input" => "Périphérique vidéo",
         "wasapi_input_capture" => "Entrée audio",
         "wasapi_output_capture" => "Sortie audio (bureau)",

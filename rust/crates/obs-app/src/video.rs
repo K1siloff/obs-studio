@@ -292,6 +292,8 @@ pub struct Video {
     preview: Option<Loaded>,
     /// Diaporamas, par source.
     slides: HashMap<String, crate::slideshow::SlideShow>,
+    /// Sources « Source Clone », par source.
+    clones: HashMap<String, crate::source_clone::CloneState>,
     /// Sources média, par source.
     media: HashMap<String, MediaSlot>,
     /// Captures d'écran, par uuid.
@@ -1231,6 +1233,14 @@ pub enum ViewSrc {
     Empty,
 }
 
+/// Une source de la collection par son identifiant : entrée, scène ou
+/// canal audio global.
+fn any_source<'a>(l: &'a Loaded, uuid: &str) -> Option<&'a Source> {
+    l.source(uuid)
+        .or_else(|| l.globals.iter().map(|(_, g)| g).find(|g| g.uuid == uuid))
+        .or_else(|| l.scenes.iter().map(|(s, _)| s).find(|s| s.uuid == uuid))
+}
+
 /// Les dessins composés avec `m` (pixels locaux → cible).
 fn transformed(nodes: Vec<Node>, m: &Affine2) -> Vec<Node> {
     nodes
@@ -1308,6 +1318,7 @@ impl Video {
             item_trans: HashMap::new(),
             preview: None,
             slides: HashMap::new(),
+            clones: HashMap::new(),
             media: HashMap::new(),
             screens: HashMap::new(),
             windows: HashMap::new(),
@@ -1650,6 +1661,10 @@ impl Video {
 
     /// Images à relire (fichier changé, propriétés modifiées).
     pub fn forget_images(&mut self) {
+        for c in self.clones.values_mut() {
+            c.tex = None;
+            c.processed = false;
+        }
         for s in self.screens.values_mut() {
             s.tex = None;
             s.cursor_tex = None;
@@ -1797,6 +1812,7 @@ impl Video {
                 };
                 Some((size, nodes))
             }
+            crate::source_clone::ID => Some(self.clone_content(l, src, depth)),
             "scene" | "group" if depth < 16 => {
                 let (s, scene) = l.scene_or_group(&src.name)?;
                 let (uuid, scene) = (s.uuid.clone(), scene.clone());
@@ -1812,6 +1828,105 @@ impl Video {
                 Some((size, filters::resolve_script(nodes, &[], (0, 0), &refs)))
             }
         }
+    }
+
+    /// `source_clone_video_render` et la taille du clone
+    /// (`source_clone_get_width`, `_get_height`) : la cible rendue telle
+    /// quelle (sans ses filtres avec « Sans filtres »), ou, avec un tampon
+    /// vidéo, rendue une fois par image dans une texture réduite.
+    fn clone_content(&mut self, l: &Loaded, src: &Source, depth: usize) -> Content {
+        let empty = ((1, 1), Vec::new());
+        let Some(st) = self.clones.get(&src.uuid) else { return empty };
+        let Some(target) = st.target.as_deref().and_then(|t| any_source(l, t)).cloned() else { return empty };
+        let (buffer, no_filter, (cx, cy)) = (st.buffer_frame, st.no_filter, (st.cx, st.cy));
+        let draw = |tex: TexId| {
+            vec![Node::Texture {
+                xf: Affine2::IDENTITY,
+                width: cx as f32,
+                height: cy as f32,
+                tex,
+                blend: Blend::Premultiplied,
+                srgb: true,
+                point: false,
+            }]
+        };
+        if buffer > 0
+            && st.processed
+            && let Some(tex) = st.tex
+        {
+            return ((cx, cy), draw(tex));
+        }
+        // `rendering` : le clone se dessine lui-même (scène qui le contient).
+        if st.rendering || depth >= 16 {
+            let size = if buffer > 0 {
+                (cx, cy)
+            } else {
+                let m = if no_filter { &self.base_sizes } else { &self.sizes };
+                m.get(&target.uuid).copied().unwrap_or((0, 0))
+            };
+            return (size, Vec::new());
+        }
+        if let Some(st) = self.clones.get_mut(&src.uuid) {
+            st.rendering = true;
+        }
+        let c =
+            if no_filter { self.source_content(l, &target, depth + 1) } else { self.content(l, &target, depth + 1) };
+        let c = c.unwrap_or(((0, 0), Vec::new()));
+        let Some(st) = self.clones.get_mut(&src.uuid) else { return c };
+        st.rendering = false;
+        if buffer == 0 {
+            return c;
+        }
+        if st.source_cx == 0 || st.source_cy == 0 {
+            return ((cx, cy), Vec::new());
+        }
+        let tex = *st.tex.get_or_insert_with(|| {
+            self.next_id += 1;
+            self.next_id - 1
+        });
+        // `gs_ortho(0, source_cx, 0, source_cy)` dans une cible de `cx × cy`.
+        let m = Affine2 { a: cx as f32 / st.source_cx as f32, d: cy as f32 / st.source_cy as f32, ..Affine2::IDENTITY };
+        st.processed = true;
+        // `gs_texrender_begin` : GS_RGBA vidé, mélange ONE / ZERO.
+        self.engine.render_to_texture(tex, cx, cy, false, &transformed(c.1, &m));
+        ((cx, cy), draw(tex))
+    }
+
+    /// `source_clone_video_tick` de chaque « Source Clone » : réglages
+    /// relus quand ils changent (`source_clone_update`), scène actuelle ou
+    /// précédente suivie, taille du tampon. `program` : la scène au
+    /// programme (`obs_frontend_get_current_scene`).
+    pub fn tick_clones(&mut self, l: &Loaded, program: &str) {
+        use crate::source_clone as sc;
+        let mut freed = Vec::new();
+        self.clones.retain(|u, st| {
+            let keep = l.source(u).is_some_and(|s| s.id == sc::ID);
+            if !keep {
+                freed.extend(st.tex);
+            }
+            keep
+        });
+        let mut names: Option<sc::Names> = None;
+        let (sizes, base) = (&self.sizes, &self.base_sizes);
+        for src in l.sources.iter().filter(|s| s.id == sc::ID) {
+            let st = self.clones.entry(src.uuid.clone()).or_insert_with(sc::CloneState::create);
+            if st.stale(&src.settings) {
+                st.update(names.get_or_insert_with(|| sc::Names::of(l)), &src.uuid, &src.settings);
+            }
+            let current = st.current_scene(l, program);
+            if st.tick(current, |u, b| if b { base.get(u) } else { sizes.get(u) }.copied()) {
+                freed.extend(st.tex.take());
+                st.processed = false;
+            }
+        }
+        if !freed.is_empty() {
+            self.engine.retain_textures(|id| !freed.contains(&id));
+        }
+    }
+
+    /// Cible de chaque « Source Clone » et son « Clone actif ».
+    pub(crate) fn clone_targets(&self) -> HashMap<String, (String, bool)> {
+        self.clones.iter().filter_map(|(u, st)| Some((u.clone(), (st.target.clone()?, st.active_clone)))).collect()
     }
 
     /// `scene_video_render`
@@ -2850,10 +2965,28 @@ impl Video {
     /// transition, de celle qui arrive ; scènes imbriquées et groupes
     /// compris.
     fn active_sources(&self, l: &Loaded) -> std::collections::HashSet<String> {
+        type Clones = HashMap<String, (String, bool)>;
+        fn add(l: &Loaded, src: &Source, clones: &Clones, depth: usize, out: &mut std::collections::HashSet<String>) {
+            if !out.insert(src.uuid.clone()) || depth >= 16 {
+                return;
+            }
+            if src.is_scene()
+                && let Some((_, sc)) = l.scene_or_group(&src.name)
+            {
+                walk(l, sc, None, clones, depth + 1, out);
+            }
+            // `source_clone_activate` : « Clone actif » active la cible.
+            if let Some((t, true)) = clones.get(&src.uuid)
+                && let Some(ts) = any_source(l, t)
+            {
+                add(l, ts, clones, depth + 1, out);
+            }
+        }
         fn walk(
             l: &Loaded,
             scene: &Scene,
             over: Option<&HashMap<String, Source>>,
+            clones: &Clones,
             depth: usize,
             out: &mut std::collections::HashSet<String>,
         ) {
@@ -2862,24 +2995,19 @@ impl Video {
                 else {
                     continue;
                 };
-                if out.insert(src.uuid.clone())
-                    && src.is_scene()
-                    && depth < 16
-                    && let Some((_, sc)) = l.scene_or_group(&src.name)
-                {
-                    walk(l, sc, None, depth + 1, out);
-                }
+                add(l, src, clones, depth, out);
             }
         }
+        let clones = self.clone_targets();
         let mut out = std::collections::HashSet::new();
         let roots = self.program.iter().flatten().chain(self.program_next.iter().filter_map(|(b, _)| b.as_ref()));
         for p in roots {
             match &p.dup {
-                Some(d) => walk(l, &d.scene, d.sources.as_ref(), 0, &mut out),
+                Some(d) => walk(l, &d.scene, d.sources.as_ref(), &clones, 0, &mut out),
                 None => {
                     if let Some((_, sc)) = l.scenes.iter().find(|(s, _)| s.uuid == p.uuid) {
                         out.insert(p.uuid.clone());
-                        walk(l, sc, None, 0, &mut out);
+                        walk(l, sc, None, &clones, 0, &mut out);
                     }
                 }
             }
@@ -2893,7 +3021,7 @@ impl Video {
             let name = if names.contains(&info.current_scene) { Some(&info.current_scene) } else { names.first() };
             if let Some((s, sc)) = name.and_then(|n| l.scene(n)) {
                 out.insert(s.uuid.clone());
-                walk(l, sc, None, 0, &mut out);
+                walk(l, sc, None, &clones, 0, &mut out);
             }
         }
         out

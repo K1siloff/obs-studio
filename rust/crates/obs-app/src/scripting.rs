@@ -1224,7 +1224,11 @@ impl App {
     /// visibles, les audio globales ; la scène de l'aperçu en mode studio.
     pub(crate) fn active_sets(&self) -> (Vec<String>, Vec<String>) {
         let Ok(l) = &self.loaded else { return (Vec::new(), Vec::new()) };
-        let tree = |root: &str| -> Vec<String> {
+        // « Source Clone » : sa cible est montrée avec lui
+        // (`source_clone_show`), active seulement avec « Clone actif »
+        // (`source_clone_activate`).
+        let clones = self.video.as_ref().map(|v| v.clone_targets()).unwrap_or_default();
+        let tree = |root: &str, showing: bool| -> Vec<String> {
             let mut out: Vec<String> = Vec::new();
             let mut stack = vec![root.to_owned()];
             while let Some(n) = stack.pop() {
@@ -1239,20 +1243,41 @@ impl App {
                         stack.push(s.name.clone());
                     } else if !out.contains(&s.uuid) {
                         out.push(s.uuid.clone());
+                        let mut cur = s.uuid.clone();
+                        while let Some((t, active)) = clones.get(&cur)
+                            && (showing || *active)
+                        {
+                            match l.source(t) {
+                                Some(ts) if ts.is_scene() || ts.is_group() => {
+                                    stack.push(ts.name.clone());
+                                    break;
+                                }
+                                Some(ts) if !out.contains(&ts.uuid) => {
+                                    out.push(ts.uuid.clone());
+                                    cur = ts.uuid.clone();
+                                }
+                                _ => break,
+                            }
+                        }
                     }
                 }
             }
             out
         };
-        let mut active: Vec<String> = l.globals.iter().map(|(_, s)| s.uuid.clone()).collect();
-        for u in tree(&self.program) {
+        let globals: Vec<String> = l.globals.iter().map(|(_, s)| s.uuid.clone()).collect();
+        let mut active = globals.clone();
+        for u in tree(&self.program, false) {
             if !active.contains(&u) {
                 active.push(u);
             }
         }
-        let mut showing = active.clone();
+        let mut showing = globals;
+        let mut roots = vec![self.program.as_str()];
         if self.studio {
-            for u in tree(&self.scene) {
+            roots.push(self.scene.as_str());
+        }
+        for root in roots {
+            for u in tree(root, true) {
                 if !showing.contains(&u) {
                     showing.push(u);
                 }

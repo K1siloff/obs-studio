@@ -10121,6 +10121,111 @@ fn filtre_move_directshow_reel() {
     crate::move_filter_app::TEST_CAMERA.with(|c| *c.borrow_mut() = None);
 }
 
+/// « Source Clone » dans l'application : la cible (hors de toute scène)
+/// est dessinée à l'écran et suit ses changements, réduite par le tampon
+/// vidéo, suivie après un renommage ; elle est montrée avec le clone et
+/// active seulement avec « Clone actif » ; « Scène actuelle » suit le
+/// programme ; le son d'une source reprise passe par la tranche du clone ;
+/// propriétés affichées.
+#[test]
+fn source_clone_reel() {
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let carre = "00000000-0000-4000-8000-000000000c01";
+    let son = "00000000-0000-4000-8000-000000000c02";
+    let clone = "00000000-0000-4000-8000-000000000c03";
+    json["sources"].as_array_mut().unwrap().extend([
+        serde_json::json!({"name": "Carré", "uuid": carre, "id": "color_source", "versioned_id": "color_source_v3",
+            "settings": {"color": 0xFF00_00FFu32, "width": 100, "height": 100}}),
+        serde_json::json!({"name": "Son", "uuid": son, "id": "ffmpeg_source", "versioned_id": "ffmpeg_source",
+            "settings": {}}),
+        serde_json::json!({"name": "Clone", "uuid": clone, "id": "source-clone", "versioned_id": "source-clone",
+            "settings": {"clone": "Carré"}}),
+    ]);
+    let items = json["sources"][0]["settings"]["items"].as_array_mut().unwrap();
+    items.push(serde_json::json!({"name": "Son", "source_uuid": son, "id": 5, "visible": true, "locked": false}));
+    items.push(serde_json::json!({"name": "Clone", "source_uuid": clone, "id": 6, "visible": true, "locked": false}));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(3);
+    let px = |h: &Harness<'static, App>, x: usize, y: usize| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(crate::video::Video::OUTPUT).unwrap();
+        let i = (y * w as usize + x) * 4;
+        [img[i], img[i + 1], img[i + 2], img[i + 3]]
+    };
+    let set = |h: &mut Harness<'static, App>, uuid: &str, f_: &dyn Fn(&mut obs_data::Data)| {
+        let app = h.state_mut();
+        app.doc.as_mut().unwrap().edit_source_quiet(uuid, |s| f_(&mut s.settings));
+        app.refresh();
+        h.run_steps(3);
+    };
+    let target = |h: &Harness<'static, App>| h.state().video.as_ref().unwrap().clone_targets().remove(clone);
+    let size = |h: &Harness<'static, App>| h.state().video.as_ref().unwrap().sizes().get(clone).copied();
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+    assert_eq!(px(&h, 50, 50), RED);
+    assert_eq!(target(&h), Some((carre.to_owned(), false)));
+    assert_eq!(size(&h), Some((100, 100)));
+    // Montrée avec le clone ; active seulement avec « Clone actif ».
+    let (active, showing) = h.state().active_sets();
+    assert!(showing.iter().any(|u| u == carre) && !active.iter().any(|u| u == carre));
+    set(&mut h, clone, &|s| s.set_bool("active_clone", true));
+    assert!(h.state().active_sets().0.iter().any(|u| u == carre));
+    // La cible change : le clone suit.
+    set(&mut h, carre, &|s| s.set_int("color", 0xFF00_FF00));
+    assert_eq!(px(&h, 50, 50), GREEN);
+    // Tampon « Moitié » : 50 × 50.
+    set(&mut h, clone, &|s| s.set_int("buffer_frame", 2));
+    assert_eq!(size(&h), Some((50, 50)));
+    assert_eq!(px(&h, 25, 25), GREEN);
+    assert_ne!(px(&h, 75, 75), GREEN);
+    // Renommage de la cible : le réglage suit.
+    h.state_mut().doc.as_mut().unwrap().rename(carre, "Carré vert").unwrap();
+    h.state_mut().refresh();
+    h.run_steps(3);
+    let l = h.state().loaded.as_ref().unwrap();
+    assert_eq!(l.source(clone).unwrap().settings.get_string("clone"), "Carré vert");
+    assert_eq!(target(&h).map(|t| t.0), Some(carre.to_owned()));
+    // Scène actuelle : la scène au programme, à sa taille.
+    set(&mut h, clone, &|s| {
+        s.set_int("clone_type", crate::source_clone::CLONE_CURRENT_SCENE);
+        s.set_int("buffer_frame", 0);
+    });
+    let (scene, base) = {
+        let l = h.state().loaded.as_ref().unwrap();
+        (l.scene(&h.state().program).unwrap().0.uuid.clone(), (l.base.width, l.base.height))
+    };
+    assert_eq!(target(&h).map(|t| t.0), Some(scene));
+    assert_eq!(size(&h), Some(base));
+    // Son : la tranche du clone reprend celui de « Son ».
+    set(&mut h, clone, &|s| {
+        s.set_int("clone_type", crate::source_clone::CLONE_SOURCE);
+        s.set_string("clone", "Son");
+        s.set_bool("audio", true);
+    });
+    let strip = h.state().strips.iter().find(|s| s.uuid == clone).map(|s| s.clone_target().map(str::to_owned));
+    assert_eq!(strip, Some(Some(son.to_owned())), "tranche du clone");
+    let a = vec![0.5f32; 480];
+    crate::audio::feed(son).unwrap().push(vec![a.clone(), a], 48000);
+    let peak = crate::audio::latest_levels(clone).unwrap().peak[0];
+    assert!((peak - obs_audio::mul_to_db(0.5)).abs() < 0.05, "{peak}");
+    // Sans « Audio » : plus de tranche.
+    set(&mut h, clone, &|s| s.set_bool("audio", false));
+    assert!(!h.state().strips.iter().any(|s| s.uuid == clone));
+    // Propriétés du module.
+    h.state_mut().open_properties(clone);
+    h.run_steps(4);
+    for label in ["Type de clone", "Canevas", "Tampon vidéo", "Clone actif", "Source Clone"] {
+        assert!(h.query_all_by_label_contains(label).next().is_some(), "{label}");
+    }
+}
+
 /// Filtre « Freeze » dans le rendu : activé par son raccourci, il fige
 /// l'image du moment (la source peut changer derrière) ; avec un masque,
 /// seule la bande gauche reste figée ; désactivé seul au bout de sa durée

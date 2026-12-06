@@ -59,6 +59,8 @@ pub const ADDABLE: [(&str, &str, &str); 14] = [
 /// (`OBS_SOURCE_TYPE_INPUT`), dont l'identifiant n'a pas de version.
 pub fn addable() -> Vec<(&'static str, &'static str, &'static str)> {
     let mut v = ADDABLE.to_vec();
+    // Modules réécrits (`obs_register_source` de leur DLL).
+    v.push((crate::source_clone::ID, crate::source_clone::ID, crate::source_clone::NAME));
     for t in crate::scripting_lua::gfx::script_types().into_iter().filter(|t| t.kind == 0) {
         v.push((t.id, t.id, t.name));
     }
@@ -1007,6 +1009,12 @@ impl Doc {
                     crate::move_filter::swap_rename_in_settings(&mut f.settings, &old, new_name);
                 }
             });
+        }
+        // `source_clone_save` : la cible d'un « Source Clone » garde son nom.
+        let clones: Vec<String> =
+            self.coll.sources().into_iter().filter(|s| s.id == crate::source_clone::ID).map(|s| s.uuid).collect();
+        for uuid in clones {
+            self.edit_source_quiet(&uuid, |s| crate::source_clone::rename_in_settings(&mut s.settings, &old, new_name));
         }
         for key in ["current_scene", "current_program_scene"] {
             if self.coll.data.get_string(key) == old {

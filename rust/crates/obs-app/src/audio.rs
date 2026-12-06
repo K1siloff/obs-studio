@@ -686,6 +686,8 @@ pub struct Strip {
     pub linked: bool,
     /// Son reçu d'un lecteur de médias (`obs_source_output_audio`).
     feed: Option<Arc<Feed>>,
+    /// « Source Clone » : la source dont le son est repris.
+    clone_target: Option<String>,
     /// Capture du son d'une application (source dédiée, ou son d'une
     /// capture de fenêtre ou de jeu) et la cible qu'elle suit.
     process: Option<(obs_platform::appaudio::ProcessAudio, ProcessTarget)>,
@@ -813,6 +815,15 @@ impl Strip {
                 feed = Some(f);
                 (None, Capture::Waiting("audio d'une application"), output_channels)
             }
+            // `source_clone_audio_callback` : le son de la cible arrive par
+            // `follow_clone`.
+            crate::source_clone::ID => {
+                feed = Some(Arc::new(Feed {
+                    sink: Mutex::new(Sink::new(&source.uuid, &meter, &chain, output_channels, None)),
+                    format: Mutex::new(None),
+                }));
+                (None, Capture::Waiting("source clonée"), output_channels)
+            }
             "ffmpeg_source" | "vlc_source" | "dshow_input" | "browser_source" => {
                 let f = Arc::new(Feed {
                     sink: Mutex::new(Sink::new(&source.uuid, &meter, &chain, output_channels, None)),
@@ -847,9 +858,34 @@ impl Strip {
             touched: false,
             linked: false,
             feed,
+            clone_target: None,
             process,
             _stream: stream,
         }
+    }
+
+    /// « Source Clone » : la tranche reprend le son de `target`
+    /// (`obs_source_add_audio_capture_callback`), ou plus rien.
+    pub fn follow_clone(&mut self, target: Option<&str>) {
+        if self.clone_target.as_deref() == target {
+            return;
+        }
+        let mut taps = clone_taps();
+        if let Some(old) = self.clone_target.take()
+            && let Some(v) = taps.get_mut(&old)
+        {
+            v.retain(|(u, _)| *u != self.uuid);
+        }
+        if let (Some(t), Some(f)) = (target, &self.feed) {
+            taps.entry(t.to_owned()).or_default().push((self.uuid.clone(), Arc::downgrade(f)));
+            self.clone_target = Some(t.to_owned());
+        }
+    }
+
+    /// Source reprise par cette tranche « Source Clone ».
+    #[cfg(test)]
+    pub fn clone_target(&self) -> Option<&str> {
+        self.clone_target.as_deref()
     }
 
     /// Rouvre la capture si le périphérique choisi a changé (fenêtre
@@ -1062,11 +1098,48 @@ impl Sink {
         // `source_signal_audio_data` : l'audio filtré, avant le volume, vers
         // les compresseurs qui écoutent cette source.
         filters::capture_audio(&self.uuid, &refs, packet.frames, silenced);
+        // `source_clone_audio_callback` : les « Source Clone » qui
+        // reprennent ce son (sourdine comprise, comme le module).
+        clone_tap(&self.uuid, &refs, packet.frames, rate);
         // Vers les pistes des sorties (enregistrement, diffusion).
         crate::mixbus::global().push(&self.uuid, planes, packet.frames, rate, silenced);
         // Écoute : la sourdine n'y change rien (`on_audio_playback`).
         crate::mixbus::monitor().push(&self.uuid, planes, packet.frames, rate, false);
     }
+}
+
+/// Tranches « Source Clone » à nourrir, par source reprise : (clone, voie).
+type Taps = std::collections::HashMap<String, Vec<(String, std::sync::Weak<Feed>)>>;
+
+fn clone_taps() -> std::sync::MutexGuard<'static, Taps> {
+    static TAPS: std::sync::LazyLock<Mutex<Taps>> = std::sync::LazyLock::new(Default::default);
+    let mut m = TAPS.lock().unwrap_or_else(|e| e.into_inner());
+    m.retain(|_, v| {
+        v.retain(|(_, w)| w.strong_count() > 0);
+        !v.is_empty()
+    });
+    m
+}
+
+/// Le son filtré de `uuid` vers les clones qui le reprennent. Deux clones
+/// qui se reprennent l'un l'autre s'arrêtent au premier tour (leur voie
+/// est déjà en cours de traitement sur ce fil).
+fn clone_tap(uuid: &str, planes: &[&[f32]], frames: usize, rate: u32) {
+    thread_local! {
+        static ACTIVE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let feeds: Vec<(String, Arc<Feed>)> = match clone_taps().get(uuid) {
+        Some(v) => v.iter().filter_map(|(u, w)| Some((u.clone(), w.upgrade()?))).collect(),
+        None => return,
+    };
+    ACTIVE.with_borrow_mut(|a| a.push(uuid.to_owned()));
+    for (clone, f) in feeds {
+        if ACTIVE.with_borrow(|a| a.contains(&clone)) {
+            continue;
+        }
+        f.push(planes.iter().map(|p| p[..frames.min(p.len())].to_vec()).collect(), rate);
+    }
+    ACTIVE.with_borrow_mut(|a| a.pop());
 }
 
 /// Son d'une source sans périphérique, poussé par son lecteur.

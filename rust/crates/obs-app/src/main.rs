@@ -112,6 +112,7 @@ mod settings_stream;
 mod shader_convert;
 mod shader_filter;
 mod slideshow;
+mod source_clone;
 mod source_select;
 mod stinger;
 mod stream_checks;
@@ -1267,7 +1268,13 @@ impl App {
             scenes.push(self.program.as_str());
         }
         for name in scenes {
-            wanted.extend(l.sources_in_scene(name).into_iter().filter(|s| model::has_audio(s)).map(|s| (s, false)));
+            wanted.extend(
+                l.sources_in_scene(name)
+                    .into_iter()
+                    .filter(|s| model::has_audio(s))
+                    .filter(|s| s.id != source_clone::ID || self.clone_audio_target(&s.uuid).is_some())
+                    .map(|s| (s, false)),
+            );
         }
         // Toutes les sources audio ont leurs raccourcis, comme dans libobs.
         let all: Vec<&obs_scene::Source> =
@@ -1386,6 +1393,7 @@ impl App {
         let (Ok(l), Some(v)) = (&self.loaded, self.video.as_mut()) else { return };
         v.watch_items(l);
         v.tick_slideshows(l);
+        v.tick_clones(l, &self.program);
         v.tick_media(l);
         v.tick_screens(l);
         v.tick_windows(l);
@@ -1664,6 +1672,7 @@ impl eframe::App for App {
             self.game_audio = g;
             self.follow_game_audio();
         }
+        self.follow_clone_audio();
         let decay = self.profile.as_ref().map_or(DECAY_FAST, |p| p.meter_decay);
         self.follow_program_mix();
         self.audio_activity();

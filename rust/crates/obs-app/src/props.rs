@@ -89,6 +89,7 @@ pub fn defaults(versioned_id: &str, base: (u32, u32), s: &mut Data) {
             s.set_default_bool("unload", false);
             s.set_default_bool("linear_alpha", false);
         }
+        crate::source_clone::ID => crate::source_clone::defaults(s),
         "vlc_source" => crate::vlc_source::defaults(s),
         "slideshow_v2" => {
             s.set_default_string("transition", "fade");
@@ -1956,7 +1957,18 @@ impl App {
         if let Some(p) = &self.profile {
             set_obs_fps(p.fps_frac.0, p.fps_frac.1);
         }
-        let built = if is_script { script_built } else { build(&src.versioned_id, &src.settings, base) };
+        let built = if is_script {
+            script_built
+        } else if src.id == crate::source_clone::ID {
+            // `source_clone_properties` lit les sources et canevas de la
+            // collection.
+            let mut eff = effective(&src.versioned_id, &src.settings, base);
+            let mut p = crate::source_clone::properties(l, &src.uuid);
+            p.apply_settings(&mut eff);
+            Some((p, eff))
+        } else {
+            build(&src.versioned_id, &src.settings, base)
+        };
         // Une source de script écrit elle-même ses réglages (`obs_data_set_*`).
         let writes = if is_script {
             Vec::new()

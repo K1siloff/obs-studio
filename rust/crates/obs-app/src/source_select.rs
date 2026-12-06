@@ -773,6 +773,8 @@ mod tests {
                 "Navigateur web",
                 "Périphérique de capture vidéo",
                 "Scène",
+                // Module réécrit (`source_clone.rs`).
+                "Source Clone",
                 "Texte (GDI+)",
                 "Vidéo VLC",
                 "Obsolète",
