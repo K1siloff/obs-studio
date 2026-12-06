@@ -71,6 +71,16 @@ pub struct StreamPlan {
     pub reconnect: Option<(u32, u32)>,
     /// Nom du service (journal, barre d'état).
     pub service: String,
+    /// L'encodeur donne une priorité à ses paquets (NVENC, AMF, QSV) ;
+    /// x264 et les encodeurs d'FFmpeg la laissent à 0, et les sous-titres
+    /// partent alors avec n'importe quelle image (`add_caption`).
+    pub encoder_priority: bool,
+}
+
+/// Encodeurs d'OBS qui renseignent `packet->priority`.
+pub fn sets_priority(encoder_id: &str) -> bool {
+    !encoder_id.starts_with("ffmpeg_")
+        && (encoder_id.contains("nvenc") || encoder_id.contains("amf") || encoder_id.contains("qsv"))
 }
 
 fn opt(k: &str, v: impl ToString) -> (String, String) {
@@ -454,6 +464,7 @@ pub fn plan(
         preserve,
         reconnect,
         service: if s.kind == Kind::Common { s.service.clone() } else { protocol.clone() },
+        encoder_priority: sets_priority(&vid),
     })
 }
 
@@ -743,6 +754,10 @@ pub struct Streaming {
     pump: FramePump,
     /// Arrêt demandé (attente de la fin du délai).
     pub stopping: bool,
+    /// Sous-titres en attente d'une image (`caption_tracks`) ; le fil
+    /// d'envoi en garde aussi une référence.
+    #[cfg_attr(not(test), allow(dead_code))]
+    captions: Arc<Mutex<crate::caption_sei::Track>>,
 }
 
 impl Streaming {
@@ -763,6 +778,14 @@ impl Streaming {
     pub fn send_video(&self, img: Arc<Vec<u8>>, pts: i64) -> bool {
         let (w, h) = self.plan.size;
         self.tx.try_send(Msg::Video(img, w, h, pts)).is_ok()
+    }
+
+    /// `obs_output_output_caption_text1` : sous-titre affiché deux
+    /// secondes, porté par une prochaine image.
+    #[cfg(test)]
+    pub fn caption_text(&self, text: &str) {
+        log::debug!("Caption text: {text}");
+        self.captions.lock().unwrap_or_else(|e| e.into_inner()).push(text, crate::caption_sei::DEFAULT_DURATION);
     }
 
     /// Bloc de son (un plan par canal) à l'échantillon `pts`.
@@ -786,11 +809,17 @@ impl Streaming {
                 .spawn(move || encode_loop(encoder, &rx, &q, &st, delay))
                 .map_err(|e| e.to_string())?
         };
+        let captions = Arc::new(Mutex::new(crate::caption_sei::Track::default()));
+        if mix_audio {
+            // La diffusion du programme : cible des sous-titres reconnus.
+            crate::captions::set_stream_track(&captions);
+        }
         let send = {
             let (q, st, c, p, bin) = (queue.clone(), stats.clone(), cancel.clone(), plan.clone(), bin_dir.to_owned());
+            let cap = captions.clone();
             std::thread::Builder::new()
                 .name("obs-rs envoi diffusion".into())
-                .spawn(move || send_loop(&bin, &streams, &p, &q, &st, &c))
+                .spawn(move || send_loop(&bin, &streams, &p, &q, &st, &c, &cap))
                 .map_err(|e| e.to_string())?
         };
         let audio = mix_audio.then(|| {
@@ -814,6 +843,7 @@ impl Streaming {
             cancel,
             pump: FramePump::default(),
             stopping: false,
+            captions,
         })
     }
 
@@ -982,8 +1012,10 @@ fn send_loop(
     q: &PacketQueue,
     stats: &StreamStats,
     cancel: &Arc<AtomicBool>,
+    captions: &Mutex<crate::caption_sei::Track>,
 ) {
     let t = &plan.target;
+    let codec = crate::caption_sei::Codec::of(plan.spec.video.as_ref().map_or("", |v| v.codec.as_str()));
     let mut attempt: u32 = 0;
     let mut retry_ms: f64 = 0.0;
     let mut lost_at: Option<Instant> = None;
@@ -1021,6 +1053,7 @@ fn send_loop(
         }
         stats.was_live.store(true, Ordering::Release);
         stats.set_state(Some(State::Live));
+        captions.lock().unwrap_or_else(|e| e.into_inner()).restart();
         attempt = 0;
         let mut offset: Option<i64> = None;
         let mut sent_before = 0u64;
@@ -1032,6 +1065,17 @@ fn send_loop(
                         continue;
                     }
                     shift(&mut p, off);
+                    if p.video {
+                        // `send_interleaved` : l'image porte le sous-titre dû.
+                        let seconds = (p.pts * i64::from(p.tb.0)) as f64 / f64::from(p.tb.1);
+                        let priority = if plan.encoder_priority { p.priority } else { 0 };
+                        captions.lock().unwrap_or_else(|e| e.into_inner()).on_video(
+                            &mut p.data,
+                            seconds,
+                            priority,
+                            codec,
+                        );
+                    }
                     if let Err(e) = mux.write(&p) {
                         log::warn!("Stream send failed: {e}");
                         break true;
@@ -1357,5 +1401,161 @@ ABitrate=128
         let frames = |i: usize| got[i].1.iter().find(|(n, _)| n == "h264").map_or(0, |v| v.1);
         assert!(frames(0) > 10 && frames(1) > 10, "{got:?}");
         assert!(states.contains(&"attente") && states.ends_with(&["direct"]), "{states:?}");
+    }
+
+    /// Sous-titre dans une vraie diffusion RTMP : un serveur FFmpeg local
+    /// enregistre le flux, puis le décodeur de sous-titres d'FFmpeg
+    /// (`subcc`) relit le texte porté par les SEI.
+    ///
+    /// Comme OBS, le SEI suit l'image dans le paquet ; le décodeur H.264
+    /// d'FFmpeg ignore ces SEI tardifs (« Late SEI is not implemented »),
+    /// alors l'essai les replace devant leur image avant de relire.
+    #[test]
+    fn sous_titres_dans_le_flux() {
+        let Some(bin) = crate::outputs::bin_dir() else { return };
+        let Ok(probe) = std::process::Command::new("ffmpeg").arg("-version").output() else { return };
+        if !probe.status.success() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("obs-rs-cc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let url = format!("rtmp://127.0.0.1:{port}/live");
+        let quiet = || std::process::Stdio::null();
+        let mut server = std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-listen", "1", "-i", &format!("{url}/essai")])
+            .args(["-c", "copy", "-y", "cc.flv"])
+            .current_dir(&dir)
+            .stdin(quiet())
+            .stdout(quiet())
+            .stderr(quiet())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(800));
+        let fps = (30u32, 1u32);
+        let mut d = Data::new();
+        d.set_string("rate_control", "CBR");
+        d.set_int("bitrate", 1000);
+        d.set_string("preset", "veryfast");
+        d.set_int("keyint_sec", 1);
+        // Sans images B, le H.264 brut relu garde ses horodatages.
+        d.set_int("bf", 0);
+        let (vcodec, vopts) = video_encoder("obs_x264", &d, fps).unwrap();
+        let mut canvas = Canvas::load(&obs_config::Config::parse(""), fps).unwrap();
+        canvas.output = (320, 240);
+        let target = target("RTMP", &url, "essai", None, 1).unwrap();
+        let plan = StreamPlan {
+            spec: Spec {
+                url: target.url.clone(),
+                format: Some(target.format.to_owned()),
+                muxer: String::new(),
+                video: Some(VideoSpec {
+                    codec: vcodec,
+                    width: 320,
+                    height: 240,
+                    fps,
+                    options: vopts,
+                    color: canvas.color,
+                    full_range: canvas.full_range,
+                    pix_fmt: canvas.pix_fmt.to_owned(),
+                }),
+                audio: vec![AudioSpec {
+                    codec: "aac".into(),
+                    sample_rate: canvas.sample_rate,
+                    channels: canvas.channels,
+                    bitrate: 64,
+                    title: String::new(),
+                    options: Vec::new(),
+                }],
+            },
+            target,
+            size: (320, 240),
+            scale_type: canvas.scale_type,
+            mix: 0,
+            canvas: canvas.clone(),
+            delay: Duration::ZERO,
+            preserve: false,
+            reconnect: None,
+            service: "RTMP".into(),
+            encoder_priority: false,
+        };
+        let mut s = Streaming::start_test(plan, &bin).unwrap();
+        let img = Arc::new(vec![128u8; 320 * 240 * 4]);
+        let start = Instant::now();
+        let (mut v, mut a) = (0i64, 0i64);
+        let block = AUDIO_BLOCK as i64;
+        let mut said = [false; 2];
+        while start.elapsed() < Duration::from_secs(5) {
+            let el = start.elapsed().as_secs_f64();
+            while v <= (el * 30.0) as i64 {
+                s.send_video(img.clone(), v);
+                v += 1;
+            }
+            while a + block <= (el * f64::from(canvas.sample_rate)) as i64 {
+                s.send_audio(vec![vec![0.0; block as usize]; canvas.channels as usize], a);
+                a += block;
+            }
+            if s.stats.state() == Some(State::Live) {
+                if !said[0] {
+                    s.caption_text("Bonjour à tous, ceci est un essai");
+                    said[0] = true;
+                } else if !said[1] && el > 3.0 {
+                    s.caption_text("Deuxième ligne");
+                    said[1] = true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        s.request_stop(|_, _| None, false);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !s.finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let err = s.join();
+        let _ = server.wait();
+        assert!(err.is_none(), "{err:?}");
+        let ffmpeg = |args: &[&str]| {
+            std::process::Command::new("ffmpeg")
+                .args(["-hide_banner", "-loglevel", "error", "-y"])
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap()
+        };
+        ffmpeg(&["-i", "cc.flv", "-c:v", "copy", "-an", "-bsf:v", "h264_mp4toannexb", "-f", "h264", "cc.h264"]);
+        let raw = std::fs::read(dir.join("cc.h264")).unwrap();
+        let starts: Vec<usize> = raw.windows(3).enumerate().filter(|(_, w)| *w == [0, 0, 1]).map(|(i, _)| i).collect();
+        let mut nals: Vec<&[u8]> = Vec::new();
+        for (k, &st) in starts.iter().enumerate() {
+            let end = starts.get(k + 1).map_or(raw.len(), |&n| if raw[n - 1] == 0 { n - 1 } else { n });
+            nals.push(&raw[st + 3..end]);
+        }
+        let mut fixed: Vec<&[u8]> = Vec::new();
+        let mut moved = 0;
+        for n in nals {
+            if n[0] & 0x1F == 6 && n.get(1) == Some(&4) {
+                let slice = fixed.iter().rposition(|x| matches!(x[0] & 0x1F, 1 | 5)).unwrap();
+                fixed.insert(slice, n);
+                moved += 1;
+            } else {
+                fixed.push(n);
+            }
+        }
+        assert_eq!(moved, 2);
+        let annexb: Vec<u8> = fixed.iter().flat_map(|n| [&[0u8, 0, 0, 1][..], n].concat()).collect();
+        std::fs::write(dir.join("fixed.h264"), annexb).unwrap();
+        ffmpeg(&["-framerate", "30", "-i", "fixed.h264", "-c", "copy", "fixed.mkv"]);
+        let out = ffmpeg(&["-f", "lavfi", "-i", "movie=fixed.mkv[out0+subcc]", "-map", "0:1", "-f", "srt", "-"]);
+        let _ = std::fs::remove_dir_all(&dir);
+        let srt = String::from_utf8_lossy(&out.stdout).into_owned();
+        // Écran de 32 colonnes : le texte passe à la ligne.
+        let lines: Vec<&str> = srt.lines().map(str::trim).collect();
+        assert!(
+            lines.windows(2).any(|w| w[0].ends_with("Bonjour à tous, ceci est un") && w[1].starts_with("essai")),
+            "{srt}
+{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(srt.contains("Deuxième ligne"), "{srt}");
     }
 }

@@ -3177,6 +3177,51 @@ fn commutateur_de_scene_automatique() {
     assert_eq!(h.state().switcher.settings.switches[0].scene, b);
 }
 
+/// Outils > Sous-titres (expérimental) : le dialogue d'OBS, la case
+/// « Activer » qui se décoche faute de source, réglages rangés dans la
+/// collection (`modules` > `captions`).
+#[test]
+fn sous_titres_par_le_menu() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    h.get_by_label("Outils").click();
+    h.run_steps(3);
+    h.get_by_label("Sous-titres (expérimental)").click();
+    h.run_steps(3);
+    assert!(h.state().captions_dialog.is_some());
+    for l in ["Source audio", "Langue", "Fournisseur"] {
+        assert!(h.query_by_label(l).is_some(), "{l}");
+    }
+    let shown = |h: &egui_kittest::Harness<'_, crate::App>, t: &str| {
+        h.query_by_label(t).is_some() || h.query_all_by_value(t).next().is_some()
+    };
+    assert!(shown(&h, "Microsoft Speech-to-Text"));
+    let def = obs_platform::speech::user_default_ui_language();
+    let usable = !h.state().captions_dialog.as_ref().unwrap().locales.is_empty();
+    if obs_platform::speech::valid_lang(def) {
+        let name = obs_platform::speech::valid_locales().into_iter().find(|l| l.system).unwrap().name;
+        assert!(shown(&h, &format!("Langue du système actuelle ({name})")));
+    }
+    if usable {
+        // Aucune source choisie : rien ne démarre, la case reste décochée.
+        h.get_by_label("Activer").click();
+        h.run_steps(3);
+        assert!(!h.state().captions.started());
+        assert!(h.state().captions_error.is_none());
+    }
+    // Capture de contrôle à la demande (rendu wgpu de kittest).
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Ok").click();
+    h.run_steps(3);
+    assert!(h.state().captions_dialog.is_none());
+    let c = saved(&mut h, &dir);
+    let m = c.data.get_obj("modules").unwrap().get_obj("captions").unwrap();
+    assert_eq!((m.get_string("source"), m.get_bool("enabled"), m.get_string("provider")), ("", false, "mssapi"));
+    assert_eq!(m.get_int("lang_id"), i64::from(h.state().captions.lang_id));
+}
+
 /// Client obs-websocket de test : connexion avec le sous-protocole JSON.
 type WsClient = tungstenite::WebSocket<std::net::TcpStream>;
 

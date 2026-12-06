@@ -272,6 +272,19 @@ fn main() {
     cc::Build::new().cpp(true).warnings(false).file(generated.join("autoconfig_math.cpp")).compile("obs_autoconfig");
     println!("cargo:rerun-if-changed={}", wizard.display());
 
+    // libcaption (sous-titres de la diffusion), appelée comme `add_caption`.
+    let libcaption = root.join("deps/libcaption");
+    let mut caption = cc::Build::new();
+    caption.include(&libcaption).include(libcaption.join("caption")).warnings(false);
+    caption.define("_CRT_SECURE_NO_WARNINGS", None);
+    for f in
+        ["caption.c", "cea708.c", "eia608.c", "eia608_charmap.c", "eia608_from_utf8.c", "mpeg.c", "utf8.c", "xds.c"]
+    {
+        caption.file(libcaption.join("src").join(f));
+    }
+    caption.file(manifest.join("c/caption_shim.c")).compile("obs_libcaption");
+    println!("cargo:rerun-if-changed={}", libcaption.display());
+
     println!("cargo:rerun-if-changed=c");
     println!("cargo:rerun-if-changed=build.rs");
 }

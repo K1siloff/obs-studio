@@ -75,6 +75,9 @@ impl Sidechain {
 /// Rappels de capture audio des sources
 /// (`obs_source_add_audio_capture_callback`), par identifiant de source.
 static CAPTURES: LazyLock<Mutex<HashMap<String, Vec<Weak<Sidechain>>>>> = LazyLock::new(Default::default);
+/// Autres rappels de capture (sous-titres…), par identifiant de source :
+/// retirés quand leur propriétaire les lâche.
+static LISTENERS: LazyLock<Mutex<HashMap<String, Vec<Weak<Listener>>>>> = LazyLock::new(Default::default);
 /// Sources par nom (`obs_get_source_by_name`), données par l'application.
 static NAMES: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
 
@@ -87,9 +90,36 @@ pub fn set_source_names(names: impl IntoIterator<Item = (String, String)>) {
     }
 }
 
+/// Rappel de capture audio d'une source : plans, échantillons, sourdine.
+pub type Listener = dyn Fn(&[&[f32]], usize, bool) + Send + Sync;
+
+/// `obs_source_add_audio_capture_callback` : `f` reçoit l'audio de la
+/// source `id` tant qu'il existe ailleurs que dans ce registre.
+pub fn listen(id: &str, f: &Arc<Listener>) {
+    lock(&LISTENERS).entry(id.to_owned()).or_default().push(Arc::downgrade(f));
+}
+
+/// Identifiant d'une source d'après son nom (`obs_get_source_by_name`).
+pub fn source_id(name: &str) -> Option<String> {
+    lock(&NAMES).get(name).cloned()
+}
+
 /// `source_signal_audio_data` : l'audio filtré de la source `id` (avant
 /// son volume) vers les compresseurs qui l'écoutent.
 pub fn capture_audio(id: &str, planes: &[&[f32]], frames: usize, muted: bool) {
+    let listeners: Vec<Arc<Listener>> = {
+        let mut ls = lock(&LISTENERS);
+        match ls.get_mut(id) {
+            Some(v) => {
+                v.retain(|w| w.strong_count() > 0);
+                v.iter().filter_map(Weak::upgrade).collect()
+            }
+            None => Vec::new(),
+        }
+    };
+    for f in listeners {
+        f(planes, frames, muted);
+    }
     let list: Vec<Arc<Sidechain>> = {
         let mut caps = lock(&CAPTURES);
         let Some(v) = caps.get_mut(id) else { return };

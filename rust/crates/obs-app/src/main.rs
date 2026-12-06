@@ -26,6 +26,8 @@ mod audio;
 mod autoconfig;
 mod autoconfig_calc;
 mod browser_docks;
+mod caption_sei;
+mod captions;
 mod chat;
 mod context_bar;
 mod doc;
@@ -378,6 +380,10 @@ struct App {
     /// Outils > Minuteur de sortie.
     output_timer: output_timer::OutputTimer,
     switcher_dialog: Option<scene_switcher::Dialog>,
+    /// Outils > Sous-titres (expérimental).
+    captions: captions::Captions,
+    captions_dialog: Option<captions::Dialog>,
+    captions_error: Option<String>,
     #[cfg(windows)]
     browser_views: browser_docks::Views,
     /// Fenêtre principale (HWND), parente des pages des docks Internet.
@@ -713,6 +719,9 @@ impl App {
             switcher: scene_switcher::Switcher::default(),
             output_timer: output_timer::OutputTimer::new(output_timer::Settings::default()),
             switcher_dialog: None,
+            captions: captions::Captions::default(),
+            captions_dialog: None,
+            captions_error: None,
             #[cfg(windows)]
             browser_views: browser_docks::Views::default(),
             main_hwnd: 0,
@@ -929,6 +938,7 @@ impl App {
         }
         // `ClearSceneData` puis `SaveProjectors` coché : projecteurs rouverts.
         self.load_saved_projectors();
+        self.load_captions();
         self.load_scene_switcher();
         self.load_output_timer();
     }
@@ -1587,6 +1597,7 @@ impl eframe::App for App {
         }
         self.projector_windows(&ctx);
         self.browser_dialog_window(&ctx);
+        self.captions_window(&ctx);
         self.scene_switcher_window(&ctx);
         self.output_timer_window(&ctx);
         self.ws_dialog_window(&ctx);

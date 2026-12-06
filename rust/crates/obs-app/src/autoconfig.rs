@@ -438,6 +438,7 @@ impl Tester {
                 target,
                 size: (128, 128),
                 scale_type: canvas.scale_type,
+                encoder_priority: false,
                 mix: 0,
                 canvas: canvas.clone(),
                 delay: Duration::ZERO,

@@ -810,6 +810,10 @@ impl App {
                     ui.close();
                 }
                 ui.separator();
+                if ui.button("Sous-titres (expérimental)").clicked() {
+                    self.open_captions();
+                    ui.close();
+                }
                 if ui.add_enabled(self.can_edit(), egui::Button::new("Commutateur de scène automatique")).clicked() {
                     self.open_scene_switcher();
                     ui.close();
