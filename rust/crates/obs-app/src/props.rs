@@ -28,7 +28,7 @@ use std::sync::OnceLock;
 mod dshow;
 #[cfg(test)]
 pub use dshow::device_id as dshow_device_id;
-pub use dshow::{set_obs_fps, video_config as dshow_video_config};
+pub use dshow::{activation as dshow_activation, set_obs_fps};
 
 // ------------------------------------------------------------ schémas
 
@@ -186,7 +186,7 @@ pub fn defaults(versioned_id: &str, base: (u32, u32), s: &mut Data) {
 /// `s` : réglages effectifs (chemins de départ des sélecteurs).
 pub fn properties(versioned_id: &str, s: &Data, base: (u32, u32)) -> Option<Properties> {
     if versioned_id == "dshow_input" {
-        return Some(dshow::properties(dshow::devices()));
+        return Some(dshow::properties(dshow::devices(), s.get_bool("active")));
     }
     if crate::props_transitions::configurable(versioned_id) {
         return crate::props_transitions::properties(versioned_id, s);
@@ -653,10 +653,13 @@ pub enum Edit {
     Str(String),
     Obj(Data),
     Array(DataArray),
+    /// Bouton cliqué : l'action revient à l'application, rien à écrire.
+    Click,
 }
 
 pub fn apply(s: &mut Data, key: &str, e: Edit) {
     match e {
+        Edit::Click => {}
         Edit::Bool(v) => s.set_bool(key, v),
         Edit::Int(v) => s.set_int(key, v),
         Edit::Double(v) => s.set_double(key, v),
@@ -1366,7 +1369,14 @@ fn rows(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edi
                     });
                 });
             }
-            PropertyKind::Button(_) | PropertyKind::FrameRate(_) => {
+            PropertyKind::Button(_) => {
+                // `AddButton` : bouton du texte de la propriété, sans libellé.
+                label_cell(ui, p, false);
+                if ui.add_enabled(p.enabled(), egui::Button::new(desc.as_str())).clicked() {
+                    edit = Some(Edit::Click);
+                }
+            }
+            PropertyKind::FrameRate(_) => {
                 // Aucun type porté n'en a encore : rien à montrer plutôt
                 // qu'un contrôle sans effet.
                 continue;
@@ -1801,8 +1811,39 @@ impl App {
         }
     }
 
+    /// Un bouton des propriétés : son action sur la source en marche, et
+    /// le réglage qu'il écrit s'il en écrit un.
+    fn property_button(&mut self, uuid: &str, key: &str) -> Option<(String, Edit)> {
+        let src = self.doc.as_ref()?.source_by_uuid(uuid)?;
+        if src.id != "dshow_input" {
+            return None;
+        }
+        let dialog = match key {
+            // `ActivateClicked` : `SetActive(!active)`, qui écrit « active ».
+            "activate" => {
+                let mut s = src.settings.clone();
+                s.set_default_bool("active", true);
+                return Some(("active".into(), Edit::Bool(!s.get_bool("active"))));
+            }
+            "video_config" => obs_platform::dshowcap::Dialog::Video,
+            "xbar_config" => obs_platform::dshowcap::Dialog::Crossbar,
+            _ => return None,
+        };
+        self.video.as_ref()?.dshow_dialog(uuid, dialog);
+        None
+    }
+
     /// Applique des changements de la vue aux réglages de la source.
     pub(crate) fn apply_props(&mut self, edits: Vec<(String, Edit)>) -> bool {
+        let (clicks, mut edits): (Vec<_>, Vec<_>) = edits.into_iter().partition(|(_, e)| matches!(e, Edit::Click));
+        if let Some(uuid) = self.props_win.as_ref().map(|w| w.uuid.clone()) {
+            for (k, _) in clicks {
+                edits.extend(self.property_button(&uuid, &k));
+            }
+        }
+        if edits.is_empty() {
+            return false;
+        }
         let Some(w) = self.props_win.as_mut() else { return false };
         let Some(doc) = self.doc.as_mut() else { return false };
         let label = undo_label(&w.name);

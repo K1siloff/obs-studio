@@ -441,14 +441,30 @@ mod tests {
         let nv12 = [y.clone(), uv.clone()].concat();
         for (fmt, want) in [(format::NV12, nv12), (format::I420, i420), (format::YUY2, yuy2)] {
             let (tx, rx) = std::sync::mpsc::channel();
-            let cap = Capture::new(Box::new(move |s| {
-                if let Some(s) = s {
-                    let _ = tx.send((s.data.to_vec(), s.cx, s.cy_abs, s.format, s.activated_format));
-                }
-            }));
+            let cap = Capture::new(
+                Box::new(move |s| {
+                    if let Some(s) = s {
+                        let _ = tx.send((s.data.to_vec(), s.cx, s.cy_abs, s.format, s.activated_format));
+                    }
+                }),
+                Box::new(|_| {}),
+            );
+            assert!(cap.audio_active(), "son actif à la création, comme libobs");
             cap.activate(Box::new(move |devs| {
                 let d = devs.iter().find(|d| d.name == "OBS Virtual Camera")?;
-                Some(VideoConfig {
+                // La caméra virtuelle n'a pas de son.
+                assert!(!d.audio_attached && !d.separate_audio_filter);
+                let audio = if d.audio_attached {
+                    crate::dshowcap::AudioRequest::Setup {
+                        custom: None,
+                        separate: d.separate_audio_filter,
+                        mode: crate::dshowcap::AudioMode::Capture,
+                        sample_rate: 48000,
+                    }
+                } else {
+                    crate::dshowcap::AudioRequest::NoAudio
+                };
+                let video = VideoConfig {
                     name: d.name.clone(),
                     path: d.path.clone(),
                     cx: 320,
@@ -457,7 +473,8 @@ mod tests {
                     internal_format: fmt,
                     format: fmt,
                     ..VideoConfig::default()
-                })
+                };
+                Some((video, audio))
             }));
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             let mut got = None;
@@ -478,6 +495,7 @@ mod tests {
                 Some(Outcome::Started(c)) => assert_eq!((c.cx, c.cy_abs, c.format), (320, 240, fmt)),
                 o => panic!("issue {o:?}"),
             }
+            assert!(!cap.audio_active(), "pas de son : source muette pour le mixeur");
             eprintln!("format {fmt} : {} octets reçus et identiques", data.len());
             cap.deactivate();
             while cap.done() < 2 {

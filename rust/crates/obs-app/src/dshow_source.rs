@@ -3,12 +3,13 @@
 //! changement de réglages et par le bouton « Activer », désactivation
 //! quand la source n'est plus montrée si l'option est cochée, et
 //! `OnVideoData` / `OnEncodedVideoData` qui disposent les plans de chaque
-//! image (ou la décodent) avant la conversion de libobs.
+//! image (ou la décodent) avant la conversion de libobs, et `OnAudioData`
+//! / `OnEncodedAudioData` qui envoient le son à la tranche du mixeur.
 
 use obs_data::Data;
 use obs_platform::dshow::format as vf;
-use obs_platform::dshowcap::{Capture, VideoSample};
-use obs_platform::encode::{VideoCodec, VideoDecoder};
+use obs_platform::dshowcap::{AudioFormat, AudioSample, Capture, VideoSample};
+use obs_platform::encode::{AudioCodec, AudioDecoder, VideoCodec, VideoDecoder};
 use obs_platform::yuv::{self, ColorSpace, Format, Planes, Range};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -196,7 +197,120 @@ impl Receiver {
     }
 }
 
-/// Une source `dshow_input` : son fil DirectShow et son image.
+/// Sources dont l'activation n'a pas de son (`obs_source_audio_active`
+/// faux) ; une source absente a le son actif, comme à sa création.
+fn audio_inactive() -> std::sync::MutexGuard<'static, std::collections::HashSet<String>> {
+    static SET: std::sync::LazyLock<Mutex<std::collections::HashSet<String>>> =
+        std::sync::LazyLock::new(Default::default);
+    SET.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Change à chaque bascule du son actif d'un périphérique.
+static AUDIO_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `obs_source_audio_active` d'une source `dshow_input`.
+pub fn audio_active(uuid: &str) -> bool {
+    !audio_inactive().contains(uuid)
+}
+
+/// Génération du son actif (le mixeur se refait quand elle change).
+pub fn audio_generation() -> u64 {
+    AUDIO_GENERATION.load(Ordering::Acquire)
+}
+
+fn set_audio_active(uuid: &str, active: bool) {
+    let changed = if active { audio_inactive().remove(uuid) } else { audio_inactive().insert(uuid.to_owned()) };
+    if changed {
+        AUDIO_GENERATION.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// Source supprimée : plus rien à retenir.
+pub fn forget_audio(uuid: &str) {
+    set_audio_active(uuid, true);
+}
+
+/// `convert_speaker_layout` : 1 à 6 ou 8 canaux, sinon inconnu.
+fn known_layout(channels: i32) -> bool {
+    matches!(channels, 1..=6 | 8)
+}
+
+/// Échantillons entrelacés (16 bits ou flottants) en plans flottants,
+/// comme libobs les convertit.
+fn deinterleave(data: &[u8], format: AudioFormat, channels: usize) -> Vec<Vec<f32>> {
+    let bytes = if format == AudioFormat::Wave16bit { 2 } else { 4 };
+    let frames = data.len() / (bytes * channels);
+    let mut planes = vec![Vec::with_capacity(frames); channels];
+    for frame in data.chunks_exact(bytes * channels) {
+        for (c, s) in frame.chunks_exact(bytes).enumerate() {
+            planes[c].push(if bytes == 2 {
+                f32::from(i16::from_le_bytes([s[0], s[1]])) / 32768.0
+            } else {
+                f32::from_le_bytes([s[0], s[1], s[2], s[3]])
+            });
+        }
+    }
+    planes
+}
+
+/// Ce que le rappel du son garde d'un paquet à l'autre.
+struct AudioReceiver {
+    uuid: String,
+    bin: Option<PathBuf>,
+    /// Créé au premier paquet encodé, jamais refait (comme l'original).
+    decoder: Option<AudioDecoder>,
+}
+
+impl AudioReceiver {
+    fn push(&self, planes: Vec<Vec<f32>>, rate: u32) {
+        if let Some(feed) = crate::audio::feed(&self.uuid) {
+            feed.push(planes, rate);
+        }
+    }
+
+    /// `OnEncodedAudioData`
+    fn encoded(&mut self, codec: AudioCodec, data: &[u8]) {
+        if self.decoder.is_none() {
+            let Some(bin) = &self.bin else {
+                log::warn!("Could not initialize audio decoder: FFmpeg d'OBS introuvable");
+                return;
+            };
+            match AudioDecoder::open(bin, codec) {
+                Ok(d) => self.decoder = Some(d),
+                Err(e) => {
+                    log::warn!("Could not initialize audio decoder: {e}");
+                    return;
+                }
+            }
+        }
+        let mut out = Vec::new();
+        let ok = self.decoder.as_mut().is_some_and(|d| d.decode(data, |planes, rate| out.push((planes, rate))));
+        for (planes, rate) in out {
+            self.push(planes, rate);
+        }
+        if !ok {
+            log::warn!("Error decoding audio");
+        }
+    }
+
+    /// `OnAudioData`
+    fn audio(&mut self, s: &AudioSample) {
+        match s.format {
+            AudioFormat::Aac => self.encoded(AudioCodec::Aac, s.data),
+            AudioFormat::Ac3 => self.encoded(AudioCodec::Ac3, s.data),
+            AudioFormat::Mpga => self.encoded(AudioCodec::Mp2, s.data),
+            AudioFormat::Wave16bit | AudioFormat::WaveFloat if known_layout(s.channels) && s.sample_rate > 0 => {
+                let planes = deinterleave(s.data, s.format, s.channels as usize);
+                if planes.first().is_some_and(|p| !p.is_empty()) {
+                    self.push(planes, s.sample_rate as u32);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Une source `dshow_input` : son fil DirectShow, son image et son son.
 pub struct Slot {
     capture: Capture,
     shared: Arc<Shared>,
@@ -208,26 +322,47 @@ pub struct Slot {
     pub tex: Option<(obs_video::TexId, u64)>,
     /// Dernière image d'interface où elle a été rendue.
     pub seen: u64,
+    /// Son actif déjà signalé au mixeur.
+    audio_shown: bool,
 }
 
 impl Slot {
-    pub fn new(bin: Option<PathBuf>) -> Self {
+    pub fn new(uuid: &str, bin: Option<PathBuf>) -> Self {
         let shared = Arc::new(Shared::default());
+        let mut a = AudioReceiver { uuid: uuid.to_owned(), bin: bin.clone(), decoder: None };
         let mut r = Receiver { shared: shared.clone(), bin, decoder: None, last_rotation: 0, serial: 0 };
         let sh = shared.clone();
-        let capture = Capture::new(Box::new(move |s| match s {
-            Some(s) => r.video(s),
-            // `obs_source_output_video2(source, NULL)`
-            None => *sh.frame.lock().unwrap_or_else(|e| e.into_inner()) = None,
-        }));
-        Self { capture, shared, settings: None, active: false, showing: false, tex: None, seen: 0 }
+        let capture = Capture::new(
+            Box::new(move |s| match s {
+                Some(s) => r.video(s),
+                // `obs_source_output_video2(source, NULL)`
+                None => *sh.frame.lock().unwrap_or_else(|e| e.into_inner()) = None,
+            }),
+            Box::new(move |s| a.audio(s)),
+        );
+        Self { capture, shared, settings: None, active: false, showing: false, tex: None, seen: 0, audio_shown: true }
     }
 
     /// `QueueActivate` : réglages relus à l'activation.
     fn queue_activate(&self, s: &Data) {
         *self.shared.params.lock().unwrap_or_else(|e| e.into_inner()) = Params::of(s);
         let s = s.clone();
-        self.capture.activate(Box::new(move |devs| crate::props::dshow_video_config(&s, devs)));
+        let rate = crate::audio::output_rate() as i32;
+        self.capture.activate(Box::new(move |devs| crate::props::dshow_activation(&s, devs, rate)));
+    }
+
+    /// `QueueAction(ConfigVideo / ConfigCrossbar1)`
+    pub fn open_dialog(&self, dialog: obs_platform::dshowcap::Dialog) {
+        self.capture.open_dialog(dialog);
+    }
+
+    /// Reporte au mixeur le son actif du périphérique s'il a changé.
+    pub fn follow_audio(&mut self, uuid: &str) {
+        let a = self.capture.audio_active();
+        if a != self.audio_shown {
+            self.audio_shown = a;
+            set_audio_active(uuid, a);
+        }
     }
 
     /// `SetActive`
@@ -309,6 +444,51 @@ pub fn async_rotation(rotation: i32, width: f32, height: f32) -> obs_scene::Affi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `OnAudioData` : échantillons entrelacés convertis et envoyés à la
+    /// voie de la source ; disposition inconnue ou format inconnu ignorés.
+    #[test]
+    fn son_vers_la_tranche() {
+        let data: Vec<u8> = [16384i16, -32768, 0, 32767].iter().flat_map(|v| v.to_le_bytes()).collect();
+        assert_eq!(deinterleave(&data, AudioFormat::Wave16bit, 2), vec![vec![0.5, 0.0], vec![-1.0, 32767.0 / 32768.0]]);
+        let f: Vec<u8> = [0.25f32, -0.5].iter().flat_map(|v| v.to_le_bytes()).collect();
+        assert_eq!(deinterleave(&f, AudioFormat::WaveFloat, 1), vec![vec![0.25, -0.5]]);
+        assert!(known_layout(8) && !known_layout(7) && !known_layout(0));
+
+        let uuid = "dshow-son-essai";
+        let _feed = crate::audio::private_feed(uuid, 2);
+        let mut a = AudioReceiver { uuid: uuid.into(), bin: None, decoder: None };
+        let sample =
+            |data, format, channels, sample_rate| AudioSample { data, format, channels, sample_rate, start_time: 0 };
+        a.audio(&sample(&data, AudioFormat::Wave16bit, 2, 44100));
+        assert_eq!(crate::audio::feed_format(uuid), Some((44100, 2)));
+        a.audio(&sample(&f, AudioFormat::WaveFloat, 1, 48000));
+        assert_eq!(crate::audio::feed_format(uuid), Some((48000, 1)));
+        // Sept canaux, format inconnu : rien ne part.
+        let seven = vec![0u8; 7 * 2 * 4];
+        a.audio(&sample(&seven, AudioFormat::Wave16bit, 7, 44100));
+        a.audio(&sample(&data, AudioFormat::Unknown, 2, 22050));
+        assert_eq!(crate::audio::feed_format(uuid), Some((48000, 1)));
+        // Sans FFmpeg d'OBS, l'AAC n'ouvre pas de décodeur.
+        a.audio(&sample(&data, AudioFormat::Aac, 2, 48000));
+        assert!(a.decoder.is_none());
+    }
+
+    /// Son actif : vrai par défaut, la bascule change la génération.
+    #[test]
+    fn son_actif_du_mixeur() {
+        let uuid = "dshow-actif-essai";
+        assert!(audio_active(uuid));
+        let g = audio_generation();
+        set_audio_active(uuid, false);
+        assert!(!audio_active(uuid));
+        assert!(audio_generation() > g);
+        let g = audio_generation();
+        set_audio_active(uuid, false);
+        assert_eq!(audio_generation(), g);
+        forget_audio(uuid);
+        assert!(audio_active(uuid));
+    }
 
     #[test]
     fn rotation_des_images() {

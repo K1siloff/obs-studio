@@ -664,6 +664,11 @@ pub fn set_output_rate(rate: u32) {
     OUTPUT_RATE.store(rate, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// `audio_output_get_sample_rate(obs_get_audio())`
+pub fn output_rate() -> u32 {
+    OUTPUT_RATE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Fenêtre suivie par une capture audio d'application : valeur `window`
 /// enregistrée et priorité.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -739,14 +744,15 @@ impl Strip {
                 feed = Some(f);
                 (None, Capture::Waiting("audio d'une application"), output_channels)
             }
-            "ffmpeg_source" => {
+            "ffmpeg_source" | "dshow_input" => {
                 let f = Arc::new(Feed {
                     sink: Mutex::new(Sink::new(&source.uuid, &meter, &chain, output_channels, None)),
                     format: Mutex::new(None),
                 });
                 feeds().insert(source.uuid.clone(), Arc::downgrade(&f));
                 feed = Some(f);
-                (None, Capture::Waiting("lecture de médias"), output_channels)
+                let what = if source.id == "dshow_input" { "périphérique de capture" } else { "lecture de médias" };
+                (None, Capture::Waiting(what), output_channels)
             }
             "vlc_source" => (None, Capture::NotPorted("lecture de médias VLC"), output_channels),
             "browser_source" => (None, Capture::NotPorted("navigateur"), output_channels),

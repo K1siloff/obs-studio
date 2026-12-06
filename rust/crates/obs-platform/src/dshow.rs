@@ -41,12 +41,73 @@ pub struct VideoCap {
     pub format: i64,
 }
 
-/// `DShow::VideoDevice` (nom, chemin et capacités).
+/// `DShow::VideoDevice` (nom, chemin, capacités et son).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct VideoDevice {
     pub name: String,
     pub path: String,
     pub caps: Vec<VideoCap>,
+    /// Le périphérique a du son : broche audio de capture, ou filtre
+    /// audio séparé du même appareil (`audioAttached`).
+    pub audio_attached: bool,
+    /// Ce son passe par un filtre audio séparé (`separateAudioFilter`).
+    pub separate_audio_filter: bool,
+}
+
+/// `DevicePathToDeviceInstancePath` : `\\?\usb#vid_x&pid_y#z#{guid}`
+/// devient `USB\VID_X&PID_Y\Z` (majuscules, sans la classe finale).
+pub fn device_instance_path(device_path: &str) -> Option<String> {
+    let up: String = device_path.chars().map(|c| c.to_ascii_uppercase()).collect();
+    // Comme l'original, la suite est prise après les 4 premiers
+    // caractères, où que soit le jeton trouvé.
+    if !up.contains("\\\\?\\") && !up.contains("\\??\\") {
+        return None;
+    }
+    let rest = up.get(4..)?;
+    let end = rest.rfind('#')?;
+    Some(rest[..end].replace('#', "\\"))
+}
+
+/// `IsUncoupledDevice` : fabricants dont la carte expose son audio dans
+/// un filtre à part (liste blanche d'OBS).
+pub fn is_uncoupled_device(inst: &str) -> bool {
+    const VEN: usize = 4;
+    let starts = |tok: &str| inst.starts_with(tok) && inst.len() >= tok.len() + VEN;
+    const USB: [&str; 19] = [
+        "0FD9", "3842", "0B05", "07CA", "048D", "04B4", "0557", "1164", "1532", "1BCF", "1E4E", "1E71", "2040", "2935",
+        "298F", "2B77", "32ED", "534D", "EBA4",
+    ];
+    if starts("USB\\VID_") && USB.contains(&&inst[8..8 + VEN]) {
+        return true;
+    }
+    if starts("PCI\\VEN_") {
+        if ["1CD7", "8888", "1461"].contains(&&inst[8..8 + VEN]) {
+            return true;
+        }
+        if let Some(pos) = inst.find("SUBSYS_") {
+            let at = pos + "SUBSYS_".len() + VEN;
+            if inst.len() >= at + VEN && &inst[at..at + VEN] == "1CFA" {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// `MatchFriendlyNames` : noms égaux une fois en minuscules, sans
+/// « video » / « hdmi » d'un côté ni « audio » de l'autre.
+pub fn match_friendly_names(video: &str, audio: &str) -> bool {
+    fn strip(s: &str, words: &[&str]) -> String {
+        let mut s: String = s.chars().map(|c| c.to_ascii_lowercase()).collect();
+        for w in words {
+            while let Some(p) = s.find(w) {
+                s.replace_range(p..p + w.len(), "");
+            }
+        }
+        s
+    }
+    strip(video, &["(video) ", "(video)", "video ", "video", "hdmi", " / multiview"])
+        == strip(audio, &["(audio) ", "(audio)", "audio ", "audio"])
 }
 
 /// `DShow::AudioDevice` (les capacités ne servent pas aux propriétés).
@@ -64,6 +125,8 @@ fn encoded(name: &str, path: &str) -> VideoDevice {
     VideoDevice {
         name: name.to_owned(),
         path: path.to_owned(),
+        audio_attached: true,
+        separate_audio_filter: false,
         caps: vec![VideoCap {
             min_cx: 720,
             max_cx: 720,
@@ -191,7 +254,7 @@ pub(crate) mod imp {
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
         CoUninitialize, IEnumMoniker, IMoniker,
     };
-    use windows::Win32::System::Variant::{VARIANT, VT_BSTR, VariantClear};
+    use windows::Win32::System::Variant::{VARIANT, VT_BSTR, VT_I4, VariantClear};
     use windows::core::{GUID, Interface, PCWSTR, w};
 
     /// `CLSID_ElgatoVideoCaptureFilter` (`IVideoCaptureFilter.h`).
@@ -449,6 +512,163 @@ pub(crate) mod imp {
         Some(c)
     }
 
+    /// `KSCATEGORY_CAPTURE`
+    const KSCATEGORY_CAPTURE: GUID = GUID::from_u128(0x65e8773d_8f56_11d0_a3b9_00a0c9223196);
+
+    fn read_i4(bag: &IPropertyBag, key: PCWSTR) -> Option<i32> {
+        let mut v = VARIANT::default();
+        // SAFETY: VARIANT de sortie, vidé après lecture.
+        unsafe {
+            bag.Read(key, &mut v, None).ok()?;
+            let out = (v.Anonymous.Anonymous.vt == VT_I4).then(|| i32::from(v.Anonymous.Anonymous.Anonymous.iVal));
+            let _ = VariantClear(&mut v);
+            out
+        }
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// `GetParentDeviceInstancePath`
+    fn parent_instance_path(inst: &str) -> Option<String> {
+        use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+            CM_Get_Device_IDW, CM_Get_Parent, CR_SUCCESS, SP_DEVINFO_DATA, SetupDiCreateDeviceInfoList,
+            SetupDiDeleteDeviceInfo, SetupDiDestroyDeviceInfoList, SetupDiOpenDeviceInfoW,
+        };
+        let id = wide(inst);
+        // SAFETY: liste d'informations créée puis détruite ici ; tampons locaux.
+        unsafe {
+            let list = SetupDiCreateDeviceInfoList(std::ptr::null(), std::ptr::null_mut());
+            if list == 0 {
+                return None;
+            }
+            let mut did: SP_DEVINFO_DATA = std::mem::zeroed();
+            did.cbSize = size_of::<SP_DEVINFO_DATA>() as u32;
+            let mut out = None;
+            if SetupDiOpenDeviceInfoW(list, id.as_ptr(), std::ptr::null_mut(), 0, &mut did) != 0 {
+                let mut parent = 0u32;
+                if CM_Get_Parent(&mut parent, did.DevInst, 0) == CR_SUCCESS {
+                    let mut buf = [0u16; 512];
+                    if CM_Get_Device_IDW(parent, buf.as_mut_ptr(), buf.len() as u32, 0) == CR_SUCCESS {
+                        let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                        out = Some(String::from_utf16_lossy(&buf[..n]));
+                    }
+                }
+                SetupDiDeleteDeviceInfo(list, &did);
+            }
+            SetupDiDestroyDeviceInfoList(list);
+            out
+        }
+    }
+
+    /// `GetAudioCaptureParentDeviceInstancePath` : l'interface waveIn du
+    /// filtre audio (`WaveInId`), puis son parent.
+    fn wave_in_parent(bag: &IPropertyBag) -> Option<String> {
+        use windows_sys::Win32::Media::Audio::{HWAVEIN, waveInMessage};
+        /// `DRV_QUERYDEVICEINTERFACE` (`DRV_RESERVED + 12`).
+        const DRV_QUERYDEVICEINTERFACE: u32 = 0x0800 + 12;
+        let id = read_i4(bag, w!("WaveInId"))?;
+        let mut path = [0u16; 512];
+        // SAFETY: l'identifiant du périphérique passe pour la poignée,
+        // comme dans l'original ; tampon local et sa taille en octets.
+        let res = unsafe {
+            waveInMessage(
+                id as usize as HWAVEIN,
+                DRV_QUERYDEVICEINTERFACE,
+                path.as_mut_ptr() as usize,
+                size_of_val(&path),
+            )
+        };
+        if res != 0 {
+            return None;
+        }
+        let n = path.iter().position(|&c| c == 0).unwrap_or(path.len());
+        let inst = super::device_instance_path(&String::from_utf16_lossy(&path[..n]))?;
+        parent_instance_path(&inst)
+    }
+
+    /// `GetFriendlyName` : nom du périphérique vidéo de ce chemin.
+    fn video_friendly_name(path: &str) -> Option<String> {
+        monikers(&CLSID_VideoInputDeviceCategory)
+            .into_iter()
+            .find_map(|(_, bag)| (read_bstr(&bag, w!("DevicePath")).as_deref() == Some(path)).then_some(bag))
+            .and_then(|bag| read_bstr(&bag, w!("FriendlyName")))
+    }
+
+    /// Monikers d'une catégorie et leur sac de propriétés.
+    fn monikers(category: &GUID) -> Vec<(IMoniker, IPropertyBag)> {
+        let mut out = Vec::new();
+        // SAFETY: énumérateur système de DirectShow.
+        let Ok(e): windows::core::Result<ICreateDevEnum> =
+            (unsafe { CoCreateInstance(&CLSID_SystemDeviceEnum, None, CLSCTX_INPROC_SERVER) })
+        else {
+            return out;
+        };
+        let mut list: Option<IEnumMoniker> = None;
+        // SAFETY: énumérateur de sortie (S_FALSE : aucun périphérique).
+        if unsafe { e.CreateClassEnumerator(category, &mut list, 0) }.is_err() {
+            return out;
+        }
+        let Some(list) = list else { return out };
+        loop {
+            let mut m: [Option<IMoniker>; 1] = [None];
+            // SAFETY: tableau d'un élément.
+            if unsafe { list.Next(&mut m, None) }.0 != 0 {
+                break;
+            }
+            let Some(m) = m[0].take() else { break };
+            // SAFETY: sac de propriétés du moniker.
+            if let Ok(bag) = unsafe { m.BindToStorage::<_, _, IPropertyBag>(None, None) } {
+                out.push((m, bag));
+            }
+        }
+        out
+    }
+
+    /// `GetDeviceAudioFilterInternal`
+    fn device_audio_filter_in(category: &GUID, vid_path: &str, match_name: bool) -> Option<IBaseFilter> {
+        let vid_inst = super::device_instance_path(vid_path)?;
+        if !super::is_uncoupled_device(&vid_inst) {
+            return None;
+        }
+        let vid_name = if match_name { Some(video_friendly_name(vid_path)?) } else { None };
+        let mut vid_parent: Option<Option<String>> = None;
+        for (m, bag) in monikers(category) {
+            let same = match read_bstr(&bag, w!("DevicePath")) {
+                Some(p) if p == vid_path => continue,
+                Some(p) => super::device_instance_path(&p).is_some_and(|a| a == vid_inst),
+                None => {
+                    let parent = vid_parent.get_or_insert_with(|| parent_instance_path(&vid_inst));
+                    parent.is_some() && wave_in_parent(&bag).is_some_and(|a| Some(a) == *parent)
+                }
+            };
+            if !same {
+                continue;
+            }
+            let name_ok = match &vid_name {
+                None => true,
+                Some(v) => read_bstr(&bag, w!("FriendlyName")).is_some_and(|a| super::match_friendly_names(v, &a)),
+            };
+            if name_ok {
+                // SAFETY: liaison du moniker à son filtre.
+                if let Ok(f) = unsafe { m.BindToObject::<_, _, IBaseFilter>(None, None) } {
+                    return Some(f);
+                }
+            }
+        }
+        None
+    }
+
+    /// `GetDeviceAudioFilter` : sources audio puis périphériques WDM, le
+    /// nom apparié d'abord.
+    pub(crate) fn device_audio_filter(vid_path: &str) -> Option<IBaseFilter> {
+        device_audio_filter_in(&CLSID_AudioInputDeviceCategory, vid_path, true)
+            .or_else(|| device_audio_filter_in(&KSCATEGORY_CAPTURE, vid_path, true))
+            .or_else(|| device_audio_filter_in(&CLSID_AudioInputDeviceCategory, vid_path, false))
+            .or_else(|| device_audio_filter_in(&KSCATEGORY_CAPTURE, vid_path, false))
+    }
+
     fn read_bstr(bag: &IPropertyBag, key: PCWSTR) -> Option<String> {
         let mut v = VARIANT::default();
         // SAFETY: VARIANT de sortie, vidé après lecture.
@@ -529,7 +749,16 @@ pub(crate) mod imp {
                 continue;
             };
             let Some(caps) = pin_caps(&pin) else { continue };
-            out.push(VideoDevice { name, path, caps: caps.iter().filter_map(video_cap).collect() });
+            // Son : broche audio de capture, sinon filtre audio du même appareil.
+            let attached = capture_pin(&filter, &MEDIATYPE_Audio).is_some();
+            let separate = !attached && device_audio_filter(&path).is_some();
+            out.push(VideoDevice {
+                name,
+                path,
+                caps: caps.iter().filter_map(video_cap).collect(),
+                audio_attached: attached || separate,
+                separate_audio_filter: separate,
+            });
         }
         out
     }
@@ -546,6 +775,26 @@ pub(crate) mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `DevicePathToDeviceInstancePath`, `IsUncoupledDevice` et
+    /// `MatchFriendlyNames` sur des chemins et noms inventés.
+    #[test]
+    fn appariement_du_son_separe() {
+        let p = r"\\?\usb#vid_0fd9&pid_0099&mi_00#7&abc&0&0000#{65e8773d-8f56-11d0-a3b9-00a0c9223196}\global";
+        assert_eq!(device_instance_path(p).as_deref(), Some(r"USB\VID_0FD9&PID_0099&MI_00\7&ABC&0&0000"));
+        assert_eq!(device_instance_path(r"\??\pci#ven_1cd7#x#{g}").as_deref(), Some(r"PCI\VEN_1CD7\X"));
+        assert_eq!(device_instance_path("usb#vid_0fd9#x"), None);
+        assert!(is_uncoupled_device(r"USB\VID_0FD9&PID_0099"));
+        assert!(!is_uncoupled_device(r"USB\VID_046D&PID_0825"));
+        assert!(is_uncoupled_device(r"PCI\VEN_1461&DEV_0001"));
+        assert!(is_uncoupled_device(r"PCI\VEN_10EE&DEV_0001&SUBSYS_00011CFA&REV_00"));
+        assert!(!is_uncoupled_device(r"PCI\VEN_10EE&DEV_0001&SUBSYS_00011234"));
+        assert!(!is_uncoupled_device(r"USB\VID_0F"));
+        assert!(match_friendly_names("Game Capture HD60 S (Video)", "Game Capture HD60 S (Audio)"));
+        assert!(match_friendly_names("Cam Link 4K", "Cam Link 4K"));
+        assert!(match_friendly_names("Capture HDMI", "Capture Audio"));
+        assert!(!match_friendly_names("Carte A", "Carte B"));
+    }
 
     #[test]
     fn formats_de_libdshowcapture() {

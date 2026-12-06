@@ -300,6 +300,9 @@ struct App {
     group_toggled: HashSet<(String, i64)>,
     mixer_vertical: bool,
     strips: Vec<Strip>,
+    /// Génération du son actif des périphériques de capture vue par le
+    /// mixeur.
+    dshow_audio: u64,
     textures: preview::Textures,
     output_channels: usize,
     last_frame: Instant,
@@ -633,6 +636,7 @@ impl App {
             group_toggled: HashSet::new(),
             mixer_vertical: env("OBS_RS_MIXER").as_deref() == Some("vertical") || saved_mixer,
             strips: Vec::new(),
+            dshow_audio: 0,
             textures: preview::Textures::default(),
             output_channels,
             last_frame: Instant::now(),
@@ -1335,6 +1339,13 @@ impl eframe::App for App {
             v.begin_frame();
         }
         self.follow_program_video();
+        // Son d'un périphérique de capture activé ou coupé : le mixeur suit
+        // (`source_audio_activate` / `source_audio_deactivate`).
+        let g = dshow_source::audio_generation();
+        if g != self.dshow_audio {
+            self.dshow_audio = g;
+            self.rebuild_strips();
+        }
         let decay = self.profile.as_ref().map_or(DECAY_FAST, |p| p.meter_decay);
         self.follow_program_mix();
         self.audio_activity();

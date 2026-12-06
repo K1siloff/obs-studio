@@ -4,11 +4,12 @@
 //! tous les rappels qui les recalculent.
 //!
 //! Les boutons « Activer », « Configurer la vidéo » et « Réglages des
-//! entrées » d'OBS agissent sur le graphe DirectShow en marche : ils
-//! viendront avec la capture elle-même et ne sont pas montrés d'ici là.
+//! entrées » agissent sur la source en marche : la fenêtre les renvoie à
+//! l'application (`App::property_button`).
 
 use obs_data::Data;
 use obs_platform::dshow::{AudioDevice, VideoCap, VideoDevice, format as vf};
+use obs_platform::dshowcap::{AudioMode, AudioRequest};
 use obs_properties::{ComboFormat, ComboType, ListValue, Properties, PropertyContainer};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -24,6 +25,7 @@ const LAST_VIDEO_DEV_ID: &str = "last_video_device_id";
 const LAST_RESOLUTION: &str = "last_resolution";
 const USE_CUSTOM_AUDIO: &str = "use_custom_audio_device";
 const AUDIO_DEVICE_ID: &str = "audio_device_id";
+const AUDIO_OUTPUT_MODE: &str = "audio_output_mode";
 
 pub const FPS_HIGHEST: i64 = 0;
 pub const FPS_MATCHING: i64 = -1;
@@ -276,10 +278,34 @@ fn determine_resolution(s: &Data, dev: &VideoDevice) -> Result<(i32, i32), (i32,
     Err((cx, cy))
 }
 
-/// `UpdateVideoConfig` : la configuration demandée au périphérique, sur la
-/// liste fraîche des périphériques ; `None` si l'identifiant ne se lit pas,
-/// si le périphérique manque ou si aucun format ne convient.
-pub fn video_config(s: &Data, devices: &[VideoDevice]) -> Option<obs_platform::dshowcap::VideoConfig> {
+/// `UpdateAudioConfig` : ce qu'il faut demander au périphérique audio,
+/// d'après les réglages et le son du périphérique vidéo retenu
+/// (`deviceHasAudio`, `deviceHasSeparateAudioFilter`).
+fn audio_request(s: &Data, dev: &VideoDevice, sample_rate: i32) -> AudioRequest {
+    let custom = if s.get_bool(USE_CUSTOM_AUDIO) {
+        let Some(id) = decode_id(s.get_string(AUDIO_DEVICE_ID)) else { return AudioRequest::BadDeviceId };
+        Some(id)
+    } else if !dev.audio_attached {
+        return AudioRequest::NoAudio;
+    } else {
+        None
+    };
+    AudioRequest::Setup {
+        custom,
+        separate: dev.separate_audio_filter,
+        mode: AudioMode::from_setting(s.get_int(AUDIO_OUTPUT_MODE)),
+        sample_rate,
+    }
+}
+
+/// `UpdateVideoConfig` puis la demande de `UpdateAudioConfig`, sur la
+/// liste fraîche des périphériques ; `None` si l'identifiant ne se lit
+/// pas, si le périphérique manque ou si aucun format ne convient.
+pub fn activation(
+    s: &Data,
+    devices: &[VideoDevice],
+    sample_rate: i32,
+) -> Option<(obs_platform::dshowcap::VideoConfig, AudioRequest)> {
     let Some((name, path)) = decode_id(s.get_string(VIDEO_DEVICE_ID)) else {
         log::warn!("DecodeDeviceId failed");
         return None;
@@ -332,7 +358,7 @@ pub fn video_config(s: &Data, devices: &[VideoDevice]) -> Option<obs_platform::d
         }
         interval = best;
     }
-    Some(obs_platform::dshowcap::VideoConfig {
+    let video = obs_platform::dshowcap::VideoConfig {
         name,
         path,
         use_default_config: res_type == RES_PREFERRED,
@@ -342,7 +368,8 @@ pub fn video_config(s: &Data, devices: &[VideoDevice]) -> Option<obs_platform::d
         frame_interval: interval,
         internal_format: format,
         format,
-    })
+    };
+    Some((video, audio_request(s, dev, sample_rate)))
 }
 
 /// `InsertResolution`
@@ -713,7 +740,7 @@ pub fn defaults(s: &mut Data) {
     s.set_default_bool("active", true);
     s.set_default_string("color_space", "default");
     s.set_default_string("color_range", "default");
-    s.set_default_int("audio_output_mode", 0);
+    s.set_default_int(AUDIO_OUTPUT_MODE, 0);
     s.set_default_bool("autorotation", true);
     s.set_default_bool("hw_decode", false);
 }
@@ -724,8 +751,9 @@ est\nrecommandé de configurer la carte et OBS sur le même débit d'images pour
 mise en mémoire tampon permet de réduire la latence, au prix d'éventuelles pertes d'images\n\nL'auto-détection active \
 la mise en mémoire tampon si le périphérique a de la latence, et la désactive le cas échéant.";
 
-/// `GetDShowProperties`, avec les périphériques donnés.
-pub fn properties(devs: Arc<Devices>) -> Properties {
+/// `GetDShowProperties`, avec les périphériques donnés ; `active` :
+/// `DShowInput::active` (texte du premier bouton).
+pub fn properties(devs: Arc<Devices>, active: bool) -> Properties {
     let mut p = Properties::new();
     if let Some(l) = p.add_list(VIDEO_DEVICE_ID, "Périphérique", ComboType::List, ComboFormat::String) {
         for d in &devs.video {
@@ -734,6 +762,11 @@ pub fn properties(devs: Arc<Devices>) -> Properties {
         let d = devs.clone();
         l.set_modified_callback(move |props, _, s| device_selection_changed(props, s, &d));
     }
+    // L'effet de chaque bouton passe par l'application, qui tient la
+    // source (`ActivateClicked`, `VideoConfigClicked`, `CrossbarConfigClicked`).
+    p.add_button("activate", if active { "Désactiver" } else { "Activer" }, |_, _| true);
+    p.add_button("video_config", "Configurer la vidéo", |_, _| false);
+    p.add_button("xbar_config", "Réglages des entrées", |_, _| false);
     p.add_bool("deactivate_when_not_showing", "Désactiver si non-affiché");
     if let Some(l) = p.add_list(RES_TYPE, "Type de résolution/FPS", ComboType::List, ComboFormat::Int) {
         let d = devs.clone();
@@ -774,7 +807,7 @@ pub fn properties(devs: Arc<Devices>) -> Properties {
     p.add_bool("flip_vertically", "Retourner verticalement");
     p.add_bool("autorotation", "Appliquer les données de rotation de l'appareil photo (si disponible)");
     p.add_bool("hw_decode", "Utiliser le décodage matériel lorsqu'il est disponible");
-    if let Some(l) = p.add_list("audio_output_mode", "Mode de sortie audio", ComboType::List, ComboFormat::Int) {
+    if let Some(l) = p.add_list(AUDIO_OUTPUT_MODE, "Mode de sortie audio", ComboType::List, ComboFormat::Int) {
         l.list_add_int("Capturer uniquement l'audio", 0);
         l.list_add_int("Sortie audio du Bureau (DirectSound)", 1);
         l.list_add_int("Sortie audio du Bureau (WaveOut)", 2);
@@ -829,9 +862,41 @@ mod tests {
                     cap(3840, 2160, vf::YUY2, 166_666, 333_667),
                     cap(1280, 720, vf::MJPEG, 333_333, 333_333),
                 ],
+                audio_attached: true,
+                separate_audio_filter: true,
             }],
             audio: vec![AudioDevice { name: "Micro".into(), path: String::new() }],
         })
+    }
+
+    /// `UpdateAudioConfig` : son du périphérique, périphérique choisi,
+    /// identifiant illisible, aucun son.
+    #[test]
+    fn demande_de_son() {
+        let d = devs();
+        let dev = &d.video[0];
+        let mut s = Data::new();
+        defaults(&mut s);
+        let setup = |custom, mode| AudioRequest::Setup { custom, separate: true, mode, sample_rate: 44100 };
+        assert_eq!(audio_request(&s, dev, 44100), setup(None, AudioMode::Capture));
+        s.set_int(AUDIO_OUTPUT_MODE, 2);
+        assert_eq!(audio_request(&s, dev, 44100), setup(None, AudioMode::WaveOut));
+        s.set_bool(USE_CUSTOM_AUDIO, true);
+        s.set_string(AUDIO_DEVICE_ID, &device_id("Micro", ""));
+        assert_eq!(audio_request(&s, dev, 44100), setup(Some(("Micro".into(), String::new())), AudioMode::WaveOut));
+        s.set_string(AUDIO_DEVICE_ID, "");
+        assert_eq!(audio_request(&s, dev, 44100), AudioRequest::BadDeviceId);
+        let mute = VideoDevice { audio_attached: false, separate_audio_filter: false, ..dev.clone() };
+        s.set_bool(USE_CUSTOM_AUDIO, false);
+        assert_eq!(audio_request(&s, &mute, 44100), AudioRequest::NoAudio);
+        // L'activation porte la demande avec la configuration vidéo.
+        s.set_string(VIDEO_DEVICE_ID, &device_id(&dev.name, &dev.path));
+        let (v, a) = activation(&s, &d.video, 48000).expect("activation");
+        assert!(v.use_default_config);
+        assert_eq!(
+            a,
+            AudioRequest::Setup { custom: None, separate: true, mode: AudioMode::WaveOut, sample_rate: 48000 }
+        );
     }
 
     fn items(p: &Properties, key: &str) -> Vec<(String, bool)> {
@@ -843,7 +908,7 @@ mod tests {
 
     fn build(s: &mut Data) -> Properties {
         defaults(s);
-        let mut p = properties(devs());
+        let mut p = properties(devs(), true);
         p.apply_settings(s);
         p
     }

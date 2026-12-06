@@ -43,9 +43,166 @@ pub struct VideoSample<'a> {
 /// (désactivation, activation ratée).
 pub type VideoCallback = Box<dyn FnMut(Option<&VideoSample>) + Send>;
 
-/// `UpdateVideoConfig` : la configuration voulue, calculée sur la liste
-/// fraîche des périphériques (`Device::EnumVideoDevices`), ou `None`.
-pub type Configure = Box<dyn FnOnce(&[VideoDevice]) -> Option<VideoConfig> + Send>;
+/// `DShow::AudioFormat`
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AudioFormat {
+    #[default]
+    Any,
+    Unknown,
+    Wave16bit,
+    WaveFloat,
+    Aac,
+    Ac3,
+    /// MPEG 1
+    Mpga,
+}
+
+impl AudioFormat {
+    /// Formats encodés (`>= 200`).
+    pub fn encoded(self) -> bool {
+        matches!(self, Self::Aac | Self::Ac3 | Self::Mpga)
+    }
+}
+
+/// `DShow::AudioMode` : son capturé par la source, ou joué directement
+/// par DirectShow sur le périphérique de sortie par défaut.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AudioMode {
+    #[default]
+    Capture,
+    DirectSound,
+    WaveOut,
+}
+
+impl AudioMode {
+    /// `(AudioMode)obs_data_get_int(settings, "audio_output_mode")` : une
+    /// valeur hors 0 et 2 prend le chemin DirectSound de `SetAudioConfig`.
+    pub fn from_setting(v: i64) -> Self {
+        match v {
+            0 => Self::Capture,
+            2 => Self::WaveOut,
+            _ => Self::DirectSound,
+        }
+    }
+}
+
+/// `DShow::AudioConfig` (sans le rappel).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioConfig {
+    pub name: String,
+    pub path: String,
+    pub use_default_config: bool,
+    pub use_video_device: bool,
+    pub use_separate_audio_filter: bool,
+    pub sample_rate: i32,
+    pub channels: i32,
+    pub format: AudioFormat,
+    pub mode: AudioMode,
+    pub buffer: i32,
+}
+
+impl Default for AudioConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            path: String::new(),
+            use_default_config: true,
+            use_video_device: false,
+            use_separate_audio_filter: false,
+            sample_rate: 0,
+            channels: 0,
+            format: AudioFormat::Any,
+            mode: AudioMode::Capture,
+            buffer: 0,
+        }
+    }
+}
+
+/// Ce que `UpdateAudioConfig` demande, d'après les réglages et le
+/// périphérique vidéo retenu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AudioRequest {
+    /// Le périphérique n'a pas de son et aucun autre n'est choisi :
+    /// réussite, son inactif.
+    NoAudio,
+    /// Identifiant du périphérique audio choisi illisible : échec, son
+    /// inactif.
+    BadDeviceId,
+    /// `SetAudioConfig` avec ces valeurs.
+    Setup {
+        /// Périphérique audio choisi (nom, chemin), sinon celui de la vidéo.
+        custom: Option<(String, String)>,
+        /// `deviceHasSeparateAudioFilter`
+        separate: bool,
+        mode: AudioMode,
+        /// Fréquence du mixage d'OBS, demandée au périphérique.
+        sample_rate: i32,
+    },
+}
+
+/// Un paquet de son reçu (`audioConfig.callback`).
+#[derive(Clone, Copy, Debug)]
+pub struct AudioSample<'a> {
+    pub data: &'a [u8],
+    pub format: AudioFormat,
+    pub channels: i32,
+    pub sample_rate: i32,
+    pub start_time: i64,
+}
+
+/// Son de la source (`OnAudioData`).
+pub type AudioCallback = Box<dyn FnMut(&AudioSample) + Send>;
+
+/// `UpdateVideoConfig` puis la demande de `UpdateAudioConfig`, calculées
+/// sur la liste fraîche des périphériques (`Device::EnumVideoDevices`),
+/// ou `None`.
+pub type Configure = Box<dyn FnOnce(&[VideoDevice]) -> Option<(VideoConfig, AudioRequest)> + Send>;
+
+/// `ClosestAudioMTCallback` : écarts de fréquence et de canaux d'une
+/// capacité audio, comme l'original les compte.
+pub fn audio_rating(rate: i32, channels: i32, cap: &AudioCaps) -> (i32, i32) {
+    let r = if rate < cap.min_rate {
+        cap.min_rate - rate
+    } else if rate > cap.max_rate {
+        rate - cap.max_rate
+    } else if rate == cap.min_rate || rate == cap.max_rate {
+        rate
+    } else {
+        0
+    };
+    let c = if channels < cap.min_channels {
+        cap.min_channels - channels
+    } else if channels == cap.min_channels {
+        cap.min_channels
+    } else if cap.max_channels > channels {
+        channels - cap.max_channels
+    } else if channels == cap.max_channels {
+        channels
+    } else {
+        0
+    };
+    (r, c)
+}
+
+/// `DShow::AudioInfo` : une plage de capacités d'une broche audio.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AudioCaps {
+    pub min_channels: i32,
+    pub max_channels: i32,
+    pub channels_granularity: i32,
+    pub min_rate: i32,
+    pub max_rate: i32,
+    pub rate_granularity: i32,
+    pub format: AudioFormat,
+}
+
+/// `DShow::DialogType` : les fenêtres de réglage du pilote dont OBS montre
+/// le bouton (« Configurer la vidéo », « Réglages des entrées »).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dialog {
+    Video,
+    Crossbar,
+}
 
 /// Issue de la dernière activation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,8 +268,8 @@ pub fn closest_rating(config: &VideoConfig, cap: &crate::dshow::VideoCap) -> Opt
     Some((x, y, f, format_rating(cap.format)))
 }
 
-/// Capture d'un périphérique vidéo : un fil DirectShow à lui
-/// (`DShowThread`), piloté par des actions en file.
+/// Capture d'un périphérique vidéo et de son son : un fil DirectShow à
+/// lui (`DShowThread`), piloté par des actions en file.
 pub struct Capture {
     #[cfg(windows)]
     inner: std::sync::Arc<imp::Inner>,
@@ -123,16 +280,41 @@ pub struct Capture {
 impl Capture {
     /// Lance le fil ; aucune activation tant qu'`activate` n'est pas
     /// appelé.
-    pub fn new(callback: VideoCallback) -> Self {
+    pub fn new(callback: VideoCallback, audio: AudioCallback) -> Self {
         #[cfg(windows)]
         {
-            let (inner, thread) = imp::spawn(callback);
+            let (inner, thread) = imp::spawn(callback, audio);
             Self { inner, thread: Some(thread) }
         }
         #[cfg(not(windows))]
         {
-            let _ = callback;
+            let _ = (callback, audio);
             Self {}
+        }
+    }
+
+    /// `obs_source_audio_active` : vrai à la création, faux quand
+    /// l'activation n'a pas de son.
+    pub fn audio_active(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.inner.audio_active.load(std::sync::atomic::Ordering::Acquire)
+        }
+        #[cfg(not(windows))]
+        {
+            true
+        }
+    }
+
+    /// Configuration audio retenue par la source (`audioConfig`).
+    pub fn audio_config(&self) -> AudioConfig {
+        #[cfg(windows)]
+        {
+            self.inner.audio.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        }
+        #[cfg(not(windows))]
+        {
+            AudioConfig::default()
         }
     }
 
@@ -149,6 +331,15 @@ impl Capture {
     pub fn deactivate(&self) {
         #[cfg(windows)]
         self.inner.queue(imp::Action::Deactivate);
+    }
+
+    /// `Action::ConfigVideo` / `ConfigCrossbar1` : pages de propriétés du
+    /// pilote, ouvertes par le fil du périphérique (`OpenDialog`).
+    pub fn open_dialog(&self, dialog: Dialog) {
+        #[cfg(windows)]
+        self.inner.queue(imp::Action::Dialog(dialog));
+        #[cfg(not(windows))]
+        let _ = dialog;
     }
 
     /// Issue de la dernière action terminée.
@@ -192,7 +383,10 @@ impl Drop for Capture {
 
 #[cfg(windows)]
 pub(crate) mod imp {
-    use super::{Configure, Outcome, VideoCallback, VideoConfig, VideoSample};
+    use super::{
+        AudioCallback, AudioCaps, AudioConfig, AudioFormat, AudioMode, AudioRequest, AudioSample, Configure, Dialog,
+        Outcome, VideoCallback, VideoConfig, VideoSample,
+    };
     use crate::dshow::format;
     use crate::dshow::imp::{MediaType, capture_pin, devices, is_direction, pin_caps, pins, video_cap};
     use std::collections::VecDeque;
@@ -203,21 +397,23 @@ pub(crate) mod imp {
     use windows::Win32::Foundation::{E_NOTIMPL, E_POINTER, S_FALSE};
     use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
     use windows::Win32::Media::DirectShow::{
-        AM_FILTER_MISC_FLAGS_IS_RENDERER, AM_KSCATEGORY_CROSSBAR, CameraControl_Roll, FILTER_INFO, FILTER_STATE,
-        IAMCameraControl, IAMCrossbar, IAMFilterMiscFlags, IAMFilterMiscFlags_Impl, IAMStreamConfig, IBaseFilter,
-        IBaseFilter_Impl, ICaptureGraphBuilder2, ICreateDevEnum, IEnumMediaTypes, IEnumMediaTypes_Impl, IEnumPins,
-        IEnumPins_Impl, IFilterGraph, IGraphBuilder, IMediaControl, IMediaFilter_Impl, IMediaSample, IMemAllocator,
-        IMemInputPin, IMemInputPin_Impl, IPin, IPin_Impl, PIN_DIRECTION, PIN_INFO, PINDIR_INPUT, PINDIR_OUTPUT,
-        State_Paused, State_Running, State_Stopped, VFW_E_ALREADY_CONNECTED, VFW_E_NO_ALLOCATOR, VFW_E_NOT_CONNECTED,
+        ALLOCATOR_PROPERTIES, AM_FILTER_MISC_FLAGS_IS_RENDERER, AM_KSCATEGORY_CROSSBAR, AUDIO_STREAM_CONFIG_CAPS,
+        CameraControl_Roll, FILTER_INFO, FILTER_STATE, IAMBufferNegotiation, IAMCameraControl, IAMCrossbar,
+        IAMFilterMiscFlags, IAMFilterMiscFlags_Impl, IAMStreamConfig, IBaseFilter, IBaseFilter_Impl,
+        ICaptureGraphBuilder2, ICreateDevEnum, IEnumMediaTypes, IEnumMediaTypes_Impl, IEnumPins, IEnumPins_Impl,
+        IFilterGraph, IGraphBuilder, IMediaControl, IMediaFilter_Impl, IMediaSample, IMemAllocator, IMemInputPin,
+        IMemInputPin_Impl, IPin, IPin_Impl, PIN_DIRECTION, PIN_INFO, PINDIR_INPUT, PINDIR_OUTPUT, State_Paused,
+        State_Running, State_Stopped, VFW_E_ALREADY_CONNECTED, VFW_E_NO_ALLOCATOR, VFW_E_NOT_CONNECTED,
         VFW_E_NOT_FOUND, VFW_E_NOT_STOPPED, VFW_E_TYPE_NOT_ACCEPTED,
     };
     use windows::Win32::Media::IReferenceClock;
     use windows::Win32::Media::KernelStreaming::{IKsPin, IKsPropertySet, KSMULTIPLE_ITEM};
     use windows::Win32::Media::MediaFoundation::{
-        AM_MEDIA_TYPE, CLSID_CaptureGraphBuilder2, CLSID_FilterGraph, CLSID_SystemDeviceEnum,
-        CLSID_VideoInputDeviceCategory, FORMAT_VideoInfo, FORMAT_VideoInfo2, MEDIASUBTYPE_ARGB32, MEDIASUBTYPE_RGB24,
-        MEDIASUBTYPE_RGB32, MEDIASUBTYPE_UYVY, MEDIASUBTYPE_YUY2, MEDIASUBTYPE_YVYU, MEDIATYPE_Video,
-        PIN_CATEGORY_CAPTURE, VIDEOINFOHEADER, VIDEOINFOHEADER2,
+        AM_MEDIA_TYPE, CLSID_AudioInputDeviceCategory, CLSID_CaptureGraphBuilder2, CLSID_FilterGraph,
+        CLSID_SystemDeviceEnum, CLSID_VideoInputDeviceCategory, FORMAT_VideoInfo, FORMAT_VideoInfo2,
+        FORMAT_WaveFormatEx, MEDIASUBTYPE_ARGB32, MEDIASUBTYPE_RGB24, MEDIASUBTYPE_RGB32, MEDIASUBTYPE_UYVY,
+        MEDIASUBTYPE_YUY2, MEDIASUBTYPE_YVYU, MEDIATYPE_Audio, MEDIATYPE_Video, PIN_CATEGORY_CAPTURE, VIDEOINFOHEADER,
+        VIDEOINFOHEADER2,
     };
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemAlloc,
@@ -233,6 +429,16 @@ pub(crate) mod imp {
 
     /// `KSMEDIUMSETID_Standard`
     const KSMEDIUMSETID_STANDARD: GUID = GUID::from_u128(0x4747b320_62ce_11cf_a5d6_28db04c10000);
+    /// `CLSID_DSoundRender`
+    const CLSID_DSOUND_RENDER: GUID = GUID::from_u128(0x79376820_07d0_11cf_a24d_0020afd79767);
+    /// `CLSID_AudioRender` (waveOut)
+    const CLSID_AUDIO_RENDER: GUID = GUID::from_u128(0xe30629d1_27e5_11ce_875d_00608cb78066);
+    /// `WAVE_FORMAT_RAW_AAC1`, `WAVE_FORMAT_DVM` (AC-3), `WAVE_FORMAT_MPEG`.
+    const WAVE_FORMAT_RAW_AAC1: u16 = 0x00ff;
+    const WAVE_FORMAT_DVM: u16 = 0x2000;
+    const WAVE_FORMAT_MPEG: u16 = 0x0050;
+    /// `sizeof(WAVEFORMATEX)`
+    const WAVEFORMATEX_SIZE: usize = 18;
     /// `KSPROPSETID_AVER_HDR_PROPERTY` (`device-vendor.cpp`).
     const KSPROPSETID_AVER_HDR: GUID = GUID::from_u128(0x8a80d56f_fac5_4692_a416_cf20d4a18f47);
 
@@ -366,6 +572,27 @@ pub(crate) mod imp {
             let o = std::mem::offset_of!(VIDEOINFOHEADER, AvgTimePerFrame);
             if let Some(b) = self.format.get_mut(o..o + 8) {
                 b.copy_from_slice(&v.to_le_bytes());
+            }
+        }
+
+        /// Champ `u16` / `u32` du `WAVEFORMATEX`, s'il est entier.
+        fn wave_u16(&self, at: usize) -> Option<u16> {
+            if self.formattype != FORMAT_WaveFormatEx || self.format.len() < 16 {
+                return None;
+            }
+            self.format.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]))
+        }
+
+        fn wave_u32(&self, at: usize) -> Option<u32> {
+            if self.formattype != FORMAT_WaveFormatEx || self.format.len() < 16 {
+                return None;
+            }
+            self.format.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        }
+
+        fn set_wave(&mut self, at: usize, bytes: &[u8]) {
+            if let Some(b) = self.format.get_mut(at..at + bytes.len()) {
+                b.copy_from_slice(bytes);
             }
         }
 
@@ -900,6 +1127,167 @@ pub(crate) mod imp {
         }
     }
 
+    /// `ConvertAudioSettings`
+    fn convert_audio_settings(config: &mut AudioConfig, mt: &Mt) {
+        // WAVEFORMATEX : wFormatTag 0, nChannels 2, nSamplesPerSec 4,
+        // wBitsPerSample 14.
+        let (Some(tag), Some(ch), Some(rate), Some(bits)) =
+            (mt.wave_u16(0), mt.wave_u16(2), mt.wave_u32(4), mt.wave_u16(14))
+        else {
+            return;
+        };
+        config.sample_rate = rate as i32;
+        config.channels = i32::from(ch);
+        config.format = match (tag, bits) {
+            (WAVE_FORMAT_RAW_AAC1, _) => AudioFormat::Aac,
+            (WAVE_FORMAT_DVM, _) => AudioFormat::Ac3,
+            (WAVE_FORMAT_MPEG, _) => AudioFormat::Mpga,
+            (_, 16) => AudioFormat::Wave16bit,
+            (_, 32) => AudioFormat::WaveFloat,
+            _ => AudioFormat::Unknown,
+        };
+    }
+
+    /// Réception du son (`HDevice::Receive(false, …)`).
+    struct AudioRecv {
+        config: AudioConfig,
+        media: Mt,
+        encoded: Vec<u8>,
+        last_start: i64,
+        callback: Arc<Mutex<AudioCallback>>,
+    }
+
+    impl AudioRecv {
+        fn send(&self, data: &[u8], start: i64) {
+            if data.is_empty() {
+                return;
+            }
+            let s = AudioSample {
+                data,
+                format: self.config.format,
+                channels: self.config.channels,
+                sample_rate: self.config.sample_rate,
+                start_time: start,
+            };
+            (self.callback.lock().unwrap_or_else(|e| e.into_inner()))(&s);
+        }
+
+        fn receive(&mut self, sample: &IMediaSample) {
+            let encoded = self.config.format.encoded();
+            // SAFETY: type de média joint à l'échantillon (S_FALSE : nul).
+            if let Ok(p) = unsafe { sample.GetMediaType() }
+                && !p.is_null()
+            {
+                let owned = MediaType(p);
+                self.media = Mt::from_raw(owned.get());
+                convert_audio_settings(&mut self.config, &self.media);
+            }
+            // SAFETY: simples lectures sur l'échantillon reçu.
+            let size = unsafe { sample.GetActualDataLength() };
+            if size <= 0 {
+                return;
+            }
+            // SAFETY: tampon de l'échantillon, valable pendant Receive.
+            let Ok(ptr) = (unsafe { sample.GetPointer() }) else { return };
+            let (mut start, mut stop) = (0i64, 0i64);
+            // SAFETY: deux horodatages de sortie.
+            let has_time = unsafe { sample.GetTime(&mut start, &mut stop) }.is_ok();
+            // SAFETY: `size` octets au moins dans le tampon de l'échantillon.
+            let data = unsafe { std::slice::from_raw_parts(ptr, size as usize) };
+            if encoded {
+                if has_time {
+                    let bytes = std::mem::take(&mut self.encoded);
+                    self.send(&bytes, self.last_start);
+                    self.last_start = start;
+                }
+                self.encoded.extend_from_slice(data);
+            } else if has_time {
+                self.send(data, start);
+            }
+        }
+    }
+
+    /// `Get_FORMAT_WaveFormatEx_Data` : capacités d'un type audio, `None`
+    /// sans données de capacités (l'énumération s'arrête alors).
+    fn audio_caps(mt: &Mt, caps: Option<&[u8]>) -> Option<AudioCaps> {
+        let caps = caps.filter(|c| c.len() >= size_of::<AUDIO_STREAM_CONFIG_CAPS>())?;
+        if mt.format.is_empty() {
+            return None;
+        }
+        // SAFETY: tampon d'au moins une structure (taille vérifiée).
+        let a = unsafe { std::ptr::read_unaligned(caps.as_ptr() as *const AUDIO_STREAM_CONFIG_CAPS) };
+        let format = match mt.format.get(14..16).map(|b| u16::from_le_bytes([b[0], b[1]])) {
+            Some(16) => AudioFormat::Wave16bit,
+            Some(32) => AudioFormat::WaveFloat,
+            _ => AudioFormat::Any,
+        };
+        Some(AudioCaps {
+            min_channels: a.MinimumChannels as i32,
+            max_channels: a.MaximumChannels as i32,
+            channels_granularity: a.ChannelsGranularity as i32,
+            min_rate: a.MinimumSampleFrequency as i32,
+            max_rate: a.MaximumSampleFrequency as i32,
+            rate_granularity: a.SampleFrequencyGranularity as i32,
+            format,
+        })
+    }
+
+    /// `GetClosestAudioMediaType`
+    fn closest_audio_media_type(filter: &IBaseFilter, config: &AudioConfig) -> Result<Mt, String> {
+        let pin = capture_pin(filter, &MEDIATYPE_Audio).ok_or("GetClosestAudioMediaType: Could not get pin")?;
+        let caps = pin_caps(&pin).ok_or("GetClosestAudioMediaType: Could not enumerate caps")?;
+        let mut best: Option<(i32, Mt)> = None;
+        for (mt, data) in &caps {
+            if mt.get().formattype != FORMAT_WaveFormatEx {
+                continue;
+            }
+            let mut copy = Mt::from_raw(mt.get());
+            let Some(info) = audio_caps(&copy, data.as_deref()) else { break };
+            if config.format != AudioFormat::Any && config.format != info.format {
+                continue;
+            }
+            let (r, c) = super::audio_rating(config.sample_rate, config.channels, &info);
+            let total = r + c;
+            if best.as_ref().is_none_or(|(b, _)| *b > total) {
+                if c == 0 {
+                    let bits = u32::from(copy.wave_u16(14).unwrap_or(0));
+                    let ch = super::clamp_to_granularity(config.channels, info.min_channels, info.channels_granularity)
+                        as u16;
+                    copy.set_wave(2, &ch.to_le_bytes());
+                    copy.set_wave(12, &((bits * u32::from(ch) / 8) as u16).to_le_bytes());
+                }
+                if r == 0 {
+                    let rate = super::clamp_to_granularity(config.sample_rate, info.min_rate, info.rate_granularity);
+                    copy.set_wave(4, &(rate as u32).to_le_bytes());
+                }
+                let align = u32::from(copy.wave_u16(12).unwrap_or(0));
+                let rate = copy.wave_u32(4).unwrap_or(0);
+                copy.set_wave(8, &rate.wrapping_mul(align).to_le_bytes());
+                best = Some((total, copy));
+                if total == 0 {
+                    break;
+                }
+            }
+        }
+        best.map(|(_, m)| m).ok_or_else(|| "Could not get closest audio media type".into())
+    }
+
+    /// `SetupExceptionAudioCapture` : premier type de la broche, s'il est
+    /// `FORMAT_WaveFormatEx`.
+    fn first_wave_type(pin: &IPin) -> Option<Mt> {
+        // SAFETY: énumération des types de la broche.
+        let types = unsafe { pin.EnumMediaTypes() }.ok()?;
+        // SAFETY: remise à zéro de l'énumérateur.
+        let _ = unsafe { types.Reset() };
+        let mut mt = [std::ptr::null_mut()];
+        // SAFETY: tableau d'un élément.
+        if unsafe { types.Next(&mut mt, None) } != windows::Win32::Foundation::S_OK || mt[0].is_null() {
+            return None;
+        }
+        let owned = MediaType(mt[0]);
+        (owned.get().formattype == FORMAT_WaveFormatEx).then(|| Mt::from_raw(owned.get()))
+    }
+
     // ------------------------------------------------------------------
     // Graphe (`HDevice`).
 
@@ -1025,6 +1413,11 @@ pub(crate) mod imp {
         media: Mt,
         config: VideoConfig,
         recv: Option<Arc<Mutex<Recv>>>,
+        audio_filter: Option<IBaseFilter>,
+        audio_capture: Option<IBaseFilter>,
+        audio_output: Option<IBaseFilter>,
+        audio_media: Mt,
+        audio_config: AudioConfig,
         active: bool,
     }
 
@@ -1047,6 +1440,11 @@ pub(crate) mod imp {
                     media: Mt::default(),
                     config: VideoConfig::default(),
                     recv: None,
+                    audio_filter: None,
+                    audio_capture: None,
+                    audio_output: None,
+                    audio_media: Mt::default(),
+                    audio_config: AudioConfig::default(),
                     active: false,
                 })
             }
@@ -1054,9 +1452,9 @@ pub(crate) mod imp {
 
         /// `GetDeviceFilter` : même nom (s'il est donné), le même chemin
         /// arrête la recherche, sinon le dernier de ce nom.
-        fn device_filter(name: &str, path: &str) -> Option<IBaseFilter> {
+        fn device_filter(category: &GUID, name: &str, path: &str) -> Option<IBaseFilter> {
             let mut found = None;
-            for (f, n, p) in devices(&CLSID_VideoInputDeviceCategory) {
+            for (f, n, p) in devices(category) {
                 if !name.is_empty() && n != name {
                     continue;
                 }
@@ -1115,7 +1513,7 @@ pub(crate) mod imp {
             if config.name.is_empty() && config.path.is_empty() {
                 return Err("No video device name or path specified".into());
             }
-            let filter = Self::device_filter(&config.name, &config.path)
+            let filter = Self::device_filter(&CLSID_VideoInputDeviceCategory, &config.name, &config.path)
                 .ok_or_else(|| format!("Video device '{}': {} not found", config.name, config.path))?;
             self.config = config;
             if crate::dshow::encoded_device(&self.config.name) {
@@ -1204,15 +1602,16 @@ pub(crate) mod imp {
             Some(xbar)
         }
 
-        /// `ConnectPins`
-        fn connect_pins(&self, filter: &IBaseFilter, capture: &IBaseFilter) -> bool {
-            if let Some(xbar) = self.find_crossbar(filter)
+        /// `ConnectPins` (barre transversale pour la vidéo seulement).
+        fn connect_pins(&self, kind: &GUID, filter: &IBaseFilter, capture: &IBaseFilter) -> bool {
+            if *kind == MEDIATYPE_Video
+                && let Some(xbar) = self.find_crossbar(filter)
                 && !direct_connect(&self.graph, &xbar, filter)
             {
                 log::warn!("HDevice::ConnectPins: Failed to connect crossbar");
                 return false;
             }
-            let Some(out) = capture_pin(filter, &MEDIATYPE_Video) else {
+            let Some(out) = capture_pin(filter, kind) else {
                 log::error!("HDevice::ConnectPins: Failed to find pin");
                 return false;
             };
@@ -1230,24 +1629,155 @@ pub(crate) mod imp {
             }
         }
 
-        /// `ConnectFilters` (vidéo).
-        fn connect_filters(&self) -> bool {
-            let (Some(filter), Some(capture)) = (&self.video_filter, &self.video_capture) else { return true };
-            // Tonemappeur matériel pour le SDR, pas pour le P010.
-            avermedia_tonemapper(filter, self.config.format != format::P010);
-            if self.connect_pins(filter, capture) {
-                return true;
-            }
-            // SAFETY: rendu du flux de capture vers notre filtre.
-            match unsafe {
-                self.builder.RenderStream(Some(&PIN_CATEGORY_CAPTURE), &MEDIATYPE_Video, filter, None, capture)
-            } {
+        /// `RenderFilters`
+        fn render_filters(&self, kind: &GUID, filter: &IBaseFilter, capture: &IBaseFilter) -> bool {
+            // SAFETY: rendu du flux de capture vers le filtre récepteur.
+            match unsafe { self.builder.RenderStream(Some(&PIN_CATEGORY_CAPTURE), kind, filter, None, capture) } {
                 Ok(()) => true,
                 Err(e) => {
                     log::warn!("HDevice::ConnectFilters: RenderStream failed ({:#x})", e.code().0);
                     false
                 }
             }
+        }
+
+        /// `ConnectFilters`
+        fn connect_filters(&self) -> bool {
+            let mut success = true;
+            if let (Some(filter), Some(capture)) = (&self.video_filter, &self.video_capture) {
+                // Tonemappeur matériel pour le SDR, pas pour le P010.
+                avermedia_tonemapper(filter, self.config.format != format::P010);
+                success = self.connect_pins(&MEDIATYPE_Video, filter, capture)
+                    || self.render_filters(&MEDIATYPE_Video, filter, capture);
+            }
+            let target = self.audio_capture.as_ref().or(self.audio_output.as_ref());
+            if let (Some(target), Some(filter), true) = (target, &self.audio_filter, success) {
+                // Le « Stream Engine » casse si l'on change sa mise en tampon.
+                let stream_engine = self.audio_config.use_video_device && self.config.name.contains("Stream Engine");
+                if !stream_engine && self.audio_capture.is_some() {
+                    let ms = if self.audio_config.buffer != 0 { self.audio_config.buffer } else { 10 };
+                    set_audio_buffering(filter, ms);
+                }
+                success = self.connect_pins(&MEDIATYPE_Audio, filter, target)
+                    || self.render_filters(&MEDIATYPE_Audio, filter, target);
+            }
+            success
+        }
+
+        /// `SetAudioConfig`
+        fn set_audio_config(
+            &mut self,
+            config: &mut AudioConfig,
+            callback: &Arc<Mutex<AudioCallback>>,
+        ) -> Result<(), String> {
+            if !config.use_video_device
+                && !config.use_separate_audio_filter
+                && config.name.is_empty()
+                && config.path.is_empty()
+            {
+                return Err("No audio device name or path specified".into());
+            }
+            let filter = if config.use_video_device {
+                self.video_filter
+                    .clone()
+                    .ok_or("Tried to use video device's built-in audio, but no video device is present")?
+            } else if config.use_separate_audio_filter {
+                crate::dshow::imp::device_audio_filter(&self.config.path)
+                    .ok_or_else(|| format!("Corresponding audio device for '{}' not found", self.config.path))?
+            } else {
+                Self::device_filter(&CLSID_AudioInputDeviceCategory, &config.name, &config.path)
+                    .ok_or_else(|| format!("Audio device '{}': {} not found", config.name, config.path))?
+            };
+            self.audio_config = config.clone();
+            if config.mode == AudioMode::Capture {
+                self.setup_audio_capture(filter, callback)?;
+                *config = self.audio_config.clone();
+                return Ok(());
+            }
+            self.setup_audio_output(filter)
+        }
+
+        /// `SetupAudioCapture`
+        fn setup_audio_capture(
+            &mut self,
+            filter: IBaseFilter,
+            callback: &Arc<Mutex<AudioCallback>>,
+        ) -> Result<(), String> {
+            let pin = capture_pin(&filter, &MEDIATYPE_Audio).ok_or("Could not get audio pin")?;
+            let stream: Option<IAMStreamConfig> = pin.cast().ok();
+            if self.audio_config.use_default_config {
+                // SAFETY: format par défaut rendu par la broche, libéré par MediaType.
+                let default = stream.as_ref().and_then(|s| unsafe { s.GetFormat() }.ok()).filter(|p| !p.is_null());
+                match default.map(|p| Mt::from_raw(MediaType(p).get())) {
+                    // 24 bits : demandé en 16 bits, à la fréquence et aux
+                    // canaux du format par défaut.
+                    Some(mt) if mt.wave_u16(14) == Some(24) => {
+                        self.audio_config.sample_rate = mt.wave_u32(4).unwrap_or(0) as i32;
+                        self.audio_config.channels = i32::from(mt.wave_u16(2).unwrap_or(0));
+                        self.audio_config.format = AudioFormat::Wave16bit;
+                        self.audio_config.use_default_config = false;
+                    }
+                    Some(mt) => self.audio_media = mt,
+                    None => {
+                        self.audio_media = first_wave_type(&pin).ok_or("Could not get default format for audio pin")?;
+                    }
+                }
+            }
+            if !self.audio_config.use_default_config {
+                self.audio_media = closest_audio_media_type(&filter, &self.audio_config)?;
+            }
+            if let Some(s) = &stream {
+                let view = self.audio_media.view();
+                // SAFETY: type de média emprunté le temps de l'appel.
+                if let Err(e) = unsafe { s.SetFormat(&view) }
+                    && e.code() != E_NOTIMPL
+                {
+                    return Err("Could not set audio format".into());
+                }
+            }
+            let media = self.audio_media.clone();
+            convert_audio_settings(&mut self.audio_config, &media);
+            let recv = Arc::new(Mutex::new(AudioRecv {
+                config: self.audio_config.clone(),
+                media: media.clone(),
+                encoded: Vec::new(),
+                last_start: 0,
+                callback: callback.clone(),
+            }));
+            let capture = CaptureFilter::create(PinCaptureInfo {
+                callback: Box::new(move |s| recv.lock().unwrap_or_else(|e| e.into_inner()).receive(s)),
+                major: media.major,
+                sub: media.sub,
+            });
+            // SAFETY: ajout des filtres au graphe.
+            unsafe {
+                let _ = self.graph.AddFilter(&capture, windows::core::w!("Audio Capture Filter"));
+                if !self.audio_config.use_video_device {
+                    let _ = self.graph.AddFilter(&filter, windows::core::w!("Audio Filter"));
+                }
+            }
+            self.audio_capture = Some(capture);
+            self.audio_filter = Some(filter);
+            Ok(())
+        }
+
+        /// `SetupAudioOutput` : le son part vers DirectSound ou waveOut.
+        fn setup_audio_output(&mut self, filter: IBaseFilter) -> Result<(), String> {
+            let cls =
+                if self.audio_config.mode == AudioMode::WaveOut { CLSID_AUDIO_RENDER } else { CLSID_DSOUND_RENDER };
+            // SAFETY: création du filtre de rendu audio système.
+            let out: IBaseFilter = unsafe { CoCreateInstance(&cls, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|e| format!("Failed to create audio sound output filter ({:#x})", e.code().0))?;
+            // SAFETY: ajout des filtres au graphe.
+            unsafe {
+                let _ = self.graph.AddFilter(&out, windows::core::w!("Audio Output Filter"));
+                if !self.audio_config.use_video_device {
+                    let _ = self.graph.AddFilter(&filter, windows::core::w!("Audio Filter"));
+                }
+            }
+            self.audio_filter = Some(filter);
+            self.audio_output = Some(out);
+            Ok(())
         }
 
         /// `Start`
@@ -1289,6 +1819,29 @@ pub(crate) mod imp {
         }
     }
 
+    /// `SetAudioBuffering` : tampon d'allocation suggéré à la broche audio.
+    fn set_audio_buffering(filter: &IBaseFilter, ms: i32) {
+        let Some(pin) = capture_pin(filter, &MEDIATYPE_Audio) else { return };
+        let Ok(config) = pin.cast::<IAMStreamConfig>() else { return };
+        let Ok(neg) = pin.cast::<IAMBufferNegotiation>() else { return };
+        // SAFETY: format courant rendu par la broche, libéré par MediaType.
+        let Ok(p) = (unsafe { config.GetFormat() }) else { return };
+        if p.is_null() {
+            return;
+        }
+        let mt = Mt::from_raw(MediaType(p).get());
+        if mt.formattype != FORMAT_WaveFormatEx || mt.format.len() != WAVEFORMATEX_SIZE {
+            return;
+        }
+        let avg = mt.wave_u32(8).unwrap_or(0) as i32;
+        let props =
+            ALLOCATOR_PROPERTIES { cBuffers: -1, cbBuffer: avg.wrapping_mul(ms) / 1000, cbAlign: -1, cbPrefix: -1 };
+        // SAFETY: structure lue par la broche pendant l'appel.
+        if let Err(e) = unsafe { neg.SuggestAllocatorProperties(&props) } {
+            log::warn!("Could not set allocator properties on audio capture pin ({:#x})", e.code().0);
+        }
+    }
+
     /// `GetPinMediaType` : premier type `FORMAT_VideoInfo` de la broche.
     fn first_video_info(pin: &IPin) -> Option<Mt> {
         // SAFETY: énumération des types de la broche.
@@ -1312,7 +1865,65 @@ pub(crate) mod imp {
     pub(crate) enum Action {
         Activate(Configure),
         Deactivate,
+        Dialog(Dialog),
         Shutdown,
+    }
+
+    /// `OpenPropertyPages` : la fenêtre de pages du pilote (modale, sur ce
+    /// fil, comme dans OBS).
+    pub(crate) fn open_property_pages(obj: &windows::core::IUnknown) {
+        use windows::Win32::System::Ole::{ISpecifyPropertyPages, OleCreatePropertyFrame};
+        let Ok(pages) = obj.cast::<ISpecifyPropertyPages>() else { return };
+        // SAFETY: liste de pages rendue par le filtre, libérée ensuite.
+        let Ok(ca) = (unsafe { pages.GetPages() }) else { return };
+        if ca.cElems > 0 {
+            let objects = [Some(obj.clone())];
+            // SAFETY: un objet et ses pages, fenêtre sans propriétaire.
+            let _ = unsafe {
+                OleCreatePropertyFrame(
+                    windows::Win32::Foundation::HWND::default(),
+                    0,
+                    0,
+                    PCWSTR::null(),
+                    1,
+                    objects.as_ptr(),
+                    ca.cElems,
+                    ca.pElems,
+                    0,
+                    None,
+                    None,
+                )
+            };
+            // SAFETY: tableau alloué par GetPages.
+            unsafe { CoTaskMemFree(Some(ca.pElems as *const c_void)) };
+        }
+    }
+
+    /// `Device::OpenDialog`
+    fn open_dialog(device: Option<&HDevice>, dialog: Dialog) {
+        let filter = device.and_then(|d| d.video_filter.as_ref());
+        let obj: Option<windows::core::IUnknown> = match dialog {
+            Dialog::Video => filter.and_then(|f| f.cast().ok()),
+            Dialog::Crossbar => {
+                let (Some(d), Some(f)) = (device, filter) else {
+                    log::warn!("Failed to find crossbar");
+                    return;
+                };
+                let mut p: *mut c_void = std::ptr::null_mut();
+                // SAFETY: recherche d'IAMCrossbar en amont du filtre vidéo.
+                if let Err(e) = unsafe { d.builder.FindInterface(None, None, f, &IAMCrossbar::IID, &mut p) } {
+                    log::warn!("Failed to find crossbar ({:#x})", e.code().0);
+                    return;
+                }
+                // SAFETY: interface rendue avec une référence (ou nulle).
+                (!p.is_null()).then(|| unsafe { windows::core::IUnknown::from_raw(p) })
+            }
+        };
+        let Some(obj) = obj else {
+            log::warn!("Could not find filter to open dialog type: {dialog:?}");
+            return;
+        };
+        open_property_pages(&obj);
     }
 
     struct Semaphore(HANDLE);
@@ -1334,6 +1945,11 @@ pub(crate) mod imp {
         pub(crate) outcome: Mutex<Option<Outcome>>,
         pub(crate) done: AtomicU64,
         callback: Arc<Mutex<VideoCallback>>,
+        audio_callback: Arc<Mutex<AudioCallback>>,
+        /// `DShowInput::audioConfig`, gardé d'une activation à l'autre.
+        pub(crate) audio: Mutex<AudioConfig>,
+        /// `obs_source_audio_active`
+        pub(crate) audio_active: AtomicBool,
     }
 
     impl Inner {
@@ -1361,34 +1977,78 @@ pub(crate) mod imp {
             (self.callback.lock().unwrap_or_else(|e| e.into_inner()))(None);
         }
 
-        /// `Activate` (partie vidéo).
+        fn set_audio_active(&self, active: bool) {
+            self.audio_active.store(active, Ordering::Release);
+        }
+
+        /// `UpdateAudioConfig` : vrai si le son est réglé ou absent.
+        fn update_audio_config(&self, d: &mut HDevice, request: AudioRequest) -> bool {
+            let (custom, separate, mode, sample_rate) = match request {
+                AudioRequest::NoAudio => {
+                    self.set_audio_active(false);
+                    return true;
+                }
+                AudioRequest::BadDeviceId => {
+                    self.set_audio_active(false);
+                    return false;
+                }
+                AudioRequest::Setup { custom, separate, mode, sample_rate } => (custom, separate, mode, sample_rate),
+            };
+            let mut a = self.audio.lock().unwrap_or_else(|e| e.into_inner());
+            let use_custom = custom.is_some();
+            if let Some((name, path)) = custom {
+                a.name = name;
+                a.path = path;
+            }
+            a.use_video_device = !use_custom && !separate;
+            a.use_separate_audio_filter = separate;
+            a.mode = mode;
+            a.sample_rate = sample_rate;
+            if let Err(e) = d.set_audio_config(&mut a, &self.audio_callback) {
+                log::warn!("device.SetAudioConfig failed: {e}");
+                self.set_audio_active(false);
+                return false;
+            }
+            self.set_audio_active(true);
+            log::info!("\tusing video device audio: {}", if a.use_video_device { "yes" } else { "no" });
+            true
+        }
+
+        /// `Activate`
         fn activate(&self, device: &mut Option<HDevice>, configure: Configure) {
             // `ResetGraph`
             *device = None;
             let d = match HDevice::create() {
                 Ok(d) => device.insert(d),
                 Err(e) => {
+                    self.set_audio_active(false);
                     self.set(Outcome::Failed(format!("graphe : {:#x}", e.code().0)));
                     self.clear_video();
                     return;
                 }
             };
             let list = crate::dshow::imp::video_devices();
-            let Some(config) = configure(&list) else {
-                self.set(Outcome::Failed("Video configuration failed".into()));
+            let video_failed = |msg: String| {
+                log::warn!("Video configuration failed");
+                self.set_audio_active(false);
+                self.set(Outcome::Failed(msg));
                 self.clear_video();
+            };
+            let Some((config, audio)) = configure(&list) else {
+                video_failed("Video configuration failed".into());
                 return;
             };
             if let Err(e) = d.set_video_config(config, &self.callback) {
                 log::warn!("device.SetVideoConfig failed: {e}");
-                self.set(Outcome::Failed(e));
-                self.clear_video();
+                video_failed(e);
                 return;
             }
             if d.config.cx == 0 || d.config.cy_abs == 0 {
-                self.set(Outcome::Failed("Frame width or height are zero".into()));
-                self.clear_video();
+                video_failed("Frame width or height are zero".into());
                 return;
+            }
+            if !self.update_audio_config(d, audio) {
+                log::warn!("Audio configuration failed, ignoring audio");
             }
             if !d.connect_filters() {
                 self.set(Outcome::Failed("ConnectFilters failed".into()));
@@ -1415,7 +2075,7 @@ pub(crate) mod imp {
         }
     }
 
-    pub(crate) fn spawn(callback: VideoCallback) -> (Arc<Inner>, std::thread::JoinHandle<()>) {
+    pub(crate) fn spawn(callback: VideoCallback, audio: AudioCallback) -> (Arc<Inner>, std::thread::JoinHandle<()>) {
         // SAFETY: sémaphore anonyme, fermé avec `Inner`.
         let sem = unsafe { CreateSemaphoreW(std::ptr::null(), 0, 0x7FFF_FFFF, std::ptr::null()) };
         let inner = Arc::new(Inner {
@@ -1424,6 +2084,9 @@ pub(crate) mod imp {
             outcome: Mutex::new(None),
             done: AtomicU64::new(0),
             callback: Arc::new(Mutex::new(callback)),
+            audio_callback: Arc::new(Mutex::new(audio)),
+            audio: Mutex::new(AudioConfig::default()),
+            audio_active: AtomicBool::new(true),
         });
         let me = inner.clone();
         let thread = std::thread::Builder::new()
@@ -1450,6 +2113,7 @@ pub(crate) mod imp {
                             me.set(Outcome::Stopped);
                             me.clear_video();
                         }
+                        Some(Action::Dialog(k)) => open_dialog(device.as_ref(), k),
                         Some(Action::Shutdown) => {
                             device = None;
                             break;
@@ -1485,6 +2149,113 @@ mod tests {
         assert_eq!(format_rating(format::H264), 15);
         assert_eq!(clamp_to_granularity(645, 160, 8), 645 - (645 - 160) % 8);
         assert_eq!(clamp_to_granularity(640, 160, 8), 640);
+    }
+
+    /// `OpenPropertyPages` ouvre la vraie fenêtre de pages d'un filtre
+    /// système (renderer audio), fermée ici dès qu'elle paraît.
+    #[cfg(windows)]
+    #[test]
+    fn pages_de_proprietes_d_un_filtre() {
+        use windows::Win32::Media::DirectShow::IBaseFilter;
+        use windows::Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+        };
+        use windows::Win32::System::Ole::ISpecifyPropertyPages;
+        use windows::core::{GUID, Interface};
+        use windows_sys::Win32::Foundation::{HWND, LPARAM};
+        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+        };
+        // DirectSound, waveOut, puis le rendu vidéo : le premier qui a des pages.
+        const CANDIDATES: [u128; 3] = [
+            0x79376820_07d0_11cf_a24d_0020afd79767,
+            0xe30629d1_27e5_11ce_875d_00608cb78066,
+            0x70e102b0_5556_11ce_97c0_00aa0055595a,
+        ];
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t = std::thread::spawn(move || {
+            // SAFETY: COM du fil, défait à la fin.
+            let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            let found = CANDIDATES.iter().find_map(|c| {
+                // SAFETY: création d'un filtre système.
+                let f: IBaseFilter =
+                    unsafe { CoCreateInstance(&GUID::from_u128(*c), None, CLSCTX_INPROC_SERVER) }.ok()?;
+                let pages: ISpecifyPropertyPages = f.cast().ok()?;
+                // SAFETY: liste rendue par le filtre (laissée au système).
+                let n = unsafe { pages.GetPages() }.ok()?.cElems;
+                (n > 0).then_some(f)
+            });
+            // SAFETY: identifiant du fil courant.
+            let _ = tx.send(found.is_some().then(|| unsafe { GetCurrentThreadId() }));
+            if let Some(f) = found {
+                imp::open_property_pages(&f.cast().expect("IUnknown"));
+            }
+            if hr.is_ok() {
+                // SAFETY: équilibre CoInitializeEx.
+                unsafe { CoUninitialize() };
+            }
+        });
+        let Some(tid) = rx.recv().expect("fil") else {
+            eprintln!("aucun filtre système avec des pages");
+            t.join().expect("fil");
+            return;
+        };
+        struct Search {
+            tid: u32,
+            hwnd: HWND,
+        }
+        unsafe extern "system" fn each(hwnd: HWND, l: LPARAM) -> windows_sys::core::BOOL {
+            // SAFETY: `l` pointe sur la recherche de l'appelant.
+            let s = unsafe { &mut *(l as *mut Search) };
+            // SAFETY: fenêtre fournie par EnumWindows.
+            if unsafe { GetWindowThreadProcessId(hwnd, std::ptr::null_mut()) } == s.tid
+                && unsafe { IsWindowVisible(hwnd) } != 0
+            {
+                s.hwnd = hwnd;
+                return 0;
+            }
+            1
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut s = Search { tid, hwnd: std::ptr::null_mut() };
+        while s.hwnd.is_null() && std::time::Instant::now() < deadline {
+            // SAFETY: rappel local, recherche vivante pendant l'appel.
+            unsafe { EnumWindows(Some(each), &mut s as *mut Search as LPARAM) };
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(!s.hwnd.is_null(), "aucune fenêtre de pages");
+        eprintln!("fenêtre de pages ouverte par le fil {tid}");
+        // SAFETY: fenêtre du fil de test, fermée comme par « Annuler ».
+        unsafe { PostMessageW(s.hwnd, WM_CLOSE, 0, 0) };
+        t.join().expect("fil des pages");
+    }
+
+    /// `ClosestAudioMTCallback` compte comme l'original, même ses
+    /// bizarreries (fréquence égale à une borne : écart non nul).
+    #[test]
+    fn note_d_une_capacite_audio() {
+        let cap = AudioCaps {
+            min_channels: 1,
+            max_channels: 2,
+            channels_granularity: 1,
+            min_rate: 8000,
+            max_rate: 48000,
+            rate_granularity: 1,
+            format: AudioFormat::Wave16bit,
+        };
+        assert_eq!(audio_rating(44100, 3, &cap), (0, 0));
+        assert_eq!(audio_rating(96000, 0, &cap), (48000, 1));
+        assert_eq!(audio_rating(48000, 2, &cap), (48000, 2));
+        assert_eq!(audio_rating(4000, 1, &cap), (4000, 1));
+        let wide = AudioCaps { max_channels: 8, ..cap };
+        assert_eq!(audio_rating(22050, 2, &wide), (0, -6));
+        assert_eq!(AudioMode::from_setting(0), AudioMode::Capture);
+        assert_eq!(AudioMode::from_setting(1), AudioMode::DirectSound);
+        assert_eq!(AudioMode::from_setting(2), AudioMode::WaveOut);
+        assert_eq!(AudioMode::from_setting(7), AudioMode::DirectSound);
+        assert!(AudioConfig::default().use_default_config);
+        assert!(AudioFormat::Aac.encoded() && !AudioFormat::WaveFloat.encoded());
     }
 
     #[test]

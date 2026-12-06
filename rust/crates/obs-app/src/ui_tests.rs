@@ -5387,6 +5387,11 @@ fn webcam_reelle_par_la_camera_virtuelle() {
         }
         o => panic!("issue {o:?}"),
     }
+    // La caméra virtuelle n'a pas de son : son inactif, pas de tranche
+    // au mixeur (`obs_source_audio_active`).
+    h.run_steps(2);
+    assert!(!crate::dshow_source::audio_active(uuid));
+    assert!(h.state().strips.iter().all(|s| s.uuid != uuid), "tranche d'un périphérique sans son");
     // Rouge 709 partiel d'un pixel, calculé à part : Y 16 + …
     let (x0, y0) = (100usize, 50usize);
     let (yy, u, vv) = (y[y0 * 320 + x0], uv[(y0 / 2) * 320 + x0], uv[(y0 / 2) * 320 + x0 + 1]);
@@ -5405,9 +5410,19 @@ fn webcam_reelle_par_la_camera_virtuelle() {
             assert!(img[o + c].abs_diff(want[f + c]) <= 1, "pixel ({x}, {yv}) canal {c}");
         }
     }
-    // « Désactiver » (`SetActive(false)`) : plus d'image, taille nulle.
-    h.state_mut().doc.as_mut().unwrap().edit_source_quiet(uuid, |src| src.settings.set_bool("active", false));
-    h.state_mut().refresh();
+    // Fenêtre Propriétés : les trois boutons de `GetDShowProperties`.
+    h.state_mut().open_properties(uuid);
+    h.run_steps(2);
+    for b in ["Configurer la vidéo", "Réglages des entrées"] {
+        assert!(h.query_by_label(b).is_some(), "bouton « {b} » absent");
+    }
+    assert!(h.query_all_by_label("Désactiver").count() >= 1);
+    // La caméra virtuelle n'a pas de pages de réglage : rien ne s'ouvre et
+    // le fil reste libre.
+    h.state_mut().apply_props(vec![("video_config".into(), crate::props::Edit::Click)]);
+    // « Désactiver » (`ActivateClicked` → `SetActive(false)`) : plus
+    // d'image, taille nulle, et le bouton redevient « Activer ».
+    assert!(h.state_mut().apply_props(vec![("activate".into(), crate::props::Edit::Click)]));
     let start = std::time::Instant::now();
     loop {
         h.run_steps(1);
@@ -5428,6 +5443,12 @@ fn webcam_reelle_par_la_camera_virtuelle() {
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+    h.run_steps(2);
+    assert!(h.query_all_by_label("Activer").count() >= 1);
+    h.get_by_label("OK").click();
+    h.run_steps(2);
+    let active = h.state().loaded.as_ref().ok().and_then(|l| l.source(uuid)).map(|s| s.settings.get_bool("active"));
+    assert_eq!(active, Some(false));
     finish(&stop);
     writer.join().expect("écrivain");
 }

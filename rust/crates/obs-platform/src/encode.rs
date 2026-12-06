@@ -518,6 +518,63 @@ impl VideoCodec {
     }
 }
 
+/// Codec du son compressé d'un périphérique (`OnAudioData` :
+/// `AV_CODEC_ID_AAC`, `_AC3`, `_MP2`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioCodec {
+    Aac,
+    Ac3,
+    Mp2,
+}
+
+impl AudioCodec {
+    /// `AVCodecID` (FFmpeg 8).
+    #[cfg(windows)]
+    fn id(self) -> std::ffi::c_int {
+        match self {
+            Self::Mp2 => 0x15000,
+            Self::Aac => 0x15002,
+            Self::Ac3 => 0x15003,
+        }
+    }
+}
+
+/// Décodeur audio de win-dshow (`ffmpeg_decode_init(…, false)`).
+pub struct AudioDecoder {
+    #[cfg(windows)]
+    inner: imp::Decoder,
+    pub codec: AudioCodec,
+}
+
+impl AudioDecoder {
+    pub fn open(bin_dir: &Path, codec: AudioCodec) -> Result<Self, String> {
+        #[cfg(windows)]
+        {
+            imp::Decoder::open_id(bin_dir, codec.id()).map(|inner| Self { inner, codec })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = bin_dir;
+            Err(format!("décodeur {codec:?} disponible sous Windows seulement"))
+        }
+    }
+
+    /// `OnEncodedAudioData` : le paquet, puis chaque trame qui sort
+    /// (`ffmpeg_decode_audio` répété), confiée à `out` en plans flottants
+    /// avec sa fréquence. Faux sur une erreur de décodage.
+    pub fn decode(&mut self, data: &[u8], out: impl FnMut(Vec<Vec<f32>>, u32)) -> bool {
+        #[cfg(windows)]
+        {
+            self.inner.decode_audio(data, out)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (data, out);
+            false
+        }
+    }
+}
+
 /// Image décodée, vue sur les plans de l'`AVFrame` (`ffmpeg_decode_video`).
 pub struct DecodedView<'a> {
     /// `convert_pixel_format` ; `None` vaut `VIDEO_FORMAT_NONE`.
@@ -2351,6 +2408,8 @@ mod imp {
 
     const FR_COLOR_PRIMARIES: usize = 284;
     const FR_COLOR_TRC: usize = 288;
+    /// `AVFrame.sample_rate`
+    const AFR_SAMPLE_RATE: usize = 180;
 
     /// Décodeur d'images compressées d'un périphérique.
     pub(super) struct Decoder {
@@ -2410,6 +2469,91 @@ mod imp {
                 let frame = (a.av_frame_alloc)();
                 let pkt = (a.av_packet_alloc)();
                 Ok(Self { a, ctx, frame, pkt, formats })
+            }
+        }
+
+        /// `ffmpeg_decode_init` par identifiant de codec (son).
+        pub(super) fn open_id(dir: &Path, id: c_int) -> Result<Self, String> {
+            let a = Api::get(dir)?;
+            // SAFETY : création du décodeur, de sa trame et de son paquet ;
+            // libérés par Drop (ou ici en cas d'échec).
+            unsafe {
+                let codec = (a.avcodec_find_decoder)(id);
+                if codec.is_null() {
+                    return Err(format!("décodeur {id:#x} introuvable"));
+                }
+                let mut ctx = (a.avcodec_alloc_context3)(codec);
+                let _ = a.opt(ctx, "threads", "0");
+                let r = (a.avcodec_open2)(ctx, codec, std::ptr::null_mut());
+                if r < 0 {
+                    (a.avcodec_free_context)(&mut ctx);
+                    return Err(a.err("avcodec_open2", r));
+                }
+                let frame = (a.av_frame_alloc)();
+                let pkt = (a.av_packet_alloc)();
+                Ok(Self { a, ctx, frame, pkt, formats: Vec::new() })
+            }
+        }
+
+        /// `OnEncodedAudioData` : envoi du paquet puis réception tant
+        /// qu'une trame sort.
+        pub(super) fn decode_audio(&mut self, data: &[u8], mut out: impl FnMut(Vec<Vec<f32>>, u32)) -> bool {
+            let a = &self.a;
+            let mut send = !data.is_empty();
+            // SAFETY : paquet rempli dans son tampon (bourrage compris),
+            // trame lue à ses positions de FFmpeg 8 sur ses propres plans.
+            unsafe {
+                loop {
+                    let mut ret = 0;
+                    if send {
+                        if (a.av_new_packet)(self.pkt, data.len() as c_int) < 0 {
+                            return false;
+                        }
+                        std::ptr::copy_nonoverlapping(data.as_ptr(), get::<*mut u8>(self.pkt, PKT_DATA), data.len());
+                        ret = (a.avcodec_send_packet)(self.ctx, self.pkt);
+                        (a.av_packet_unref)(self.pkt);
+                        send = false;
+                    }
+                    if ret == 0 {
+                        ret = (a.avcodec_receive_frame)(self.ctx, self.frame);
+                    }
+                    let got = ret == 0;
+                    if ret == -EAGAIN || ret == AVERROR_EOF {
+                        ret = 0;
+                    }
+                    if ret < 0 {
+                        return false;
+                    }
+                    if !got {
+                        return true;
+                    }
+                    let f = self.frame;
+                    let n = get::<c_int>(f, FR_NB_SAMPLES).max(0) as usize;
+                    let ch = get::<c_int>(f, FR_CH_LAYOUT + 4).max(0) as usize;
+                    let rate = get::<c_int>(f, AFR_SAMPLE_RATE).max(0) as u32;
+                    let fmt = get::<c_int>(f, FR_FORMAT);
+                    // `convert_sample_format` : u8, s16, s32, flt et leurs
+                    // versions planaires ; le reste est une erreur.
+                    if !matches!(fmt, 0..=3 | 5..=8) {
+                        return false;
+                    }
+                    // `convert_speaker_layout` : 1 à 6 ou 8 canaux.
+                    if !matches!(ch, 1..=6 | 8) {
+                        continue;
+                    }
+                    let planar = fmt >= 5;
+                    let data = get::<[*const u8; 8]>(f, FR_DATA);
+                    let sample = |c: usize, i: usize| -> f32 {
+                        let (p, k) = if planar { (data[c], i) } else { (data[0], i * ch + c) };
+                        match fmt {
+                            0 | 5 => (f32::from(*p.add(k)) - 128.0) / 128.0,
+                            1 | 6 => f32::from(p.cast::<i16>().add(k).read_unaligned()) / 32768.0,
+                            2 | 7 => p.cast::<i32>().add(k).read_unaligned() as f32 / 2_147_483_648.0,
+                            _ => p.cast::<f32>().add(k).read_unaligned(),
+                        }
+                    };
+                    out((0..ch).map(|c| (0..n).map(|i| sample(c, i)).collect()).collect(), rate);
+                }
             }
         }
 
@@ -2581,6 +2725,48 @@ mod tests {
         let (format, w, h, full, pts, planes) = seen.expect("une image");
         assert_eq!((format, w, h, full, pts), (Some(crate::yuv::Format::I422), 64, 48, true, 7));
         assert!(planes == raw.stdout, "plans différents de ceux de ffmpeg");
+    }
+
+    /// Du son AC-3 trame par trame : mêmes échantillons, à la valeur
+    /// près, que le décodage de ffmpeg.
+    #[test]
+    fn decodeur_ac3() {
+        let (Some(dir), Some(ff)) = (bin(), ffmpeg_exe()) else { return };
+        let tmp = std::env::temp_dir().join(format!("obs-rs-dec-{}.ac3", std::process::id()));
+        let st = std::process::Command::new(&ff)
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi"])
+            .args(["-i", "sine=frequency=440:sample_rate=48000:duration=0.2", "-ac", "2"])
+            .args(["-c:a", "ac3", "-b:a", "192k", "-f", "ac3"])
+            .arg(&tmp)
+            .status()
+            .expect("ffmpeg");
+        assert!(st.success());
+        let bytes = std::fs::read(&tmp).expect("ac3");
+        let raw = std::process::Command::new(&ff)
+            .args(["-hide_banner", "-loglevel", "error", "-i"])
+            .arg(&tmp)
+            .args(["-f", "f32le", "-"])
+            .output()
+            .expect("ffmpeg");
+        let _ = std::fs::remove_file(&tmp);
+        let want: Vec<f32> = raw.stdout.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+        // 192 kb/s à 48 kHz : trames de 768 octets, chacune avec son mot
+        // de synchronisation.
+        assert_eq!(bytes.len() % 768, 0);
+        let mut d = AudioDecoder::open(&dir, AudioCodec::Ac3).expect("décodeur");
+        let mut got = Vec::new();
+        for frame in bytes.chunks(768) {
+            assert_eq!(&frame[..2], &[0x0b, 0x77]);
+            assert!(d.decode(frame, |planes, rate| {
+                assert_eq!((planes.len(), rate), (2, 48000));
+                for i in 0..planes[0].len() {
+                    got.extend(planes.iter().map(|p| p[i]));
+                }
+            }));
+        }
+        assert!(!got.is_empty());
+        assert_eq!(got.len(), want.len());
+        assert!(got.iter().zip(&want).all(|(a, b)| a.to_bits() == b.to_bits()), "échantillons différents");
     }
 
     /// Une seconde d'images et de son en x264 + AAC dans un MKV, relue.

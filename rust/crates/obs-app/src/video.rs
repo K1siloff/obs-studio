@@ -2556,6 +2556,7 @@ impl Video {
         let list: Vec<&Source> = l.sources.iter().filter(|s| s.id == "dshow_input").collect();
         let gone: Vec<String> = self.dshow.keys().filter(|k| !list.iter().any(|s| &s.uuid == *k)).cloned().collect();
         for k in gone {
+            crate::dshow_source::forget_audio(&k);
             if let Some(slot) = self.dshow.remove(&k)
                 && let Some((id, _)) = slot.tex
             {
@@ -2571,14 +2572,17 @@ impl Video {
         for src in list {
             let mut s = src.settings.clone();
             crate::props::defaults("dshow_input", (l.base.width, l.base.height), &mut s);
-            let slot =
-                self.dshow.entry(src.uuid.clone()).or_insert_with(|| crate::dshow_source::Slot::new(bin.clone()));
+            let slot = self
+                .dshow
+                .entry(src.uuid.clone())
+                .or_insert_with(|| crate::dshow_source::Slot::new(&src.uuid, bin.clone()));
             let showing = active.contains(&src.uuid) || slot.seen + 1 >= frame;
             if slot.settings.as_ref() != Some(&s) {
                 slot.update(&s, showing);
             } else {
                 slot.set_showing(showing);
             }
+            slot.follow_audio(&src.uuid);
         }
     }
 
@@ -2614,6 +2618,13 @@ impl Video {
         let size = if rot % 180 == 0 { (f.width, f.height) } else { (f.height, f.width) };
         let xf = crate::dshow_source::async_rotation(rot, f.width as f32, f.height as f32);
         (size, vec![media_node((f.width, f.height), id, xf, true)])
+    }
+
+    /// Pages de réglage du pilote d'un périphérique (`OpenDialog`).
+    pub fn dshow_dialog(&self, uuid: &str, dialog: obs_platform::dshowcap::Dialog) {
+        if let Some(slot) = self.dshow.get(uuid) {
+            slot.open_dialog(dialog);
+        }
     }
 
     /// Image d'un périphérique de capture (tests).

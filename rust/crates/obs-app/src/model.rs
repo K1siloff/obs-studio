@@ -442,6 +442,8 @@ pub fn has_audio(s: &Source) -> bool {
         | "pulse_output_capture"
         | "alsa_input_capture" => true,
         "browser_source" => s.settings.get_bool("reroute_audio"),
+        // `obs_source_audio_active` : faux quand l'activation n'a pas de son.
+        "dshow_input" => crate::dshow_source::audio_active(&s.uuid),
         "game_capture" | "window_capture" => s.settings.get_bool("capture_audio"),
         _ => false,
     }
