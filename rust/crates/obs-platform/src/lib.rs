@@ -15,6 +15,7 @@ pub mod screen;
 pub mod system;
 pub mod text;
 pub mod vcam;
+pub mod wgc;
 
 use obs_hotkey::{Hotkeys, Key, KeyCombination, modifiers};
 

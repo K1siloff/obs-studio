@@ -206,7 +206,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 
 | Source | Statut | Remarque |
 |---|---|---|
-| Capture d'écran | Partiel | méthode DXGI portée (`screen.rs`, `duplicator_capture_tick` / `_render`) : duplication par écran partagée entre sources, coupée quand la source est cachée et réessayée toutes les 3 s, image opaque au pixel près (test sur l'écran réel), rotation, curseur (couleur, masque, monochrome inversé), bureau HDR vers SDR (DrawMultiply / DrawMultiplyTonemap, « Forcer le SDR ») ; reste WGC (la méthode « Moderne » et « Automatique » sur portable à deux GPU prennent DXGI) |
+| Capture d'écran | Fait | `screen.rs`, `wgc.rs` (`duplicator-monitor-capture.c`, `d3d11-duplicator.cpp`, `winrt-capture.cpp`, `cursor-capture.c`) : DXGI (duplication partagée par écran, image opaque, rotation, curseur couleur, masqué ou monochrome inversé), WGC (pool « free-threaded », curseur et bordure de WGC, `MinUpdateInterval`, alpha gardé), choix automatique (WGC sur batterie à deux adaptateurs), arrêt quand la source est cachée et nouvel essai toutes les 3 s, bureau HDR vers SDR (DrawMultiply, DrawMultiplyTonemap, « Forcer le SDR ») ; vérifié au pixel près sur l'écran réel par les deux méthodes. Écart : le duplicateur ouvre l'écran sur son propre adaptateur, la règle « écran hors de l'adaptateur de rendu → WGC » ne s'applique donc pas |
 | Capture de fenêtre | Partiel | propriétés d'OBS (fenêtres réelles, méthode, compatibilité) ; pas de capture (moteur vidéo) |
 | Capture de jeu | Partiel | propriétés d'OBS (modes, fenêtres, compatibilité) ; pas d'injection (moteur vidéo) |
 | Périphérique de capture vidéo (webcam, carte) | Partiel | énumération DirectShow portée de libdshowcapture (périphériques, capacités, audio) et propriétés complètes ; pas encore d'image |
@@ -320,14 +320,14 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 7. Commandes et sorties | 7 | 2 | 1 | 10 |
 | 8. Paramètres | 10 | 0 | 0 | 10 |
 | 9. Fenêtres et dialogues d'OBS | 12 | 0 | 5 | 17 |
-| 10. Types de sources (plugins Windows d'OBS) | 8 | 6 | 2 | 16 |
+| 10. Types de sources (plugins Windows d'OBS) | 9 | 5 | 2 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 3 | 0 | 10 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 1 | 2 | 12 | 15 |
 | 13. Fond (fiabilité, distribution) | 7 | 0 | 4 | 11 |
 | 14. Motion design | 18 | 0 | 0 | 18 |
-| **Ensemble** | **150** | **14** | **42** | **206** |
+| **Ensemble** | **151** | **13** | **42** | **206** |
 
-Sur 206 fonctions : 150 faites (73 %), 14 partielles (7 %), 42 absentes (20 %).
+Sur 206 fonctions : 151 faites (73 %), 13 partielles (6 %), 42 absentes (20 %).
 
 ## Ordre de travail
 

@@ -11,7 +11,7 @@
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -55,27 +55,33 @@ pub enum ColorSpace {
     Srgb16F,
     /// `GS_CS_709_SCRGB` (écran en HDR).
     Scrgb,
+    /// `GS_CS_709_EXTENDED` (capture WGC en FP16).
+    Extended709,
 }
 
 #[derive(Default)]
-struct State {
-    frame: Option<Arc<Frame>>,
-    serial: u64,
+pub(crate) struct State {
+    pub(crate) frame: Option<Arc<Frame>>,
+    pub(crate) serial: u64,
     /// L'image publiée a été prise : le fil peut en copier une autre.
-    taken: bool,
+    pub(crate) taken: bool,
     /// `DXGI_ERROR_ACCESS_LOST` ou autre échec (`gs_duplicator_update_frame`
     /// rend faux).
-    lost: bool,
-    stop: bool,
+    pub(crate) lost: bool,
+    pub(crate) stop: bool,
+    /// Curseur demandé à une capture WGC (`winrt_capture_show_cursor`).
+    pub(crate) cursor: Option<bool>,
 }
 
-struct Shared {
-    state: Mutex<State>,
-    cv: Condvar,
-    desc: MonitorDesc,
-    hdr: bool,
-    sdr_white_nits: f32,
-    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+pub(crate) struct Shared {
+    pub(crate) state: Mutex<State>,
+    pub(crate) cv: Condvar,
+    pub(crate) desc: MonitorDesc,
+    pub(crate) hdr: bool,
+    pub(crate) sdr_white_nits: f32,
+    /// Capture WGC en `DXGI_FORMAT_R16G16B16A16_FLOAT`.
+    pub(crate) wgc_f16: bool,
+    pub(crate) thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl Drop for Shared {
@@ -148,6 +154,48 @@ impl Duplicator {
     }
 }
 
+/// `enum display_capture_method` une fois choisie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    Dxgi,
+    Wgc,
+}
+
+/// `choose_method` : 0 Automatique, 1 DXGI, 2 WGC. Sans WGC (Windows
+/// avant 1903), DXGI ; en automatique, WGC sur un portable sur batterie à
+/// deux adaptateurs (ou plus). La règle « écran hors de l'adaptateur de
+/// rendu → WGC » ne s'applique pas : le duplicateur ouvre l'écran sur son
+/// propre adaptateur.
+pub fn choose_method(method: i64, wgc_supported: bool) -> Method {
+    if !wgc_supported {
+        return Method::Dxgi;
+    }
+    match method {
+        2 => Method::Wgc,
+        0 if imp::on_battery() && imp::adapter_count() >= 2 => Method::Wgc,
+        _ => Method::Dxgi,
+    }
+}
+
+/// `wgc_supported` d'obs-win-capture : Windows 10 1903 (18362) ou plus.
+pub fn wgc_supported() -> bool {
+    #[cfg(windows)]
+    {
+        crate::capture::windows_build() >= 18362
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// `gs_get_adapter_count` : adaptateurs DXGI, sans le rendu de base de
+/// Microsoft (le test `VendorId != 0x1414 && DeviceId != 0x8c` du C écarte
+/// aussi tout adaptateur de ce fabricant ou de ce numéro).
+pub fn adapter_count() -> u32 {
+    imp::adapter_count()
+}
+
 /// Rend le processus conscient du DPI par écran (v2), ce que
 /// `DuplicateOutput1` demande ; winit le fait pour l'application.
 pub fn per_monitor_dpi() {
@@ -166,13 +214,13 @@ pub fn per_monitor_dpi() {
 pub fn render_params(space: ColorSpace, force_sdr: bool, monitor_sdr_white: f32, video_sdr_white: f32) -> (f32, bool) {
     match space {
         ColorSpace::Scrgb if force_sdr => (80.0 / monitor_sdr_white, false),
-        ColorSpace::Scrgb => (80.0 / video_sdr_white, true),
+        ColorSpace::Scrgb | ColorSpace::Extended709 => (80.0 / video_sdr_white, true),
         _ => (1.0, false),
     }
 }
 
 /// `BGRA` → `RGBA` d'une ligne.
-fn bgra_to_rgba(dst: &mut [u8], src: &[u8]) {
+pub(crate) fn bgra_to_rgba(dst: &mut [u8], src: &[u8]) {
     for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
         d[0] = s[2];
         d[1] = s[1];
@@ -183,7 +231,11 @@ fn bgra_to_rgba(dst: &mut [u8], src: &[u8]) {
 
 /// Tour du fil de capture : `false` pour s'arrêter. Tant que l'image
 /// publiée n'est pas prise, il attend (100 ms au plus, pour voir l'arrêt).
-fn worker_step<D>(shared: &Weak<Shared>, dup: &mut D, acquire: impl Fn(&mut D) -> Result<Option<Frame>, ()>) -> bool {
+pub(crate) fn worker_step<D>(
+    shared: &Weak<Shared>,
+    dup: &mut D,
+    acquire: impl Fn(&mut D) -> Result<Option<Frame>, ()>,
+) -> bool {
     let Some(s) = shared.upgrade() else { return false };
     {
         let st = lock(&s.state);
@@ -303,7 +355,7 @@ fn copy_from_mask(mask: &[u8], width: usize, height: usize, width_bytes: usize) 
 }
 
 #[cfg(windows)]
-mod imp {
+pub(crate) mod imp {
     use super::*;
     use windows::Win32::Foundation::HMODULE;
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
@@ -352,7 +404,7 @@ mod imp {
 
     /// `find_monitor` : par nom d'interface (`enum_monitor`), sinon par
     /// `szDevice` (`enum_monitor_fallback`) ; l'écran et son `szDevice`.
-    fn find_monitor(monitor_id: &str) -> Option<(HMONITOR, Vec<u16>)> {
+    pub(crate) fn find_monitor(monitor_id: &str) -> Option<(HMONITOR, Vec<u16>)> {
         let mut handles: Vec<HMONITOR> = Vec::new();
         // SAFETY : le rappel ne vit que pendant l'appel et reçoit `handles`.
         unsafe {
@@ -391,7 +443,7 @@ mod imp {
 
     /// `GetSdrMaxNits` : blanc SDR de l'écran (`SDRWhiteLevel` × 80 / 1000),
     /// 80 nits sinon.
-    fn sdr_max_nits(device: &[u16]) -> f32 {
+    pub(crate) fn sdr_max_nits(device: &[u16]) -> f32 {
         // SAFETY : tableaux dimensionnés par `GetDisplayConfigBufferSizes`,
         // en-têtes remplis comme dans libobs.
         unsafe {
@@ -437,7 +489,36 @@ mod imp {
 
     /// La sortie DXGI de l'écran et son adaptateur, cherchées sur tous les
     /// adaptateurs.
-    fn find_output(monitor: HMONITOR) -> Option<(IDXGIAdapter1, IDXGIOutput)> {
+    pub(super) fn adapter_count() -> u32 {
+        // SAFETY : appels COM ordinaires.
+        unsafe {
+            let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return 0 };
+            let mut count = 0;
+            let mut i = 0;
+            while let Ok(adapter) = factory.EnumAdapters1(i) {
+                if let Ok(d) = adapter.GetDesc1()
+                    && d.VendorId != 0x1414
+                    && d.DeviceId != 0x8c
+                {
+                    count += 1;
+                }
+                i += 1;
+            }
+            count
+        }
+    }
+
+    /// `GetSystemPowerStatus` et `BatteryFlag < 128` (une batterie).
+    pub(super) fn on_battery() -> bool {
+        use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+        // SAFETY : structure locale remplie par l'API.
+        unsafe {
+            let mut st: SYSTEM_POWER_STATUS = std::mem::zeroed();
+            GetSystemPowerStatus(&mut st) != 0 && st.BatteryFlag < 128
+        }
+    }
+
+    pub(crate) fn find_output(monitor: HMONITOR) -> Option<(IDXGIAdapter1, IDXGIOutput)> {
         // SAFETY : appels COM ordinaires ; les interfaces sont comptées.
         unsafe {
             let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
@@ -621,6 +702,7 @@ mod imp {
             desc,
             hdr,
             sdr_white_nits,
+            wgc_f16: false,
             thread: Mutex::new(Some(thread)),
         });
         let _ = stx.send(shared.clone());
@@ -734,6 +816,14 @@ mod imp {
         None
     }
 
+    pub(super) fn adapter_count() -> u32 {
+        0
+    }
+
+    pub(super) fn on_battery() -> bool {
+        false
+    }
+
     pub(super) fn cursor_capture(data: &mut CursorCapture) {
         data.visible = false;
     }
@@ -796,6 +886,8 @@ mod tests {
         assert_eq!(render_params(ColorSpace::Srgb16F, false, 240.0, 300.0), (1.0, false));
         assert_eq!(render_params(ColorSpace::Scrgb, false, 240.0, 300.0), (80.0 / 300.0, true));
         assert_eq!(render_params(ColorSpace::Scrgb, true, 240.0, 300.0), (80.0 / 240.0, false));
+        // WGC : le format FP16 n'est demandé que sans « Forcer le SDR ».
+        assert_eq!(render_params(ColorSpace::Extended709, false, 240.0, 300.0), (80.0 / 300.0, true));
     }
 
     /// Vraie duplication de l'écran principal, s'il y en a un : une image à

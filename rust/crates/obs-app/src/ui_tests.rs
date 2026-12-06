@@ -3974,6 +3974,20 @@ fn wait_for(h: &mut Harness<'static, App>, what: &str, f: impl Fn(&Harness<'stat
 /// tels quels, opaques, coin haut gauche à 1:1.
 #[test]
 fn capture_d_ecran_reelle() {
+    screen_capture_check(1);
+}
+
+/// Même chose par Windows.Graphics.Capture (méthode « Moderne »).
+#[test]
+fn capture_d_ecran_wgc_reelle() {
+    if !obs_platform::screen::wgc_supported() {
+        eprintln!("WGC absent : test sauté");
+        return;
+    }
+    screen_capture_check(2);
+}
+
+fn screen_capture_check(method: i64) {
     let Some(m) = obs_platform::capture::monitors().into_iter().find(|m| m.primary) else {
         eprintln!("pas d'écran : test sauté");
         return;
@@ -3986,7 +4000,7 @@ fn capture_d_ecran_reelle() {
     let uuid = "00000000-0000-4000-8000-0000000000d1";
     json["sources"].as_array_mut().unwrap().push(serde_json::json!({
         "name": "Écran", "uuid": uuid, "id": "monitor_capture", "versioned_id": "monitor_capture",
-        "settings": {"monitor_id": m.id, "capture_cursor": false}
+        "settings": {"monitor_id": m.id, "capture_cursor": false, "method": method}
     }));
     json["sources"][0]["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!(
         {"name": "Écran", "source_uuid": uuid, "id": 3, "visible": true, "locked": false}
@@ -4035,6 +4049,7 @@ fn capture_d_ecran_reelle() {
                 px[f + c]
             );
         }
+        // DXGI : alpha forcé ; WGC : celui du bureau, opaque.
         assert_eq!(img[o + 3], 255, "opaque");
         checked += 1;
     }

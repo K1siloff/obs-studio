@@ -693,6 +693,8 @@ fn relecture_sans_attente() {
 /// une sortie SDR), Draw d'une texture 8 bits (alpha ignoré), puis le
 /// mélange INVDSTCOLOR du curseur monochrome qui inverse le fond.
 #[test]
+// Constantes de color.effect recopiées telles quelles.
+#[allow(clippy::excessive_precision)]
 fn effet_opaque_et_curseur_inverse() {
     let Some(mut e) = engine() else { return };
     // (2 ; 0,5 ; 0) et (0,25 ; 1 ; 0,5) en demi-flottants, alpha 0.
@@ -707,6 +709,7 @@ fn effet_opaque_et_curseur_inverse() {
         tex,
         multiplier,
         tonemap,
+        opaque: true,
     };
     e.render(&t, &[opaque(1, 0.5, true)]);
     let img = e.read(&t);
@@ -765,4 +768,22 @@ fn effet_opaque_et_curseur_inverse() {
     let img = e.read(&t);
     assert_eq!(px(&img, 2, 0, 0)[..3], [55, 155, 205], "inversé");
     assert_eq!(px(&img, 2, 1, 0)[..3], [10, 20, 30], "transparent : fond intact");
+    // default.effect de WGC : alpha gardé (texture prémultipliée ici :
+    // moitié transparente sur fond transparent).
+    e.upload(4, 2, 1, &[128, 0, 0, 128, 0, 0, 0, 0]);
+    let t2 = e.create_target(2, 1);
+    e.render(
+        &t2,
+        &[Node::Opaque {
+            xf: Affine2::IDENTITY,
+            width: 2.0,
+            height: 1.0,
+            tex: 4,
+            multiplier: 1.0,
+            tonemap: false,
+            opaque: false,
+        }],
+    );
+    let img = e.read(&t2);
+    assert_eq!((px(&img, 2, 0, 0)[3], px(&img, 2, 1, 0)[3]), (128, 0), "alpha de WGC");
 }

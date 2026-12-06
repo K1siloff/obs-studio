@@ -198,9 +198,11 @@ pub enum Node {
     Solid { xf: Affine2, width: f32, height: f32, color: [f32; 4], blend: Blend, srgb: bool },
     /// Texture d'une source dessinée sur `[0, width] × [0, height]`.
     Texture { xf: Affine2, width: f32, height: f32, tex: TexId, blend: Blend, srgb: bool, point: bool },
-    /// Texture opaque (`opaque.effect`, mélange coupé, cible en sRGB) :
-    /// couleurs × `multiplier`, puis Reinhard si `tonemap` ; alpha à 1.
-    Opaque { xf: Affine2, width: f32, height: f32, tex: TexId, multiplier: f32, tonemap: bool },
+    /// Texture d'une capture (cible en sRGB, ONE / INVSRCALPHA) : couleurs ×
+    /// `multiplier`, puis Reinhard si `tonemap` ; `opaque` : alpha à 1
+    /// (`opaque.effect` de la capture DXGI), sinon gardé (`default.effect`
+    /// de WGC).
+    Opaque { xf: Affine2, width: f32, height: f32, tex: TexId, multiplier: f32, tonemap: bool, opaque: bool },
     /// `gs_texrender` d'un élément.
     Layer(Box<Layer>),
     /// Transition en cours (`obs_transition_video_render2`).
@@ -1169,9 +1171,10 @@ fn record(
                 };
                 push(passes, *srgb, d);
             }
-            Node::Opaque { xf, width, height, tex, multiplier, tonemap } => {
+            Node::Opaque { xf, width, height, tex, multiplier, tonemap, opaque } => {
                 let mut u = base(xf, *width, *height);
                 u.p[0] = *multiplier;
+                u.p[1] = if *opaque { 1.0 } else { 0.0 };
                 uniforms.push(u);
                 // Mélange coupé : alpha 1 en ONE, INVSRCALPHA écrase la cible.
                 let d = DrawCmd {

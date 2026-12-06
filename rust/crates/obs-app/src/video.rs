@@ -319,6 +319,11 @@ struct ScreenSlot {
     capture_cursor: bool,
     force_sdr: bool,
     dup: Option<obs_platform::screen::Duplicator>,
+    /// Méthode choisie (`choose_method`) et capture WGC.
+    method: Option<obs_platform::screen::Method>,
+    wgc: Option<obs_platform::wgc::Wgc>,
+    /// `MinUpdateInterval` de WGC (la moitié d'une image du profil).
+    min_interval_hns: i64,
     /// Dernière image prise et son numéro.
     current: Option<(u64, std::sync::Arc<obs_platform::screen::Frame>)>,
     /// Taille de la texture (0 : rien à dessiner), position de l'écran
@@ -341,6 +346,8 @@ struct ScreenSlot {
 impl ScreenSlot {
     /// `update_settings`
     fn update(&mut self, s: &Data) {
+        use obs_platform::screen::{choose_method, wgc_supported};
+        self.method = Some(choose_method(s.get_int("method"), wgc_supported()));
         self.monitor_id = s.get_string("monitor_id").to_owned();
         self.capture_cursor = s.get_bool("capture_cursor");
         self.force_sdr = s.get_bool("force_sdr");
@@ -357,6 +364,7 @@ impl ScreenSlot {
 
     /// `free_capture_data`
     fn free(&mut self) {
+        self.wgc = None;
         self.dup = None;
         self.current = None;
         self.cursor.free();
@@ -381,6 +389,15 @@ impl ScreenSlot {
         if !self.showing {
             self.reset_timeout = RESET_INTERVAL_SEC;
         }
+        if self.method == Some(obs_platform::screen::Method::Wgc) {
+            self.tick_wgc(seconds);
+            if !self.showing {
+                self.showing = true;
+            }
+            return;
+        }
+        // DXGI : une capture WGC laissée par la méthode d'avant s'en va.
+        self.wgc = None;
         if self.dup.is_none() {
             self.reset_timeout += seconds;
             if self.reset_timeout >= RESET_INTERVAL_SEC {
@@ -410,6 +427,41 @@ impl ScreenSlot {
         if !self.showing {
             self.showing = true;
         }
+    }
+
+    /// Partie WGC de `duplicator_capture_tick` : la capture ouverte toutes
+    /// les 3 s tant qu'elle manque ; le curseur est celui de WGC.
+    fn tick_wgc(&mut self, seconds: f32) {
+        use obs_platform::wgc::{Options, Target, Wgc};
+        self.dup = None;
+        if self.wgc.is_none() {
+            self.reset_timeout += seconds;
+            if self.reset_timeout >= RESET_INTERVAL_SEC {
+                let opts = Options {
+                    cursor: self.capture_cursor,
+                    force_sdr: self.force_sdr,
+                    client_area: false,
+                    min_interval_hns: self.min_interval_hns,
+                };
+                self.wgc = Wgc::open(&Target::Monitor(self.monitor_id.clone()), opts);
+                self.reset_timeout = 0.0;
+            }
+        }
+        // `winrt_capture_width` / `_height` : la texture écrite, 0 sinon.
+        match &self.wgc {
+            Some(w) => {
+                let (serial, f) = w.frame();
+                if let Some(f) = f {
+                    (self.width, self.height) = (f.width, f.height);
+                    self.current = Some((serial, f));
+                }
+            }
+            None => {
+                self.current = None;
+                (self.width, self.height) = (0, 0);
+            }
+        }
+        self.rot = 0;
     }
 
     /// `duplicator_capture_width` / `_height`
@@ -788,8 +840,8 @@ fn transformed(nodes: Vec<Node>, m: &Affine2) -> Vec<Node> {
             Node::Texture { xf, width, height, tex, blend, srgb, point } => {
                 Node::Texture { xf: xf.then(m), width, height, tex, blend, srgb, point }
             }
-            Node::Opaque { xf, width, height, tex, multiplier, tonemap } => {
-                Node::Opaque { xf: xf.then(m), width, height, tex, multiplier, tonemap }
+            Node::Opaque { xf, width, height, tex, multiplier, tonemap, opaque } => {
+                Node::Opaque { xf: xf.then(m), width, height, tex, multiplier, tonemap, opaque }
             }
             Node::Layer(mut l) => {
                 l.xf = l.xf.then(m);
@@ -2220,6 +2272,7 @@ impl Video {
             let mut s = src.settings.clone();
             crate::props::defaults("monitor_capture", (l.base.width, l.base.height), &mut s);
             let slot = self.screens.entry(src.uuid.clone()).or_default();
+            slot.min_interval_hns = obs_platform::wgc::min_interval_hns(self.fps.0, self.fps.1);
             let seconds = slot.last_tick.map_or(0.0, |t| now.duration_since(t).as_secs_f32());
             slot.last_tick = Some(now);
             if slot.settings.as_ref() != Some(&s) {
@@ -2230,35 +2283,72 @@ impl Video {
         }
     }
 
-    /// `duplicator_capture_render` (méthode DXGI) : l'image de l'écran
+    /// Texture d'une image de capture, envoyée quand elle change.
+    fn screen_texture(
+        engine: &mut Engine,
+        next_id: &mut TexId,
+        slot: &mut Option<(TexId, u64)>,
+        serial: u64,
+        f: &obs_platform::screen::Frame,
+    ) -> TexId {
+        match *slot {
+            Some((id, s)) if s == serial => id,
+            other => {
+                let id = other.map_or_else(
+                    || {
+                        *next_id += 1;
+                        *next_id - 1
+                    },
+                    |(id, _)| id,
+                );
+                match &f.pixels {
+                    obs_platform::screen::Pixels::Rgba8(px) => engine.upload(id, f.width, f.height, px),
+                    obs_platform::screen::Pixels::Rgba16F(px) => engine.upload_f16(id, f.width, f.height, px),
+                }
+                *slot = Some((id, serial));
+                id
+            }
+        }
+    }
+
+    /// `duplicator_capture_render` : l'image de l'écran
     /// opaque, puis le curseur.
     fn screen_content(&mut self, uuid: &str) -> Content {
         let frame = self.frame;
         let sdr_white = self.sdr_white;
         let slot = self.screens.entry(uuid.to_owned()).or_default();
         slot.seen = frame;
+        // `winrt_capture_render`, ou la capture libérée si elle n'est plus
+        // active.
+        if let Some(w) = slot.wgc.clone() {
+            if !w.active() {
+                slot.wgc = None;
+                slot.current = None;
+                return (slot.size(), Vec::new());
+            }
+            let size = slot.size();
+            let Some((serial, f)) = slot.current.clone() else { return (size, Vec::new()) };
+            let id = Self::screen_texture(&mut self.engine, &mut self.next_id, &mut slot.tex, serial, &f);
+            let (multiplier, tonemap) =
+                obs_platform::screen::render_params(w.color_space(), slot.force_sdr, 80.0, sdr_white);
+            return (
+                size,
+                vec![Node::Opaque {
+                    xf: Affine2::IDENTITY,
+                    width: f.width as f32,
+                    height: f.height as f32,
+                    tex: id,
+                    multiplier,
+                    tonemap,
+                    opaque: false,
+                }],
+            );
+        }
         let size = slot.size();
         let Some(dup) = slot.dup.clone() else { return (size, Vec::new()) };
         let mut nodes = Vec::new();
         if let Some((serial, f)) = slot.current.clone() {
-            let id = match slot.tex {
-                Some((id, s)) if s == serial => id,
-                other => {
-                    let id = other.map_or_else(
-                        || {
-                            self.next_id += 1;
-                            self.next_id - 1
-                        },
-                        |(id, _)| id,
-                    );
-                    match &f.pixels {
-                        obs_platform::screen::Pixels::Rgba8(px) => self.engine.upload(id, f.width, f.height, px),
-                        obs_platform::screen::Pixels::Rgba16F(px) => self.engine.upload_f16(id, f.width, f.height, px),
-                    }
-                    slot.tex = Some((id, serial));
-                    id
-                }
-            };
+            let id = Self::screen_texture(&mut self.engine, &mut self.next_id, &mut slot.tex, serial, &f);
             let (multiplier, tonemap) = obs_platform::screen::render_params(
                 dup.color_space(),
                 slot.force_sdr,
@@ -2272,6 +2362,7 @@ impl Video {
                 tex: id,
                 multiplier,
                 tonemap,
+                opaque: true,
             });
         }
         if slot.capture_cursor
