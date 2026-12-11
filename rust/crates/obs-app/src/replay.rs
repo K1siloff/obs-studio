@@ -231,6 +231,8 @@ enum Msg {
     Audio(Vec<Vec<Vec<f32>>>, i64),
     /// Sauvegarde demandée à cet instant (µs depuis le début).
     Save(i64),
+    /// Nouveau format du nom (`obs_output_update`).
+    Format(String),
     Stop,
 }
 
@@ -310,6 +312,12 @@ impl ReplayBuffer {
     pub fn save(&self) {
         let at = self.started.elapsed().as_micros() as i64;
         let _ = self.tx.send(Msg::Save(at));
+    }
+
+    /// Format du nom des prochaines relectures.
+    pub fn set_format(&mut self, format: &str) {
+        self.plan.format = format.to_owned();
+        let _ = self.tx.send(Msg::Format(format.to_owned()));
     }
 
     pub fn finished(&self) -> bool {
@@ -403,6 +411,7 @@ fn buffer_loop(
     plan: &ReplayPlan,
     bin: &Path,
 ) {
+    let mut plan = plan.clone();
     let mut buf = Buffer { max_time: plan.max_time, max_size: plan.max_size, ..Buffer::default() };
     let mut save_at: Option<i64> = None;
     let mut writer: Option<JoinHandle<()>> = None;
@@ -420,6 +429,10 @@ fn buffer_loop(
             }),
             Msg::Save(at) => {
                 save_at = Some(at);
+                Ok(())
+            }
+            Msg::Format(f) => {
+                plan.format = f;
                 Ok(())
             }
             Msg::Stop => break,
@@ -443,7 +456,7 @@ fn buffer_loop(
             }
             save_at = None;
             let packets = buf.snapshot();
-            let path = replay_path(plan);
+            let path = replay_path(&plan);
             stats.muxing.store(true, Ordering::Release);
             let (st, p, b, s) = (stats.clone(), plan.clone(), bin.to_owned(), streams.clone());
             writer = std::thread::Builder::new()

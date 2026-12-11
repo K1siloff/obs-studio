@@ -126,6 +126,7 @@ mod shader_filter;
 mod site_live;
 mod slideshow;
 mod source_clone;
+mod source_record;
 mod source_select;
 mod stinger;
 mod stream_checks;
@@ -557,6 +558,8 @@ struct App {
     move_pending: move_filter_app::Pending,
     /// Filtres « Freeze » : état entre deux images, raccourcis pressés.
     freezes: freeze_filter::Freezes,
+    /// Filtres « Source Record ».
+    records: source_record::Records,
     /// Raccourcis propres aux sources (diaporamas).
     source_hk: Vec<scene_hotkeys::SourceHotkeys>,
     hk_queue: scene_hotkeys::Queue,
@@ -929,6 +932,7 @@ impl App {
             move_filters: Default::default(),
             move_pending: Default::default(),
             freezes: Default::default(),
+            records: Default::default(),
             source_hk: Vec::new(),
             hk_queue: Default::default(),
             hk_routed: Default::default(),
@@ -1138,6 +1142,7 @@ impl App {
         self.move_filters = Default::default();
         self.move_pending = Default::default();
         self.freezes = Default::default();
+        self.source_record_stop();
         self.scene = match &self.loaded {
             Ok(l) if l.scene(&l.current_scene).is_some() => l.current_scene.clone(),
             Ok(l) => l.order.first().cloned().unwrap_or_default(),
@@ -1258,9 +1263,10 @@ impl App {
         // inscrit ses raccourcis sur elle).
         let moves = |s: &obs_scene::Source| {
             !matches!(s.id.as_str(), "scene" | "group")
-                && s.filters
-                    .iter()
-                    .any(|f| move_filter::is_ported(&f.id) || f.id == freeze_filter::ID || f.id == composite_blur::ID)
+                && s.filters.iter().any(|f| {
+                    move_filter::is_ported(&f.id)
+                        || matches!(f.id.as_str(), freeze_filter::ID | composite_blur::ID | source_record::ID)
+                })
         };
         let shows: Vec<&obs_scene::Source> = l
             .sources
@@ -1352,6 +1358,9 @@ impl App {
                     .map(|s| (s, false)),
             );
         }
+        // Sources d'un « Source Record » en marche, hors du programme ou non.
+        let heard = self.source_record_heard();
+        wanted.extend(l.sources.iter().filter(|s| heard.contains(&s.uuid) && model::has_audio(s)).map(|s| (s, false)));
         // Toutes les sources audio ont leurs raccourcis, comme dans libobs.
         let all: Vec<&obs_scene::Source> =
             l.globals.iter().map(|(_, s)| s).chain(l.sources.iter().filter(|s| model::has_audio(s))).collect();
@@ -1864,12 +1873,13 @@ impl eframe::App for App {
         self.audio_activity();
         self.audio_filters_tick();
         self.monitor_tick();
-        if self.recording_active() || self.streaming_active() || self.replay_active() {
+        if self.recording_active() || self.streaming_active() || self.replay_active() || self.source_record_active() {
             self.sync_output_inputs();
         }
         self.recording_tick(&ctx);
         self.streaming_tick(&ctx);
         self.vertical_tick(&ctx);
+        self.source_record_tick(&ctx);
         self.alerts_tick();
         self.highlights_tick(&ctx);
         self.replay_tick(&ctx);
@@ -2077,6 +2087,7 @@ impl Drop for App {
     /// Les modifications en attente sont écrites avant de fermer.
     fn drop(&mut self) {
         self.stop_vertical_recording();
+        self.source_record_stop();
         self.vst_save();
         if let Some(d) = self.doc.as_mut() {
             d.save_now();

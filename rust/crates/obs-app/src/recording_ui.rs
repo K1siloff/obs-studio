@@ -223,6 +223,7 @@ impl App {
                 &s.uuid,
                 crate::mixbus::InputCfg {
                     gain: s.fader.mul() * k,
+                    solo: s.fader.mul(),
                     mixers: s.props.mixers,
                     to_outputs: true,
                     sync_ns: s.props.sync,

@@ -156,6 +156,9 @@ impl Source {
                 })
                 .collect();
             d.set_array("filters", filters);
+        } else {
+            // Le dernier filtre retiré.
+            d.erase("filters");
         }
     }
 

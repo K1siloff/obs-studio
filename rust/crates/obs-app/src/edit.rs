@@ -854,6 +854,7 @@ impl App {
                     || self.replay_active()
                     || self.vcam_active()
                     || self.vertical_recording_active()
+                    || self.source_record_active()
                     || self.vertical_streaming_active();
                 if ui.add_enabled(!active, egui::Button::new("Revoir l'accueil")).clicked() {
                     self.open_accueil(None);
@@ -1009,6 +1010,9 @@ impl App {
                 }
                 crate::scene_hotkeys::Action::Freeze { filter, op } => {
                     self.freezes.pending.push((filter, op));
+                }
+                crate::scene_hotkeys::Action::SourceRecord { filter, op } => {
+                    self.records.pending.push((filter, op));
                 }
                 crate::scene_hotkeys::Action::TransitionTable(on) => self.set_transition_table_enabled(on),
                 crate::scene_hotkeys::Action::Dsk { keyer, op } => self.dsk_hotkey(keyer, op),

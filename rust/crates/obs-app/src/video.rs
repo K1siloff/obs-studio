@@ -267,6 +267,8 @@ pub struct Video {
     outputs_target: Option<obs_video::Texture>,
     /// Cible de la vue de la caméra virtuelle.
     vcam_target: Option<obs_video::Texture>,
+    /// Cibles des filtres « Source Record ».
+    record_targets: HashMap<String, obs_video::Texture>,
     /// Cible des sorties d'un canevas de plus (vertical).
     canvas_target: Option<obs_video::Texture>,
     /// Vidéo multipiste : une cible par qualité.
@@ -377,6 +379,26 @@ const TRACK_BASE: obs_video::TexId = u64::MAX - 0x100;
 
 /// Qualité due de la vidéo multipiste : canevas, taille, mise à l'échelle.
 pub type TrackWant = Option<(usize, (u32, u32), i64)>;
+
+/// Image de `base` mise à la taille d'une sortie.
+fn scaled(nodes: Vec<Node>, base: (u32, u32), out: (u32, u32), scale_type: i64) -> Vec<Node> {
+    if out == base {
+        return nodes;
+    }
+    vec![Node::Filter(Box::new(obs_video::Filter {
+        xf: Affine2::IDENTITY,
+        width: out.0,
+        height: out.1,
+        in_width: base.0,
+        in_height: base.1,
+        input: nodes,
+        fx: obs_video::FilterFx::Scale { kind: output_scale_kind(scale_type, base, out), undistort: None },
+        srgb: true,
+        premultiplied: true,
+        hdr_in: false,
+        tonemap: false,
+    }))]
+}
 
 /// Cible GPU d'une sortie : chacune a la sienne, relue à part.
 #[derive(Clone, Copy)]
@@ -1339,6 +1361,7 @@ impl Video {
             targets: HashMap::new(),
             outputs_target: None,
             vcam_target: None,
+            record_targets: HashMap::new(),
             canvas_target: None,
             track_targets: Vec::new(),
             images: HashMap::new(),
@@ -2387,6 +2410,59 @@ impl Video {
         self.output_nodes(l, nodes, out, scale_type, true)
     }
 
+    /// Taille d'une source rendue avec ses filtres.
+    pub fn record_size(&mut self, l: &Loaded, uuid: &str) -> Option<(u32, u32)> {
+        let src = l.source(uuid).cloned()?;
+        self.content(l, &src, 0).map(|(size, _)| size)
+    }
+
+    /// Image d'une source pour « Source Record » : elle et ses filtres sur
+    /// `background` (`None` : transparent), dans un cadre de `base` mis à la
+    /// taille `out`, rendue dans la cible `key` ; et la taille de la source
+    /// en ce moment.
+    #[allow(clippy::too_many_arguments)]
+    pub fn source_frame(
+        &mut self,
+        l: &Loaded,
+        key: &str,
+        uuid: &str,
+        background: Option<u32>,
+        base: (u32, u32),
+        out: (u32, u32),
+        scale_type: i64,
+    ) -> (obs_video::Readback, Option<(u32, u32)>) {
+        let content = match l.source(uuid).cloned() {
+            Some(src) => self.content(l, &src, 0),
+            None => None,
+        };
+        let size = content.as_ref().map(|(s, _)| *s);
+        let mut nodes = Vec::new();
+        if let (Some(c), Some((w, h))) = (background, size) {
+            nodes.push(Node::Solid {
+                xf: Affine2::IDENTITY,
+                width: w as f32,
+                height: h as f32,
+                color: obs_video::color_srgb(c),
+                blend: Blend::Straight,
+                srgb: true,
+            });
+        }
+        nodes.extend(content.map(|(_, n)| n).unwrap_or_default());
+        let nodes = scaled(nodes, base, out, scale_type);
+        let (w, h) = (out.0.max(1), out.1.max(1));
+        if self.record_targets.get(key).is_none_or(|t| t.width != w || t.height != h) {
+            self.record_targets.insert(key.to_owned(), self.engine.create_target(w, h));
+        }
+        let t = &self.record_targets[key];
+        self.engine.render(t, &nodes);
+        (self.engine.read_start(t), size)
+    }
+
+    /// Sortie d'un « Source Record » fermée : sa cible est rendue.
+    pub fn drop_record(&mut self, key: &str) {
+        self.record_targets.remove(key);
+    }
+
     /// `render_output_texture` : `nodes` au canevas, mis à la taille de
     /// sortie, rendus dans la cible des sorties (ou de la caméra
     /// virtuelle, qui a sa propre vue) et relus sans attendre.
@@ -2404,27 +2480,12 @@ impl Video {
     fn output_nodes_at(
         &mut self,
         canvas: obs_scene::Canvas,
-        mut nodes: Vec<Node>,
+        nodes: Vec<Node>,
         out: (u32, u32),
         scale_type: i64,
         which: OutTarget,
     ) -> obs_video::Readback {
-        let base = (canvas.width, canvas.height);
-        if out != base {
-            nodes = vec![Node::Filter(Box::new(obs_video::Filter {
-                xf: Affine2::IDENTITY,
-                width: out.0,
-                height: out.1,
-                in_width: base.0,
-                in_height: base.1,
-                input: nodes,
-                fx: obs_video::FilterFx::Scale { kind: output_scale_kind(scale_type, base, out), undistort: None },
-                srgb: true,
-                premultiplied: true,
-                hdr_in: false,
-                tonemap: false,
-            }))];
-        }
+        let nodes = scaled(nodes, (canvas.width, canvas.height), out, scale_type);
         let (w, h) = (out.0.max(1), out.1.max(1));
         let slot = match which {
             OutTarget::Outputs => &mut self.outputs_target,

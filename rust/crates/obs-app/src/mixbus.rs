@@ -10,7 +10,7 @@
 //! linéaire prend le relais (mono sur tous les canaux).
 
 use obs_platform::resample::Resampler;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -116,6 +116,7 @@ struct Input {
     pos: f64,
     last: Vec<f32>,
     gain: f32,
+    solo: f32,
     mixers: u32,
     /// Dans les pistes.
     to_outputs: bool,
@@ -144,6 +145,9 @@ struct Inner {
     /// Capture de sortie audio sur le périphérique d'écoute (uuid, pistes),
     /// active et non coupée : `should_silence_monitored_source`.
     dedup: Option<(String, u32)>,
+    /// Pistes de plus, après les six : les sources (uuid) que chacune fait
+    /// entendre, `None` si elle est libre.
+    lanes: Vec<Option<HashSet<String>>>,
 }
 
 /// Réglages d'une source dans le bus, relus à chaque image.
@@ -151,6 +155,9 @@ struct Inner {
 pub struct InputCfg {
     /// Volume du curseur (0 si coupée, pour les pistes).
     pub gain: f32,
+    /// Volume du curseur seul, sans le fondu du programme : celui des
+    /// pistes de plus ([`Bus::set_lane`]).
+    pub solo: f32,
     /// Pistes 1 à 6 (bits 0 à 5).
     pub mixers: u32,
     pub to_outputs: bool,
@@ -161,7 +168,7 @@ pub struct InputCfg {
 
 impl Default for InputCfg {
     fn default() -> Self {
-        Self { gain: 1.0, mixers: 0x3F, to_outputs: true, sync_ns: 0, monitored: false }
+        Self { gain: 1.0, solo: 1.0, mixers: 0x3F, to_outputs: true, sync_ns: 0, monitored: false }
     }
 }
 
@@ -196,6 +203,7 @@ impl Bus {
             bin: None,
             known_only: false,
             dedup: None,
+            lanes: Vec::new(),
         })))
     }
 
@@ -230,6 +238,7 @@ impl Bus {
         let (ch, rate) = (b.channels, b.rate);
         let i = b.inputs.entry(uuid.to_owned()).or_insert_with(|| Input::new(ch));
         i.gain = cfg.gain;
+        i.solo = cfg.solo;
         i.mixers = cfg.mixers;
         i.to_outputs = cfg.to_outputs;
         i.monitored = cfg.monitored;
@@ -241,6 +250,38 @@ impl Bus {
     /// (`clear_audio_output_buf`), pour ne pas être entendues deux fois.
     pub fn set_dedup(&self, dup: Option<(String, u32)>) {
         self.lock().dedup = dup;
+    }
+
+    /// Réserve une piste de plus (« Source Record ») ; son numéro parmi
+    /// celles de [`Self::pull`].
+    pub fn take_lane(&self) -> usize {
+        let mut b = self.lock();
+        let k = match b.lanes.iter().position(Option::is_none) {
+            Some(k) => k,
+            None => {
+                b.lanes.push(None);
+                b.lanes.len() - 1
+            }
+        };
+        b.lanes[k] = Some(HashSet::new());
+        TRACKS + k
+    }
+
+    /// Sources que fait entendre une piste de plus.
+    pub fn set_lane(&self, lane: usize, sources: HashSet<String>) {
+        let mut b = self.lock();
+        if let Some(Some(s)) = lane.checked_sub(TRACKS).and_then(|k| b.lanes.get_mut(k)) {
+            *s = sources;
+        }
+    }
+
+    /// Rend une piste de plus : elle reste, muette, pour les sorties qui
+    /// finissent.
+    pub fn free_lane(&self, lane: usize) {
+        let mut b = self.lock();
+        if let Some(s) = lane.checked_sub(TRACKS).and_then(|k| b.lanes.get_mut(k)) {
+            *s = None;
+        }
     }
 
     /// Plus longue file d'attente d'une source, en échantillons.
@@ -330,14 +371,16 @@ impl Bus {
         self.lock().inputs.get(uuid).map_or(0, |i| i.queue[0].len())
     }
 
-    /// Retire `frames` échantillons et rend les six pistes
+    /// Retire `frames` échantillons et rend les six pistes, puis celles
+    /// de [`Self::take_lane`]
     /// (`[piste][canal][échantillon]`) : somme des sources de chaque piste
     /// multipliées par leur gain, silence là où une source n'a rien.
     pub fn pull(&self, frames: usize) -> Vec<Vec<Vec<f32>>> {
         let mut b = self.lock();
         let ch = b.channels;
         let dedup = b.dedup.clone();
-        let mut out = vec![vec![vec![0.0f32; frames]; ch]; TRACKS];
+        let b = &mut *b;
+        let mut out = vec![vec![vec![0.0f32; frames]; ch]; TRACKS + b.lanes.len()];
         for (uuid, i) in &mut b.inputs {
             let mixers = match &dedup {
                 Some((d, dm)) if i.monitored && d != uuid => i.mixers & !dm,
@@ -346,15 +389,22 @@ impl Bus {
             let have = i.queue[0].len().min(frames);
             for c in 0..ch {
                 let taken: Vec<f32> = i.queue[c].drain(..have).collect();
-                if !i.to_outputs || i.gain == 0.0 {
+                if !i.to_outputs {
                     continue;
                 }
                 for (t, track) in out.iter_mut().enumerate() {
-                    if mixers & (1 << t) == 0 {
+                    // Une piste de plus prend ce que la source envoie à la
+                    // première piste, qu'elle soit au programme ou non.
+                    let gain = match t.checked_sub(TRACKS) {
+                        None if mixers & (1 << t) != 0 => i.gain,
+                        Some(k) if i.mixers & 1 != 0 && b.lanes[k].as_ref().is_some_and(|s| s.contains(uuid)) => i.solo,
+                        _ => 0.0,
+                    };
+                    if gain == 0.0 {
                         continue;
                     }
                     for (o, s) in track[c].iter_mut().zip(&taken) {
-                        *o += s * i.gain;
+                        *o += s * gain;
                     }
                 }
             }
@@ -380,6 +430,7 @@ impl Input {
             pos: 0.0,
             last: vec![0.0; ch],
             gain: 1.0,
+            solo: 1.0,
             mixers: 0x3F,
             to_outputs: true,
             monitored: false,
@@ -405,9 +456,9 @@ mod tests {
     fn melange_par_piste_avec_gain() {
         let b = Bus::new();
         b.start(48000, 2, 1000, None);
-        b.set_input("micro", InputCfg { gain: 0.5, mixers: 0b01, to_outputs: true, sync_ns: 0, monitored: false });
-        b.set_input("bureau", InputCfg { gain: 1.0, mixers: 0b11, to_outputs: true, sync_ns: 0, monitored: false });
-        b.set_input("ecoute", InputCfg { gain: 1.0, mixers: 0b11, to_outputs: false, sync_ns: 0, monitored: false });
+        b.set_input("micro", InputCfg { gain: 0.5, mixers: 0b01, ..InputCfg::default() });
+        b.set_input("bureau", InputCfg { mixers: 0b11, ..InputCfg::default() });
+        b.set_input("ecoute", InputCfg { mixers: 0b11, to_outputs: false, ..InputCfg::default() });
         b.push("micro", &[vec![0.4; 100]], 100, 48000, false);
         b.push("bureau", &[vec![0.1; 100], vec![-0.1; 100]], 100, 48000, false);
         b.push("ecoute", &[vec![0.9; 100]], 100, 48000, false);
@@ -423,6 +474,33 @@ mod tests {
         let t = b.pull(20);
         assert!((t[0][0][5] - 0.2).abs() < 1e-6);
         assert_eq!(t[0][0][15], 0.0);
+    }
+
+    #[test]
+    fn pistes_de_plus() {
+        let b = Bus::new();
+        b.start(48000, 2, 1000, None);
+        let lane = b.take_lane();
+        assert_eq!(lane, TRACKS);
+        b.set_lane(lane, HashSet::from(["jeu".to_owned(), "muet".to_owned()]));
+        // Hors du programme (gain 0), le jeu s'entend dans sa piste à son
+        // volume ; le micro n'y est pas, « muet » n'a pas la piste 1.
+        b.set_input("jeu", InputCfg { gain: 0.0, solo: 0.5, ..InputCfg::default() });
+        b.set_input("micro", InputCfg::default());
+        b.set_input("muet", InputCfg { mixers: 0b10, ..InputCfg::default() });
+        for u in ["jeu", "micro", "muet"] {
+            b.push(u, &[vec![0.4; 8]], 8, 48000, false);
+        }
+        let out = b.pull(8);
+        assert_eq!(out.len(), TRACKS + 1);
+        assert!((out[lane][0][3] - 0.2).abs() < 1e-6 && (out[0][1][3] - 0.4).abs() < 1e-6);
+        assert!((out[1][0][3] - 0.8).abs() < 1e-6);
+        // Rendue, elle reste muette ; la suivante la reprend.
+        b.free_lane(lane);
+        b.push("jeu", &[vec![0.4; 8]], 8, 48000, false);
+        let out = b.pull(8);
+        assert_eq!((out.len(), out[lane][0][3]), (TRACKS + 1, 0.0));
+        assert_eq!(b.take_lane(), lane);
     }
 
     #[test]
@@ -450,14 +528,14 @@ mod tests {
         let b = Bus::new();
         b.start(1000, 1, 10_000, None);
         // +50 ms à 1 kHz : 50 échantillons de silence devant le son.
-        b.set_input("a", InputCfg { gain: 1.0, mixers: 1, to_outputs: true, sync_ns: 50_000_000, monitored: false });
+        b.set_input("a", InputCfg { mixers: 1, sync_ns: 50_000_000, ..InputCfg::default() });
         b.push("a", &[vec![1.0; 100]], 100, 1000, false);
         let t = b.pull(150);
         assert!(t[0][0][..50].iter().all(|&s| s == 0.0));
         assert!(t[0][0][50..].iter().all(|&s| s == 1.0));
         // Retour à 20 ms : 30 échantillons en attente retirés.
         b.push("a", &[vec![0.5; 100]], 100, 1000, false);
-        b.set_input("a", InputCfg { gain: 1.0, mixers: 1, to_outputs: true, sync_ns: 20_000_000, monitored: false });
+        b.set_input("a", InputCfg { mixers: 1, sync_ns: 20_000_000, ..InputCfg::default() });
         b.push("a", &[vec![0.25; 10]], 10, 1000, false);
         assert_eq!(b.queued("a"), 80);
     }

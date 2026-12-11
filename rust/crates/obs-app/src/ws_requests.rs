@@ -1184,6 +1184,15 @@ impl App {
             let resp: Value = serde_json::from_str(&r.to_json()).unwrap_or_else(|_| json!({}));
             return Ok(Reply::data(json!({"vendorName": vendor, "requestType": kind, "responseData": resp})));
         }
+        // Source Record (`obs_websocket_vendor_register_request`).
+        if vendor == crate::source_record::VENDOR {
+            let d = Data::from_json(&Value::Object(data.clone()).to_string()).unwrap_or_default();
+            let Some(r) = self.source_record_vendor(&kind, &d) else {
+                return Err(Reply::err(status::RESOURCE_NOT_FOUND, "No request was found by that name."));
+            };
+            let resp: Value = serde_json::from_str(&r.to_json()).unwrap_or_else(|_| json!({}));
+            return Ok(Reply::data(json!({"vendorName": vendor, "requestType": kind, "responseData": resp})));
+        }
         let browser = vendor == "obs-browser" && crate::browser_source::init_config(self.dir.as_deref()).is_some();
         if !browser && vendor != "move" {
             return Err(Reply::err(status::RESOURCE_NOT_FOUND, "No vendor was found by that name."));

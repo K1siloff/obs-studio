@@ -11945,3 +11945,213 @@ fn accueil_avec_des_scenes_d_obs() {
     assert!(!dir.join("basic/profiles/Essai/service.json").exists());
     assert!(file.exists());
 }
+
+/// « Source Record » de bout en bout : une source enregistrée seule, à sa
+/// taille, qui repart dans un autre fichier quand sa taille change ; une
+/// scène hors du programme enregistrée avec le son de sa source quand
+/// l'enregistrement principal tourne, pause comprise ; relecture ; ProRes
+/// avec transparence ; requêtes d'obs-websocket ; fenêtre des filtres.
+#[test]
+fn source_record_reel() {
+    use obs_platform::encode::{MediaFrame, MediaReader};
+    let Some(bin) = crate::outputs::bin_dir() else {
+        eprintln!("OBS introuvable : test sauté");
+        return;
+    };
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    let rec = dir.join("videos");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::create_dir_all(&rec).unwrap();
+    std::fs::write(
+        prof.join("basic.ini"),
+        format!(
+            "[General]\nName=Essai\n\n[Video]\nBaseCX=320\nBaseCY=180\nOutputCX=320\nOutputCY=180\nFPSCommon=30\n\n\
+             [Output]\nMode=Simple\nFilenameFormatting=principal\n\n[SimpleOutput]\nFilePath={}\n\
+             RecQuality=Small\nRecEncoder=x264\nRecFormat2=mkv\nStreamEncoder=x264\nVBitrate=600\nABitrate=128\n",
+            rec.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n",
+    )
+    .unwrap();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let (rouge, son) = ("00000000-0000-4000-8000-0000000000f1", "00000000-0000-4000-8000-0000000000f2");
+    let (f1, f2) = ("00000000-0000-4000-8000-0000000000f3", "00000000-0000-4000-8000-0000000000f4");
+    let filtre = |name: &str, uuid: &str, mode: i64, file: &str| {
+        serde_json::json!([{"name": name, "uuid": uuid, "id": "source_record_filter",
+            "versioned_id": "source_record_filter", "enabled": true,
+            "settings": {"record_mode": mode, "path": rec.to_string_lossy(), "filename_formatting": file,
+                "replay_filename_formatting": format!("{file} relecture"), "rec_format": "mkv", "encoder": "x264"}}])
+    };
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Rouge", "uuid": rouge, "id": "color_source", "versioned_id": "color_source_v3",
+        "settings": {"color": 0xFF00_00FFu32, "width": 101, "height": 59},
+        "filters": filtre("Source Record", f1, 1, "rouge")}));
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Son", "uuid": son, "id": "ffmpeg_source", "versioned_id": "ffmpeg_source", "settings": {}}));
+    json["sources"][1]["filters"] = filtre("Scène à part", f2, 3, "scene");
+    json["sources"][1]["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!(
+        {"name": "Son", "source_uuid": son, "id": 1, "visible": true, "locked": false}));
+    json["sources"][1]["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!(
+        {"name": "Rouge", "source_uuid": rouge, "id": 2, "visible": true, "locked": false}));
+    std::fs::write(&path, json.to_string()).unwrap();
+
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    // Images pendant `ms`, avec un son posé sur la source « Son ».
+    let run = |h: &mut Harness<'static, App>, ms: u64| {
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        let mut k = 0usize;
+        while std::time::Instant::now() < end {
+            let tone: Vec<f32> = (0..960).map(|i| ((k + i) as f32 * 0.05).sin() * 0.5).collect();
+            k += 960;
+            crate::mixbus::global().push(son, &[tone.clone(), tone], 960, 48000, false);
+            h.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+    };
+    let set = |h: &mut Harness<'static, App>, f: &dyn Fn(&mut obs_scene::Source)| {
+        let app = h.state_mut();
+        app.doc.as_mut().unwrap().edit_source_quiet(rouge, f);
+        app.refresh();
+    };
+    let call = |h: &mut Harness<'static, App>, kind: &str, data: serde_json::Value| {
+        let r = h.state_mut().ws_call(
+            "CallVendorRequest",
+            serde_json::json!({"vendorName": "source-record", "requestType": kind, "requestData": data}),
+        );
+        r.data.unwrap_or_default()["responseData"].clone()
+    };
+    // « Toujours » part seul ; « pendant l'enregistrement » attend.
+    run(&mut h, 900);
+    assert_eq!(h.state().source_record_files(f1).len(), 1, "{:?}", h.state().source_record_state(f1));
+    assert!(h.state().source_record_files(f2).is_empty());
+    // Fenêtre des filtres.
+    h.state_mut().open_filters(rouge);
+    h.run_steps(4);
+    for label in ["Enregistre dans", "Enregistrer", "Dossier", "Tampon de relecture", "Autre son"] {
+        assert!(h.query_all_by_label_contains(label).next().is_some(), "{label}");
+    }
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT2") {
+        h.hover_at(egui::pos2(900.0, 620.0));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -620.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        h.run_steps(12);
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.key_press(egui::Key::Escape);
+    // La source change de taille : un deuxième fichier à la nouvelle.
+    set(&mut h, &|s| {
+        s.settings.set_int("width", 64);
+        s.settings.set_int("height", 48);
+    });
+    run(&mut h, 700);
+    // L'enregistrement principal emmène la scène B, son compris.
+    h.state_mut().record_clicked();
+    run(&mut h, 1500);
+    assert_eq!(h.state().source_record_files(f2).len(), 1, "{:?}", h.state().source_record_state(f2));
+    assert!(h.state().source_record_heard().iter().any(|u| u == son));
+    h.state_mut().set_record_paused(true);
+    run(&mut h, 100);
+    if h.state().rec_ui.rec.as_ref().is_some_and(|r| r.is_paused()) {
+        assert!(h.state().source_record_state(f2).contains("pause"));
+        h.state_mut().set_record_paused(false);
+        run(&mut h, 100);
+        assert!(!h.state().source_record_state(f2).contains("pause"));
+    }
+    h.state_mut().stop_recording();
+    run(&mut h, 200);
+    assert!(h.state().source_record_files(f2).is_empty(), "arrêté avec le principal");
+    // Relecture, par les requêtes du module.
+    let r = call(&mut h, "replay_buffer_start", serde_json::json!({"source": "Rouge", "filter": "Source Record"}));
+    assert_eq!(r["success"], true, "{r}");
+    run(&mut h, 900);
+    let r = call(&mut h, "replay_buffer_save", serde_json::json!({"source": "Rouge"}));
+    assert_eq!(r["success"], true, "{r}");
+    run(&mut h, 900);
+    assert!(rec.join("rouge relecture.mkv").is_file(), "{:?}", std::fs::read_dir(&rec).unwrap().collect::<Vec<_>>());
+    let r = call(&mut h, "replay_buffer_stop", serde_json::json!({"source": "Rouge"}));
+    assert_eq!(r["success"], true);
+    let r = call(&mut h, "record_stop", serde_json::json!({"source": "Rouge"}));
+    assert_eq!(r["success"], true);
+    run(&mut h, 200);
+    assert!(!h.state().source_record_active());
+    assert_eq!(call(&mut h, "record_stop", serde_json::json!({"source": "absente"}))["success"], false);
+    // Un filtre créé par la demande part avec son enregistrement.
+    let r = call(&mut h, "record_start", serde_json::json!({"source": "Rouge", "filter": "absent"}));
+    assert_eq!(r["error"], "filter not found");
+    let r = call(&mut h, "record_start", serde_json::json!({"source": "Fond", "filename": "fond"}));
+    assert_eq!(r["success"], true, "{r}");
+    run(&mut h, 900);
+    let filters = |h: &Harness<'static, App>| {
+        h.state().loaded.as_ref().unwrap().source("00000000-0000-4000-8000-0000000000c1").unwrap().filters.len()
+    };
+    assert_eq!(filters(&h), 1);
+    call(&mut h, "record_stop", serde_json::json!({"source": "Fond"}));
+    run(&mut h, 200);
+    assert_eq!(filters(&h), 0, "remove_after_record");
+    // ProRes 4444 : la transparence de la source reste dans le fichier.
+    set(&mut h, &|s| {
+        s.settings.set_int("color", 0x8000_FF00);
+        let d = &mut s.filters[0].settings;
+        d.set_string("filename_formatting", "transparent");
+        d.set_string("rec_format", "mov");
+        d.set_bool("custom_ffmpeg_output", true);
+        d.set_int("record_mode", 1);
+        d.set_int("record_max_seconds", 1);
+    });
+    run(&mut h, 2500);
+    assert!(!h.state().source_record_active(), "durée maximale atteinte");
+
+    let first = |f: &str| {
+        let p = rec.join(f);
+        obs_platform::encode::first_frame(&bin, &p.to_string_lossy()).unwrap_or_else(|| panic!("{f}"))
+    };
+    let (w, hh, img) = first("rouge.mkv");
+    assert_eq!((w, hh), (102, 60));
+    let at = |img: &[u8], w: u32, x: u32, y: u32| img[((y * w + x) * 4) as usize..][..4].to_vec();
+    let p = at(&img, w, 50, 30);
+    assert!(p[0] > 200 && p[1] < 40 && p[2] < 40, "{p:?}");
+    let (w, hh, _) = first("rouge (2).mkv");
+    assert_eq!((w, hh), (64, 48));
+    let (w, hh, img) = first("scene.mkv");
+    assert_eq!((w, hh), (320, 180));
+    let (p, q) = (at(&img, w, 20, 20), at(&img, w, 200, 120));
+    assert!(p[0] > 200 && q[0] < 30, "{p:?} {q:?}");
+    let (w, hh, img) = first("transparent.mov");
+    assert_eq!((w, hh), (64, 48));
+    let p = at(&img, w, 30, 20);
+    assert!((118..=138).contains(&p[3]) && p[0] < 20, "{p:?}");
+    let (codec, _) = obs_platform::encode::probe(&bin, &rec.join("transparent.mov").to_string_lossy()).unwrap();
+    eprintln!("ProRes : {codec}");
+    // Le son de la scène cachée est dans son fichier, pas dans l'autre.
+    let peak = |f: &str| {
+        let mut r = MediaReader::open(&bin, &rec.join(f).to_string_lossy(), "", "", None).unwrap();
+        let mut m = 0.0f32;
+        while let Some(x) = r.next(false) {
+            if let MediaFrame::Audio { planes, .. } = x {
+                m = planes[0].iter().fold(m, |m, v| m.max(v.abs()));
+            }
+        }
+        m
+    };
+    let (a, b) = (peak("scene.mkv"), peak("rouge.mkv"));
+    assert!(a > 0.2 && b < 0.01, "son : scène {a}, source {b}");
+}

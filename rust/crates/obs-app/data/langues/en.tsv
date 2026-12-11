@@ -415,7 +415,6 @@ Aucun filtre pour cette source	No filter for this source
 Aucun filtre. Ajoutez-en un avec le bouton + sous une liste.	No filter. Add one with the + button under a list.
 Choisissez un filtre pour voir ses propriétés.	Choose a filter to see its properties.
 Masqué : la source s'affiche sans ce filtre	Hidden: the source shows without this filter
-Enregistré dans la collection ; l'image passera par ce filtre avec le moteur de rendu	Saved in the collection; the picture will go through this filter with the rendering engine
 Enregistré dans la collection	Saved in the collection
 Ce filtre n'a pas de propriété.	This filter has no property.
 Les propriétés de ce type de filtre arrivent avec son portage ; ses réglages enregistrés sont gardés tels quels.	The properties of this filter type will come with its port; its saved settings are kept as they are.
@@ -1562,3 +1561,45 @@ Kick n'ouvre son chat qu'aux comptes : liez votre chaîne à votre compte du sit
 Clé de mon compte	Key from my account
 Prend la clé de votre chaîne {} liée au compte du site	Takes the key of your {} channel linked to the site account
 le site n'a pas donné de clé	the site gave no key
+Gardé dans la collection, sans effet : ce filtre n'est pas disponible ici	Kept in the collection, without effect: this filter is not available here
+Appliqué à l'image	Applied to the picture
+Désactiver Source Record	Disable Source Record
+Activer Source Record	Enable Source Record
+Fractionner le fichier d'enregistrement	Split recording file
+Pendant le stream	While streaming
+Pendant l'enregistrement	While recording
+Pendant le stream ou l'enregistrement	While streaming or recording
+Avec la caméra virtuelle	With the virtual camera
+Format du fichier	File format
+Durée d'un fichier (0 : sans limite)	File duration (0: no limit)
+Taille d'un fichier (0 : sans limite)	File size (0: no limit)
+Fractionnement automatique du fichier	Automatic file splitting
+FFV1 (sans perte)	FFV1 (lossless)
+ProRes 4444, QuickTime Animation, FFV1 et VP9 gardent la transparence de la source	ProRes 4444, QuickTime Animation, FFV1 and VP9 keep the transparency of the source
+Paramètres de l'encodeur vidéo	Video encoder settings
+Options de FFmpeg, « nom=valeur » séparées par des espaces	FFmpeg options, "name=value" separated by spaces
+Garder la transparence	Keep transparency
+Le fond de la source reste transparent dans le fichier, sans couleur de fond	The background of the source stays transparent in the file, without a background color
+Paramètres de l'encodeur audio	Audio encoder settings
+Paramètres du multiplexeur	Muxer settings
+Sortie personnalisée (FFmpeg)	Custom output (FFmpeg)
+Couleur de fond	Background color
+Piste du mixeur	Mixer track
+Aucune (le son de la source)	None (the sound of the source)
+Au choix	Custom
+Autre son	Different audio
+Mise à l'échelle	Scale
+Enregistrement en pause : {}	Recording paused: {}
+Enregistre dans {}	Recording to {}
+Tampon de relecture en marche	Replay buffer running
+Connexion au serveur…	Connecting to the server…
+« {} » : le tampon de relecture n'est pas en marche	"{}": the replay buffer is not running
+« {} » : la diffusion s'est arrêtée ({})	"{}": streaming stopped ({})
+Relecture de « {} » sauvegardée dans '{}'	Replay of "{}" saved to '{}'
+l'enregistrement	the recording
+le tampon de relecture	the replay buffer
+la diffusion	the stream
+Source Record : {} de « {} » n'a pas pu démarrer : {}	Source Record: {} of "{}" could not start: {}
+Source Record : erreur de l'enregistrement de « {} » : {}	Source Record: recording error of "{}": {}
+Enregistrement de « {} » sauvegardé dans '{}'	Recording of "{}" saved to '{}'
+Source Record : erreur du tampon de relecture de « {} » : {}	Source Record: replay buffer error of "{}": {}

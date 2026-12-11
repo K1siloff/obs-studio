@@ -192,6 +192,14 @@ impl App {
                 }
             }
         }
+        // Boutons de « Source Record ».
+        if let Act::Edits(f, edits) = &a
+            && src.filters.iter().any(|x| &x.uuid == f && x.id == crate::source_record::ID)
+        {
+            for (k, _) in edits.iter().filter(|(_, e)| matches!(e, Edit::Click)) {
+                self.source_record_click(f, k);
+            }
+        }
         // Boutons des filtres de Move : passés aux filtres à l'image
         // suivante.
         if let Act::Edits(f, edits) = &a
@@ -332,6 +340,10 @@ impl App {
             audio_move: None,
             move_swap: None,
             move_directshow: None,
+            record: match &selected {
+                Some(f) if f.id == crate::source_record::ID => self.source_record_props(&f.uuid),
+                _ => Default::default(),
+            },
         };
         let mut ctx_props = ctx_props;
         if let (Some(f), Ok(l)) = (&selected, &self.loaded)
@@ -807,8 +819,10 @@ fn properties_panel(
     let (state, col) = audio_state.unwrap_or_else(|| {
         if !f.enabled {
             ("Masqué : la source s'affiche sans ce filtre".to_owned(), ICON())
+        } else if built.is_none() {
+            ("Gardé dans la collection, sans effet : ce filtre n'est pas disponible ici".to_owned(), WARNING())
         } else if pf::info(kind).is_some_and(|t| t.flags & pf::VIDEO != 0) {
-            ("Enregistré dans la collection ; l'image passera par ce filtre avec le moteur de rendu".to_owned(), INFO())
+            ("Appliqué à l'image".to_owned(), METER_GREEN())
         } else {
             ("Enregistré dans la collection".to_owned(), ICON())
         }

@@ -7,7 +7,7 @@
 //! `video_filters.rs`.
 
 use crate::App;
-use crate::scene_hotkeys::FreezeOp;
+use crate::scene_hotkeys::{FilterKind, FreezeOp};
 use obs_data::Data;
 use obs_properties::{ComboFormat, ComboType, GroupType, Properties, PropertyContainer, TextType};
 use obs_scene::Source;
@@ -324,8 +324,9 @@ impl App {
     /// et l'état activé que voient leurs paires.
     pub(crate) fn freeze_hotkeys(&mut self) {
         let Ok(l) = &self.loaded else { return };
-        // Et les filtres « Composite Blur » : leur paire vit aussi sur la
-        // source.
+        // Et les filtres « Composite Blur » et « Source Record » : leurs
+        // raccourcis vivent aussi sur la source.
+        let records = &self.records;
         let list = |uuid: &str| -> Vec<crate::scene_hotkeys::FilterToggle> {
             l.source(uuid)
                 .or_else(|| l.globals.iter().map(|(_, g)| g).find(|g| g.uuid == uuid))
@@ -333,8 +334,14 @@ impl App {
                     s.filters
                         .iter()
                         .filter_map(|f| match f.id.as_str() {
-                            ID => Some((f.uuid.clone(), f.enabled, None)),
-                            crate::composite_blur::ID => Some((f.uuid.clone(), f.enabled, Some(f.name.clone()))),
+                            ID => Some((f.uuid.clone(), f.enabled, FilterKind::Freeze)),
+                            crate::composite_blur::ID => {
+                                Some((f.uuid.clone(), f.enabled, FilterKind::Blur(f.name.clone())))
+                            }
+                            crate::source_record::ID => {
+                                let (recording, paused) = records.state(&f.uuid);
+                                Some((f.uuid.clone(), f.enabled, FilterKind::Record { recording, paused }))
+                            }
                             _ => None,
                         })
                         .collect()

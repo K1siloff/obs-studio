@@ -5,9 +5,11 @@ une compatibilité stricte avec les fichiers d'OBS : une collection de scènes,
 un profil ou un `.ini` lus puis réenregistrés par le moteur Rust ressortent
 **identiques à l'octet près**.
 
-> État : phases 1 et 2 terminées (fondations de libobs ; signaux, propriétés,
-> moteur de sources, raccourcis clavier et modules). Pas encore d'audio,
-> d'interface ni de rendu : voir la [feuille de route](#feuille-de-route).
+> État : l'application s'ouvre sur la configuration d'OBS, compose les scènes
+> sur le GPU, enregistre, diffuse, et reprend presque toutes les fonctions
+> d'OBS, avec celles de Streamlabs et de StreamElements en plus (Windows
+> seulement). Le détail, ligne par ligne, avec ce qui manque encore :
+> [AUDIT.md](AUDIT.md).
 
 ## Performances
 
@@ -33,12 +35,13 @@ données. Détails, conditions et méthode : [BENCHMARKS.md](BENCHMARKS.md).
 | `obs-module` | `obs-module.c`, `get_plugin_info` | découverte des modules sur le disque (dossiers `%module%`, préfixe `lib`, dossier de données), reconnaissance des plugins par leur export `obs_module_load` (lecture du PE en Rust, sans charger la DLL), `manifest.json`, traductions des modules, listes sûre, désactivée et de base, décisions de chargement dans l'ordre du C ; les modules sont des types Rust, les plugins natifs sont recensés mais jamais exécutés |
 | `obs-audio` | `obs-audio.c`, `media-io/audio-io.c`, audio d'`obs-source.c` | moteur audio : réception des échantillons et recalage des horodatages (lissage sous 70 ms, sauts au-delà de 2 s), tampons d'entrée, mise en tampon globale jusqu'à 45 tics ou fixe, actions de volume datées à l'échantillon près, sourdine, appuyer-pour-parler et appuyer-pour-couper avec leurs délais, balance (loi du sinus), mono, six pistes, sorties bornées ou non, fil audio calé sur l'horloge |
 | `obs-audio::controls` | `obs-audio-controls.c` | faders (courbes cubique, CEI et logarithmique) et vumètres (moyenne quadratique, crête échantillon, crête vraie suréchantillonnée cinq fois, refaite voie par voie à partir du SSE du C) |
-| `obs-audio::filters` | `plugins/obs-filters` (gain, inversion de polarité, noise gate, compresseur, limiteur, expandeur, égaliseur trois bandes, suppression du bruit) | filtres audio, réglages et valeurs par défaut compris ; les filtres qui retiennent l'audio (suppression du bruit, par tranches de 10 ms) passent par des paquets horodatés comme dans le C ; la chaîne latérale du compresseur reste à brancher |
+| `obs-audio::filters` | `plugins/obs-filters` (gain, inversion de polarité, noise gate, compresseur, limiteur, expandeur, égaliseur trois bandes, suppression du bruit) | filtres audio, réglages et valeurs par défaut compris ; les filtres qui retiennent l'audio (suppression du bruit, par tranches de 10 ms) passent par des paquets horodatés comme dans le C, chaîne latérale du compresseur comprise |
 | `obs-audio::rnnoise` | `plugins/obs-filters/rnnoise` (RNNoise de Xiph, version de 2020 compilée par OBS) | débruitage par réseau de neurones : FFT, détection de hauteur, couches denses et GRU, filtre en peigne, synthèse ; le modèle d'origine est généré depuis `rnn_data.c` |
 | `obs-scene::transform` | `update_item_transform`, `calculate_bounds_data` | placement d'un élément dans le canevas : rognage, échelle, cadre (ajusté, couvrant, étiré…), rognage au cadre, alignement, rotation, cadre de sélection |
 | `obs-scene::ops` | `OBSBasic_SceneItems.cpp`, `OBSBasicTransform.cpp`, `OBSBasicPreview.cpp` | menu Transformer (rotation, miroirs, ajuster, étirer, centrer, réinitialiser, copier et coller), fenêtre Transformer (alignement, type de cadre), souris dans l'aperçu (déplacer avec magnétisme, étirer, rogner, tourner) |
-| `obs-chat` | — (docks de chat et d'activité de StreamElements) | multi-chat : chat Twitch lu sans compte (WebSocket IRC officiel) avec badges, couleurs, emotes, bits, abonnements, réabonnements, abonnements offerts, raids, annonces, suppressions de modération ; emotes 7TV, BetterTTV et FrankerFaceZ (globales et de la chaîne) ; lecteur Kick écrit, connexion à refaire |
-| `obs-app` | interface | fenêtre `obs-rs-studio` (ci-dessous) |
+| `obs-video` | `obs-scene.c`, `obs-video.c` (composition), effets de libobs, `obs-filters`, `obs-transitions` | rendu des scènes sur le GPU avec `wgpu` : transformations, rognage, modes de fusion, mise à l'échelle, chemin sRGB linéaire, filtres et transitions portés en WGSL |
+| `obs-chat` | — (docks de chat et d'activité de StreamElements) | multi-chat : Twitch lu sans compte (WebSocket IRC officiel), YouTube et TikTok lus par leur page publique, emotes 7TV, BetterTTV et FrankerFaceZ, follows et dons par StreamElements ou Streamlabs |
+| `obs-app` | l'interface et les plugins Windows d'OBS | fenêtre `obs-rs-studio` (ci-dessous) |
 | `obs-cli` | — | outil `obs-rs` (ci-dessous) |
 | `obs-bench` | — | bancs d'essai et tests de parité contre le C d'OBS |
 
@@ -164,105 +167,59 @@ cargo run --release -p obs-app      # ou target/release/obs-rs-studio.exe
 ```
 
 `obs-rs-studio` ouvre la collection et le profil en cours d'OBS
-(`%APPDATA%\obs-studio`) sans rien y écrire.
+(`%APPDATA%\obs-studio`) et y enregistre les changements dans le format
+d'OBS : on passe de l'un à l'autre sans rien perdre. Ses propres réglages
+(disposition, chat, compte) sont dans `%APPDATA%\obs-rs-studio`. À la
+première ouverture, un parcours en pages (connexion, plateformes, matériel,
+qualité, thème) prépare tout ; il se rouvre par le menu Outils.
 
-Le style est celui d'OBS : couleurs du thème Yami
-(`frontend/data/themes/Yami.obt`), police Open Sans d'OBS (licence OFL),
-barres de titre des docks, vumètres et curseurs d'OBS. Seule la barre
-latérale repliable vient de Streamlabs Desktop.
+Le style est celui d'OBS : thèmes d'OBS (Yami par défaut), police Open Sans,
+docks, vumètres et curseurs d'OBS, plus la barre latérale de Streamlabs
+Desktop. Les fenêtres et boîtes de dialogue sont de vraies fenêtres de
+Windows.
 
-- **Barre latérale** repliable (50 ou 200 px, bouton sur toute la hauteur) :
-  Éditeur, Mode studio, Statistiques, Disposition ; en bas Réglages, dossier
-  d'OBS, code source.
-- **Blocs déplaçables, comme dans OBS** : l'éditeur est fait de blocs
-  (Aperçu, Scènes, Sources, Mixeur audio, Transitions de scène, Commandes,
-  Statistiques). Chacun se glisse par son onglet pour être empilé avec un
-  autre ou placé sur un bord, et les séparations se redimensionnent.
-  - Un double-clic sur l'onglet, le menu de l'onglet ou un bloc lâché hors
-    de la fenêtre le **détache** dans une vraie fenêtre de Windows,
-    indépendante : elle a sa barre de titre, se redimensionne et peut
-    aller sur un autre écran. La fermer remet le bloc dans la
-    fenêtre principale.
-  - Le menu **Disposition** propose trois dispositions toutes prêtes :
-    OBS classique avec 5 blocs en bas (par défaut), Streamlabs, et grand
-    mixeur à droite. L'aperçu, seul, n'a pas de barre de titre (clic droit
-    pour la réafficher).
-    Il permet aussi d'afficher ou masquer chaque bloc, et de **verrouiller**
-    les blocs pour ne plus rien déplacer par erreur.
-  - La disposition, avec la position et la taille des fenêtres détachées,
-    est gardée dans `%APPDATA%\obs-rs-studio\disposition.json` et reprise au
-    lancement suivant. `retain_tabs` d'egui_dock casse l'arbre quand le bloc
-    retiré a un voisin qui est lui-même découpé : les blocs sont donc
-    retirés un par un, et un fichier dont un bloc est détaché de la racine
-    est ignoré.
-- **Aperçu** : chaque élément est placé avec le calcul de transformation
-  d'OBS. Images, couleurs, scènes imbriquées et groupes sont dessinés ; les
-  captures montrent leur cadre ou leur point d'ancrage en attendant le
-  moteur vidéo. Un clic choisit l'élément du dessus, le survol le souligne,
-  et une barre sous l'aperçu donne sa position, sa taille, sa rotation et
-  son rognage.
-- **Mode studio** : aperçu et programme côte à côte, bouton de transition
-  (et double-clic sur une scène). La transition enregistrée est indiquée ;
-  le passage est immédiat tant que le moteur vidéo ne dessine pas les
-  transitions.
-- **Sources** : groupes repliables avec leur contenu, filtres de la source
-  choisie, visibilité et verrou.
-- **Mixeur** : disposition horizontale ou verticale, au choix dans la
-  barre d'outils du mixeur (bouton ou menu Options), comme dans OBS 32,
-  avec l'étiquette « Global » ou « Actif » de chaque source et le menu du
-  nom (Filtres audio, Propriétés audio avancées). Le
-  vumètre reprend les repères d'OBS (graduations tous les 6 dB, crête
-  maintenue 20 s, repère de la moyenne, témoin d'entrée maintenu 1 s,
-  écrêtage d'une seconde, gris en sourdine) avec des barres fines ; il suit
-  la décroissance et le type de crête réglés dans le profil ; les filtres
-  audio portés de chaque source (gain, noise gate, compresseur, égaliseur,
-  suppression du bruit par RNNoise…) sont appliqués avant lui, comme dans
-  OBS, et l'infobulle dit lesquels, et pourquoi un filtre est ignoré
-  (méthode Speex, périphérique hors 48 kHz). Les entrées et
-  sorties de Windows sont mesurées pour de vrai (WASAPI, sortie en boucle)
-  avec le vumètre porté au bit près ; le curseur (glisser ou molette) passe
-  par le fader d'OBS ; la sourdine coupe le vumètre comme dans OBS.
-- **Statistiques** : processeur, mémoire, images par seconde et temps de
-  construction d'une image de l'interface, espace libre du disque
-  d'enregistrement, chiffres de la collection, état de chaque source audio.
-- **Réglages** : vidéo, audio et sortie du profil, en lecture seule. Seule
-  une liste fermée de clés est lue : les jetons de compte que `basic.ini`
-  contient aussi et la clé de diffusion ne sont jamais lus ni affichés,
-  pas plus que les réglages des sources (une adresse de page web peut
-  contenir un jeton).
-- Les commandes d'enregistrement et de diffusion sont visibles mais
-  désactivées jusqu'aux sorties (phase 5).
+- **Docks** : chaque bloc se glisse, s'empile, se détache dans une fenêtre,
+  se masque ou se verrouille (menu Disposition, avec trois dispositions
+  toutes prêtes).
+- **Aperçu** : rendu réel des scènes ; déplacer, redimensionner, tourner et
+  rogner à la souris, magnétisme, zoom, mode studio avec transitions, vue
+  multiple, projecteurs, canevas vertical.
+- **Sources** : toutes celles d'OBS sous Windows (écran, fenêtre, jeu,
+  webcam, audio, navigateur, média, VLC, texte, diaporama…), avec leurs
+  propriétés et leurs filtres audio et vidéo, VST compris.
+- **Audio** : mixeur d'OBS, six pistes, écoute, et un volume par scène avec
+  fondu.
+- **Sorties** : enregistrement (MP4, MKV, MOV, FLV, hybride), diffusion
+  (RTMP, RTMPS, SRT, RIST, WHIP), tampon de relecture, caméra virtuelle ;
+  x264, NVENC, AMF et AV1 par le FFmpeg livré avec OBS.
+- **Comme Streamlabs et StreamElements** : « Passer en direct » sur
+  plusieurs plateformes, alertes et widgets servis en local, thèmes
+  d'overlays, tableau de bord, moments forts, Collab Cam, bot de chat,
+  demandes de musique.
+- **Automatisation** : serveur obs-websocket (Stream Deck), scripts Lua et
+  Python, raccourcis.
+- **Plugins réécrits en Rust** : Move Transition, obs-shaderfilter,
+  Composite Blur, Stroke Glow Shadow, Source Record, Source Clone,
+  Downstream Keyer, Freeze Filter, Transition Table. Les DLL de plugins
+  d'OBS ne sont pas chargées.
 
 ### Chat et activité
 
-Deux blocs de plus, détachables comme les autres, à droite dans les
-dispositions OBS classique et Streamlabs :
+Deux blocs, détachables comme les autres :
 
-- **Chat** : les chats de plusieurs chaînes dans un seul fil, avec l'heure,
-  la plateforme et la chaîne, les badges (streamer, modérateur, VIP,
-  abonné…), la couleur de chaque pseudo (éclaircie si elle est illisible
-  sur le fond), les emotes en images (Twitch, 7TV, BetterTTV, FrankerFaceZ),
-  les bits, et les messages effacés par la modération marqués « message
-  supprimé ». Recherche par pseudo ou par texte. Barre du bas : état des
-  connexions, menu **Chaînes** (suivre ou retirer une chaîne, état de
-  chacune), menu **Options** (heure, plateforme, badges, emotes, taille
-  du texte, vider le chat).
-- **Activité** : abonnements, réabonnements, abonnements offerts, raids,
-  bits et annonces, les plus récents en haut, avec le message joint.
-  Recherche, menu **Filtres** par famille (avec le nombre de chacune),
-  effacement. Les 500 derniers événements restent d'un lancement à l'autre.
+- **Chat** : les chats de plusieurs chaînes dans un seul fil, avec badges,
+  couleurs, emotes, bits et messages effacés par la modération ; recherche,
+  options, et une ligne pour écrire et modérer avec le compte du site.
+- **Activité** : abonnements, follows, dons, cadeaux, raids et annonces, avec
+  des filtres par famille. Les 500 derniers événements restent d'un
+  lancement à l'autre.
 
-Les deux blocs ont le fond noir et la police du chat de Twitch (Inter,
-licence OFL, dans `crates/obs-app/fonts` avec sa licence) pour rester
-lisibles ; leurs barres d'outils restent celles d'OBS.
-
-Tout est lu sans compte et rien n'est envoyé aux plateformes. Ce qui manque,
-dit tel quel : les follows Twitch demandent la connexion d'un compte
-(EventSub) ; Kick a remplacé l'accès temps réel public que le lecteur
-utilisait, donc Kick n'est pas proposé tant que la connexion n'est pas
-refaite ; YouTube, TikTok, Instagram et X ne sont pas encore là. Les
-chaînes et les réglages sont gardés dans `%APPDATA%\obs-rs-studio\chat.json`,
-l'historique dans `activite.json`.
+La lecture de Twitch, de YouTube et de TikTok ne demande pas de compte. Les
+follows de Twitch et les dons arrivent par StreamElements ou Streamlabs.
+Écrire, modérer, et lire le chat de Kick passent par le compte du site de
+l'éditeur, dont le contrat est dans
+[docs/compte-site.md](docs/compte-site.md) ; ce site n'est pas encore en
+ligne. Instagram et X n'ouvrent pas leur chat.
 
 Captures de vérification : `OBS_RS_SCREENSHOT=capture.png` enregistre la
 fenêtre au bout de 4,5 s puis ferme, avec chaque bloc détaché dans
@@ -303,13 +260,16 @@ lancer sur des fichiers qui contiennent une clé de stream.
 
 État détaillé, fonction par fonction, comparé à OBS, Streamlabs et StreamElements : [AUDIT.md](AUDIT.md).
 
-1. **Fondations de libobs** — réglages, `.ini`, collections de scènes, outil de vérification, bancs d'essai. *Fait.*
-2. **Moteur de sources** — signaux et procédures, propriétés (`obs-properties.c`), registre des types de sources et cycle de vie, raccourcis clavier (`obs-hotkey.c`), modules et traductions (`obs-module.c`, `text-lookup.c`). *Fait.*
-3. **Audio** — mixage par blocs de 1024 échantillons (`obs-audio.c`, `audio-io.c`), volumes, balance, pistes, faders et vumètres (`obs-audio-controls.c`), filtres audio d'`obs-filters` dont l'égaliseur et la suppression du bruit par RNNoise : *fait*. Restent la chaîne latérale du compresseur, la suppression du bruit par Speex, le rééchantillonnage (et avec lui RNNoise hors 48 kHz) et l'audio des scènes.
-4. **Vidéo** — rendu des scènes sur GPU avec `wgpu` (transformations, rognage, cadres, modes de fusion, filtres de mise à l'échelle), plusieurs canevas (horizontal et vertical).
-5. **Sortie** — encodeurs (matériels et x264 via FFmpeg), enregistrement, streaming RTMP/SRT/WHIP, tampon de relecture.
-6. **Plugins intégrés** — captures (écran, fenêtre, jeu, webcam, audio), source navigateur, et des fonctions de diffusion prêtes à l'emploi inspirées de StreamElements (alertes, widgets, chat), recodées de zéro.
-7. **Interface** — nouvelle interface, en s'appuyant sur une analyse de l'ergonomie de Streamlabs Desktop (ce qui marche, ce qui manque) pour faire mieux.
+Ce qui reste :
+
+- **Site du compte** : mettre en ligne le site décrit par
+  [docs/compte-site.md](docs/compte-site.md), puis compiler avec son adresse
+  (`OBS_RS_SITE`).
+- **Essais réels** : RTMP, SRT et WHIP contre de vrais serveurs, vidéo
+  multipiste de Twitch, actions YouTube.
+- **Matériel** : QuickSync, effets vidéo et audio de NVIDIA.
+- **Plugins** : en réécrire d'autres.
+- **macOS et Linux**.
 
 Prévu aussi : porter au bit près la branche approchée « BF96 » de dtoa pour les
 rares égalités parfaites entre deux écritures d'un réel (voir

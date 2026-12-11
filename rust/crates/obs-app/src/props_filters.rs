@@ -174,6 +174,15 @@ const FREEZE: FilterType = FilterType {
     obsolete: false,
 };
 
+/// « Source Record » d'Exeldro (`source_record.rs`).
+const SOURCE_RECORD: FilterType = FilterType {
+    id: crate::source_record::ID,
+    versioned: crate::source_record::ID,
+    name: crate::source_record::NAME,
+    flags: VIDEO,
+    obsolete: false,
+};
+
 /// « Composite Blur » de FiniteSingularity (`composite_blur.rs`).
 const COMPOSITE_BLUR: FilterType = FilterType {
     id: crate::composite_blur::ID,
@@ -224,6 +233,7 @@ const OTHERS: &[FilterType] = &[
     MOVE_AUDIO_ACTION,
     MOVE_DIRECTSHOW,
     FREEZE,
+    SOURCE_RECORD,
     COMPOSITE_BLUR,
     STROKE,
     GLOW,
@@ -273,6 +283,7 @@ pub fn registered() -> impl Iterator<Item = &'static FilterType> {
         &MOVE_AUDIO_ACTION,
         &MOVE_DIRECTSHOW,
         &FREEZE,
+        &SOURCE_RECORD,
     ])
 }
 
@@ -383,7 +394,7 @@ pub fn source_accepts(source: u32, filter: u32) -> bool {
 pub fn addable(async_list: bool, source: u32) -> Vec<&'static FilterType> {
     let mut v: Vec<&FilterType> = TYPES
         .iter()
-        .chain([&SHADER, &MOVE_OVERRIDE, &FREEZE, &COMPOSITE_BLUR, &STROKE, &GLOW, &SHADOW])
+        .chain([&SHADER, &MOVE_OVERRIDE, &FREEZE, &SOURCE_RECORD, &COMPOSITE_BLUR, &STROKE, &GLOW, &SHADOW])
         .chain(script_filters())
         .filter(|t| !t.obsolete && compatible(async_list, source, t.flags))
         .collect();
@@ -407,6 +418,8 @@ pub struct Ctx {
     pub audio_sources: Vec<String>,
     /// `obs_module_file("LUTs")` : dossier des LUT d'OBS installé.
     pub lut_dir: Option<String>,
+    /// Filtre « Source Record ».
+    pub record: crate::source_record::PropsCtx,
     /// Filtre VST : `(vstLoaded, isEditorOpen)`.
     pub vst: (bool, bool),
     /// Sources puis scènes (`obs_enum_sources`, `obs_enum_scenes`).
@@ -551,6 +564,7 @@ pub fn defaults(versioned: &str, s: &mut Data) -> bool {
         crate::move_filter::SWAP_ID => crate::move_filter::swap_defaults(s),
         crate::move_filter::DIRECTSHOW_ID => crate::move_filter::directshow_defaults(s),
         crate::freeze_filter::ID => crate::freeze_filter::defaults(s),
+        crate::source_record::ID => crate::source_record::defaults(s),
         crate::composite_blur::ID => crate::composite_blur::defaults(s),
         id => match crate::stroke_glow::filter(id) {
             Some(kind) => crate::stroke_glow::defaults(kind, s),
@@ -603,7 +617,6 @@ fn key_color_type(p: &mut Properties, red: bool) {
 
 /// `get_properties` du filtre (versionné), `None` s'il n'est pas porté.
 pub fn properties(versioned: &str, s: &Data, ctx: &Ctx) -> Option<Properties> {
-    let _ = s;
     if versioned == crate::move_transition::OVERRIDE_FILTER_ID {
         let names: Vec<String> = ctx.sources.iter().map(|(n, _)| n.clone()).collect();
         return Some(crate::move_transition::override_properties(
@@ -634,6 +647,9 @@ pub fn properties(versioned: &str, s: &Data, ctx: &Ctx) -> Option<Properties> {
     }
     if versioned == crate::freeze_filter::ID {
         return Some(crate::freeze_filter::properties());
+    }
+    if versioned == crate::source_record::ID {
+        return Some(crate::source_record::properties(s, &ctx.record));
     }
     if let Some(kind) = crate::stroke_glow::filter(versioned) {
         return Some(crate::stroke_glow::properties(kind, false, &ctx.sources));

@@ -1621,6 +1621,7 @@ impl App {
             || self.recording_active()
             || self.replay_active()
             || self.vertical_recording_active()
+            || self.source_record_active()
         {
             return;
         }

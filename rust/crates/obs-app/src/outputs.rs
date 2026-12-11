@@ -364,6 +364,11 @@ pub enum Split {
     Time(Duration),
     Size(u64),
     Manual,
+    /// Durée et taille à la fois (« Source Record »).
+    Auto {
+        time: Option<Duration>,
+        size: Option<u64>,
+    },
 }
 
 /// Ce qu'un enregistrement va écrire.
@@ -978,6 +983,9 @@ fn write_loop(writer: Writer, rx: Receiver<Msg>, stats: &Stats, plan: &RecPlan, 
                     || match plan.split {
                         Some(Split::Time(d)) => piece_start.elapsed() >= d,
                         Some(Split::Size(b)) => w.bytes() >= b,
+                        Some(Split::Auto { time, size }) => {
+                            time.is_some_and(|d| piece_start.elapsed() >= d) || size.is_some_and(|b| w.bytes() >= b)
+                        }
                         _ => false,
                     };
                 if split_now && plan.naming.is_some() && v0.is_some() {

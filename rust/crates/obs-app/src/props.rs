@@ -1160,6 +1160,8 @@ pub(crate) struct ViewState {
     entry: Option<(String, Option<usize>, String)>,
     /// Mots de passe montrés.
     shown: BTreeSet<String>,
+    /// Largeur des champs de la série de lignes en cours.
+    field: f32,
 }
 
 /// Dessine les propriétés visibles ; les changements vont dans `edits`.
@@ -1174,9 +1176,7 @@ pub(crate) fn view(
         ui.label(RichText::new("Aucune propriété disponible").color(ICON()));
         return;
     }
-    egui::Grid::new(ui.next_auto_id()).num_columns(2).spacing([16.0, 9.0]).min_col_width(150.0).show(ui, |ui| {
-        rows(ui, props, s, st, edits);
-    });
+    sections(ui, props, s, st, edits);
 }
 
 fn label_cell(ui: &mut egui::Ui, p: &obs_properties::Property, with_text: bool) {
@@ -1195,11 +1195,82 @@ fn label_cell_colored(ui: &mut egui::Ui, p: &obs_properties::Property, with_text
     });
 }
 
-fn rows(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edits: &mut Vec<(String, Edit)>) {
-    for p in props.iter() {
-        if !p.visible() {
+/// Lignes et groupes, dans l'ordre : un groupe prend toute la largeur, comme
+/// son cadre (`QGroupBox`) dans OBS.
+fn sections(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edits: &mut Vec<(String, Edit)>) {
+    let list: Vec<&obs_properties::Property> = props.iter().filter(|p| p.visible()).collect();
+    for run in
+        list.chunk_by(|a, b| !matches!(a.kind(), PropertyKind::Group(_)) && !matches!(b.kind(), PropertyKind::Group(_)))
+    {
+        if let [p] = run
+            && let PropertyKind::Group(g) = p.kind()
+        {
+            group(ui, p, g, s, st, edits);
             continue;
         }
+        // Champs aussi larges que possible, sans dépasser la fenêtre.
+        let mut label = 150.0f32;
+        for p in run.iter().filter(|p| {
+            let info = matches!(p.kind(), PropertyKind::Text(d) if d.text_type == TextType::Info);
+            !info && !matches!(p.kind(), PropertyKind::Bool | PropertyKind::Button(_))
+        }) {
+            let text = egui::WidgetText::from(p.description().unwrap_or(p.name()));
+            let w = text.into_galley(ui, None, f32::INFINITY, egui::TextStyle::Body).size().x;
+            label = label.max(w + if p.long_description().is_some() { 24.0 } else { 0.0 });
+        }
+        st.field = (ui.available_width() - label - 24.0).clamp(160.0, 360.0);
+        egui::Grid::new(("lignes", run[0].name())).num_columns(2).spacing([16.0, 9.0]).min_col_width(150.0).show(
+            ui,
+            |ui| {
+                rows(ui, run, s, st, edits);
+            },
+        );
+    }
+}
+
+/// `AddGroup` : le cadre d'un groupe, son titre (ou sa case) au-dessus.
+fn group(
+    ui: &mut egui::Ui,
+    p: &obs_properties::Property,
+    g: &obs_properties::GroupData,
+    s: &Data,
+    st: &mut ViewState,
+    edits: &mut Vec<(String, Edit)>,
+) {
+    let key = p.name().to_owned();
+    let desc = p.description().unwrap_or(p.name()).to_owned();
+    let checkable = g.group_type == obs_properties::GroupType::Checkable;
+    let mut on = !checkable || s.get_bool(&key);
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if checkable {
+            if ui.add_enabled(p.enabled(), egui::Checkbox::new(&mut on, desc.as_str())).changed() {
+                edits.push((key.clone(), Edit::Bool(on)));
+            }
+        } else {
+            ui.label(RichText::new(desc.as_str()).color(TITLE()));
+        }
+        if let Some(tip) = p.long_description() {
+            ui.label(RichText::new(icon::INFO).color(ICON())).on_hover_text(tip);
+        }
+    });
+    ui.add_enabled_ui(on && p.enabled(), |ui| {
+        egui::Frame::new().stroke(egui::Stroke::new(1.0, BORDER())).corner_radius(4).inner_margin(10).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.push_id(("groupe", &key), |ui| sections(ui, &g.content, s, st, edits));
+        });
+    });
+    ui.add_space(6.0);
+}
+
+fn rows(
+    ui: &mut egui::Ui,
+    props: &[&obs_properties::Property],
+    s: &Data,
+    st: &mut ViewState,
+    edits: &mut Vec<(String, Edit)>,
+) {
+    for p in props {
         let key = p.name().to_owned();
         let desc = p.description().unwrap_or(p.name()).to_owned();
         let mut edit = None;
@@ -1218,7 +1289,7 @@ fn rows(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edi
                 let range = i64::from(d.min)..=i64::from(d.max);
                 let r = ui.add_enabled_ui(p.enabled(), |ui| {
                     if d.number_type == NumberType::Slider {
-                        ui.spacing_mut().slider_width = 220.0;
+                        ui.spacing_mut().slider_width = (st.field - 100.0).min(220.0);
                         ui.add(egui::Slider::new(&mut v, range).step_by(f64::from(d.step.max(1))).suffix(suffix))
                     } else {
                         ui.add(egui::DragValue::new(&mut v).range(range).speed(f64::from(d.step.max(1))).suffix(suffix))
@@ -1237,7 +1308,7 @@ fn rows(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edi
                 let decimals = if d.step > 0.0 { (-d.step.log10().floor()).clamp(0.0, 6.0) as usize } else { 2 };
                 let r = ui.add_enabled_ui(p.enabled(), |ui| {
                     if d.number_type == NumberType::Slider {
-                        ui.spacing_mut().slider_width = 220.0;
+                        ui.spacing_mut().slider_width = (st.field - 100.0).min(220.0);
                         ui.add(
                             egui::Slider::new(&mut v, d.min..=d.max)
                                 .step_by(d.step)
@@ -1283,7 +1354,7 @@ fn rows(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edi
                         ui.horizontal_top(|ui| {
                             ui.label(RichText::new(glyph).color(c));
                             ui.vertical(|ui| {
-                                ui.set_max_width(360.0);
+                                ui.set_max_width(st.field - 24.0);
                                 for line in text.lines() {
                                     if line.starts_with("https://") {
                                         ui.hyperlink_to(line.trim_start_matches("https://"), line);
@@ -1300,7 +1371,7 @@ fn rows(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edi
                     let r = ui
                         .add_enabled_ui(p.enabled(), |ui| match d.text_type {
                             TextType::Multiline => {
-                                let mut t = egui::TextEdit::multiline(&mut v).desired_rows(4).desired_width(360.0);
+                                let mut t = egui::TextEdit::multiline(&mut v).desired_rows(4).desired_width(st.field);
                                 if d.monospace {
                                     t = t.font(egui::TextStyle::Monospace);
                                 }
@@ -1309,8 +1380,11 @@ fn rows(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edi
                             TextType::Password => {
                                 ui.horizontal(|ui| {
                                     let shown = st.shown.contains(&key);
-                                    let r = ui
-                                        .add(egui::TextEdit::singleline(&mut v).password(!shown).desired_width(280.0));
+                                    let r = ui.add(
+                                        egui::TextEdit::singleline(&mut v)
+                                            .password(!shown)
+                                            .desired_width(st.field - 80.0),
+                                    );
                                     if ui.button(if shown { "Masquer" } else { "Afficher" }).clicked() {
                                         if shown {
                                             st.shown.remove(&key);
@@ -1322,7 +1396,7 @@ fn rows(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edi
                                 })
                                 .inner
                             }
-                            _ => ui.add(egui::TextEdit::singleline(&mut v).desired_width(360.0)),
+                            _ => ui.add(egui::TextEdit::singleline(&mut v).desired_width(st.field)),
                         })
                         .inner;
                     if r.changed() {
@@ -1335,7 +1409,7 @@ fn rows(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edi
                 let mut v = s.get_string(&key).to_owned();
                 ui.add_enabled_ui(p.enabled(), |ui| {
                     ui.horizontal(|ui| {
-                        if ui.add(egui::TextEdit::singleline(&mut v).desired_width(280.0)).changed() {
+                        if ui.add(egui::TextEdit::singleline(&mut v).desired_width(st.field - 90.0)).changed() {
                             edit = Some(Edit::Str(v.clone()));
                         }
                         if ui.button("Parcourir").clicked() {
@@ -1358,7 +1432,7 @@ fn rows(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edi
                 let warning = d.combo_type != ComboType::Editable
                     && d.items.iter().any(|it| it.disabled && list_value_eq(&it.value, s, &key));
                 label_cell_colored(ui, p, true, if warning { WARNING() } else { PARAGRAPH() });
-                edit = list_combo(ui, p.enabled(), &key, p.description().unwrap_or(p.name()), d, s);
+                edit = list_combo(ui, p.enabled(), &key, p.description().unwrap_or(p.name()), d, s, st.field);
             }
             PropertyKind::Color | PropertyKind::ColorAlpha => {
                 label_cell(ui, p, true);
@@ -1396,29 +1470,8 @@ fn rows(ui: &mut egui::Ui, props: &Properties, s: &Data, st: &mut ViewState, edi
                 label_cell(ui, p, true);
                 edit = editable_list(ui, p.enabled(), &key, &desc, d, s, st);
             }
-            PropertyKind::Group(g) => {
-                label_cell(ui, p, true);
-                ui.end_row();
-                ui.label("");
-                let checkable = g.group_type == obs_properties::GroupType::Checkable;
-                let mut on = !checkable || s.get_bool(&key);
-                ui.vertical(|ui| {
-                    if checkable && ui.checkbox(&mut on, desc.as_str()).changed() {
-                        edit = Some(Edit::Bool(on));
-                    }
-                    ui.add_enabled_ui(on && p.enabled(), |ui| {
-                        egui::Frame::new()
-                            .stroke(egui::Stroke::new(1.0, BORDER()))
-                            .corner_radius(4)
-                            .inner_margin(10)
-                            .show(ui, |ui| {
-                                egui::Grid::new(("groupe", &key)).num_columns(2).spacing([16.0, 9.0]).show(ui, |ui| {
-                                    rows(ui, &g.content, s, st, edits);
-                                });
-                            });
-                    });
-                });
-            }
+            // Dessiné par `sections`.
+            PropertyKind::Group(_) => {}
             PropertyKind::Button(_) => {
                 // `AddButton` : bouton du texte de la propriété, sans libellé.
                 label_cell(ui, p, false);
@@ -1475,13 +1528,14 @@ fn list_combo(
     name: &str,
     d: &obs_properties::ListData,
     s: &Data,
+    width: f32,
 ) -> Option<Edit> {
     let mut edit = None;
     ui.add_enabled_ui(enabled, |ui| {
         if d.combo_type == ComboType::Editable {
             ui.horizontal(|ui| {
                 let mut v = s.get_string(key).to_owned();
-                if ui.add(egui::TextEdit::singleline(&mut v).desired_width(240.0)).changed() {
+                if ui.add(egui::TextEdit::singleline(&mut v).desired_width((width - 60.0).min(240.0))).changed() {
                     edit = Some(Edit::Str(v));
                 }
                 egui::ComboBox::from_id_salt(("liste", key)).selected_text("").width(28.0).show_ui(ui, |ui| {
@@ -1526,7 +1580,7 @@ fn list_combo(
                 _ => s.get_string(key).to_owned(),
             },
         };
-        let r = egui::ComboBox::from_id_salt(("liste", key)).selected_text(text).width(360.0).show_ui(ui, |ui| {
+        let r = egui::ComboBox::from_id_salt(("liste", key)).selected_text(text).width(width).show_ui(ui, |ui| {
             for (i, it) in d.items.iter().enumerate() {
                 let sel = idx == Some(i);
                 let name = match &auto_name {

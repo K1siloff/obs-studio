@@ -73,6 +73,32 @@ pub(crate) enum Action {
     /// Paire d'un filtre « Composite Blur » (`composite_blur_enable_hotkey`,
     /// `_disable_hotkey`).
     CompositeBlur { filter: String, on: bool },
+    /// Raccourci d'un filtre « Source Record ».
+    SourceRecord { filter: String, op: RecordOp },
+}
+
+/// Raccourcis du filtre « Source Record ».
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RecordOp {
+    Enable,
+    Disable,
+    Pause,
+    Unpause,
+    Split,
+    SaveReplay,
+}
+
+/// Filtre dont les raccourcis vivent sur sa source.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum FilterKind {
+    Freeze,
+    /// « Composite Blur » : son nom, dans ses descriptions.
+    Blur(String),
+    /// « Source Record » : enregistre, en pause.
+    Record {
+        recording: bool,
+        paused: bool,
+    },
 }
 
 /// Raccourcis du filtre « Freeze ».
@@ -378,9 +404,8 @@ fn blur_descriptions(name: &str) -> [String; 2] {
     [format!("Activer {name}"), format!("Désactiver {name}")]
 }
 
-/// Filtre dont les raccourcis vivent sur sa source : uuid, activé, et pour
-/// un « Composite Blur » son nom (`None` : « Freeze »).
-pub(crate) type FilterToggle = (String, bool, Option<String>);
+/// Filtre dont les raccourcis vivent sur sa source : uuid, activé, genre.
+pub(crate) type FilterToggle = (String, bool, FilterKind);
 
 /// Raccourcis d'un filtre « Freeze », inscrits sur sa source
 /// (`freeze_tick`) : la paire « Freeze.Enable » / « Freeze.Disable », et
@@ -395,6 +420,16 @@ struct FreezeHotkeys {
     blur: Option<String>,
     /// `obs_source_enabled` du filtre vu par le fil des raccourcis.
     enabled: Arc<AtomicBool>,
+    record: Option<RecordHotkeys>,
+}
+
+/// Ce qu'un filtre « Source Record » ajoute : pause et reprise,
+/// fractionnement, relecture.
+struct RecordHotkeys {
+    pause: PairId,
+    singles: [HotkeyId; 2],
+    recording: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
 }
 
 impl FreezeHotkeys {
@@ -402,6 +437,10 @@ impl FreezeHotkeys {
         let mut v = hk.pair(self.pair).map(|p| p.id.to_vec()).unwrap_or_default();
         if self.shot != obs_hotkey::INVALID_HOTKEY_ID {
             v.push(self.shot);
+        }
+        if let Some(r) = &self.record {
+            v.extend(hk.pair(r.pause).map(|p| p.id.to_vec()).unwrap_or_default());
+            v.extend(r.singles);
         }
         v
     }
@@ -417,16 +456,26 @@ fn sync_freeze_hotkeys(
     list: &[FilterToggle],
 ) {
     freezes.retain(|f| {
-        let keep = list.iter().any(|(u, _, b)| *u == f.filter && b.is_some() == f.blur.is_some());
+        let keep = list.iter().any(|(u, _, _)| *u == f.filter);
         if !keep {
             hk.unregister_pair(f.pair);
             if f.shot != obs_hotkey::INVALID_HOTKEY_ID {
                 hk.unregister(f.shot);
             }
+            if let Some(r) = &f.record {
+                hk.unregister_pair(r.pause);
+                for id in r.singles {
+                    hk.unregister(id);
+                }
+            }
         }
         keep
     });
-    for (uuid, enabled, blur) in list {
+    for (uuid, enabled, kind) in list {
+        let blur = match kind {
+            FilterKind::Blur(name) => Some(name),
+            _ => None,
+        };
         if let Some(f) = freezes.iter_mut().find(|f| f.filter == *uuid) {
             f.enabled.store(*enabled, Ordering::SeqCst);
             // `composite_blur_rename` : descriptions reprises du nom.
@@ -436,6 +485,10 @@ fn sync_freeze_hotkeys(
                 let [a, b] = blur_descriptions(name);
                 hk.pair_set_descriptions(f.pair, [&a, &b]);
                 f.blur = Some(name.clone());
+            }
+            if let (Some(r), FilterKind::Record { recording, paused }) = (&f.record, kind) {
+                r.recording.store(*recording, Ordering::SeqCst);
+                r.paused.store(*paused, Ordering::SeqCst);
             }
             continue;
         }
@@ -466,7 +519,12 @@ fn sync_freeze_hotkeys(
                 shot: obs_hotkey::INVALID_HOTKEY_ID,
                 blur: Some(name.clone()),
                 enabled: flag,
+                record: None,
             });
+            continue;
+        }
+        if let FilterKind::Record { recording, paused } = kind {
+            freezes.push(register_record(hk, queue, ctx, uuid, flag, (*recording, *paused)));
             continue;
         }
         let f = |on: bool| -> PairFn {
@@ -499,7 +557,81 @@ fn sync_freeze_hotkeys(
         };
         let shot =
             hk.register(Some(ctx), RegistererType::Source, None, "Freeze.Screenshot", FREEZE_SCREENSHOT, shot_fn);
-        freezes.push(FreezeHotkeys { filter: uuid.clone(), pair, shot, blur: None, enabled: flag });
+        freezes.push(FreezeHotkeys { filter: uuid.clone(), pair, shot, blur: None, enabled: flag, record: None });
+    }
+}
+
+/// `source_record_filter_tick` : raccourcis inscrits sur la source.
+fn register_record(
+    hk: &Arc<Hotkeys>,
+    queue: &Queue,
+    ctx: ContextId,
+    uuid: &str,
+    enabled: Arc<AtomicBool>,
+    (recording, paused): (bool, bool),
+) -> FreezeHotkeys {
+    let (recording, paused) = (Arc::new(AtomicBool::new(recording)), Arc::new(AtomicBool::new(paused)));
+    let act = |op: RecordOp| {
+        let (q, filter) = (queue.clone(), uuid.to_owned());
+        move || push(&q, Action::SourceRecord { filter: filter.clone(), op })
+    };
+    let toggle = |on: bool| -> PairFn {
+        let (flag, act) = (enabled.clone(), act(if on { RecordOp::Enable } else { RecordOp::Disable }));
+        Arc::new(move |_, _, pressed| {
+            let go = pressed && flag.load(Ordering::SeqCst) != on;
+            if go {
+                act();
+            }
+            go
+        })
+    };
+    let pause = |on: bool| -> PairFn {
+        let (rec, flag) = (recording.clone(), paused.clone());
+        let act = act(if on { RecordOp::Pause } else { RecordOp::Unpause });
+        Arc::new(move |_, _, pressed| {
+            let go = pressed && rec.load(Ordering::SeqCst) && flag.load(Ordering::SeqCst) != on;
+            if go {
+                act();
+            }
+            go
+        })
+    };
+    let single = |name: &str, text: &str, op: RecordOp| {
+        let act = act(op);
+        let f: obs_hotkey::HotkeyFn = Arc::new(move |_, _, pressed| {
+            if pressed {
+                act();
+            }
+        });
+        hk.register(Some(ctx), RegistererType::Source, None, name, text, f)
+    };
+    let pair = hk.register_pair(
+        Some(ctx),
+        RegistererType::Source,
+        None,
+        ["source_record.enable", "source_record.disable"],
+        ["Activer Source Record", "Désactiver Source Record"],
+        [toggle(true), toggle(false)],
+    );
+    let pause_pair = hk.register_pair(
+        Some(ctx),
+        RegistererType::Source,
+        None,
+        ["source_record.PauseRecording", "source_record.UnpauseRecording"],
+        ["Mettre en pause l'enregistrement", "Reprendre l'enregistrement"],
+        [pause(true), pause(false)],
+    );
+    let singles = [
+        single("source_record.SplitRecording", "Fractionner le fichier d'enregistrement", RecordOp::Split),
+        single("source_record.SaveReplay", "Sauvegarder la relecture", RecordOp::SaveReplay),
+    ];
+    FreezeHotkeys {
+        filter: uuid.to_owned(),
+        pair,
+        shot: obs_hotkey::INVALID_HOTKEY_ID,
+        blur: None,
+        enabled,
+        record: Some(RecordHotkeys { pause: pause_pair, singles, recording, paused }),
     }
 }
 
