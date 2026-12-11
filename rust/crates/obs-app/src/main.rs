@@ -46,6 +46,7 @@ mod encoder_props;
 mod encoders;
 mod filters_dialog;
 mod filters_ui;
+mod first_run;
 mod freeze_filter;
 mod golive;
 mod help;
@@ -187,6 +188,8 @@ fn main() -> eframe::Result {
     // anormale (`checkForUncleanShutdown`).
     safe_mode::startup(journal::data_dir().as_deref());
     updates::cleanup_old();
+    // Ordinateur où OBS n'a jamais tourné : profil et collection de départ.
+    first_run::startup();
     // Paramètres > Avancé > Rendu (`[Video] Renderer` de global.ini) :
     // « OpenGL » dessine l'interface en OpenGL, « Direct3D 11 » garde le
     // rendu wgpu par défaut (Direct3D 12 sous Windows).
@@ -686,6 +689,13 @@ impl App {
             app.alerts_ui = alerts_ui::AlertsUi::new(true);
             app.highlights = highlights::Highlights::new(true);
             app.collab = collab::CollabUi::new(true);
+            // Premier lancement : l'assistant de configuration, comme OBS.
+            if app.can_manage()
+                && let Some(d) = app.dir.clone()
+                && first_run::wants_wizard(&d)
+            {
+                app.open_autoconfig();
+            }
         }
         app
     }

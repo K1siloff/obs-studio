@@ -194,6 +194,8 @@ pub fn profile(dir: &Path, profile_dir: &str) -> Option<Profile> {
         c.get_string("SimpleOutput", "FilePath")
     }
     .filter(|p| !p.is_empty())
+    .map(str::to_owned)
+    .or_else(|| Some(crate::settings_output::default_video_path()).filter(|p| !p.is_empty()))
     .map(PathBuf::from);
 
     let mut rows: Vec<(&'static str, &'static str, String)> = vec![

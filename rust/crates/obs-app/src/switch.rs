@@ -59,7 +59,7 @@ pub fn obs_args(collection: Option<&str>, profile: Option<&str>, scene: Option<&
 
 /// `obs64.exe` de l'OBS installé.
 pub fn obs_exe() -> Option<PathBuf> {
-    let p = crate::encoder_props::obs_bin_dir()?.join("obs64.exe");
+    let p = crate::encoder_props::installed_obs_bin_dir()?.join("obs64.exe");
     p.is_file().then_some(p)
 }
 

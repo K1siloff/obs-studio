@@ -64,6 +64,10 @@ wry = { version = "0.58", default-features = false, features = ["os-webview"] }
 [lints]
 workspace = true
 
+[build-dependencies]
+# Icône et version du programme sous Windows.
+winresource = "0.1"
+
 [dev-dependencies]
 egui_kittest = { version = "0.38", features = ["eframe", "wgpu"] }
 # Polices du système en repli, comme eframe dans l'application (CJK…).

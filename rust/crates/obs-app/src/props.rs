@@ -1019,11 +1019,8 @@ fn compat_entries() -> &'static [serde_json::Value] {
                 std::path::PathBuf::from(appdata).join("obs-studio/plugin_config/win-capture/compatibility.json"),
             );
         }
-        #[cfg(windows)]
-        if let Ok(k) = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey("SOFTWARE\\OBS Studio")
-            && let Ok(dir) = k.get_value::<String, _>("")
-        {
-            files.push(std::path::PathBuf::from(dir).join("data/obs-plugins/win-capture/compatibility.json"));
+        if let Some(root) = crate::encoder_props::obs_root() {
+            files.push(root.join("data/obs-plugins/win-capture/compatibility.json"));
         }
         files
             .iter()

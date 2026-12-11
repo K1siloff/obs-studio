@@ -64,8 +64,31 @@ pub(crate) fn parse_nvenc(text: &str) -> Option<NvCaps> {
     })
 }
 
-/// Dossier des exécutables d'OBS (`bin/64bit`).
+/// Composants livrés par l'installateur à côté du programme, rangés comme
+/// dans OBS : `composants/bin/64bit`, `composants/data`,
+/// `composants/obs-plugins/64bit`.
+pub(crate) fn bundled_bin_dir(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let p = exe.parent()?.join("composants").join("bin").join("64bit");
+    p.join("avcodec-62.dll").is_file().then_some(p)
+}
+
+/// Dossier des bibliothèques d'OBS (`bin/64bit`) : celles livrées avec le
+/// programme, sinon celles de l'OBS installé.
 pub(crate) fn obs_bin_dir() -> Option<std::path::PathBuf> {
+    static BUNDLED: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    BUNDLED
+        .get_or_init(|| std::env::current_exe().ok().and_then(|e| bundled_bin_dir(&e)))
+        .clone()
+        .or_else(installed_obs_bin_dir)
+}
+
+/// Racine de ces composants (`bin`, `data`, `obs-plugins`).
+pub(crate) fn obs_root() -> Option<std::path::PathBuf> {
+    Some(obs_bin_dir()?.parent()?.parent()?.to_path_buf())
+}
+
+/// `bin/64bit` de l'OBS installé sur l'ordinateur.
+pub(crate) fn installed_obs_bin_dir() -> Option<std::path::PathBuf> {
     #[cfg(windows)]
     {
         use winreg::RegKey;

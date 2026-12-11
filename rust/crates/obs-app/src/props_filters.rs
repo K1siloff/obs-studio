@@ -972,15 +972,8 @@ pub fn build(versioned: &str, settings: &Data, ctx: &Ctx) -> Option<(Properties,
 /// `obs_module_file("LUTs")` d'obs-filters : le dossier de l'OBS installé,
 /// barre finale comprise, s'il existe.
 pub fn lut_dir() -> Option<String> {
-    #[cfg(windows)]
-    {
-        let k = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey("SOFTWARE\\OBS Studio").ok()?;
-        let dir: String = k.get_value("").ok()?;
-        let p = std::path::PathBuf::from(dir).join("data/obs-plugins/obs-filters/LUTs");
-        p.is_dir().then(|| format!("{}/", p.to_string_lossy().replace('\\', "/")))
-    }
-    #[cfg(not(windows))]
-    None
+    let p = crate::encoder_props::obs_root()?.join("data/obs-plugins/obs-filters/LUTs");
+    p.is_dir().then(|| format!("{}/", p.to_string_lossy().replace('\\', "/")))
 }
 
 #[cfg(test)]

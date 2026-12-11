@@ -911,7 +911,8 @@ fn abs_path(p: &str) -> String {
 /// Dossier de données du plugin installé avec OBS
 /// (`obs_get_module_data_path`).
 pub fn data_dir() -> Option<std::path::PathBuf> {
-    let d = crate::settings_general::obs_data_dir()?.parent()?.join("obs-plugins").join("obs-shaderfilter");
+    let root = crate::encoder_props::installed_obs_bin_dir()?.parent()?.parent()?.to_path_buf();
+    let d = root.join("data").join("obs-plugins").join("obs-shaderfilter");
     d.is_dir().then_some(d)
 }
 

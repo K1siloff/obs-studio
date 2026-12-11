@@ -535,7 +535,7 @@ pub(crate) struct SettingsState {
     pub error: Option<String>,
 }
 
-fn screens() -> (Vec<(u32, u32)>, (u32, u32)) {
+pub(crate) fn screens() -> (Vec<(u32, u32)>, (u32, u32)) {
     let mons = obs_platform::capture::monitors();
     let list: Vec<(u32, u32)> = mons.iter().map(|m| (m.width.max(0) as u32, m.height.max(0) as u32)).collect();
     let primary = mons.iter().find(|m| m.primary).map_or((1920, 1080), |m| (m.width as u32, m.height as u32));

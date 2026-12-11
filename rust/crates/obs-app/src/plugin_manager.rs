@@ -184,7 +184,7 @@ impl Locations {
             user: env("OBS_PLUGINS_PATH"),
             program_data: env("ProgramData").map(|p| p.join("obs-studio").join("plugins")),
             legacy_user,
-            legacy_install: crate::encoder_props::obs_bin_dir()
+            legacy_install: crate::encoder_props::installed_obs_bin_dir()
                 .and_then(|b| b.parent()?.parent().map(|r| r.join("obs-plugins").join("64bit"))),
         }
     }
