@@ -800,7 +800,7 @@ impl FramePump {
     /// comptée dans `lagged` (l'encodeur ne suit pas).
     pub fn flush(
         &mut self,
-        read: impl Fn(&obs_video::Readback, bool) -> Option<Vec<u8>>,
+        read: impl Fn(&obs_video::Readback, bool) -> Option<Arc<Vec<u8>>>,
         wait: bool,
         mut send: impl FnMut(Arc<Vec<u8>>, i64) -> bool,
         lagged: &AtomicU64,
@@ -808,7 +808,7 @@ impl FramePump {
         while let Some(p) = self.pending.front() {
             let (img, pts) = match p {
                 Pending::Read(r, pts) => match read(r, wait) {
-                    Some(img) => (Arc::new(img), *pts),
+                    Some(img) => (img, *pts),
                     None => return,
                 },
                 Pending::Dup(pts) => match &self.last {
@@ -922,7 +922,7 @@ impl Recording {
     }
 
     /// Envoie au fil d'écriture les images relues, dans l'ordre.
-    pub fn flush(&mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Vec<u8>>, wait: bool) {
+    pub fn flush(&mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Arc<Vec<u8>>>, wait: bool) {
         let (w, h) = self.plan.size;
         let tx = &self.tx;
         self.pump.flush(read, wait, |img, pts| tx.try_send(Msg::Video(img, w, h, pts)).is_ok(), &self.stats.skipped);
@@ -950,7 +950,7 @@ impl Recording {
 
     /// Arrête : dernières images, fin des fils, fichier fermé. Rend les
     /// fichiers écrits et l'erreur éventuelle.
-    pub fn stop(mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Vec<u8>>) -> StopResult {
+    pub fn stop(mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Arc<Vec<u8>>>) -> StopResult {
         self.flush(read, true);
         if let Some(id) = self.audio.take() {
             crate::mixbus::hub().unsubscribe(id);

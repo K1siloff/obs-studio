@@ -119,7 +119,7 @@ impl<R> MultiPump<R> {
     /// toutes les qualités, qui gardent ainsi leurs images clés alignées.
     pub fn flush(
         &mut self,
-        read: impl Fn(&R, bool) -> Option<Vec<u8>>,
+        read: impl Fn(&R, bool) -> Option<Arc<Vec<u8>>>,
         wait: bool,
         mut send: impl FnMut(Vec<(usize, Arc<Vec<u8>>, i64)>) -> bool,
         skipped: &AtomicU64,
@@ -128,7 +128,7 @@ impl<R> MultiPump<R> {
             for s in &mut set.slots {
                 if let Slot::Read(r) = s {
                     match read(r, wait) {
-                        Some(img) => *s = Slot::Done(Arc::new(img)),
+                        Some(img) => *s = Slot::Done(img),
                         None => return,
                     }
                 }
@@ -198,7 +198,7 @@ mod tests {
         let mut got = Vec::new();
         // La qualité 2 du rang 2 n'est pas encore relue.
         p.flush(
-            |r, _| (*r != 4).then(|| vec![*r]),
+            |r, _| (*r != 4).then(|| Arc::new(vec![*r])),
             false,
             |s| {
                 got.push(s);
@@ -213,7 +213,7 @@ mod tests {
         assert_eq!(flat(&got), [vec![(0, 1, 0), (1, 2, 0)], vec![(0, 1, 1)]]);
         got.clear();
         p.flush(
-            |r, _| Some(vec![*r]),
+            |r, _| Some(Arc::new(vec![*r])),
             true,
             |s| {
                 got.push(s);

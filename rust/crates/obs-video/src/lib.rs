@@ -1394,14 +1394,19 @@ impl Engine {
                 flag.store(true, std::sync::atomic::Ordering::Release);
             }
         });
-        Readback { buf, width, height, row, nv12, done }
+        Readback { buf, width, height, row, nv12, done, data: Default::default() }
     }
 
     /// L'image d'une relecture lancée, si le GPU l'a copiée (sans
     /// attendre) ; `wait` attend la fin de la copie. RGBA, ou NV12 pour
-    /// [`Engine::read_start_nv12`]. Une relecture ne rend son image
-    /// qu'une fois : son tampon retourne au pool.
-    pub fn read_finish(&self, r: &Readback, wait: bool) -> Option<Vec<u8>> {
+    /// [`Engine::read_start_nv12`]. L'image est gardée : les copies de la
+    /// relecture (sorties qui la partagent) reçoivent la même ; le tampon
+    /// du GPU retourne au pool.
+    pub fn read_finish(&self, r: &Readback, wait: bool) -> Option<std::sync::Arc<Vec<u8>>> {
+        let mut data = r.data.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(d) = data.as_ref() {
+            return Some(d.clone());
+        }
         let poll = if wait { wgpu::PollType::wait_indefinitely() } else { wgpu::PollType::Poll };
         let _ = self.device.poll(poll);
         if !r.done.swap(false, std::sync::atomic::Ordering::AcqRel) {
@@ -1430,6 +1435,8 @@ impl Engine {
         if pool.len() < 16 {
             pool.push(r.buf.clone());
         }
+        let out = std::sync::Arc::new(out);
+        *data = Some(out.clone());
         Some(out)
     }
 
@@ -1476,6 +1483,7 @@ impl Engine {
 }
 
 /// Relecture en cours d'une cible ([`Engine::read_start`]).
+#[derive(Clone)]
 pub struct Readback {
     buf: wgpu::Buffer,
     pub width: u32,
@@ -1484,6 +1492,8 @@ pub struct Readback {
     /// Plans NV12 ([`Engine::read_start_nv12`]) plutôt que RGBA.
     pub nv12: bool,
     done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Image relue, gardée pour les copies de la relecture.
+    data: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<Vec<u8>>>>>,
 }
 
 /// Parcourt l'arbre : les calques sont enregistrés (et rendus) avant la

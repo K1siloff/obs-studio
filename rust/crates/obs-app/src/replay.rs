@@ -302,7 +302,7 @@ impl ReplayBuffer {
         self.pump.push(r, pts);
     }
 
-    pub fn flush(&mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Vec<u8>>, wait: bool) {
+    pub fn flush(&mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Arc<Vec<u8>>>, wait: bool) {
         let (w, h) = self.plan.rec.size;
         let tx = &self.tx;
         self.pump.flush(read, wait, |img, pts| tx.try_send(Msg::Video(img, w, h, pts)).is_ok(), &self.stats.skipped);

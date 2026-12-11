@@ -9225,6 +9225,40 @@ fn parametres_multistream() {
     assert!(crate::multistream::load(&prof).is_empty());
 }
 
+/// Stream et enregistrement de même taille dans la même image, sans élément
+/// réservé à l'un d'eux : le programme est rendu et relu une seule fois
+/// (`render_output_texture` d'OBS), l'image suivante est rendue de nouveau.
+#[test]
+fn stream_et_enregistrement_partagent_le_rendu() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(3);
+    let rows = crate::vcam::yuv_rows(obs_platform::encode::ColorSpace::Bt709, false);
+    let read = |h: &mut Harness<'static, App>, kind, yuv: Option<&crate::video::Rows>| {
+        let app = h.state_mut();
+        let l = app.loaded.as_ref().unwrap();
+        let v = app.video.as_mut().unwrap();
+        let rb = v.output_frame(l, (1280, 720), 2, kind, yuv);
+        v.output_read(&rb, true).expect("image relue")
+    };
+    use crate::selective::Output::{Recording, Stream};
+    let a = read(&mut h, Stream, Some(&rows));
+    let b = read(&mut h, Recording, Some(&rows));
+    assert!(std::sync::Arc::ptr_eq(&a, &b), "une seule relecture");
+    assert_eq!(a.len(), 1280 * 720 * 3 / 2, "NV12");
+    // Autre conversion : rendu à part.
+    let c = read(&mut h, Recording, None);
+    assert_eq!(c.len(), 1280 * 720 * 4);
+    h.run_steps(1);
+    let d = read(&mut h, Stream, Some(&rows));
+    assert!(!std::sync::Arc::ptr_eq(&a, &d), "image suivante rendue de nouveau");
+}
+
 /// Enregistrement sélectif : un carré rouge réservé au stream, un bleu à
 /// l'enregistrement ; chaque sortie rendue par le moteur ne montre que le
 /// sien et les éléments communs, l'aperçu montre tout. Le choix se fait au

@@ -1371,7 +1371,7 @@ impl Streaming {
         }
     }
 
-    pub fn flush(&mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Vec<u8>>, wait: bool) {
+    pub fn flush(&mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Arc<Vec<u8>>>, wait: bool) {
         if let (Some(t), Some(m)) = (&mut self.tracks, &self.plan.multitrack) {
             let txs = &t.txs;
             t.pump.flush(read, wait, |set| send_set(txs, &m.renditions, set), &self.stats.skipped);
@@ -1384,7 +1384,7 @@ impl Streaming {
 
     /// Arrêt : les encodeurs se vident ; avec un délai, l'envoi continue
     /// jusqu'à sa fin, sauf `force` (« Arrêter le streaming (immédiatement) »).
-    pub fn request_stop(&mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Vec<u8>>, force: bool) {
+    pub fn request_stop(&mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Arc<Vec<u8>>>, force: bool) {
         if !self.stopping {
             self.flush(read, true);
             self.stopping = true;

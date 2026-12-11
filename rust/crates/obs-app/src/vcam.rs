@@ -302,7 +302,7 @@ impl VirtualCam {
         self.pump.push(r, pts);
     }
 
-    pub fn flush(&mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Vec<u8>>, wait: bool) {
+    pub fn flush(&mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Arc<Vec<u8>>>, wait: bool) {
         let Some(tx) = &self.tx else { return };
         self.pump.flush(
             read,
@@ -436,7 +436,10 @@ mod tests {
                 let rows = yuv_rows(cs, full);
                 let r = e.read_start_nv12(&t, &rows).expect("NV12");
                 let gpu = e.read_finish(&r, true).expect("relu");
-                assert!(e.read_finish(&r, true).is_none(), "une seule lecture");
+                // Une copie de la relecture rend la même image, sans
+                // nouvelle copie.
+                let again = e.read_finish(&r.clone(), false).expect("gardée");
+                assert!(std::sync::Arc::ptr_eq(&gpu, &again));
                 let cpu = rgba_to_nv12(&img, w, h, &rows);
                 assert_eq!(gpu.len(), cpu.len());
                 let diff: Vec<usize> = (0..cpu.len()).filter(|&i| gpu[i] != cpu[i]).collect();

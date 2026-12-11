@@ -280,6 +280,14 @@ pub struct Video {
     next_id: TexId,
     /// Numéro de l'image d'interface en cours (`begin_frame`).
     frame: u64,
+    /// Un élément réservé à une sortie a été rencontré pendant le rendu
+    /// d'une sortie (enregistrement sélectif).
+    selective_seen: bool,
+    /// Dernière image du programme rendue pour une sortie : (image
+    /// d'interface, taille, mise à l'échelle, conversion, relecture), reprise
+    /// par les autres sorties de la même image (stream et enregistrement
+    /// rendus une fois, comme `render_output_texture` d'OBS).
+    out_share: Option<(u64, (u32, u32), i64, Option<Rows>, obs_video::Readback)>,
     /// Images de luma chargées, par nom de fichier.
     lumas: HashMap<String, TexId>,
     /// Ce que montre le programme (`transition_sources[0]`) ; `None` tant
@@ -1370,6 +1378,8 @@ impl Video {
             images: HashMap::new(),
             texts: HashMap::new(),
             next_id: 1,
+            selective_seen: false,
+            out_share: None,
             frame: 1,
             lumas: HashMap::new(),
             program: None,
@@ -2109,6 +2119,10 @@ impl Video {
             if !item.visible && trans.is_none() {
                 continue;
             }
+            if self.render_for.is_some() && crate::selective::of(item) != crate::selective::Only::Both {
+                // Image propre à une sortie : pas de partage entre sorties.
+                self.selective_seen = true;
+            }
             if self.render_for.is_some_and(|o| !crate::selective::shown_in(item, o)) {
                 continue;
             }
@@ -2311,10 +2325,18 @@ impl Video {
         kind: crate::selective::Output,
         yuv: Option<&Rows>,
     ) -> obs_video::Readback {
+        if let Some((f, o, st, r, rb)) = &self.out_share
+            && (*f, *o, *st, r.as_ref()) == (self.frame, out, scale_type, yuv)
+        {
+            return rb.clone();
+        }
         self.render_for = Some(kind);
+        self.selective_seen = false;
         let nodes = self.main_nodes(l);
         self.render_for = None;
-        self.output_nodes(l, nodes, out, scale_type, false, yuv)
+        let rb = self.output_nodes(l, nodes, out, scale_type, false, yuv);
+        self.out_share = (!self.selective_seen).then(|| (self.frame, out, scale_type, yuv.copied(), rb.clone()));
+        rb
     }
 
     /// Images de la vidéo multipiste : chaque canevas est rendu une fois,
@@ -2525,7 +2547,7 @@ impl Video {
     }
 
     /// Relecture des sorties terminée ? (`wait` : attendre le GPU).
-    pub fn output_read(&self, r: &obs_video::Readback, wait: bool) -> Option<Vec<u8>> {
+    pub fn output_read(&self, r: &obs_video::Readback, wait: bool) -> Option<std::sync::Arc<Vec<u8>>> {
         self.engine.read_finish(r, wait)
     }
 
