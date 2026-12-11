@@ -123,6 +123,7 @@ mod settings_output;
 mod settings_stream;
 mod shader_convert;
 mod shader_filter;
+mod site_live;
 mod slideshow;
 mod source_clone;
 mod source_select;
@@ -640,6 +641,7 @@ struct App {
     add_source: Option<source_select::SourceSelect>,
     /// Outils > Assistant de configuration automatique.
     autoconfig: Option<autoconfig::Wizard>,
+    site_feed: site_live::SiteFeed,
     /// Parcours de première ouverture, puis visite du logiciel.
     accueil: Option<accueil::Accueil>,
     tour: Option<usize>,
@@ -971,6 +973,7 @@ impl App {
             remux: None,
             add_source: None,
             autoconfig: None,
+            site_feed: Default::default(),
             accueil: None,
             tour: None,
             dock_rects: std::collections::HashMap::new(),
@@ -1797,7 +1800,7 @@ impl App {
             Page::Account => {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::same(24)))
-                    .show(ui, |ui| self.account.page(ui));
+                    .show(ui, |ui| self.account.page(ui, self.chat.site_status.as_ref()));
             }
         }
     }

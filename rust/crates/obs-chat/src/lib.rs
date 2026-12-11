@@ -23,6 +23,7 @@
 
 pub mod extra;
 pub mod kick;
+pub mod site;
 pub mod socket;
 pub mod tiktok;
 pub mod twitch;

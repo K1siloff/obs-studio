@@ -314,6 +314,15 @@ impl Api {
         })
     }
 
+    /// Jeton d'accès, pour une connexion que le logiciel garde ouverte ;
+    /// `renew` : le précédent est refusé.
+    pub fn bearer(&mut self, renew: bool) -> Result<String, String> {
+        if renew || (self.tokens.expires_at != 0 && self.tokens.expires_at <= now_secs() + 30) {
+            self.renew(&agent())?;
+        }
+        Ok(self.tokens.access.clone())
+    }
+
     fn renew(&mut self, a: &ureq::Agent) -> Result<(), String> {
         match refresh(a, &self.site, &self.tokens) {
             Ok(n) => {
@@ -840,7 +849,8 @@ impl Account {
     }
 
     /// La page « Compte ».
-    pub fn page(&mut self, ui: &mut egui::Ui) {
+    /// `live` : le flux du chat et des événements des chaînes liées.
+    pub fn page(&mut self, ui: &mut egui::Ui, live: Option<&obs_chat::Status>) {
         ui.label(RichText::new("Compte").font(FontId::proportional(22.0)).color(TITLE()));
         ui.add_space(4.0);
         ui.label(
@@ -960,6 +970,16 @@ impl Account {
                             .color(PARAGRAPH()),
                         );
                     }
+                    if let Some(s) = live {
+                        let (dot, text) = crate::chat::status_text(Some(s));
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 18.0), egui::Sense::hover());
+                            ui.painter().circle_filled(r.center(), 3.5, dot);
+                            ui.label(RichText::new("Chat et événements de ces chaînes").color(PARAGRAPH()));
+                            ui.label(RichText::new(text).small().color(dot));
+                        });
+                    }
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         if ui.button(format!("{}  Gérer sur le site", icon::ARROW_SQUARE_OUT)).clicked() {
@@ -1018,6 +1038,10 @@ pub(crate) mod tests {
         pub titles: Arc<Mutex<HashMap<String, (String, String)>>>,
         /// Chaîne YouTube liée, dont la clé de stream est `cle`.
         pub youtube: Arc<AtomicBool>,
+        /// Chaîne Kick liée, avec celle de Twitch.
+        pub kick: Arc<AtomicBool>,
+        /// Pages ouvertes du flux d'événements.
+        feeds: Arc<Mutex<Vec<Sender<String>>>>,
     }
 
     impl FakeSite {
@@ -1033,6 +1057,10 @@ pub(crate) mod tests {
             let t2 = titles.clone();
             let youtube = Arc::new(AtomicBool::new(false));
             let yt = youtube.clone();
+            let kick = Arc::new(AtomicBool::new(false));
+            let kk = kick.clone();
+            let feeds: Arc<Mutex<Vec<Sender<String>>>> = Arc::default();
+            let fe = feeds.clone();
             std::thread::spawn(move || {
                 let titles = t2;
                 // Le flux n'arrive à YouTube qu'à la deuxième question.
@@ -1046,6 +1074,7 @@ pub(crate) mod tests {
                     }
                     let mut len = 0;
                     let mut auth = String::new();
+                    let mut ws_key = String::new();
                     loop {
                         let mut h = String::new();
                         if r.read_line(&mut h).is_err() || h.trim().is_empty() {
@@ -1058,12 +1087,35 @@ pub(crate) mod tests {
                         if lower.starts_with("authorization:") {
                             auth = h["authorization:".len()..].trim().to_owned();
                         }
+                        if lower.starts_with("sec-websocket-key:") {
+                            ws_key = h["sec-websocket-key:".len()..].trim().to_owned();
+                        }
                     }
                     let mut body = vec![0; len];
                     let _ = r.read_exact(&mut body);
                     let body = String::from_utf8_lossy(&body).into_owned();
                     let path = line.split(' ').nth(1).unwrap_or("").to_owned();
                     c.lock().unwrap().push(format!("{path} {body}"));
+                    if path == "/api/v1/events" && auth == "Bearer acces-secret" {
+                        let mut s = r.into_inner();
+                        let accept = tungstenite::handshake::derive_accept_key(ws_key.as_bytes());
+                        let _ = write!(
+                            s,
+                            "HTTP/1.1 101 X\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                        );
+                        let mut ws =
+                            tungstenite::WebSocket::from_raw_socket(s, tungstenite::protocol::Role::Server, None);
+                        let (tx, rx) = channel::<String>();
+                        fe.lock().unwrap().push(tx);
+                        std::thread::spawn(move || {
+                            for t in rx {
+                                if ws.send(tungstenite::Message::text(t)).is_err() {
+                                    return;
+                                }
+                            }
+                        });
+                        continue;
+                    }
                     let (status, json) = match path.as_str() {
                         "/oauth/device_authorization" => (
                             200,
@@ -1101,6 +1153,14 @@ pub(crate) mod tests {
                             200,
                             r#"{"id":"u1","name":"Kisiloff","platforms":[{"platform":"youtube","login":"chaine","display_name":"Ma chaîne"}]}"#.to_owned(),
                         ),
+                        "/api/v1/me" if auth == "Bearer acces-secret" && kk.load(Ordering::Acquire) => (
+                            200,
+                            r#"{"id":"u1","name":"Kisiloff","platforms":[{"platform":"kick","login":"Moi_Kick","display_name":"Moi"},{"platform":"twitch","login":"moi_tv","display_name":""}]}"#.to_owned(),
+                        ),
+                        "/api/v1/stream?platform=twitch" if auth == "Bearer acces-secret" => {
+                            (200, r#"{"key":"cle-du-compte"}"#.to_owned())
+                        }
+                        "/api/v1/events" => (401, r#"{"error":"invalid_token"}"#.to_owned()),
                         "/api/v1/youtube" if auth == "Bearer acces-secret" => (
                             200,
                             r#"{"channel":{"id":"UC1","title":"Ma chaîne"},"categories":[{"id":"20","name":"Jeux vidéo"},{"id":"24","name":"Divertissement"}]}"#.to_owned(),
@@ -1193,7 +1253,12 @@ pub(crate) mod tests {
                     );
                 }
             });
-            Self { url, calls, titles, youtube }
+            Self { url, calls, titles, youtube, kick, feeds }
+        }
+
+        /// Envoie un message à chaque logiciel branché sur le flux.
+        pub(crate) fn push(&self, v: &serde_json::Value) {
+            self.feeds.lock().unwrap().retain(|f| f.send(v.to_string()).is_ok());
         }
     }
 

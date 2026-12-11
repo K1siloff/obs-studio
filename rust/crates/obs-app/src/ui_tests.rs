@@ -9065,6 +9065,104 @@ fn actions_youtube() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Compte du site : le chat et les événements des chaînes liées (Kick
+/// compris) arrivent dans les blocs, sans doublon avec ce que le logiciel
+/// lit déjà, et la clé de stream vient du compte.
+#[test]
+fn flux_et_cle_du_compte() {
+    use obs_chat::{Event, EventKind, Item, Platform, Status};
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(prof.join("basic.ini"), "[General]\nName=Essai\n").unwrap();
+    let plugin = crate::services::config_dir(&dir);
+    std::fs::create_dir_all(&plugin).unwrap();
+    let list = serde_json::json!({ "format_version": 5, "services": [{ "name": "Twitch", "common": true,
+        "servers": [{ "name": "Local", "url": "rtmp://127.0.0.1:1/live" }], "supported video codecs": ["h264"] }] });
+    std::fs::write(plugin.join("services.json"), list.to_string()).unwrap();
+    let service = serde_json::json!({ "type": "rtmp_common",
+        "settings": { "service": "Twitch", "server": "rtmp://127.0.0.1:1/live", "key": "" } });
+    std::fs::write(prof.join("service.json"), service.to_string()).unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n",
+    )
+    .unwrap();
+    let site = crate::account::tests::FakeSite::start();
+    site.kick.store(true, Ordering::Release);
+    let mut h = harness(&dir);
+    h.state_mut().account.site_edit = site.url.clone();
+    h.state_mut().account.sign_in();
+    let wait = |h: &mut Harness<'static, App>, what: &str, ok: &dyn Fn(&Harness<'static, App>) -> bool| {
+        let t0 = std::time::Instant::now();
+        while !ok(h) {
+            assert!(t0.elapsed().as_secs() < 15, "{what} : {:?}", h.state().chat.site_status);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            h.run_steps(1);
+        }
+    };
+    wait(&mut h, "flux", &|h| h.state().chat.site_status == Some(Status::Connected));
+    h.run_steps(2);
+    assert!(h.query_by_label("Aucune chaîne suivie").is_none(), "le chat des chaînes liées suffit");
+    let msg = |p: &str, c: &str, id: &str, text: &str| {
+        serde_json::json!({"type": "message", "platform": p, "channel": c, "id": id, "user_id": "9",
+            "user": "Léa", "color": "#33cc66", "parts": [{"text": text}]})
+    };
+    site.push(&msg("kick", "Moi_Kick", "k1", "salut Kick"));
+    site.push(&msg("twitch", "moi_tv", "t1", "salut Twitch"));
+    site.push(&serde_json::json!({"type": "event", "platform": "kick", "channel": "moi_kick", "id": "e1",
+        "kind": "resub", "months": 3, "user": "Max", "message": "encore"}));
+    site.push(&serde_json::json!({"type": "stats", "platform": "kick", "channel": "moi_kick", "viewers": 42}));
+    wait(&mut h, "messages", &|h| h.state().chat.viewers() == Some(42));
+    h.run_steps(30);
+    assert!(h.query_by_label("salut Kick").is_some() && h.query_by_label("salut Twitch").is_some());
+    let last = h.state().chat.events().next_back().unwrap().clone();
+    assert_eq!((last.user.as_str(), &last.kind), ("Max", &EventKind::Resub { tier: 1, months: 3 }));
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    // StreamElements annonce le même abonnement Kick, sans dire la chaîne.
+    let n = h.state().chat.events().count();
+    h.state_mut().chat.apply(Item::Event(Event {
+        platform: Platform::Kick,
+        channel: "Kick".into(),
+        user: "Max".into(),
+        kind: EventKind::Resub { tier: 1, months: 3 },
+        message: String::new(),
+        time: std::time::SystemTime::now(),
+    }));
+    assert_eq!(h.state().chat.events().count(), n);
+    // Le logiciel lit lui-même le chat Twitch : le site n'ajoute que les follows.
+    h.state_mut().chat.follow_offline("moi_tv");
+    h.state_mut().chat.apply(Item::Status {
+        platform: Platform::Twitch,
+        channel: "moi_tv".into(),
+        status: Status::Connected,
+    });
+    site.push(&msg("twitch", "moi_tv", "t2", "en double"));
+    site.push(&serde_json::json!({"type": "event", "platform": "twitch", "channel": "moi_tv", "id": "e2",
+        "kind": "follow", "user": "Zoé"}));
+    wait(&mut h, "follow", &|h| h.state().chat.events().next_back().is_some_and(|e| e.user == "Zoé"));
+    h.run_steps(2);
+    assert!(h.query_by_label("en double").is_none());
+    // Clé de stream.
+    h.state_mut().page = crate::Page::Settings;
+    h.run_steps(4);
+    h.get_by_label("Stream (flux)").click();
+    h.run_steps(4);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT2") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label_contains("Clé de mon compte").click();
+    h.run_steps(1);
+    wait(&mut h, "clé", &|h| h.state().settings.as_ref().unwrap().stream.now.key == "cle-du-compte");
+    // Déconnexion : le flux s'arrête.
+    h.state_mut().account.sign_out();
+    h.run_steps(2);
+    assert!(h.state().chat.site_status.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Paramètres > Stream, section Multistream : une destination ajoutée,
 /// nommée, avec son adresse et sa clé, puis « Appliquer » : le fichier du
 /// profil la garde, clé chiffrée ; « Retirer » la supprime.

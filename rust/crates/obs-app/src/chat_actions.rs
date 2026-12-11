@@ -215,6 +215,13 @@ impl App {
         if self.chat.linked != linked {
             self.chat.linked = linked;
         }
+        self.site_feed.tick(&mut self.account, &mut self.chat, ctx);
+        if let Some(s) = &mut self.settings {
+            s.stream.site.tick(&mut self.account, ctx);
+        }
+        if let Some(w) = &mut self.autoconfig {
+            w.st.site.tick(&mut self.account, ctx);
+        }
         if self.chat.actions.busy() {
             let api = self.account.api();
             if let Some(api) = self.chat.actions.tick(api) {

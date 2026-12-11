@@ -1023,6 +1023,8 @@ pub(crate) struct StreamPage {
     pub custom_server: String,
     pub key: String,
     pub show_key: bool,
+    /// Clé donnée par le compte du site.
+    pub site: crate::site_live::SiteKey,
     pub bitrate: i32,
     /// `preferHardware` : absente sans encodeur matériel.
     pub prefer_hardware: Option<bool>,
@@ -1215,6 +1217,7 @@ impl Wizard {
             custom_server: String::new(),
             key: w.key.clone(),
             show_key: false,
+            site: Default::default(),
             bitrate: bitrate.clamp(500, 51000),
             prefer_hardware: w.hardware.then_some(prefer),
             bandwidth: true,
@@ -1974,6 +1977,19 @@ fn stream_page(ui: &mut egui::Ui, wz: &mut Wizard) {
                 }
             });
             ui.end_row();
+            let (service, server) = if st.custom { ("", st.custom_server.as_str()) } else { (st.service.as_str(), "") };
+            let place = crate::site_live::platform_of(service, server);
+            if st.site.offers(place) {
+                ui.label("");
+                let got = ui.horizontal(|ui| st.site.button(ui, place)).inner;
+                if let Some(i) = got {
+                    st.key = i.key;
+                    if st.custom && !i.server.is_empty() {
+                        st.custom_server = i.server;
+                    }
+                }
+                ui.end_row();
+            }
         } else {
             if st.auth.as_deref().is_some_and(is_youtube) {
                 ui.label("Compte connecté");

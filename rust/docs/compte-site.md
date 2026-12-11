@@ -220,17 +220,55 @@ Les champs de la création, en `application/x-www-form-urlencoded` :
 
 Le logiciel explique lui-même ces valeurs de `error` : `liveStreamingNotEnabled`, `livePermissionBlocked`, `errorExecutingTransition`, `errorStreamInactive`, `invalidTransition`. Pour les autres, il affiche `error_description`.
 
-## 6. À venir (pas encore dans le logiciel)
+## 6. Chat et événements en direct
 
-Les points suivants sont prévus. Ils seront écrits quand le site pourra les servir :
+Dès que le compte est connecté et qu'une chaîne est liée, le logiciel ouvre un WebSocket sur `wss://votre-site/api/v1/events`, avec l'en-tête `Authorization: Bearer …`. Il le garde ouvert et le rouvre après une coupure.
 
-- **Événements en direct** : un WebSocket `wss://votre-site/api/v1/events`, avec le même en-tête `Authorization`. Il enverrait un message JSON par événement, toutes plateformes confondues :
-  - les messages du chat ;
-  - les follows, abonnements, dons, cadeaux TikTok, raids ;
-  - les suppressions de messages.
+- Jeton refusé : répondez 401 à l'ouverture, ou fermez plus tard avec le code 4001. Le logiciel renouvelle son jeton et revient.
+- Le logiciel envoie un ping toutes les 30 secondes ; sans rien recevoir pendant 95 secondes, il considère la connexion morte.
+- Après une coupure, le site peut renvoyer les derniers messages : le logiciel écarte les `id` déjà vus.
 
-  Le logiciel les afficherait dans ses blocs Chat et Activité.
-- **Clé de stream** : `GET /api/v1/stream?platform=twitch`, qui rendrait `{"server", "key"}`. Elle remplirait Paramètres > Stream, comme le fait OBS quand un compte est lié.
+Le site envoie un objet JSON par message texte. Tous ont `type`, `platform` (`twitch`, `youtube`, `tiktok` ou `kick`) et `channel`, le `login` de la chaîne tel que le donne `/api/v1/me`.
+
+| `type` | Champs | |
+|---|---|---|
+| `message` | `id`, `user_id`, `user`, `parts`, et si possible `color` (`#rrggbb`), `badges` (liste de textes : `broadcaster`, `moderator`, `vip`, `subscriber`…), `bits` | un message du chat |
+| `event` | `id`, `kind`, `user`, `message` (facultatif) et les champs du tableau suivant | un événement |
+| `deleted` | `message_id` ou `user_id` | message supprimé, ou tous ceux d'une personne |
+| `cleared` | | chat vidé |
+| `stats` | `viewers`, `likes`, `followers` (ceux qui sont connus) | chiffres de la chaîne |
+
+`parts` est la liste des morceaux du message : `{"text": "…"}` ou `{"emote": "…", "code": "KEKW"}`. `emote` est l'identifiant de l'emote pour Twitch et Kick, l'adresse de l'image pour YouTube et TikTok. Sans `parts`, le champ `text` suffit.
+
+| `kind` | Champs |
+|---|---|
+| `follow`, `share`, `announcement` | |
+| `sub` | `tier` (1 à 3, 0 pour Prime) |
+| `resub` | `tier`, `months` |
+| `gift_bomb` | `tier`, `count` |
+| `gift` | `tier`, `recipient` |
+| `raid` | `viewers` |
+| `bits` | `amount` |
+| `tip` (don, Super Chat) | `amount` (nombre), `currency` (code à trois lettres) |
+| `present` (cadeau TikTok) | `name`, `count`, `coins` (en tout) |
+
+Exemple :
+
+```json
+{"type": "message", "platform": "kick", "channel": "machaine", "id": "8f2c", "user_id": "77", "user": "Léa", "color": "#33cc66", "parts": [{"text": "salut "}, {"emote": "37226", "code": "KEKW"}]}
+```
+
+Le logiciel ignore les types qu'il ne connaît pas. Quand il lit déjà une chaîne lui-même (Twitch, YouTube et TikTok se lisent sans compte), il ne garde du site que les follows et les chiffres de cette chaîne, pour ne rien montrer deux fois.
+
+Le chat de Kick n'arrive que par ici. L'API officielle de Kick l'envoie au site par webhooks (`chat.message.sent`, `channel.followed`, `channel.subscription.new`…), que le site relaie.
+
+## 7. Clé de stream
+
+`GET /api/v1/stream?platform=twitch` rend `{"server", "key"}` pour une chaîne liée. `server` est utile pour Kick et TikTok, qui ne sont pas dans la liste des services d'OBS ; il peut manquer pour Twitch et YouTube.
+
+Le logiciel ne la demande que si la personne clique sur « Clé de mon compte » (Paramètres > Stream, accueil et assistant de configuration). Elle remplit le champ de la clé, comme si la personne l'avait collée.
+
+En cas d'échec, le logiciel affiche `error_description`.
 
 ## Ce que le logiciel garde
 

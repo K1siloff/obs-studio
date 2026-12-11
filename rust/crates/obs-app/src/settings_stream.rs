@@ -92,6 +92,8 @@ pub(crate) struct StreamForm {
     /// Serveur hors liste, gardé en tête (`insertItem(0, …)`).
     extra_server: Option<String>,
     show_key: bool,
+    /// Clé donnée par le compte du site.
+    pub(crate) site: crate::site_live::SiteKey,
     show_pw: bool,
     /// Confirmation de « Ignorer les paramètres recommandés ».
     ask_ignore: bool,
@@ -234,6 +236,7 @@ impl StreamForm {
             extra_service,
             extra_server,
             show_key: false,
+            site: Default::default(),
             show_pw: false,
             ask_ignore: false,
             output,
@@ -678,6 +681,20 @@ pub(crate) fn stream_page(ui: &mut egui::Ui, f: &mut StreamForm) {
                     }
                 });
                 ui.end_row();
+                let service = if f.now.kind == Kind::Common { f.now.service.as_str() } else { "" };
+                let server = if f.now.kind == Kind::Custom { f.now.custom_server.as_str() } else { "" };
+                let place = crate::site_live::platform_of(service, server);
+                if f.site.offers(place) {
+                    ui.label("");
+                    let got = ui.horizontal(|ui| f.site.button(ui, place)).inner;
+                    if let Some(i) = got {
+                        f.now.key = i.key;
+                        if f.now.kind == Kind::Custom && !i.server.is_empty() {
+                            f.now.custom_server = i.server;
+                        }
+                    }
+                    ui.end_row();
+                }
                 // `ServiceChanged` / `on_useAuth_toggled` : seulement pour
                 // « Personnalisé... ».
                 if f.now.kind == Kind::Custom {

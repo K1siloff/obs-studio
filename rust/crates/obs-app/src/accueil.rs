@@ -135,6 +135,17 @@ impl Place {
         }
     }
 
+    /// Nom de la plateforme dans l'API du site.
+    fn key(self) -> Option<&'static str> {
+        match self {
+            Place::Twitch => Some("twitch"),
+            Place::YouTube => Some("youtube"),
+            Place::Kick => Some("kick"),
+            Place::TikTok => Some("tiktok"),
+            Place::Other => None,
+        }
+    }
+
     /// Chaîne lisible dans le chat.
     fn chat(self) -> Option<(Platform, &'static str)> {
         match self {
@@ -1133,6 +1144,12 @@ impl App {
                         && ui.button(format!("{}  Récupérer ma clé", icon::ARROW_SQUARE_OUT)).clicked()
                     {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                    }
+                    if let Some(i) = wz.st.site.button(ui, place.key()) {
+                        wz.st.key = i.key;
+                        if wz.st.custom && !i.server.is_empty() {
+                            wz.st.custom_server = i.server;
+                        }
                     }
                 });
             }

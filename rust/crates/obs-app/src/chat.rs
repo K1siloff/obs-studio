@@ -42,8 +42,7 @@ fn available(p: Platform) -> Result<(), &'static str> {
         Platform::YouTube | Platform::TikTok if cfg!(windows) => Ok(()),
         Platform::YouTube | Platform::TikTok => Err("lu par le navigateur intégré de Windows"),
         Platform::StreamElements | Platform::Streamlabs => Err("service de dons : pas de chat"),
-        Platform::Kick => Err("Kick a remplacé son ancien accès temps réel : la connexion est à refaire, \
-                               elle n'est pas proposée tant qu'elle ne marche pas"),
+        Platform::Kick => Err("Kick n'ouvre son chat qu'aux comptes : liez votre chaîne à votre compte du site"),
     }
 }
 
@@ -277,6 +276,8 @@ pub struct Chat {
     third_global: HashMap<String, String>,
     third_rooms: HashMap<String, HashMap<String, String>>,
     /// Numéro Twitch déjà demandé pour chaque chaîne.
+    /// Emotes tierces globales demandées pour les chaînes du site.
+    third_asked: bool,
     rooms_asked: HashMap<String, String>,
     third_tx: Sender<(Option<String>, obs_chat::extra::EmoteSet)>,
     third_rx: Receiver<(Option<String>, obs_chat::extra::EmoteSet)>,
@@ -294,6 +295,8 @@ pub struct Chat {
     /// Chaînes de la personne, liées à son compte du site : on peut y
     /// écrire et y modérer.
     pub(crate) linked: Vec<Channel>,
+    /// Connexion au site qui lit ces chaînes ; `None` : pas de compte.
+    pub(crate) site_status: Option<Status>,
     pub(crate) actions: crate::chat_actions::Actions,
     write: String,
     /// Où écrire (`None` : sur toutes les chaînes liées).
@@ -375,6 +378,7 @@ impl Chat {
             third_global: HashMap::new(),
             third_rooms: HashMap::new(),
             rooms_asked: HashMap::new(),
+            third_asked: false,
             third_tx,
             third_rx,
             fresh: Vec::new(),
@@ -386,6 +390,7 @@ impl Chat {
             services_open: false,
             token_edit: Default::default(),
             linked: Vec::new(),
+            site_status: None,
             actions: Default::default(),
             write: String::new(),
             write_to: None,
@@ -507,6 +512,60 @@ impl Chat {
     pub(crate) fn owns(&self, p: Platform, channel: &str) -> bool {
         let name = channel.trim_start_matches('@').to_lowercase();
         self.linked.iter().any(|c| c.platform == p && c.name == name)
+    }
+
+    /// Chaînes liées qui ne sont lues que par le site.
+    fn site_only(&self) -> Vec<Channel> {
+        if self.site_status.is_none() {
+            return Vec::new();
+        }
+        let read = |c: &Channel| self.settings.channels.iter().any(|f| same(f, c));
+        self.linked.iter().filter(|c| !read(c)).cloned().collect()
+    }
+
+    fn site_live(&self) -> bool {
+        self.site_status == Some(Status::Connected)
+    }
+
+    /// Y a-t-il un chat à montrer ?
+    fn has_sources(&self) -> bool {
+        !self.settings.channels.is_empty()
+            || !self.linked.is_empty() && self.site_status.is_some() && (self.site_live() || !self.lines.is_empty())
+    }
+
+    /// Ce que le site envoie. Une chaîne que le logiciel lit déjà
+    /// lui-même n'est pas montrée deux fois : le site n'ajoute que ses
+    /// follows (Twitch ne les annonce pas dans son chat) et ses chiffres.
+    pub(crate) fn apply_site(&mut self, item: Item) {
+        let c = match &item {
+            Item::Message(m) => Channel { platform: m.platform, name: m.channel.clone() },
+            Item::Event(e) => Channel { platform: e.platform, name: e.channel.clone() },
+            Item::Deleted { platform, channel, .. }
+            | Item::Cleared { platform, channel }
+            | Item::Stats { platform, channel, .. } => Channel { platform: *platform, name: channel.clone() },
+            Item::Status { .. } | Item::Room { .. } => return,
+        };
+        let here = self.settings.channels.iter().find(|f| same(f, &c));
+        let read = here.is_some_and(|f| self.status.get(f) == Some(&Status::Connected));
+        match item {
+            Item::Event(e) if !read || e.kind == EventKind::Follow => self.apply(Item::Event(e)),
+            Item::Stats { platform, viewers, likes, followers, .. } => {
+                let channel = here.map_or(c.name, |f| f.name.clone());
+                self.apply(Item::Stats { platform, channel, viewers, likes, followers });
+            }
+            i if !read => {
+                // Emotes 7TV, BTTV et FFZ, si aucune chaîne suivie ne les
+                // a déjà fait charger.
+                if self.third_global.is_empty() && self.settings.channels.is_empty() && !self.third_asked {
+                    self.third_asked = true;
+                    if !self.ephemeral {
+                        self.fetch_third(None);
+                    }
+                }
+                self.apply(i);
+            }
+            _ => {}
+        }
     }
 
     /// Message qui n'est affiché qu'ici et sur les overlays (le bot).
@@ -645,6 +704,15 @@ impl Chat {
                 }
             }
             Item::Event(e) => {
+                // Le site suit déjà la chaîne Kick : StreamElements, qui ne
+                // dit pas laquelle, répéterait.
+                if e.platform == Platform::Kick
+                    && e.channel == Platform::Kick.label()
+                    && self.site_live()
+                    && self.linked.iter().any(|c| c.platform == Platform::Kick)
+                {
+                    return;
+                }
                 // StreamElements et Streamlabs annoncent le même follow.
                 if e.kind == EventKind::Follow
                     && self.events.iter().rev().take(30).any(|x| {
@@ -751,7 +819,8 @@ impl Chat {
     pub fn chat_ui(&mut self, ui: &mut egui::Ui) {
         let (mut body, mut bar, full) = split_toolbar(ui, "chat");
         // Chaînes liées : une ligne pour écrire, au-dessus de la barre.
-        if !self.linked.is_empty() && !self.settings.channels.is_empty() {
+        let sources = self.has_sources();
+        if !self.linked.is_empty() && sources {
             let r = body.max_rect();
             let (top, bottom) = r.split_top_bottom_at_y(r.bottom() - 28.0);
             let mut row = body.new_child(
@@ -765,7 +834,7 @@ impl Chat {
                 egui::UiBuilder::new().id_salt("chat-messages").max_rect(top.with_max_y(top.bottom() - 4.0)),
             );
         }
-        if self.settings.channels.is_empty() {
+        if !sources {
             // Le formulaire d'ajout directement dans le bloc vide : pas de
             // menu à trouver pour commencer.
             egui::ScrollArea::vertical().id_salt("chat-vide").auto_shrink(false).show(&mut body, |ui| {
@@ -799,9 +868,9 @@ impl Chat {
             body.add_space(4.0);
             self.page_notice(&mut body);
             self.refusal(&mut body);
+            let many = self.settings.channels.len() + self.site_only().len() > 1;
             let Chat { lines, settings, emotes, search, third_global, third_rooms, .. } = self;
             let needle = search.trim().to_lowercase();
-            let many = settings.channels.len() > 1;
             // Clic droit sur un message : son menu.
             let click = body
                 .input(|i| i.pointer.secondary_clicked().then(|| i.pointer.interact_pos()).flatten())
@@ -848,8 +917,12 @@ impl Chat {
 
         // Barre d'outils du bas, comme celle du mixeur : état des connexions,
         // menus Chaînes et Options.
-        let total = self.settings.channels.len();
-        let states = || self.settings.channels.iter().filter_map(|c| self.status.get(c));
+        let by_site = self.site_only();
+        let total = self.settings.channels.len() + by_site.len();
+        let states = || {
+            let here = self.settings.channels.iter().filter_map(|c| self.status.get(c));
+            here.chain(by_site.iter().filter_map(|_| self.site_status.as_ref()))
+        };
         let live = states().filter(|s| **s == Status::Connected).count();
         let broken = states().any(|s| matches!(s, Status::Retrying(_) | Status::Refused(_)));
         let (dot, text) = match total {
@@ -1106,6 +1179,25 @@ impl Chat {
         }
         #[cfg(not(windows))]
         let _ = page;
+        let by_site = self.site_only();
+        if !by_site.is_empty() {
+            let (dot, text) = status_text(self.site_status.as_ref());
+            ui.label(RichText::new("Par votre compte du site").small().color(ICON()));
+            for c in &by_site {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(10.0, 18.0), Sense::hover());
+                    ui.painter().circle_filled(r.center(), 3.5, dot);
+                    ui.label(RichText::new(platform_glyph(c.platform)).color(platform_color(c.platform)));
+                    egui::translate::untranslated(|| ui.label(RichText::new(&c.name).color(TITLE())))
+                        .on_hover_text(&text);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new(short_status(self.site_status.as_ref())).small().color(dot))
+                            .on_hover_text(&text);
+                    });
+                });
+            }
+            ui.separator();
+        }
         self.add_form(ui);
         ui.separator();
         self.services_button(ui);
@@ -1415,6 +1507,14 @@ fn split_toolbar(ui: &mut egui::Ui, id: &str) -> (egui::Ui, egui::Ui, egui::Rect
     (body, bar, full)
 }
 
+/// Même chaîne ? Une chaîne YouTube peut être suivie par l'adresse d'un
+/// direct ou son identifiant, sans que son nom soit connu.
+fn same(followed: &Channel, linked: &Channel) -> bool {
+    let name = |c: &Channel| c.name.trim_start_matches('@').to_lowercase();
+    followed.platform == linked.platform
+        && (name(followed) == name(linked) || followed.platform == Platform::YouTube && !followed.name.starts_with('@'))
+}
+
 impl Drop for Chat {
     fn drop(&mut self) {
         for (_, stop) in &self.services {
@@ -1496,7 +1596,7 @@ fn platform_color(p: Platform) -> Color32 {
     }
 }
 
-fn status_text(s: Option<&Status>) -> (Color32, String) {
+pub(crate) fn status_text(s: Option<&Status>) -> (Color32, String) {
     match s {
         None | Some(Status::Connecting) => (INFO(), "connexion…".into()),
         Some(Status::Connected) => (METER_GREEN(), "connecté, lu en direct".into()),
@@ -1584,6 +1684,9 @@ fn local(t: SystemTime) -> chrono::DateTime<chrono::Local> {
 fn message_row(ui: &mut egui::Ui, l: &Line, s: &ChatSettings, emotes: &mut Emotes, extra: &Extra<'_>, many: bool) {
     let m = &l.msg;
     let size = s.text_size;
+    // Une ligne de texte, pas la hauteur d'un bouton.
+    ui.spacing_mut().interact_size.y = size + 6.0;
+    ui.spacing_mut().item_spacing.y = 2.0;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
         if s.show_time {
