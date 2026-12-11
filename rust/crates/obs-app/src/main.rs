@@ -67,6 +67,7 @@ mod langue;
 mod layout;
 mod list_motion;
 mod manage;
+mod markers;
 mod media;
 mod media_ui;
 mod missing;
@@ -672,6 +673,7 @@ struct App {
     alerts_ui: alerts_ui::AlertsUi,
     /// Bot de chat et lecteur des musiques demandées.
     bot: bot::Bot,
+    markers: markers::Markers,
     music: music::Player,
     /// Moments forts.
     highlights: highlights::Highlights,
@@ -1001,6 +1003,7 @@ impl App {
             vertical: vertical::VerticalUi::default(),
             alerts_ui: alerts_ui::AlertsUi::new(false),
             bot: bot::Bot::new(!ephemeral),
+            markers: markers::Markers::new(!ephemeral),
             music: music::Player::default(),
             highlights: highlights::Highlights::new(false),
             recordings: Default::default(),

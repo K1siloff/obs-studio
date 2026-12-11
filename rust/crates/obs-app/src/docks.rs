@@ -870,6 +870,26 @@ fn vertical_strip(
 }
 
 impl App {
+    /// Bouton des repères de l'enregistrement : un clic marque l'instant,
+    /// un clic droit propose les repères nommés.
+    fn marker_button(&mut self, ui: &mut egui::Ui, rect: egui::Rect, paused: bool) {
+        let hint = "Ajouter un repère (clic droit : repères nommés)";
+        let b = ui.add_enabled_ui(!paused, |ui| ui.put(rect, egui::Button::new(icon::BOOKMARK_SIMPLE))).inner;
+        let b = crate::widgets::named(b, "Ajouter un repère").on_hover_text(hint);
+        if b.clicked() {
+            self.add_marker(None);
+        }
+        b.context_menu(|ui| {
+            for i in 0..self.markers.names.len() {
+                let name = self.markers.name(i);
+                if ui.button(egui::translate::untranslated(|| RichText::new(&name))).clicked() {
+                    self.add_marker(Some(&name));
+                    ui.close();
+                }
+            }
+        });
+    }
+
     /// Dock « Commandes », comme celui d'OBS.
     pub(crate) fn controls_dock(&mut self, ui: &mut egui::Ui) {
         use crate::widgets::{Tone, command, named};
@@ -886,11 +906,16 @@ impl App {
                 let pausable = self.rec_ui.rec.as_ref().is_some_and(|r| r.plan.pausable);
                 let paused = self.rec_ui.rec.as_ref().is_some_and(|r| r.is_paused());
                 // Rangée de la largeur des autres boutons : le bouton principal,
-                // puis la pause collée à droite.
+                // puis la pause et les repères collés à droite.
                 let (row, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                let pause_w = if pausable { 32.0 } else { 0.0 };
-                let gap = if pausable { 4.0 } else { 0.0 };
-                let main = egui::Rect::from_min_size(row.min, egui::vec2(row.width() - pause_w - gap, row.height()));
+                let (side, gap) = (32.0, 4.0);
+                let sides = f32::from(u8::from(pausable) + u8::from(active));
+                let main =
+                    egui::Rect::from_min_size(row.min, egui::vec2(row.width() - sides * (side + gap), row.height()));
+                let place = |rank: f32| {
+                    let x = main.right() + gap + rank * (side + gap);
+                    egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(side, row.height()))
+                };
                 let label = if active { "Arrêter l'enregistrement" } else { "Démarrer l'enregistrement" };
                 let b = command(ui, label, icon::RECORD, if active { Tone::Live } else { Tone::Idle });
                 if named(ui.put(main, b), label).on_hover_text(label).clicked() {
@@ -902,13 +927,12 @@ impl App {
                     } else {
                         (icon::PAUSE, "Mettre en pause l'enregistrement")
                     };
-                    let pr = egui::Rect::from_min_size(
-                        egui::pos2(main.right() + gap, row.top()),
-                        egui::vec2(pause_w, row.height()),
-                    );
-                    if ui.put(pr, egui::Button::new(glyph)).on_hover_text(hint).clicked() {
+                    if ui.put(place(0.0), egui::Button::new(glyph)).on_hover_text(hint).clicked() {
                         self.toggle_pause();
                     }
+                }
+                if active {
+                    self.marker_button(ui, place(f32::from(u8::from(pausable))), paused);
                 }
                 self.replay_row(ui, size);
                 self.vcam_row(ui, size);

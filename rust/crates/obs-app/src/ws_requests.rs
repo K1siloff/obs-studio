@@ -1,14 +1,14 @@
 //! Requêtes et événements d'obs-websocket, sur la collection ouverte.
 //!
 //! Chaque requête suit son gestionnaire C (`RequestHandler_*.cpp`) : mêmes
-//! champs, mêmes contrôles, mêmes messages d'erreur. Les requêtes qui ont
-//! besoin du moteur de sortie (diffusion, enregistrement, captures
-//! d'image…) ne sont pas proposées : elles répondent « type inconnu »
-//! et n'apparaissent pas dans `availableRequests`.
+//! champs, mêmes contrôles, mêmes messages d'erreur. La suite est dans
+//! `ws_requests/more.rs`.
 //!
 //! Les événements naissent d'une comparaison, image par image, de l'état
 //! de la collection avec celui de l'image précédente, comme les signaux de
 //! libobs que le module écoute.
+
+mod more;
 
 use crate::App;
 use crate::ws_server::{self as ws, R, Reply, Request, Session, status, sub, wslog};
@@ -146,6 +146,7 @@ pub const REQUESTS: &[&str] = &[
     "PauseRecord",
     "ResumeRecord",
     "SplitRecordFile",
+    "CreateRecordChapter",
     // Entrées média
     "GetMediaInputStatus",
     "SetMediaInputCursor",
@@ -159,6 +160,40 @@ pub const REQUESTS: &[&str] = &[
     "GetMonitorList",
     "OpenVideoMixProjector",
     "OpenSourceProjector",
+    "OpenInputInteractDialog",
+    // Raccourcis
+    "GetHotkeyList",
+    "TriggerHotkeyByName",
+    "TriggerHotkeyByKeySequence",
+    // Profil, diffusion, canevas
+    "GetProfileParameter",
+    "SetProfileParameter",
+    "SetVideoSettings",
+    "GetStreamServiceSettings",
+    "SetStreamServiceSettings",
+    "SetRecordDirectory",
+    "GetCanvasList",
+    "SendStreamCaption",
+    // Sources
+    "GetSourceScreenshot",
+    "SaveSourceScreenshot",
+    "GetSourcePrivateSettings",
+    "SetSourcePrivateSettings",
+    "GetSceneItemPrivateSettings",
+    "SetSceneItemPrivateSettings",
+    "GetInputPropertiesListPropertyItems",
+    "PressInputPropertiesButton",
+    // Transition
+    "GetCurrentSceneTransitionCursor",
+    "SetTBarPosition",
+    // Sorties
+    "GetOutputList",
+    "GetOutputStatus",
+    "ToggleOutput",
+    "StartOutput",
+    "StopOutput",
+    "GetOutputSettings",
+    "SetOutputSettings",
 ];
 
 // ------------------------------------------------------------ outils
@@ -1086,7 +1121,10 @@ impl App {
             "GetMonitorList" => Ok(Self::ws_monitors()),
             "OpenVideoMixProjector" => self.ws_open_mix_projector(req),
             "OpenSourceProjector" => self.ws_open_source_projector(req),
-            _ => return ws::unknown_request(),
+            _ => match self.ws_handle_more(req) {
+                Some(r) => r,
+                None => return ws::unknown_request(),
+            },
         };
         r.unwrap_or_else(|e| e)
     }
@@ -1101,19 +1139,22 @@ impl App {
             "obsWebSocketVersion": ws::VERSION,
             "rpcVersion": ws::RPC_VERSION,
             "availableRequests": REQUESTS,
-            // Formats d'image que ce programme sait écrire.
-            "supportedImageFormats": ["bmp", "gif", "jpeg", "jpg", "png", "tga", "webp"],
+            "supportedImageFormats": more::IMAGE_FORMATS,
             "platform": std::env::consts::OS,
             "platformDescription": sysinfo::System::long_os_version().unwrap_or_default(),
         }))
     }
 
-    /// `ObjectHelper::GetStats` : mesures de ce programme (rendu de
-    /// l'interface) ; aucune sortie vidéo ne tourne, d'où zéro image
-    /// produite.
+    /// `ObjectHelper::GetStats` : mesures de ce programme.
     fn ws_get_stats(&self, session: &Session) -> Reply {
         let m = &self.metrics;
         use std::sync::atomic::Ordering;
+        // Images encodées par la diffusion, ou par l'enregistrement.
+        let (total, skipped) = match (&self.stream_ui.stream, &self.rec_ui.rec) {
+            (Some(s), _) => (s.stats.frames.load(Ordering::Relaxed), s.stats.dropped.load(Ordering::Relaxed)),
+            (None, Some(r)) => (r.stats.frames.load(Ordering::Relaxed), r.stats.skipped.load(Ordering::Relaxed)),
+            _ => (0, 0),
+        };
         Reply::data(json!({
             "cpuUsage": f64::from(m.cpu.unwrap_or(0.0)),
             "memoryUsage": m.memory.map_or(0.0, |b| b as f64 / (1024.0 * 1024.0)),
@@ -1122,8 +1163,8 @@ impl App {
             "averageFrameRenderTime": f64::from(m.ui_ms),
             "renderSkippedFrames": 0,
             "renderTotalFrames": self.ws_frames,
-            "outputSkippedFrames": 0,
-            "outputTotalFrames": 0,
+            "outputSkippedFrames": skipped,
+            "outputTotalFrames": total,
             "webSocketSessionIncomingMessages": session.incoming.load(Ordering::SeqCst),
             "webSocketSessionOutgoingMessages": session.outgoing.load(Ordering::SeqCst),
         }))

@@ -645,6 +645,11 @@ ProfileDir=Essai
             "Mettre en pause l'enregistrement",
             "Reprendre l'enregistrement",
             "Fractionner le fichier cible",
+            "Ajouter un marqueur de chapitre à l'enregistrement",
+            "Ajouter le repère 1",
+            "Ajouter le repère 2",
+            "Ajouter le repère 3",
+            "Ajouter le repère 4",
             "Démarrer le tampon de relecture",
             "Arrêter le tampon de relecture",
             "Sauvegarder la relecture",
@@ -12309,4 +12314,225 @@ fn page_enregistrements() {
     h.run_steps(2);
     assert_eq!(h.state().highlights.clips.len(), 1);
     assert!(h.state().page == crate::Page::Highlights);
+}
+
+/// Profil « Essai » en sortie simple, vidéos rangées dans `videos`.
+fn profil_d_enregistrement(dir: &Path, format: &str) -> PathBuf {
+    let prof = dir.join("basic/profiles/Essai");
+    let rec = dir.join("videos");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::create_dir_all(&rec).unwrap();
+    std::fs::write(
+        prof.join("basic.ini"),
+        format!(
+            "[General]\nName=Essai\n\n[Video]\nBaseCX=320\nBaseCY=180\nOutputCX=160\nOutputCY=90\nFPSCommon=30\n\
+             AutoRemux=false\n\n[Output]\nMode=Simple\nFilenameFormatting=essai %CCYY\n\n[SimpleOutput]\n\
+             FilePath={}\nRecQuality=Small\nRecEncoder=x264\nRecFormat2={format}\nRecTracks=1\n",
+            rec.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n",
+    )
+    .unwrap();
+    rec
+}
+
+/// Repères pendant un enregistrement : bouton du dock, requête
+/// `CreateRecordChapter`, raccourci nommé ; chapitres dans le MP4 hybride,
+/// fichier à côté, liste dans la page Enregistrements.
+#[test]
+fn reperes_dans_la_video() {
+    use egui::accesskit::Role;
+    if crate::outputs::bin_dir().is_none() {
+        eprintln!("OBS introuvable : test sauté");
+        return;
+    }
+    let dir = fixture();
+    let rec = profil_d_enregistrement(&dir, "hybrid_mp4");
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    let r = h.state_mut().ws_call("CreateRecordChapter", serde_json::json!({}));
+    assert_eq!(r.code, crate::ws_server::status::OUTPUT_NOT_RUNNING);
+    assert!(h.query_by_label("Ajouter un repère").is_none());
+    h.get_by_label("Démarrer l'enregistrement").click();
+    h.run_steps(1);
+    let turn = |h: &mut Harness<'static, App>| {
+        for _ in 0..14 {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            h.run_steps(1);
+        }
+    };
+    turn(&mut h);
+    h.get_by_label("Ajouter un repère").click();
+    turn(&mut h);
+    let r = h.state_mut().ws_call("CreateRecordChapter", serde_json::json!({"chapterName": "Beau but"}));
+    assert_eq!(r.code, crate::ws_server::status::SUCCESS);
+    turn(&mut h);
+    let r = h.state_mut().ws_call("TriggerHotkeyByName", serde_json::json!({"hotkeyName": "ObsRs.Marker2"}));
+    assert_eq!(r.code, crate::ws_server::status::SUCCESS);
+    turn(&mut h);
+    h.get_by_label("Arrêter l'enregistrement").click();
+    h.run_steps(1);
+    assert!(h.state().rec_ui.error.is_none(), "{:?}", h.state().rec_ui.error);
+    let year = chrono::Local::now().format("%Y").to_string();
+    let file = rec.join(format!("essai {year}.mp4"));
+    let marks = crate::markers::read(&file);
+    let names: Vec<&str> = marks.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["Sans nom 1", "Beau but", "Drôle"]);
+    assert!(marks[0].at > 0.1 && marks[0].at < marks[1].at && marks[1].at < marks[2].at, "{marks:?}");
+    let bytes = std::fs::read(&file).unwrap();
+    assert!(bytes.windows(8).any(|w| w == b"Beau but"));
+    assert!(bytes.windows(4).any(|w| w == b"chpl"));
+    h.get_by_role_and_label(Role::Button, "Enregistrements").click();
+    h.run_steps(3);
+    h.get_by_label(&format!("Repères : essai {year}.mp4")).click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Beau but").is_some());
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label_contains("Exporter pour DaVinci Resolve");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Requêtes d'obs-websocket de `ws_requests/more.rs`.
+#[test]
+fn requetes_websocket_suite() {
+    use crate::ws_server::status;
+    use serde_json::{Value, json};
+    let dir = fixture();
+    let rec = profil_d_enregistrement(&dir, "mkv");
+    let mut h = harness(&dir);
+    h.state_mut().video = crate::video::Video::new(None);
+    h.run_steps(2);
+    let ask = |h: &mut Harness<'static, App>, kind: &str, data: Value| {
+        let r = h.state_mut().ws_call(kind, data);
+        (r.code, r.data.unwrap_or(Value::Null))
+    };
+    // Toutes les requêtes annoncées ont une réponse.
+    for k in crate::ws_requests::REQUESTS.iter().filter(|k| k.starts_with("Get")) {
+        let (code, _) = ask(&mut h, k, json!({}));
+        assert_ne!(code, status::UNKNOWN_REQUEST_TYPE, "{k}");
+    }
+    let (_, d) = ask(&mut h, "GetHotkeyList", json!({}));
+    let l = d["hotkeys"].as_array().unwrap();
+    assert!(l.contains(&json!("OBSBasic.StartStreaming")) && l.contains(&json!("OBSBasic.AddChapterMarker")));
+    let (code, _) = ask(&mut h, "TriggerHotkeyByName", json!({"hotkeyName": "Rien"}));
+    assert_eq!(code, status::RESOURCE_NOT_FOUND);
+    let (code, _) = ask(&mut h, "TriggerHotkeyByKeySequence", json!({}));
+    assert_eq!(code, status::CANNOT_ACT);
+    let (code, _) = ask(&mut h, "TriggerHotkeyByKeySequence", json!({"keyId": "OBS_KEY_F9"}));
+    assert_eq!(code, status::SUCCESS);
+
+    // Profil.
+    let p = json!({"parameterCategory": "Output", "parameterName": "Mode"});
+    let (_, d) = ask(&mut h, "GetProfileParameter", p);
+    assert_eq!(d, json!({"parameterValue": "Simple", "defaultParameterValue": "Simple"}));
+    let set = |v: Value| json!({"parameterCategory": "Essai", "parameterName": "Cle", "parameterValue": v});
+    assert_eq!(ask(&mut h, "SetProfileParameter", set(json!("ok"))).0, status::SUCCESS);
+    let (_, d) = ask(&mut h, "GetProfileParameter", set(Value::Null));
+    assert_eq!(d, json!({"parameterValue": "ok", "defaultParameterValue": null}));
+    assert_eq!(ask(&mut h, "SetProfileParameter", set(json!(3))).0, status::INVALID_REQUEST_FIELD_TYPE);
+    assert_eq!(ask(&mut h, "SetProfileParameter", set(Value::Null)).0, status::SUCCESS);
+    assert_eq!(ask(&mut h, "SetProfileParameter", set(Value::Null)).0, status::RESOURCE_NOT_FOUND);
+    // Un jeton de compte n'est jamais donné.
+    let secret = json!({"parameterCategory": "Twitch", "parameterName": "Token", "parameterValue": "secret"});
+    ask(&mut h, "SetProfileParameter", secret.clone());
+    assert_eq!(ask(&mut h, "GetProfileParameter", secret).1["parameterValue"], Value::Null);
+    assert_eq!(ask(&mut h, "SetVideoSettings", json!({})).0, status::MISSING_REQUEST_FIELD);
+    let v = json!({"outputWidth": 192, "outputHeight": 108, "fpsNumerator": 60, "fpsDenominator": 1});
+    assert_eq!(ask(&mut h, "SetVideoSettings", v).0, status::SUCCESS);
+    let (_, d) = ask(&mut h, "GetVideoSettings", json!({}));
+    assert_eq!((&d["outputWidth"], &d["fpsNumerator"], &d["baseWidth"]), (&json!(192), &json!(60), &json!(320)));
+    let other = dir.join("autre").to_string_lossy().replace('\\', "/");
+    ask(&mut h, "SetRecordDirectory", json!({"recordDirectory": other}));
+    assert_eq!(ask(&mut h, "GetRecordDirectory", json!({})).1["recordDirectory"], json!(other));
+    let (_, d) = ask(&mut h, "GetCanvasList", json!({}));
+    assert_eq!(d["canvases"][0]["canvasName"], "Main");
+    assert_eq!(d["canvases"][0]["canvasFlags"]["MAIN"], true);
+    assert_eq!(d["canvases"][0]["canvasVideoSettings"]["outputWidth"], 192);
+    let s = json!({"streamServiceType": "rtmp_custom", "streamServiceSettings": {"server": "rtmp://localhost/live"}});
+    assert_eq!(ask(&mut h, "SetStreamServiceSettings", s).0, status::SUCCESS);
+    let (_, d) = ask(&mut h, "GetStreamServiceSettings", json!({}));
+    assert_eq!(d["streamServiceType"], "rtmp_custom");
+    assert_eq!(d["streamServiceSettings"]["server"], "rtmp://localhost/live");
+    let bad = json!({"streamServiceType": "inconnu", "streamServiceSettings": {"a": 1}});
+    assert_eq!(ask(&mut h, "SetStreamServiceSettings", bad).0, status::RESOURCE_CREATION_FAILED);
+
+    // Réglages privés et propriétés.
+    let p = json!({"sourceName": "Fond", "sourceSettings": {"cle": 5}});
+    assert_eq!(ask(&mut h, "SetSourcePrivateSettings", p).0, status::SUCCESS);
+    let (_, d) = ask(&mut h, "GetSourcePrivateSettings", json!({"sourceName": "Fond"}));
+    assert_eq!(d["sourceSettings"]["cle"], 5);
+    let (_, d) = ask(&mut h, "GetSceneItemId", json!({"sceneName": "A", "sourceName": "Fond"}));
+    let id = d["sceneItemId"].clone();
+    let p = json!({"sceneName": "A", "sceneItemId": id, "sceneItemSettings": {"cle": 7}});
+    assert_eq!(ask(&mut h, "SetSceneItemPrivateSettings", p.clone()).0, status::SUCCESS);
+    assert_eq!(ask(&mut h, "GetSceneItemPrivateSettings", p).1["sceneItemSettings"]["cle"], 7);
+    let p = json!({"inputName": "Fond", "propertyName": "color"});
+    assert_eq!(ask(&mut h, "GetInputPropertiesListPropertyItems", p.clone()).0, status::INVALID_RESOURCE_TYPE);
+    assert_eq!(ask(&mut h, "PressInputPropertiesButton", p).0, status::INVALID_RESOURCE_TYPE);
+    let m = json!({"sceneName": "A", "inputName": "Texte WS", "inputKind": "text_gdiplus_v3", "inputSettings": {}});
+    assert_eq!(ask(&mut h, "CreateInput", m).0, status::SUCCESS);
+    let p = json!({"inputName": "Texte WS", "propertyName": "align"});
+    let (code, d) = ask(&mut h, "GetInputPropertiesListPropertyItems", p);
+    assert_eq!((code, d["propertyItems"][0]["itemValue"].clone()), (status::SUCCESS, json!("left")));
+    assert_eq!(ask(&mut h, "OpenInputInteractDialog", json!({"inputName": "Fond"})).0, status::INVALID_RESOURCE_STATE);
+
+    // Sorties.
+    let (_, d) = ask(&mut h, "GetOutputList", json!({}));
+    let names: Vec<&str> = d["outputs"].as_array().unwrap().iter().filter_map(|o| o["outputName"].as_str()).collect();
+    assert!(names.contains(&"simple_stream") && names.contains(&"simple_file_output"), "{names:?}");
+    let o = json!({"outputName": "simple_file_output"});
+    assert_eq!(ask(&mut h, "GetOutputStatus", o.clone()).1["outputActive"], false);
+    assert_eq!(ask(&mut h, "StopOutput", o).0, status::OUTPUT_NOT_RUNNING);
+    assert_eq!(ask(&mut h, "StartOutput", json!({"outputName": "x"})).0, status::RESOURCE_NOT_FOUND);
+    assert_eq!(ask(&mut h, "SendStreamCaption", json!({"captionText": "a"})).0, status::OUTPUT_NOT_RUNNING);
+
+    // Transition.
+    assert_eq!(ask(&mut h, "GetCurrentSceneTransitionCursor", json!({})).1["transitionCursor"], 1.0);
+    assert_eq!(ask(&mut h, "SetTBarPosition", json!({"position": 0.5})).0, status::STUDIO_MODE_NOT_ACTIVE);
+    if h.state().video.is_none() {
+        eprintln!("pas de GPU : captures sautées");
+        return;
+    }
+    h.state_mut().set_studio(true);
+    h.run_steps(2);
+    h.state_mut().pick_scene("B".into());
+    h.run_steps(1);
+    let p = json!({"position": 0.5, "release": false});
+    assert_eq!(ask(&mut h, "SetTBarPosition", p).0, status::SUCCESS);
+    // La transition rejoint la barre en douceur, comme dans OBS.
+    h.state_mut().video.as_mut().unwrap().rewind(std::time::Duration::from_millis(2000));
+    h.run_steps(1);
+    let t = ask(&mut h, "GetCurrentSceneTransitionCursor", json!({})).1["transitionCursor"].as_f64().unwrap();
+    assert!((t - 0.5).abs() < 0.01, "{t}");
+    ask(&mut h, "SetTBarPosition", json!({"position": 0.0}));
+
+    // Captures d'image.
+    let p = json!({"sourceName": "A", "imageFormat": "png", "imageWidth": 64});
+    let (code, d) = ask(&mut h, "GetSourceScreenshot", p);
+    assert_eq!(code, status::SUCCESS);
+    let b64 = d["imageData"].as_str().unwrap().strip_prefix("data:image/png;base64,").unwrap();
+    use base64::Engine as _;
+    let png = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+    let img = image::load_from_memory(&png).unwrap().to_rgba8();
+    assert_eq!(img.width(), 64);
+    let c = img.get_pixel(32, img.height() / 2);
+    assert!(c.0[..3].iter().all(|v| v.abs_diff(0xD1) <= 2), "{c:?}");
+    let to = rec.join("vue.jpg");
+    let p = json!({"sourceName": "A", "imageFormat": "jpg", "imageFilePath": to.to_string_lossy()});
+    assert_eq!(ask(&mut h, "SaveSourceScreenshot", p).0, status::SUCCESS);
+    assert!(image::open(&to).is_ok());
+    let p = json!({"sourceName": "A", "imageFormat": "psd"});
+    assert_eq!(ask(&mut h, "GetSourceScreenshot", p).0, status::INVALID_REQUEST_FIELD);
+    let _ = std::fs::remove_dir_all(&dir);
 }

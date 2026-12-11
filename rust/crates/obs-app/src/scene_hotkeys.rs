@@ -53,6 +53,8 @@ pub(crate) enum Action {
     Pause(bool),
     /// `obs_frontend_recording_split_file`.
     SplitFile,
+    /// `obs_frontend_recording_add_chapter`, ou le repère nommé de ce rang.
+    Marker(Option<usize>),
     /// `StartReplayBuffer` / `StopReplayBuffer`.
     Replay(bool),
     /// `ReplayBufferSave`.
@@ -848,6 +850,14 @@ const FORCE_STOP: &str = "OBSBasic.ForceStopStreaming";
 const REC: [&str; 2] = ["OBSBasic.StartRecording", "OBSBasic.StopRecording"];
 const PAUSE: [&str; 2] = ["OBSBasic.PauseRecording", "OBSBasic.UnpauseRecording"];
 const SPLIT: &str = "OBSBasic.SplitFile";
+const CHAPTER: &str = "OBSBasic.AddChapterMarker";
+/// Repères nommés, propres à ce logiciel.
+const MARKERS: [(&str, &str); 4] = [
+    ("ObsRs.Marker1", "Ajouter le repère 1"),
+    ("ObsRs.Marker2", "Ajouter le repère 2"),
+    ("ObsRs.Marker3", "Ajouter le repère 3"),
+    ("ObsRs.Marker4", "Ajouter le repère 4"),
+];
 const REPLAY: [&str; 2] = ["OBSBasic.StartReplayBuffer", "OBSBasic.StopReplayBuffer"];
 const SAVE_REPLAY: &str = "OBSBasic.SaveReplayBuffer";
 const VCAM: [&str; 2] = ["OBSBasic.StartVirtualCam", "OBSBasic.StopVirtualCam"];
@@ -881,6 +891,8 @@ pub(crate) struct FrontendHotkeys {
     record: PairId,
     pause: PairId,
     split: HotkeyId,
+    /// « Ajouter un marqueur de chapitre », puis les quatre repères nommés.
+    markers: [HotkeyId; 5],
     replay: PairId,
     save_replay: HotkeyId,
     /// Tampon de relecture actif, vu par le fil des raccourcis.
@@ -973,6 +985,20 @@ impl FrontendHotkeys {
         if let Some(a) = ini_bindings(ini, SPLIT) {
             hk.load(split, &a);
         }
+        let markers = std::array::from_fn(|i| {
+            let (name, text) =
+                if i == 0 { (CHAPTER, "Ajouter un marqueur de chapitre à l'enregistrement") } else { MARKERS[i - 1] };
+            let q = queue.clone();
+            let id = hk.register_frontend(name, text, move |_, _, pressed| {
+                if pressed {
+                    push(&q, Action::Marker(i.checked_sub(1)));
+                }
+            });
+            if let Some(a) = ini_bindings(ini, name) {
+                hk.load(id, &a);
+            }
+            id
+        });
         let replay_state = Arc::new(AtomicBool::new(false));
         let on_replay = |want: bool| -> PairFn {
             let (q, st) = (queue.clone(), replay_state.clone());
@@ -1093,6 +1119,7 @@ impl FrontendHotkeys {
             record,
             pause,
             split,
+            markers,
             replay,
             save_replay,
             replay_state,
@@ -1159,6 +1186,7 @@ impl FrontendHotkeys {
             ids.extend(self.hotkeys.pair(p).map(|p| p.id.to_vec()).unwrap_or_default());
         }
         ids.push(self.split);
+        ids.extend(self.markers);
         ids.extend(self.hotkeys.pair(self.replay).map(|p| p.id.to_vec()).unwrap_or_default());
         ids.push(self.save_replay);
         if let Some(v) = self.vcam {
@@ -1204,6 +1232,9 @@ impl Drop for FrontendHotkeys {
         self.hotkeys.unregister_pair(self.record);
         self.hotkeys.unregister_pair(self.pause);
         self.hotkeys.unregister(self.split);
+        for id in self.markers {
+            self.hotkeys.unregister(id);
+        }
         self.hotkeys.unregister_pair(self.replay);
         self.hotkeys.unregister(self.save_replay);
         if let Some(v) = self.vcam {
@@ -1305,6 +1336,11 @@ OBSBasic.Transition={\"bindings\":[{\"key\":\"OBS_KEY_F6\"}]}
                 "Mettre en pause l'enregistrement",
                 "Reprendre l'enregistrement",
                 "Fractionner le fichier cible",
+                "Ajouter un marqueur de chapitre à l'enregistrement",
+                "Ajouter le repère 1",
+                "Ajouter le repère 2",
+                "Ajouter le repère 3",
+                "Ajouter le repère 4",
                 "Démarrer le tampon de relecture",
                 "Arrêter le tampon de relecture",
                 "Sauvegarder la relecture",
@@ -1338,12 +1374,12 @@ OBSBasic.Transition={\"bindings\":[{\"key\":\"OBS_KEY_F6\"}]}
         assert_eq!(got, [Action::Studio(true), Action::Transition, Action::Studio(false)]);
         // Écriture : nouveau nom, JSON compact, ancien nom retiré.
         // Après diffusion (2), arrêt immédiat (1), enregistrement (2), pause
-        // (2), fractionnement (1) et tampon de relecture (3) : le mode
-        // studio (11, 12) puis la transition (13).
-        let id = f.ids()[13];
+        // (2), fractionnement (1), repères (5) et tampon de relecture (3) :
+        // le mode studio (16, 17) puis la transition (18).
+        let id = f.ids()[18];
         hk.load_bindings(id, &[KeyCombination::new(0, Key::F7)]);
         let mut out = ini.clone();
-        f.save(&mut out, &[f.ids()[11], id]);
+        f.save(&mut out, &[f.ids()[16], id]);
         assert_eq!(out.get_string("Hotkeys", "OBSBasic.Transition"), Some(r#"{"bindings":[{"key":"OBS_KEY_F7"}]}"#));
         assert_eq!(
             out.get_string("Hotkeys", "OBSBasic.EnablePreviewProgram"),

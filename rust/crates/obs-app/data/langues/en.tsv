@@ -1625,3 +1625,25 @@ Une vidéo porte déjà ce nom.	A video already has this name.
 Cette vidéo est utilisée par un autre programme.	This video is being used by another program.
 Thème {}	Theme {}
 Celle du thème	Theme color
+Ajouter un repère (clic droit : repères nommés)	Add a marker (right-click: named markers)
+Ajouter un repère	Add a marker
+0:00 Début	0:00 Start
+Drôle	Funny
+À couper	To cut
+Repère {}	Marker {}
+Repère « {} » ajouté à {}	Marker “{}” added at {}
+Repère ajouté à {}	Marker added at {}
+Repères : {}	Markers: {}
+Repères	Markers
+Chapitres copiés : collez-les dans la description de la vidéo YouTube.	Chapters copied: paste them into the YouTube video description.
+Marqueurs non écrits : {}	Markers not written: {}
+Repères à raccourci	Hotkey markers
+Pendant un enregistrement, une touche marque l'instant (Paramètres > Raccourcis).	While recording, a key marks the moment (Settings > Hotkeys).
+Nom du repère {}	Name of marker {}
+Copier les chapitres YouTube	Copy YouTube chapters
+Exporter pour DaVinci Resolve	Export for DaVinci Resolve
+Ajouter le repère 1	Add marker 1
+Ajouter le repère 2	Add marker 2
+Ajouter le repère 3	Add marker 3
+Ajouter le repère 4	Add marker 4
+Ajouter un marqueur de chapitre à l'enregistrement	Add a chapter marker to the recording

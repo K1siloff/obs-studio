@@ -721,6 +721,8 @@ enum Msg {
     Video(Arc<Vec<u8>>, u32, u32, i64),
     Audio(Vec<Vec<Vec<f32>>>, i64),
     Split,
+    /// Repère à la prochaine image (nom, ou aucun).
+    Chapter(Option<String>),
     Stop,
 }
 
@@ -916,6 +918,11 @@ impl Recording {
         let _ = self.tx.send(Msg::Split);
     }
 
+    /// Repère (`add_chapter` de la sortie MP4 hybride d'OBS).
+    pub fn chapter(&self, name: Option<&str>) {
+        let _ = self.tx.send(Msg::Chapter(name.map(str::to_owned)));
+    }
+
     /// Erreur survenue pendant l'écriture.
     pub fn error(&self) -> Option<String> {
         self.stats.error.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -968,6 +975,9 @@ fn write_loop(writer: Writer, rx: Receiver<Msg>, stats: &Stats, plan: &RecPlan, 
     let mut piece_start = started;
     let mut want_split = false;
     let fps = plan.canvas.fps;
+    // Repères demandés, puis ceux du morceau en cours (secondes, nom).
+    let mut asked: Vec<Option<String>> = Vec::new();
+    let mut marks: Vec<crate::markers::Mark> = Vec::new();
     while let Ok(msg) = rx.recv() {
         let Some(w) = writer.as_mut() else {
             if matches!(msg, Msg::Stop) {
@@ -990,7 +1000,7 @@ fn write_loop(writer: Writer, rx: Receiver<Msg>, stats: &Stats, plan: &RecPlan, 
                     };
                 if split_now && plan.naming.is_some() && v0.is_some() {
                     want_split = false;
-                    match reopen(writer.take(), &url, plan, bin, stats) {
+                    match reopen(writer.take(), &url, plan, bin, stats, &std::mem::take(&mut marks)) {
                         Ok((nw, next)) => {
                             writer = Some(nw);
                             url = next;
@@ -1006,6 +1016,13 @@ fn write_loop(writer: Writer, rx: Receiver<Msg>, stats: &Stats, plan: &RecPlan, 
                 }
                 let w = writer.as_mut().expect("sortie ouverte");
                 let base = *v0.get_or_insert(pts);
+                for name in asked.drain(..) {
+                    let at = (pts - base) as f64 * f64::from(fps.1) / f64::from(fps.0.max(1));
+                    // Nom d'OBS quand il n'y en a pas (« Sans nom 1 »).
+                    let name = name.unwrap_or_else(|| format!("Sans nom {}", marks.len() + 1));
+                    log::info!("Adding chapter \"{name}\" at {at:.3} s");
+                    marks.push(crate::markers::Mark { at, name });
+                }
                 let r = w.video(&img, wd, ht, pts - base);
                 stats.frames.fetch_add(1, Ordering::Relaxed);
                 r
@@ -1031,6 +1048,10 @@ fn write_loop(writer: Writer, rx: Receiver<Msg>, stats: &Stats, plan: &RecPlan, 
                 want_split = true;
                 Ok(())
             }
+            Msg::Chapter(name) => {
+                asked.push(name);
+                Ok(())
+            }
             Msg::Stop => break,
         };
         if let Some(w) = writer.as_ref() {
@@ -1039,35 +1060,44 @@ fn write_loop(writer: Writer, rx: Receiver<Msg>, stats: &Stats, plan: &RecPlan, 
         if let Err(e) = res {
             set_error(stats, e);
             if let Some(w) = writer.take() {
-                let _ = close(w, &url, plan, bin);
+                let _ = close(w, &url, plan, bin, &marks);
             }
         }
     }
     if let Some(w) = writer.take()
-        && let Err(e) = close(w, &url, plan, bin)
+        && let Err(e) = close(w, &url, plan, bin, &marks)
     {
         set_error(stats, e);
     }
 }
 
 /// Ferme un fichier ; un hybride est ensuite réécrit sans fragments, à
-/// la place du fichier fragmenté (gardé si la réécriture échoue).
-fn close(w: Writer, url: &str, plan: &RecPlan, bin: &Path) -> Result<(), String> {
+/// la place du fichier fragmenté (gardé si la réécriture échoue). Les
+/// repères sont écrits à côté de la vidéo, et en chapitres dans un hybride.
+fn close(w: Writer, url: &str, plan: &RecPlan, bin: &Path, marks: &[crate::markers::Mark]) -> Result<(), String> {
     w.finish()?;
+    if !marks.is_empty()
+        && let Err(e) = crate::markers::write(Path::new(url), marks)
+    {
+        log::warn!("Repères de l'enregistrement : {e}");
+    }
     if plan.hybrid {
-        finalize_hybrid(bin, url);
+        finalize_hybrid(bin, url, marks);
     }
     Ok(())
 }
 
 /// Réécrit un MP4 / MOV fragmenté en fichier ordinaire (index complet en
 /// fin de fichier), comme le multiplexeur hybride d'OBS à l'arrêt.
-fn finalize_hybrid(bin: &Path, url: &str) -> bool {
+fn finalize_hybrid(bin: &Path, url: &str, marks: &[crate::markers::Mark]) -> bool {
     let p = Path::new(url);
     let (Some(stem), Some(ext)) = (p.file_stem(), p.extension()) else { return false };
     let tmp = p.with_file_name(format!("{}.finalisation.{}", stem.to_string_lossy(), ext.to_string_lossy()));
     let tmp_s = tmp.to_string_lossy().into_owned();
-    if obs_platform::remux::remux(bin, url, &tmp_s, &mut |_| true) && std::fs::rename(&tmp, p).is_ok() {
+    let chapters = crate::markers::chapters(marks);
+    if obs_platform::remux::remux_with_chapters(bin, url, &tmp_s, &chapters, &mut |_| true)
+        && std::fs::rename(&tmp, p).is_ok()
+    {
         return true;
     }
     let _ = std::fs::remove_file(&tmp);
@@ -1081,10 +1111,11 @@ fn reopen(
     plan: &RecPlan,
     bin: &Path,
     stats: &Stats,
+    marks: &[crate::markers::Mark],
 ) -> Result<(Writer, String), String> {
     if let Some(w) = old {
         stats.closed_bytes.fetch_add(w.bytes(), Ordering::Relaxed);
-        close(w, old_url, plan, bin)?;
+        close(w, old_url, plan, bin, marks)?;
     }
     let (path, container, no_space, overwrite, format) = plan.naming.clone().expect("noms");
     let url = crate::rec_names::output_filename(&path, &container, no_space, overwrite, &format, &plan.canvas.names())
@@ -1226,10 +1257,21 @@ mod tests {
         w.finish().unwrap();
         let has_moof = |p: &str| std::fs::read(p).unwrap().windows(4).any(|b| b == b"moof");
         assert!(has_moof(&url));
-        assert!(finalize_hybrid(&bin, &url));
+        // Un repère à 0,5 s : deux chapitres, avec celui du début.
+        let mark = crate::markers::Mark { at: 0.5, name: "Beau but".into() };
+        assert!(finalize_hybrid(&bin, &url, &[mark]));
         assert!(!has_moof(&url));
+        let holds = |p: &str, w: &[u8]| std::fs::read(p).unwrap().windows(w.len()).any(|b| b == w);
+        assert!(holds(&url, b"Beau but") && holds(&url, "Démarrer".as_bytes()) && holds(&url, b"chpl"));
         let (_, streams) = obs_platform::encode::probe(&bin, &url).unwrap();
+        assert_eq!(streams[0], ("h264".to_owned(), 20));
+        // Convertir un fichier à chapitres les garde.
+        let mkv = dir.join("essai.mkv").to_string_lossy().into_owned();
+        assert!(obs_platform::remux::remux(&bin, &url, &mkv, &mut |_| true));
+        assert!(holds(&mkv, b"Beau but"));
+        let (_, streams) = obs_platform::encode::probe(&bin, &mkv).unwrap();
         assert_eq!(streams, vec![("h264".to_owned(), 20)]);
+        std::fs::remove_file(&mkv).unwrap();
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }

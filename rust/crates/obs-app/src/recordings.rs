@@ -4,6 +4,7 @@
 //! Moments forts ou à la corbeille.
 
 use crate::App;
+use crate::markers::{self, Mark};
 use crate::pages::page_title;
 use crate::theme::*;
 use eframe::egui::{self, Align, Color32, Layout, RichText, Stroke, Vec2};
@@ -105,6 +106,10 @@ pub(crate) struct Recordings {
     /// Vidéo à mettre à la corbeille, après la question.
     trash: Option<PathBuf>,
     error: Option<String>,
+    /// Repères des vidéos qui en ont.
+    marks: HashMap<PathBuf, Vec<Mark>>,
+    /// Vidéo dont les repères sont montrés.
+    shown_marks: Option<PathBuf>,
 }
 
 enum Act {
@@ -114,6 +119,12 @@ enum Act {
     Remux(PathBuf),
     Rename(PathBuf),
     Trash(PathBuf),
+    /// Montre ou cache les repères.
+    Marks(PathBuf),
+    /// Chapitres pour YouTube, dans le presse-papiers.
+    YouTube(PathBuf),
+    /// Marqueurs pour DaVinci Resolve, dans un fichier.
+    Edl(PathBuf),
 }
 
 impl Recordings {
@@ -129,6 +140,12 @@ impl Recordings {
         self.dir = Some(dir.to_owned());
         self.entries = list(dir);
         self.infos.retain(|p, _| self.entries.iter().any(|e| &e.path == p));
+        self.marks = self
+            .entries
+            .iter()
+            .map(|e| (e.path.clone(), markers::read(&e.path)))
+            .filter(|(_, m)| !m.is_empty())
+            .collect();
     }
 
     /// Lit une vidéo à la fois : sa durée et une image du début.
@@ -191,6 +208,7 @@ impl App {
         self.recordings.read_next(&ctx, crate::replay::bin_dir().as_deref());
         let mut act = None;
         let mut renamed = None;
+        let names = &mut self.markers;
         let r = &mut self.recordings;
         page_title(ui, "Enregistrements", "Toutes vos vidéos, à portée de clic.");
         ui.horizontal(|ui| {
@@ -202,6 +220,7 @@ impl App {
             if ui.button(format!("{}  Ouvrir le dossier", icon::FOLDER_OPEN)).clicked() {
                 crate::help::open_folder(&dir);
             }
+            names_menu(ui, names);
             let total: u64 = r.entries.iter().map(|e| e.bytes).sum();
             let n = r.entries.len();
             let s = if n > 1 { "s" } else { "" };
@@ -229,6 +248,8 @@ impl App {
         egui::ScrollArea::vertical().id_salt("enregistrements").auto_shrink(false).show(ui, |ui| {
             for e in &shown {
                 let info = r.infos.get(&e.path).and_then(Option::as_ref);
+                let marks = r.marks.get(&e.path).map_or(&[][..], Vec::as_slice);
+                let open = r.shown_marks.as_ref() == Some(&e.path);
                 let editing = r.renaming.as_ref().is_some_and(|(p, _)| *p == e.path);
                 let id = egui::Id::unique("enregistrement").with(&e.path);
                 let before = ui.ctx().read_response(id).is_some_and(|r| r.contains_pointer());
@@ -334,8 +355,21 @@ impl App {
                                 }
                                 b(ui, icon::FILM_STRIP, "Envoyer aux Moments forts", Act::Clip);
                                 b(ui, icon::FOLDER_OPEN, "Montrer dans le dossier", Act::Show);
+                                if !marks.is_empty() {
+                                    let label = format!("{}  {}", icon::BOOKMARKS, marks.len());
+                                    let r = ui.add(egui::Button::selectable(open, label).min_size(Vec2::splat(32.0)));
+                                    r.widget_info(|| {
+                                        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Repères : {name}"))
+                                    });
+                                    if r.on_hover_text("Repères").clicked() {
+                                        act = Some(Act::Marks(e.path.clone()));
+                                    }
+                                }
                             });
                         });
+                        if open && let Some(a) = marks_list(ui, marks, &e.path) {
+                            act = Some(a);
+                        }
                     });
                 ui.interact(frame.response.rect, id, egui::Sense::hover());
                 ui.add_space(8.0);
@@ -349,12 +383,12 @@ impl App {
             }
         }
         if let Some(a) = act {
-            self.recordings_act(a);
+            self.recordings_act(&ctx, a);
         }
         self.recordings_question(&ctx);
     }
 
-    fn recordings_act(&mut self, a: Act) {
+    fn recordings_act(&mut self, ctx: &egui::Context, a: Act) {
         self.recordings.error = None;
         match a {
             Act::Play(p) => {
@@ -371,6 +405,26 @@ impl App {
                 self.recordings.renaming = Some((p, stem));
             }
             Act::Trash(p) => self.recordings.trash = Some(p),
+            Act::Marks(p) => {
+                let r = &mut self.recordings;
+                r.shown_marks = (r.shown_marks.as_ref() != Some(&p)).then_some(p);
+            }
+            Act::YouTube(p) => {
+                let text = markers::youtube(self.recordings.marks.get(&p).map_or(&[][..], Vec::as_slice));
+                ctx.copy_text(text);
+                self.notify("Chapitres copiés : collez-les dans la description de la vidéo YouTube.");
+            }
+            Act::Edl(p) => {
+                let (n, d) = self.profile.as_ref().map_or((30, 1), |p| p.fps_frac);
+                let title = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                let marks = self.recordings.marks.get(&p).map_or(&[][..], Vec::as_slice);
+                let text = markers::edl(marks, f64::from(n) / f64::from(d.max(1)), &title);
+                let to = p.with_extension("edl");
+                match std::fs::write(&to, text) {
+                    Ok(()) => crate::help::show_file(&to),
+                    Err(e) => self.recordings.error = Some(format!("Marqueurs non écrits : {e}")),
+                }
+            }
         }
     }
 
@@ -413,6 +467,8 @@ impl App {
             if yes {
                 if let Err(e) = obs_platform::system::move_to_trash(&path) {
                     self.recordings.error = Some(e);
+                } else if markers::sidecar(&path).is_file() {
+                    let _ = obs_platform::system::move_to_trash(&markers::sidecar(&path));
                 }
                 self.recordings.refresh();
             }
@@ -433,7 +489,72 @@ fn rename(path: &Path, name: &str) -> Result<(), String> {
     if to.exists() {
         return Err("Une vidéo porte déjà ce nom.".into());
     }
-    std::fs::rename(path, to).map_err(|_| "Cette vidéo est utilisée par un autre programme.".to_owned())
+    std::fs::rename(path, &to).map_err(|_| "Cette vidéo est utilisée par un autre programme.".to_owned())?;
+    // Les repères suivent leur vidéo.
+    let _ = std::fs::rename(markers::sidecar(path), markers::sidecar(&to));
+    Ok(())
+}
+
+/// Bouton « Repères » : les noms des quatre repères à raccourci.
+fn names_menu(ui: &mut egui::Ui, m: &mut markers::Markers) {
+    use egui::containers::menu::{MenuButton, MenuConfig};
+    // Ses champs se remplissent : un clic dedans ne le ferme pas.
+    let config = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    MenuButton::new(format!("{}  Repères", icon::BOOKMARKS)).config(config).ui(ui, |ui| {
+        ui.set_min_width(280.0);
+        ui.label(RichText::new("Repères à raccourci").font(medium(14.0)).color(TITLE()));
+        ui.add(
+            egui::Label::new(
+                RichText::new("Pendant un enregistrement, une touche marque l'instant (Paramètres > Raccourcis).")
+                    .small()
+                    .color(ICON()),
+            )
+            .wrap(),
+        );
+        ui.add_space(4.0);
+        let mut changed = false;
+        for (i, n) in m.names.iter_mut().enumerate() {
+            let f = ui.add(egui::TextEdit::singleline(n).desired_width(f32::INFINITY));
+            f.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("Nom du repère {}", i + 1))
+            });
+            changed |= f.changed();
+        }
+        if changed {
+            m.save();
+        }
+    });
+}
+
+/// Les repères d'une vidéo, sous sa ligne.
+fn marks_list(ui: &mut egui::Ui, marks: &[Mark], path: &Path) -> Option<Act> {
+    let mut act = None;
+    ui.add_space(6.0);
+    ui.separator();
+    for m in marks {
+        ui.horizontal(|ui| {
+            let (time, _) = ui.allocate_exact_size(Vec2::new(64.0, 18.0), egui::Sense::hover());
+            ui.painter().text(
+                time.right_center(),
+                egui::Align2::RIGHT_CENTER,
+                markers::clock(m.at),
+                egui::FontId::monospace(13.0),
+                ACCENT(),
+            );
+            ui.add_space(6.0);
+            ui.label(egui::translate::untranslated(|| RichText::new(&m.name).color(PARAGRAPH())));
+        });
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if ui.button(format!("{}  Copier les chapitres YouTube", icon::COPY)).clicked() {
+            act = Some(Act::YouTube(path.to_owned()));
+        }
+        if ui.button(format!("{}  Exporter pour DaVinci Resolve", icon::EXPORT)).clicked() {
+            act = Some(Act::Edl(path.to_owned()));
+        }
+    });
+    act
 }
 
 #[cfg(test)]

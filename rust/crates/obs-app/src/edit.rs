@@ -962,6 +962,10 @@ impl App {
                     }
                 }
                 crate::scene_hotkeys::Action::SplitFile => self.split_recording(),
+                crate::scene_hotkeys::Action::Marker(i) => {
+                    let name = i.map(|i| self.markers.name(i));
+                    self.add_marker(name.as_deref());
+                }
                 crate::scene_hotkeys::Action::Replay(on) => {
                     if on {
                         self.start_replay()

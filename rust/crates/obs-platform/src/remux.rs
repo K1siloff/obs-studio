@@ -10,14 +10,28 @@ use std::path::Path;
 /// `media_remux_job_create`, `_process` puis `_destroy` : vrai si la
 /// conversion a abouti. `progress` reçoit le pourcentage lu (position dans
 /// le fichier source) et rend faux pour arrêter.
+///
+/// En plus d'OBS, les chapitres du fichier source sont gardés.
 pub fn remux(bin_dir: &Path, input: &str, output: &str, progress: &mut dyn FnMut(f32) -> bool) -> bool {
+    remux_with_chapters(bin_dir, input, output, &[], progress)
+}
+
+/// [`remux`] en écrivant ces chapitres : début en millisecondes, titre
+/// (aucun : ceux du fichier source).
+pub fn remux_with_chapters(
+    bin_dir: &Path,
+    input: &str,
+    output: &str,
+    chapters: &[(i64, String)],
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> bool {
     #[cfg(windows)]
     {
-        imp::remux(bin_dir, input, output, progress)
+        imp::remux(bin_dir, input, output, chapters, progress)
     }
     #[cfg(not(windows))]
     {
-        let _ = (bin_dir, input, output, progress);
+        let _ = (bin_dir, input, output, chapters, progress);
         false
     }
 }
@@ -55,6 +69,16 @@ mod imp {
     const FMT_PB: usize = 32;
     const FMT_NB_STREAMS: usize = 44;
     const FMT_STREAMS: usize = 48;
+    const FMT_NB_CHAPTERS: usize = 72;
+    const FMT_CHAPTERS: usize = 80;
+    const FMT_DURATION: usize = 104;
+    // `struct AVChapter`.
+    const CHAPTER_SIZE: usize = 40;
+    const CH_ID: usize = 0;
+    const CH_TIME_BASE: usize = 8;
+    const CH_START: usize = 16;
+    const CH_END: usize = 24;
+    const CH_METADATA: usize = 32;
     const OFMT_FLAGS: usize = 44;
     const OFMT_CODEC_TAG: usize = 48;
     const ST_CODECPAR: usize = 16;
@@ -71,6 +95,7 @@ mod imp {
     const PKT_POS: usize = 72;
 
     const AVMEDIA_TYPE_AUDIO: c_int = 1;
+    const AVMEDIA_TYPE_DATA: c_int = 2;
     const AV_CODEC_ID_HEVC: c_int = 173;
     const AVFMT_NOFILE: c_int = 1;
     const AVIO_FLAG_WRITE: c_int = 2;
@@ -160,6 +185,8 @@ mod imp {
         av_packet_alloc: avcodec => fn() -> Ptr;
         av_packet_unref: avcodec => fn(Ptr);
         av_packet_free: avcodec => fn(*mut Ptr);
+        av_mallocz: avutil => fn(usize) -> Ptr;
+        av_dict_set: avutil => fn(*mut Ptr, *const c_char, *const c_char, c_int) -> c_int;
         av_dict_copy: avutil => fn(*mut Ptr, Ptr, c_int) -> c_int;
         av_channel_layout_default: avutil => fn(Ptr, c_int);
         av_rescale_q_rnd: avutil => fn(i64, Rational, Rational, c_int) -> i64;
@@ -172,6 +199,8 @@ mod imp {
         in_size: i64,
         ifmt: Ptr,
         ofmt: Ptr,
+        /// Flux de sortie de chaque flux d'entrée (`None` : pas repris).
+        map: Vec<Option<usize>>,
     }
 
     impl Job<'_> {
@@ -222,8 +251,19 @@ mod imp {
                 let oformat = get::<Ptr>(self.ofmt, FMT_OFORMAT);
                 let tags = get::<Ptr>(oformat, OFMT_CODEC_TAG);
                 let hvc1 = mktag(b'h', b'v', b'c', b'1');
+                let chapters = get::<c_uint>(self.ifmt, FMT_NB_CHAPTERS) > 0;
+                let mut out = 0;
                 for i in 0..n {
                     let ist = Self::stream(self.ifmt, i);
+                    // La piste de texte des chapitres d'un MP4 : réécrite à
+                    // partir des chapitres lus.
+                    let kind = get::<c_int>(get::<Ptr>(ist, ST_CODECPAR), PAR_CODEC_TYPE);
+                    if chapters && kind == AVMEDIA_TYPE_DATA {
+                        self.map.push(None);
+                        continue;
+                    }
+                    self.map.push(Some(out));
+                    out += 1;
                     let ost = (a.avformat_new_stream)(self.ofmt, std::ptr::null_mut());
                     if ost.is_null() {
                         return false;
@@ -266,11 +306,55 @@ mod imp {
             true
         }
 
+        /// Chapitres de la sortie : ceux donnés, sinon ceux de l'entrée.
+        fn set_chapters(&mut self, chapters: &[(i64, String)]) {
+            let a = self.api;
+            // SAFETY : champs publics de contextes vivants ; mémoire allouée
+            // par FFmpeg, rendue par `avformat_free_context`.
+            unsafe {
+                if chapters.is_empty() {
+                    // Les chapitres passent d'un contexte à l'autre.
+                    let n = get::<c_uint>(self.ifmt, FMT_NB_CHAPTERS);
+                    let p = get::<Ptr>(self.ifmt, FMT_CHAPTERS);
+                    set::<c_uint>(self.ifmt, FMT_NB_CHAPTERS, 0);
+                    set::<Ptr>(self.ifmt, FMT_CHAPTERS, std::ptr::null_mut());
+                    set::<c_uint>(self.ofmt, FMT_NB_CHAPTERS, n);
+                    set::<Ptr>(self.ofmt, FMT_CHAPTERS, p);
+                    return;
+                }
+                // Durée en microsecondes.
+                let end = get::<i64>(self.ifmt, FMT_DURATION) / 1000;
+                let list = (a.av_mallocz)(size_of::<Ptr>() * chapters.len()).cast::<Ptr>();
+                if list.is_null() {
+                    return;
+                }
+                let mut n = 0;
+                for (i, (start, title)) in chapters.iter().enumerate() {
+                    let (Ok(title), c) = (CString::new(title.replace('\0', "")), (a.av_mallocz)(CHAPTER_SIZE)) else {
+                        break;
+                    };
+                    if c.is_null() {
+                        break;
+                    }
+                    let next = chapters.get(i + 1).map_or(end, |(s, _)| *s);
+                    set::<i64>(c, CH_ID, i as i64);
+                    set::<Rational>(c, CH_TIME_BASE, Rational { num: 1, den: 1000 });
+                    set::<i64>(c, CH_START, *start);
+                    set::<i64>(c, CH_END, next.max(*start + 1));
+                    (a.av_dict_set)(field(c, CH_METADATA).cast(), c"title".as_ptr(), title.as_ptr(), 0);
+                    *list.add(n) = c;
+                    n += 1;
+                }
+                set::<c_uint>(self.ofmt, FMT_NB_CHAPTERS, n as c_uint);
+                set::<Ptr>(self.ofmt, FMT_CHAPTERS, list.cast());
+            }
+        }
+
         /// `process_packets`.
         fn process_packets(&mut self, progress: &mut dyn FnMut(f32) -> bool) -> c_int {
             let a = self.api;
             // SAFETY : paquet alloué par FFmpeg, flux d'entrée et de sortie
-            // de même indice (un flux de sortie par flux d'entrée).
+            // existants (`map`).
             unsafe {
                 let mut pkt = (a.av_packet_alloc)();
                 if pkt.is_null() {
@@ -293,8 +377,13 @@ mod imp {
                         throttle = 0;
                     }
                     let idx = get::<c_int>(pkt, PKT_STREAM_INDEX) as usize;
+                    let Some(to) = self.map.get(idx).copied().flatten() else {
+                        (a.av_packet_unref)(pkt);
+                        continue;
+                    };
                     let itb = get::<Rational>(Self::stream(self.ifmt, idx), ST_TIME_BASE);
-                    let otb = get::<Rational>(Self::stream(self.ofmt, idx), ST_TIME_BASE);
+                    let otb = get::<Rational>(Self::stream(self.ofmt, to), ST_TIME_BASE);
+                    set::<c_int>(pkt, PKT_STREAM_INDEX, to as c_int);
                     let rnd = AV_ROUND_NEAR_INF | AV_ROUND_PASS_MINMAX;
                     set::<i64>(pkt, PKT_PTS, (a.av_rescale_q_rnd)(get::<i64>(pkt, PKT_PTS), itb, otb, rnd));
                     set::<i64>(pkt, PKT_DTS, (a.av_rescale_q_rnd)(get::<i64>(pkt, PKT_DTS), itb, otb, rnd));
@@ -354,7 +443,13 @@ mod imp {
         }
     }
 
-    pub(super) fn remux(dir: &Path, input: &str, output: &str, progress: &mut dyn FnMut(f32) -> bool) -> bool {
+    pub(super) fn remux(
+        dir: &Path,
+        input: &str,
+        output: &str,
+        chapters: &[(i64, String)],
+        progress: &mut dyn FnMut(f32) -> bool,
+    ) -> bool {
         // `media_remux_job_create`.
         if !Path::new(input).exists() || input == output {
             return false;
@@ -362,10 +457,12 @@ mod imp {
         let (Ok(cin), Ok(cout)) = (CString::new(input), CString::new(output)) else { return false };
         let Some(api) = Api::load(dir) else { return false };
         let in_size = std::fs::metadata(input).map_or(0, |m| m.len() as i64);
-        let mut job = Job { api: &api, in_size, ifmt: std::ptr::null_mut(), ofmt: std::ptr::null_mut() };
+        let mut job =
+            Job { api: &api, in_size, ifmt: std::ptr::null_mut(), ofmt: std::ptr::null_mut(), map: Vec::new() };
         if !job.init_input(&cin) || !job.init_output(&cout) {
             return false;
         }
+        job.set_chapters(chapters);
         job.process(progress)
     }
 }

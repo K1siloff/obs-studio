@@ -3013,6 +3013,12 @@ impl Video {
         })
     }
 
+    /// `obs_transition_get_time` de la transition du programme : 1 quand
+    /// aucune n'est en cours.
+    pub fn program_cursor(&self) -> f32 {
+        self.program_next.as_ref().map_or(1.0, |(_, r)| r.time(std::time::Instant::now()))
+    }
+
     /// `obs_transition_start` (mode automatique) vers `to` avec la
     /// transition `how` (type, réglages, durée) ; sans `how`, avec une
     /// coupure, ou au premier passage, `obs_transition_set`. Une transition
