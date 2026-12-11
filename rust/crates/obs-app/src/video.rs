@@ -1375,7 +1375,11 @@ impl Video {
 
     pub fn new(render_state: Option<eframe::egui_wgpu::RenderState>) -> Option<Self> {
         let engine = match &render_state {
-            Some(rs) => Engine::new(rs.device.clone(), rs.queue.clone()),
+            Some(rs) => {
+                let info = rs.adapter.get_info();
+                log::info!("Renderer: {:?} on {} ({:?})", info.backend, info.name, info.device_type);
+                Engine::new(rs.device.clone(), rs.queue.clone())
+            }
             None => Engine::headless()?,
         };
         Some(Self {
@@ -2586,7 +2590,13 @@ impl Video {
     /// carte de rendu, sans relecture (DX12 seulement).
     pub fn share_with_encoders(&mut self) {
         #[cfg(windows)]
-        obs_platform::encode::set_gpu_device(self.engine.shared_device());
+        {
+            let dev = self.engine.shared_device();
+            if dev.is_some() {
+                log::info!("NVENC: frames passed on the GPU (shared D3D11 device, no readback)");
+            }
+            obs_platform::encode::set_gpu_device(dev);
+        }
     }
 
     /// `obs_render_main_texture` : la vue principale, canal 0 (le
