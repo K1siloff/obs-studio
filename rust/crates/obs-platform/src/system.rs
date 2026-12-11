@@ -253,12 +253,13 @@ pub fn adopt_window(title: &str, owner: isize) -> isize {
 
 /// Fenêtre posée au-dessus des autres, translucide (`alpha` de 0 à 255),
 /// que les clics traversent (`through`) et qu'on peut cacher des captures
-/// d'écran (`hidden`).
+/// d'écran (`hidden`). Vrai si elle est bien au premier plan.
 pub fn float_window(hwnd: isize, alpha: u8, through: bool, hidden: bool) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, WDA_EXCLUDEFROMCAPTURE,
-        WDA_NONE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+        GWL_EXSTYLE, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
+        WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_EX_TRANSPARENT,
     };
     let h = hwnd as _;
     // SAFETY : fenêtre de ce programme ; une fenêtre disparue est refusée.
@@ -272,7 +273,17 @@ pub fn float_window(hwnd: isize, alpha: u8, through: bool, hidden: bool) -> bool
         SetWindowLongPtrW(h, GWL_EXSTYLE, ex as isize);
         SetLayeredWindowAttributes(h, 0, alpha, LWA_ALPHA);
         SetWindowDisplayAffinity(h, if hidden { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE });
-        SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) != 0
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        let top = || GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0;
+        SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, flags);
+        if !top() {
+            // Après une boîte modale d'un autre fil (pages de propriétés
+            // d'un filtre), Windows répond « réussi » sans rien changer ;
+            // un passage par le plan normal débloque le premier plan.
+            SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+            SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, flags);
+        }
+        top()
     }
 }
 
@@ -570,6 +581,9 @@ mod tests {
             )
         };
         assert!(!h.is_null());
+        // Affichée sans prendre la main, comme la fenêtre d'affichage en jeu.
+        // SAFETY : fenêtre créée ci-dessus.
+        unsafe { ShowWindow(h, SW_SHOWNOACTIVATE) };
         assert!(float_window(h as isize, 191, true, true), "{}", std::io::Error::last_os_error());
         let (mut key, mut alpha, mut flags, mut affinity) = (0, 0u8, 0, 0);
         // SAFETY : fenêtre créée ci-dessus.

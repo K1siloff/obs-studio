@@ -71,8 +71,12 @@ workspace = true
 winresource = "0.1"
 
 [dev-dependencies]
+# Récepteur WHIP des essais : pile WebRTC complète (ICE, DTLS, SRTP).
+async-trait = "0.1.92"
 egui_kittest = { version = "0.38", features = ["eframe", "wgpu"] }
 # Polices du système en repli, comme eframe dans l'application (CJK…).
 egui_system_font_provider = { version = "0.38", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+webrtc = "0.21"
 # Vraies fenêtres ouvertes depuis un test.
 winit = "0.30"

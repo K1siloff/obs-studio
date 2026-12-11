@@ -28,6 +28,7 @@ pub mod tts;
 pub mod vcam;
 pub mod vst;
 pub mod wgc;
+pub mod whip;
 pub mod wincap;
 pub mod yuv;
 

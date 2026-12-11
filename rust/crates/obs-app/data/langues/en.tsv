@@ -1791,3 +1791,14 @@ Nouvelle clé	New key
 Déconnecte tous les téléphones	Disconnects every phone
 Scannez ce code avec l'appareil photo du téléphone, connecté au même Wi-Fi. Si Windows le demande, autorisez l'accès au réseau privé. Ne le montrez pas en direct : il donne la main sur le logiciel.	Scan this code with the phone's camera, on the same Wi-Fi. If Windows asks, allow access on private networks. Never show it on stream: it gives control of the software.
 Montrer le code à scanner	Show the code to scan
+Codec vidéo non pris en charge : {}	Unsupported video codec: {}
+Échec de la connexion : {}	Connection failed: {}
+Le serveur WHIP a répondu {} au lieu de 201.	The WHIP server answered {} instead of 201.
+Réponse du serveur WHIP illisible : {}	Unreadable WHIP server response: {}
+Le serveur WHIP n'a pas envoyé de réponse SDP.	The WHIP server did not send an SDP answer.
+Le serveur WHIP n'a pas donné l'adresse de la ressource (en-tête Location).	The WHIP server did not provide a resource URL (Location header).
+Le serveur WHIP a donné une adresse de ressource invalide (en-tête Location).	The WHIP server provided an invalid resource URL (Location header).
+Le serveur WHIP a répondu un SDP invalide : {}	The WHIP server responded with invalid SDP: {}
+La connexion WebRTC a échoué (ICE ou DTLS).	The WebRTC connection failed (ICE or DTLS).
+Connexion annulée.	Connection cancelled.
+La connexion WebRTC n'a pas abouti à temps.	The WebRTC connection timed out.

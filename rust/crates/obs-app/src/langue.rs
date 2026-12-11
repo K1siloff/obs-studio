@@ -213,8 +213,18 @@ fn hook(text: &str) -> Option<String> {
     t
 }
 
+static TAG: RwLock<String> = RwLock::new(String::new());
+
+/// Langue de l'interface (`obs_get_locale`), `fr-FR` par défaut.
+pub fn tag() -> String {
+    TAG.read().ok().filter(|t| !t.is_empty()).map_or_else(|| "fr-FR".to_owned(), |t| t.clone())
+}
+
 /// Affiche l'interface dans cette langue (`fr-FR`, `en-US`…).
 pub fn set(tag: &str) {
+    if let Ok(mut t) = TAG.write() {
+        tag.clone_into(&mut t);
+    }
     let table = (tag != "fr-FR").then(doc).flatten().map(|d| Table::new(&d, tag));
     let on = table.is_some();
     if let Ok(mut a) = ACTIVE.write() {

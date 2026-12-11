@@ -53,6 +53,14 @@ pub struct Target {
     pub muxer: String,
 }
 
+impl Target {
+    /// Conteneur annoncé aux encodeurs : WHIP veut les en-têtes dans le
+    /// flux (`repeat_headers` de `WHIPService::ApplyEncoderSettings`).
+    pub fn encoder_format(&self) -> String {
+        if self.format == "whip" { "mpegts" } else { self.format }.to_owned()
+    }
+}
+
 /// Ce qu'une diffusion va envoyer.
 #[derive(Clone, Debug)]
 pub struct StreamPlan {
@@ -209,8 +217,11 @@ pub fn target(
             Target { protocol: "RIST".into(), url, format: "mpegts", io, muxer: String::new() }
         }
         "WHIP" => {
-            let muxer = if key.is_empty() { String::new() } else { format!("authorization={key}") };
-            Target { protocol: "WHIP".into(), url: server.trim().into(), format: "whip", io: Vec::new(), muxer }
+            // Envoyé par libdatachannel (`whip_output` d'OBS) : le muxer WHIP
+            // de FFmpeg 8 (DTLS de Schannel) annonce une empreinte qui n'est
+            // pas celle de son certificat et n'établit pas de clés SRTP.
+            let io = if key.is_empty() { Vec::new() } else { vec![("bearer_token".to_owned(), key.to_owned())] };
+            Target { protocol: "WHIP".into(), url: server.trim().into(), format: "whip", io, muxer: String::new() }
         }
         "HLS" => {
             let mut muxer = format!(
@@ -520,7 +531,7 @@ pub fn plan(
     Ok(StreamPlan {
         spec: Spec {
             url: tgt.url.clone(),
-            format: Some(tgt.format.to_owned()),
+            format: Some(tgt.encoder_format()),
             muxer: String::new(),
             video: Some(VideoSpec {
                 codec: vcodec,
@@ -646,7 +657,7 @@ fn multitrack_plan(
     let fail = |e: String| Error::Warning(format!("Le démarrage du flux à l'aide de {name} a échoué.\n\n{e}"));
     p.target = target(protocol, &url, &key, None, 2).map_err(fail)?;
     p.spec.url.clone_from(&p.target.url);
-    p.spec.format = Some(p.target.format.to_owned());
+    p.spec.format = Some(p.target.encoder_format());
     p.own_video = p.spec.video.take();
     p.spec.video = Some(renditions[0].spec.clone());
     p.size = (renditions[0].spec.width, renditions[0].spec.height);
@@ -1606,6 +1617,198 @@ fn shift(p: &mut Packet, offset_usec: i64) {
     p.dts -= off;
 }
 
+/// Sortie WHIP (`whip_output` d'OBS) : pair WebRTC de libdatachannel, offre
+/// postée au serveur, réponse appliquée ; la ressource rendue par
+/// `Location` est supprimée (DELETE) à la fin.
+struct Whip {
+    peer: obs_platform::whip::Peer,
+    resource: String,
+    token: String,
+    audio: Option<usize>,
+}
+
+/// En-tête `User-Agent` d'OBS (`generate_user_agent`).
+fn whip_user_agent() -> String {
+    format!("Mozilla/5.0 (OBS-Studio/{}; Windows x86_64; {})", crate::journal::version_string(), crate::langue::tag())
+}
+
+fn whip_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(8)))
+        .http_status_as_error(false)
+        // `CURLOPT_UNRESTRICTED_AUTH` : le jeton suit les redirections.
+        .redirect_auth_headers(ureq::config::RedirectAuthHeaders::SameHost)
+        .build()
+        .new_agent()
+}
+
+/// Codec WHIP d'un encodeur vidéo (`libx264`, `hevc_nvenc`, `av1_amf`…).
+fn whip_codec(encoder: &str) -> Option<obs_platform::whip::VideoCodec> {
+    use obs_platform::whip::VideoCodec;
+    let e = encoder.to_ascii_lowercase();
+    if e.contains("264") {
+        Some(VideoCodec::H264)
+    } else if e.contains("hevc") || e.contains("265") {
+        Some(VideoCodec::Hevc)
+    } else if e.contains("av1") {
+        Some(VideoCodec::Av1)
+    } else {
+        None
+    }
+}
+
+/// Adresse de la ressource : `Location` absolue, ou chemin posé sur
+/// l'adresse effective, sans requête (comme OBS avec `curl_url`).
+fn whip_resource(effective: &str, location: &str) -> Option<String> {
+    let location = location.trim();
+    if location.starts_with("http") {
+        return Some(location.to_owned());
+    }
+    let (scheme, rest) = effective.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let path = if location.starts_with('/') { location.to_owned() } else { format!("/{location}") };
+    Some(format!("{scheme}://{authority}{path}"))
+}
+
+/// Serveurs ICE annoncés par les en-têtes `Link` (`ParseLinkHeader`).
+fn whip_link_servers(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .filter_map(|part| {
+            let url = part.split(';').next()?.trim();
+            let url = url.strip_prefix('<')?.strip_suffix('>')?;
+            (url.starts_with("stun:") || url.starts_with("turn:") || url.starts_with("turns:")).then(|| url.to_owned())
+        })
+        .collect()
+}
+
+impl Whip {
+    fn open(bin: &Path, plan: &StreamPlan, cancel: &AtomicBool) -> Result<Self, String> {
+        use obs_platform::whip::{Peer, State};
+        let t = &plan.target;
+        let token = t.io.iter().find(|(k, _)| k == "bearer_token").map(|(_, v)| v.clone()).unwrap_or_default();
+        let video = match &plan.spec.video {
+            Some(v) => {
+                Some(whip_codec(&v.codec).ok_or_else(|| format!("Codec vidéo non pris en charge : {}", v.codec))?)
+            }
+            None => None,
+        };
+        let audio = (!plan.spec.audio.is_empty()).then_some(usize::from(video.is_some()));
+        let (peer, offer) = Peer::open(bin, video, audio.is_some())?;
+        let agent = whip_agent();
+        let mut req =
+            agent.post(&t.url).header("Content-Type", "application/sdp").header("User-Agent", whip_user_agent());
+        if !token.is_empty() {
+            req = req.header("Authorization", format!("Bearer {token}"));
+        }
+        let mut resp = req.send(offer.as_bytes()).map_err(|e| format!("Échec de la connexion : {e}"))?;
+        let code = resp.status().as_u16();
+        if code != 201 {
+            return Err(format!("Le serveur WHIP a répondu {code} au lieu de 201."));
+        }
+        let header = |name: &str| -> Vec<String> {
+            resp.headers().get_all(name).iter().filter_map(|v| v.to_str().ok().map(str::to_owned)).collect()
+        };
+        let location = header("location").pop();
+        let links: Vec<String> = header("link").iter().flat_map(|v| whip_link_servers(v)).collect();
+        let effective = ureq::ResponseExt::get_uri(&resp).to_string();
+        let body = resp.body_mut().read_to_string().map_err(|e| format!("Réponse du serveur WHIP illisible : {e}"))?;
+        if body.trim().is_empty() {
+            return Err("Le serveur WHIP n'a pas envoyé de réponse SDP.".into());
+        }
+        let location = location.ok_or("Le serveur WHIP n'a pas donné l'adresse de la ressource (en-tête Location).")?;
+        let resource = whip_resource(&effective, &location)
+            .ok_or("Le serveur WHIP a donné une adresse de ressource invalide (en-tête Location).")?;
+        if !links.is_empty() {
+            // Les serveurs relais ne servent qu'à un nouveau rassemblement
+            // de candidats, absent de l'API C de libdatachannel.
+            log::info!("WHIP: {} ICE server(s) announced by Link headers", links.len());
+        }
+        let mut me = Self { peer, resource, token, audio };
+        let answer = &body[body.find("v=0").unwrap_or(0)..];
+        me.peer.set_answer(answer).map_err(|e| format!("Le serveur WHIP a répondu un SDP invalide : {e}"))?;
+        let t0 = Instant::now();
+        loop {
+            match me.peer.state() {
+                State::Connected => break,
+                State::Failed | State::Disconnected | State::Closed => {
+                    return Err("La connexion WebRTC a échoué (ICE ou DTLS).".into());
+                }
+                _ => {}
+            }
+            if cancel.load(Ordering::Acquire) {
+                return Err("Connexion annulée.".into());
+            }
+            if t0.elapsed() > Duration::from_secs(15) {
+                return Err("La connexion WebRTC n'a pas abouti à temps.".into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(me)
+    }
+
+    fn write(&mut self, p: &Packet) -> Result<(), String> {
+        use obs_platform::whip::State;
+        if matches!(self.peer.state(), State::Failed | State::Disconnected | State::Closed) {
+            return Err("connexion WebRTC perdue".into());
+        }
+        if p.video {
+            if p.stream == 0 {
+                return self.peer.send_video(&p.data, p.dts, p.tb);
+            }
+        } else if Some(p.stream) == self.audio {
+            return self.peer.send_audio(&p.data, p.dts, p.tb);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Whip {
+    /// `StopThread` puis `SendDelete`.
+    fn drop(&mut self) {
+        let mut req = whip_agent().delete(&self.resource).header("User-Agent", whip_user_agent());
+        if !self.token.is_empty() {
+            req = req.header("Authorization", format!("Bearer {}", self.token));
+        }
+        match req.call() {
+            Ok(r) if r.status().as_u16() == 200 => {
+                log::debug!("Successfully performed DELETE request for resource URL")
+            }
+            Ok(r) => log::warn!("DELETE request for resource URL failed. HTTP Code: {}", r.status().as_u16()),
+            Err(e) => log::warn!("DELETE request for resource URL failed: {e}"),
+        }
+    }
+}
+
+/// Destination d'une connexion : conteneur de FFmpeg ou pair WHIP.
+enum Sink {
+    Mux(Box<Muxer>),
+    Whip(Whip),
+}
+
+impl Sink {
+    fn write(&mut self, p: &Packet) -> Result<(), String> {
+        match self {
+            Self::Mux(m) => m.write(p),
+            Self::Whip(w) => w.write(p),
+        }
+    }
+
+    fn bytes(&self) -> u64 {
+        match self {
+            Self::Mux(m) => m.bytes(),
+            Self::Whip(w) => w.peer.bytes(),
+        }
+    }
+
+    fn finish(self) -> Result<(), String> {
+        match self {
+            Self::Mux(m) => m.finish(),
+            Self::Whip(_) => Ok(()),
+        }
+    }
+}
+
 /// Fil d'envoi : connexion, envoi, reconnexion (`output_reconnect`).
 fn send_loop(
     bin: &Path,
@@ -1629,7 +1832,12 @@ fn send_loop(
         if attempt > 0 {
             stats.set_state(Some(State::Retrying { attempt }));
         }
-        let opened = Muxer::open(bin, streams, &t.url, Some(t.format), &t.muxer, &t.io, cancel.clone());
+        let opened = if t.format == "whip" {
+            Whip::open(bin, plan, cancel).map(Sink::Whip)
+        } else {
+            Muxer::open(bin, streams, &t.url, Some(t.format), &t.muxer, &t.io, cancel.clone())
+                .map(|m| Sink::Mux(Box::new(m)))
+        };
         let mut mux = match opened {
             Ok(m) => m,
             Err(e) => {
@@ -1786,7 +1994,8 @@ mod tests {
         let t = target("RIST", "rist://h:5000", "k", Some(("u", "p")), 2).unwrap();
         assert_eq!(t.url, "rist://h:5000?username=u&password=p");
         let t = target("WHIP", "https://w.example.com/whip", "jeton", None, 2).unwrap();
-        assert_eq!((t.format, t.muxer.as_str()), ("whip", "authorization=jeton"));
+        assert_eq!((t.format, t.muxer.as_str()), ("whip", ""));
+        assert_eq!(t.io, [("bearer_token".to_owned(), "jeton".to_owned())]);
         let t = target("HLS", "https://u.example.com/hls?cid={stream_key}", "abc", None, 2).unwrap();
         assert_eq!(t.url, "https://u.example.com/hls?cid=abc");
         assert!(t.muxer.contains("method=PUT") && t.muxer.ends_with("hls_time=2"));
@@ -2396,7 +2605,8 @@ ABitrate=128
         let lower = head.to_ascii_lowercase();
         assert!(head.starts_with("POST /direct/whip HTTP/1.1\r\n"), "{head}");
         assert!(lower.contains("\r\ncontent-type: application/sdp"), "{head}");
-        assert!(head.contains("\r\nAuthorization: Bearer jeton-essai"), "{head}");
+        assert!(lower.contains("\r\nauthorization: bearer jeton-essai"), "{head}");
+        assert!(lower.contains("\r\nuser-agent: mozilla/5.0 (obs-studio/"), "{head}");
         assert!(body.starts_with("v=0"), "{body}");
         let video = body.split("m=").find(|m| m.starts_with("video")).expect("piste vidéo");
         let audio = body.split("m=").find(|m| m.starts_with("audio")).expect("piste audio");
@@ -2406,81 +2616,152 @@ ABitrate=128
         assert!(err.is_some(), "le refus du serveur arrête la diffusion");
     }
 
-    /// WHIP réel : service « WHIP » (`whip_custom`) vers un serveur MediaMTX
-    /// local (`OBS_RS_MEDIAMTX` = chemin de `mediamtx.exe`). Le serveur
-    /// demande l'avis d'un petit serveur d'authentification HTTP, qui voit
-    /// passer le jeton porteur ; le flux reçu en WebRTC est relu en RTSP :
-    /// images H.264 et son Opus.
+    /// WHIP complet, sans serveur extérieur : un récepteur WebRTC écrit en
+    /// Rust (webrtc-rs) sert de serveur WHIP. La sortie poste son offre SDP
+    /// avec le jeton porteur, reçoit la réponse (201, `Location`), puis
+    /// l'échange va jusqu'au bout : ICE (STUN), DTLS, SRTP. Le récepteur
+    /// compte les paquets RTP déchiffrés de chaque piste : images H.264 et
+    /// son Opus ; l'arrêt envoie le DELETE de fin de session.
     #[test]
-    #[ignore = "demande MediaMTX (OBS_RS_MEDIAMTX)"]
-    fn whip_reel() {
+    fn whip_echange_complet() {
         use std::io::{Read, Write};
+        use webrtc::peer_connection::{
+            MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder,
+            RTCPeerConnectionState, RTCSessionDescription, Registry, SettingEngineBuilder,
+            register_default_interceptors,
+        };
         let Some(bin) = crate::outputs::bin_dir() else { return };
-        let exe = std::env::var_os("OBS_RS_MEDIAMTX").expect("OBS_RS_MEDIAMTX : chemin de mediamtx.exe");
-        let dir = std::env::temp_dir().join(format!("obs-rs-whip-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let (rtsp, web) = (free(), free());
-        let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        // Authentification HTTP : chaque demande est notée et acceptée.
-        let auth = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let aport = auth.local_addr().unwrap().port();
-        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
-        let seen = asked.clone();
+
+        #[derive(Default)]
+        struct Seen {
+            packets: Mutex<std::collections::HashMap<String, usize>>,
+            video_ts: Mutex<Vec<u32>>,
+            connected: AtomicBool,
+        }
+        struct Handler(Arc<Seen>);
+        #[async_trait::async_trait]
+        impl PeerConnectionEventHandler for Handler {
+            async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
+                if state == RTCPeerConnectionState::Connected {
+                    self.0.connected.store(true, Ordering::Release);
+                }
+            }
+            async fn on_track(&self, track: Arc<dyn webrtc::media_stream::track_remote::TrackRemote>) {
+                let seen = self.0.clone();
+                tokio::spawn(async move {
+                    while let Some(e) = track.poll().await {
+                        if let webrtc::media_stream::track_remote::TrackRemoteEvent::OnRtpPacket(p) = e {
+                            let mime = match track.codec(p.header.ssrc).await {
+                                Some(c) => c.mime_type.to_ascii_lowercase(),
+                                None => format!("pt{}", p.header.payload_type),
+                            };
+                            let mut packets = seen.packets.lock().unwrap();
+                            if mime == "video/h264" {
+                                // NAL entier (pas de FU-A) de type 7 : SPS.
+                                if p.payload.first().is_some_and(|b| b & 0x1f == 7) {
+                                    *packets.entry("sps".into()).or_default() += 1;
+                                }
+                                let mut ts = seen.video_ts.lock().unwrap();
+                                if ts.last() != Some(&p.header.timestamp) {
+                                    ts.push(p.header.timestamp);
+                                }
+                            }
+                            *packets.entry(mime).or_default() += 1;
+                        }
+                    }
+                });
+            }
+        }
+
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let seen = Arc::new(Seen::default());
+        let pc = rt.block_on(async {
+            let mut media = MediaEngine::default();
+            media.register_default_codecs().unwrap();
+            let registry = register_default_interceptors(Registry::new(), &mut media).unwrap();
+            PeerConnectionBuilder::new()
+                .with_configuration(RTCConfigurationBuilder::new().build())
+                .with_media_engine(media)
+                // ICE-lite, comme les serveurs WHIP (MediaMTX, Cloudflare).
+                .with_setting_engine(SettingEngineBuilder::new().with_lite(true).build())
+                .with_interceptor_registry(registry)
+                .with_handler(Arc::new(Handler(seen.clone())) as Arc<dyn PeerConnectionEventHandler>)
+                .with_udp_addrs(vec!["127.0.0.1:0"])
+                .build()
+                .await
+                .unwrap()
+        });
+        let pc = Arc::new(pc);
+
+        // Serveur WHIP : POST (offre -> réponse), DELETE (fin).
+        let http = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = http.local_addr().unwrap().port();
+        let asked = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let (log, pc2, handle) = (asked.clone(), pc.clone(), rt.handle().clone());
         std::thread::spawn(move || {
-            for c in auth.incoming() {
+            for c in http.incoming() {
                 let Ok(mut c) = c else { break };
                 let mut req = Vec::new();
-                let mut buf = [0u8; 4096];
-                let _ = c.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = [0u8; 8192];
+                let _ = c.set_read_timeout(Some(Duration::from_secs(3)));
+                let mut split = None;
                 while let Ok(n) = c.read(&mut buf) {
                     if n == 0 {
                         break;
                     }
                     req.extend_from_slice(&buf[..n]);
-                    let text = String::from_utf8_lossy(&req);
-                    if let Some(h) = text.find("\r\n\r\n") {
-                        let len = text[..h]
+                    if let Some(h) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&req[..h]).to_ascii_lowercase();
+                        let len = head
                             .lines()
-                            .find_map(|l| {
-                                l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().to_owned())
-                            })
+                            .find_map(|l| l.strip_prefix("content-length:").map(|v| v.trim().to_owned()))
                             .and_then(|v| v.parse::<usize>().ok())
                             .unwrap_or(0);
                         if req.len() >= h + 4 + len {
+                            split = Some(h);
                             break;
                         }
                     }
                 }
-                let text = String::from_utf8_lossy(&req).into_owned();
-                seen.lock().unwrap().push(text.split("\r\n\r\n").nth(1).unwrap_or("").to_owned());
-                let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let Some(h) = split else { continue };
+                let head = String::from_utf8_lossy(&req[..h]).into_owned();
+                let body = String::from_utf8_lossy(&req[h + 4..]).into_owned();
+                log.lock().unwrap().push((head.clone(), body.clone()));
+                if head.starts_with("POST ") {
+                    let pc = pc2.clone();
+                    let answer = handle.block_on(async move {
+                        pc.set_remote_description(RTCSessionDescription::offer(body).ok()?).await.ok()?;
+                        let answer = pc.create_answer(None).await.ok()?;
+                        pc.set_local_description(answer).await.ok()?;
+                        // Réponse envoyée une fois les candidats rassemblés.
+                        for _ in 0..100 {
+                            if let Some(d) = pc.local_description().await
+                                && d.sdp.contains("a=candidate:")
+                            {
+                                return Some(d.sdp);
+                            }
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                        None
+                    });
+                    let reply = match answer {
+                        Some(sdp) => format!(
+                            "HTTP/1.1 201 Created\r\nContent-Type: application/sdp\r\nLocation: /direct/whip/session\r\n\
+                             Content-Length: {}\r\nConnection: close\r\n\r\n{sdp}",
+                            sdp.len()
+                        ),
+                        None => "HTTP/1.1 500 Erreur\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+                    };
+                    let _ = c.write_all(reply.as_bytes());
+                } else {
+                    let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
             }
         });
-        std::fs::write(
-            dir.join("mediamtx.yml"),
-            format!(
-                "logLevel: warn\nlogDestinations: [file]\nlogFile: {log}\napi: false\nmetrics: false\npprof: false\nplayback: false\n\
-                 rtmp: false\nhls: false\nsrt: false\nrtsp: true\nrtspTransports: [tcp]\nrtspAddress: 127.0.0.1:{rtsp}\n\
-                 webrtc: true\nwebrtcAddress: 127.0.0.1:{web}\nwebrtcLocalUDPAddress: 127.0.0.1:{udp}\n\
-                 webrtcIPsFromInterfaces: false\nwebrtcAdditionalHosts: [127.0.0.1]\n\
-                 authMethod: http\nauthHTTPAddress: http://127.0.0.1:{aport}/auth\npaths:\n  all_others:\n",
-                log = dir.join("mediamtx.log").to_string_lossy().replace('\\', "/"),
-            ),
-        )
-        .unwrap();
-        let mut server = std::process::Command::new(&exe)
-            .arg(dir.join("mediamtx.yml"))
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let t0 = Instant::now();
-        while std::net::TcpStream::connect(("127.0.0.1", web)).is_err() {
-            assert!(t0.elapsed() < Duration::from_secs(10), "MediaMTX ne répond pas");
-            std::thread::sleep(Duration::from_millis(50));
-        }
+
+        let dir = std::env::temp_dir().join(format!("obs-rs-whip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("basic.ini"),
             "[Video]\nBaseCX=320\nBaseCY=180\nOutputCX=320\nOutputCY=180\nFPSCommon=30\n\n\
@@ -2490,22 +2771,20 @@ ABitrate=128
         std::fs::write(
             dir.join("service.json"),
             format!(
-                r#"{{"type":"whip_custom","settings":{{"server":"http://127.0.0.1:{web}/direct/whip","bearer_token":"jeton-essai"}}}}"#
+                r#"{{"type":"whip_custom","settings":{{"server":"http://127.0.0.1:{port}/direct/whip","bearer_token":"jeton-essai"}}}}"#
             ),
         )
         .unwrap();
         let c = obs_config::Config::open(dir.join("basic.ini"), obs_config::OpenType::Existing).unwrap();
         let p = plan(&c, &dir, None, (30, 1)).unwrap();
         assert_eq!((p.target.protocol.as_str(), p.target.format), ("WHIP", "whip"));
-        assert_eq!(p.spec.audio[0].codec, "libopus");
         let (rate, channels) = (p.canvas.sample_rate, p.canvas.channels as usize);
         let s = Streaming::start_test(p, &bin).unwrap();
         let img = Arc::new(vec![90u8; 320 * 180 * 4]);
         let block = AUDIO_BLOCK as i64;
         let start = Instant::now();
         let (mut v, mut a) = (0i64, 0i64);
-        let mut reader = None;
-        while start.elapsed() < Duration::from_secs(9) {
+        while start.elapsed() < Duration::from_secs(6) {
             let el = start.elapsed().as_secs_f64();
             while v <= (el * 30.0) as i64 {
                 s.send_video(img.clone(), v);
@@ -2518,17 +2797,9 @@ ABitrate=128
                 s.send_audio(vec![tone; channels], a);
                 a += block;
             }
-            // Lecteur RTSP branché une fois le direct établi.
-            if reader.is_none() && s.stats.was_live.load(Ordering::Acquire) && el > 2.0 {
-                let b = bin.clone();
-                let url = format!("rtsp://127.0.0.1:{rtsp}/direct");
-                reader = Some(std::thread::spawn(move || {
-                    obs_platform::encode::probe_with(&b, &url, &[("rtsp_transport", "tcp"), ("timeout", "5000000")])
-                }));
-            }
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(s.stats.was_live.load(Ordering::Acquire), "pas de direct");
+        let live = s.stats.was_live.load(Ordering::Acquire);
         let mut s = s;
         s.request_stop(|_, _| None, false);
         let t0 = Instant::now();
@@ -2537,18 +2808,26 @@ ABitrate=128
             std::thread::sleep(Duration::from_millis(20));
         }
         let err = s.join();
-        let got = reader.expect("lecteur RTSP").join().unwrap();
-        let _ = server.kill();
-        let _ = server.wait();
-        let log = std::fs::read_to_string(dir.join("mediamtx.log")).unwrap_or_default();
+        assert!(live, "pas de direct : {err:?}");
+        std::thread::sleep(Duration::from_millis(300));
+        let packets = seen.packets.lock().unwrap().clone();
         let asked = asked.lock().unwrap().clone();
+        rt.block_on(async { pc.close().await.ok() });
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(err.is_none(), "{err:?}\n{log}");
-        let publish = asked.iter().find(|b| b.contains(r#""action":"publish""#)).unwrap_or_else(|| panic!("{asked:?}"));
-        assert!(publish.contains(r#""protocol":"webrtc""#) && publish.contains("jeton-essai"), "{publish}");
-        let (format, streams) = got.unwrap_or_else(|| panic!("flux RTSP illisible\n{log}"));
-        let count = |codec: &str| streams.iter().find(|(n, _)| n == codec).map_or(0, |s| s.1);
-        assert_eq!(format, "rtsp");
-        assert!(count("h264") > 60 && count("opus") > 60, "{streams:?}\n{log}");
+        assert!(err.is_none(), "{err:?}");
+        let (head, offer) = asked.iter().find(|(h, _)| h.starts_with("POST ")).expect("offre WHIP");
+        assert!(head.starts_with("POST /direct/whip HTTP/1.1\r\n"), "{head}");
+        assert!(head.contains("Bearer jeton-essai") && head.to_ascii_lowercase().contains("application/sdp"), "{head}");
+        assert!(offer.contains("H264") && offer.contains("opus"), "{offer}");
+        assert!(seen.connected.load(Ordering::Acquire), "ICE et DTLS n'ont pas abouti : {packets:?}");
+        let count = |m: &str| packets.get(m).copied().unwrap_or(0);
+        assert!(count("video/h264") > 100 && count("audio/opus") > 100, "{packets:?}");
+        // En-têtes répétés aux images clés (`repeat_headers`).
+        assert!(count("sps") >= 1, "{packets:?}");
+        // Une image tous les 1/30 s : 3000 pas de l'horloge à 90 kHz.
+        let ts = seen.video_ts.lock().unwrap().clone();
+        let steps: Vec<u32> = ts.windows(2).map(|w| w[1].wrapping_sub(w[0])).collect();
+        assert!(steps.len() > 60 && steps.iter().filter(|&&d| d == 3000).count() * 10 > steps.len() * 9, "{steps:?}");
+        assert!(asked.iter().any(|(h, _)| h.starts_with("DELETE /direct/whip/session")), "fin de session : {asked:?}");
     }
 }

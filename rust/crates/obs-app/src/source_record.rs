@@ -682,7 +682,7 @@ impl Base {
         Ok(StreamPlan {
             spec: Spec {
                 url: target.url.clone(),
-                format: Some(target.format.to_owned()),
+                format: Some(target.encoder_format()),
                 muxer: String::new(),
                 video: Some(self.video),
                 audio: self.audio,

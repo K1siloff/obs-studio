@@ -82,7 +82,7 @@ pub fn stream_plan(main: &StreamPlan, size: Canvas) -> Result<StreamPlan, String
     let target = first.target.expect("destination valide");
     let mut p = main.clone();
     p.spec.url.clone_from(&target.url);
-    p.spec.format = Some(target.format.to_owned());
+    p.spec.format = Some(target.encoder_format());
     // La vidéo multipiste et la piste de VOD ne valent que pour le principal.
     p.multitrack = None;
     if let Some(own) = p.own_video.take() {
