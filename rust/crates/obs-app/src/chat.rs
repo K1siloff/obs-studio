@@ -4,19 +4,24 @@
 //! réglages sont gardés dans `%APPDATA%\obs-rs-studio\chat.json`, les 500
 //! derniers événements dans `activite.json` (jamais dans les fichiers
 //! d'OBS). Rien n'est envoyé aux plateformes : le chat est lu sans compte.
+//! Les follows et les dons viennent de StreamElements ou de Streamlabs, avec
+//! le jeton de la personne, chiffré pour sa session Windows (DPAPI).
 
 use crate::theme::*;
 use crate::widgets::icon_button;
+use base64::Engine as _;
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, FontId, Layout, RichText, Sense, Stroke, TextureHandle, TextureOptions,
     Vec2,
 };
 use egui_phosphor::regular as icon;
+use obs_chat::socket::Service;
 use obs_chat::{Channel, Event, EventFamily, EventKind, Hub, Item, Message, Part, Platform, Status};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -26,11 +31,16 @@ const MAX_EVENTS: usize = 500;
 
 const TWITCH: Color32 = Color32::from_rgb(0x91, 0x46, 0xff);
 const KICK: Color32 = Color32::from_rgb(0x53, 0xfc, 0x18);
+const YOUTUBE: Color32 = Color32::from_rgb(0xff, 0x33, 0x33);
+const TIKTOK: Color32 = Color32::from_rgb(0xfe, 0x2c, 0x55);
 
 /// Plateformes dont la connexion marche vraiment (voir `obs-chat`).
 fn available(p: Platform) -> Result<(), &'static str> {
     match p {
         Platform::Twitch => Ok(()),
+        Platform::YouTube | Platform::TikTok if cfg!(windows) => Ok(()),
+        Platform::YouTube | Platform::TikTok => Err("lu par le navigateur intégré de Windows"),
+        Platform::StreamElements | Platform::Streamlabs => Err("service de dons : pas de chat"),
         Platform::Kick => Err("Kick a remplacé son ancien accès temps réel : la connexion est à refaire, \
                                elle n'est pas proposée tant qu'elle ne marche pas"),
     }
@@ -48,6 +58,41 @@ pub struct ChatSettings {
     pub text_size: f32,
     /// Familles d'événements masquées dans « Activité ».
     pub hidden: Vec<EventFamily>,
+    /// Spectateurs et follows de Twitch, par `decapi.me` (public, sans compte).
+    pub twitch_stats: bool,
+    /// Jetons des services de dons, chiffrés (DPAPI) en base64.
+    pub streamelements: String,
+    pub streamlabs: String,
+}
+
+impl ChatSettings {
+    fn token_field(&mut self, s: Service) -> &mut String {
+        match s {
+            Service::StreamElements => &mut self.streamelements,
+            Service::Streamlabs => &mut self.streamlabs,
+        }
+    }
+
+    /// Le jeton en clair, s'il y en a un.
+    fn token(&mut self, s: Service) -> Option<String> {
+        let c = base64::engine::general_purpose::STANDARD.decode(self.token_field(s).as_bytes()).ok()?;
+        let t = String::from_utf8(obs_platform::system::unprotect(&c)?).ok()?;
+        (!t.is_empty()).then_some(t)
+    }
+
+    /// Garde un jeton (vide : l'oublie). Faux si Windows n'a pas pu le
+    /// chiffrer.
+    fn set_token(&mut self, s: Service, token: &str) -> bool {
+        let c = match token {
+            "" => Some(String::new()),
+            t => {
+                obs_platform::system::protect(t.as_bytes()).map(|c| base64::engine::general_purpose::STANDARD.encode(c))
+            }
+        };
+        let ok = c.is_some();
+        *self.token_field(s) = c.unwrap_or_default();
+        ok
+    }
 }
 
 impl Default for ChatSettings {
@@ -60,6 +105,9 @@ impl Default for ChatSettings {
             show_emotes: true,
             text_size: 13.0,
             hidden: Vec::new(),
+            twitch_stats: true,
+            streamelements: String::new(),
+            streamlabs: String::new(),
         }
     }
 }
@@ -88,14 +136,39 @@ fn parse_channels(list: &str) -> Vec<Channel> {
         .filter_map(|c| {
             let (p, name) = c.trim().split_once(':')?;
             let platform = Platform::ALL.into_iter().find(|x| x.label().eq_ignore_ascii_case(p))?;
-            Some(Channel { platform, name: normalize(name).ok()? })
+            Some(Channel { platform, name: normalize(platform, name).ok()? })
         })
         .collect()
 }
 
+/// Plateforme d'une adresse collée.
+fn platform_of(input: &str) -> Option<Platform> {
+    let s = input.to_ascii_lowercase();
+    [
+        ("twitch.tv/", Platform::Twitch),
+        ("youtube.com/", Platform::YouTube),
+        ("youtu.be/", Platform::YouTube),
+        ("tiktok.com/", Platform::TikTok),
+        ("kick.com/", Platform::Kick),
+    ]
+    .into_iter()
+    .find(|(d, _)| s.contains(d))
+    .map(|(_, p)| p)
+}
+
 /// Nom de chaîne tel que la plateforme l'attend, depuis un nom, `#nom` ou
 /// une adresse de chaîne.
-fn normalize(input: &str) -> Result<String, &'static str> {
+fn normalize(p: Platform, input: &str) -> Result<String, &'static str> {
+    if p == Platform::YouTube {
+        return obs_chat::youtube::normalize(input);
+    }
+    if p == Platform::TikTok {
+        let s = input.trim();
+        let s = s.rsplit_once('@').map_or(s, |(_, n)| n);
+        let s = s.split(['/', '?', '#']).next().unwrap_or("").to_ascii_lowercase();
+        let ok = !s.is_empty() && s.len() <= 24 && s.chars().all(|c| c.is_ascii_alphanumeric() || "._".contains(c));
+        return ok.then_some(s).ok_or("un pseudo TikTok (@nom) ou l'adresse du profil");
+    }
     let mut s = input.trim().trim_end_matches('/');
     if let Some(i) = s.rfind('/') {
         s = &s[i + 1..];
@@ -208,6 +281,30 @@ pub struct Chat {
     third_rx: Receiver<(Option<String>, obs_chat::extra::EmoteSet)>,
     /// Ce qui est arrivé depuis le dernier [`Chat::take_fresh`] (overlays).
     fresh: Vec<Fresh>,
+    #[cfg(windows)]
+    pages: crate::chat_pages::Pages,
+    stats: HashMap<Channel, Stats>,
+    stats_at: Option<Instant>,
+    /// Services de dons suivis.
+    services: Vec<(Service, Arc<AtomicBool>)>,
+    /// Fenêtre « Follows et dons » et ses jetons en cours de saisie.
+    pub(crate) services_open: bool,
+    token_edit: [String; 2],
+}
+
+/// Chiffres d'une chaîne.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Stats {
+    pub viewers: Option<u64>,
+    pub likes: Option<u64>,
+    pub followers: Option<u64>,
+}
+
+/// Spectateurs (`None` : hors direct) ou follows d'une chaîne Twitch.
+fn twitch_number(what: &str, login: &str) -> Option<u64> {
+    let url = format!("https://decapi.me/twitch/{what}/{login}");
+    let mut r = ureq::get(url).header("User-Agent", "obs-rs-studio").call().ok()?;
+    r.body_mut().with_config().limit(4096).read_to_string().ok()?.trim().parse().ok()
 }
 
 /// Ce que le chat envoie aux overlays (alertes et widgets).
@@ -271,6 +368,13 @@ impl Chat {
             third_tx,
             third_rx,
             fresh: Vec::new(),
+            #[cfg(windows)]
+            pages: Default::default(),
+            stats: HashMap::new(),
+            stats_at: None,
+            services: Vec::new(),
+            services_open: false,
+            token_edit: Default::default(),
             saved: settings.clone(),
             settings,
             hub: Hub::default(),
@@ -292,7 +396,79 @@ impl Chat {
             chat.fetch_third(None);
         }
         chat.connect();
+        for s in Service::ALL {
+            chat.connect_service(s);
+        }
         chat
+    }
+
+    /// Lance le suivi d'un service de dons, s'il a un jeton.
+    fn connect_service(&mut self, s: Service) {
+        self.stop_service(s);
+        let Some(token) = self.settings.token(s) else { return };
+        let stop = Arc::new(AtomicBool::new(false));
+        obs_chat::socket::spawn(s, token, self.hub.sender(), stop.clone());
+        self.services.push((s, stop));
+    }
+
+    fn stop_service(&mut self, s: Service) {
+        self.services.retain(|(x, stop)| {
+            if *x == s {
+                stop.store(true, Ordering::Release);
+            }
+            *x != s
+        });
+        self.status.remove(&service_channel(s));
+    }
+
+    /// Pages des chats YouTube et TikTok, fenêtre « Follows et dons ».
+    /// `hwnd` : la fenêtre principale, 0 dans les essais (aucune page).
+    pub fn windows(&mut self, ctx: &egui::Context, hwnd: isize) {
+        #[cfg(windows)]
+        if hwnd != 0 {
+            let wanted: Vec<Channel> = self.settings.channels.clone();
+            let tx = self.hub.sender();
+            self.pages.tick(ctx, &wanted, hwnd, &tx);
+            self.pages.window(ctx, hwnd, &tx);
+        }
+        #[cfg(not(windows))]
+        let _ = hwnd;
+        self.services_window(ctx);
+    }
+
+    /// Spectateurs de toutes les chaînes suivies en direct.
+    pub(crate) fn viewers(&self) -> Option<u64> {
+        self.stats.values().filter_map(|s| s.viewers).reduce(|a, b| a + b)
+    }
+
+    /// Follows, toutes chaînes confondues.
+    pub(crate) fn followers(&self) -> Option<u64> {
+        self.stats.values().filter_map(|s| s.followers).reduce(|a, b| a + b)
+    }
+
+    /// Chiffres de Twitch, toutes les minutes.
+    fn stats_tick(&mut self) {
+        if self.ephemeral
+            || !self.settings.twitch_stats
+            || self.stats_at.is_some_and(|t| t.elapsed() < Duration::from_secs(60))
+        {
+            return;
+        }
+        self.stats_at = Some(Instant::now());
+        let names: Vec<String> =
+            self.settings.channels.iter().filter(|c| c.platform == Platform::Twitch).map(|c| c.name.clone()).collect();
+        if names.is_empty() {
+            return;
+        }
+        let tx = self.hub.sender();
+        std::thread::spawn(move || {
+            for n in names {
+                let viewers = twitch_number("viewercount", &n);
+                let followers = twitch_number("followcount", &n);
+                let _ =
+                    tx.send(Item::Stats { platform: Platform::Twitch, channel: n, viewers, likes: None, followers });
+            }
+        });
     }
 
     /// Télécharge les emotes tierces globales (`None`) ou d'une chaîne.
@@ -321,7 +497,10 @@ impl Chat {
     fn connect(&mut self) {
         let wanted: Vec<Channel> =
             self.settings.channels.iter().filter(|c| available(c.platform).is_ok()).cloned().collect();
-        self.status.retain(|c, _| wanted.contains(c));
+        let services = Service::ALL.map(service_channel);
+        self.status.retain(|c, _| wanted.contains(c) || services.contains(c));
+        self.stats.retain(|c, _| wanted.contains(c));
+        self.stats_at = None;
         self.hub.set_channels(&wanted);
     }
 
@@ -330,6 +509,7 @@ impl Chat {
         for item in self.hub.drain() {
             self.apply(item);
         }
+        self.stats_tick();
         self.emotes.poll(ctx);
         for (key, set) in self.third_rx.try_iter() {
             let map = match key {
@@ -410,6 +590,16 @@ impl Chat {
                 }
             }
             Item::Event(e) => {
+                // StreamElements et Streamlabs annoncent le même follow.
+                if e.kind == EventKind::Follow
+                    && self.events.iter().rev().take(30).any(|x| {
+                        x.kind == EventKind::Follow
+                            && x.user.eq_ignore_ascii_case(&e.user)
+                            && e.time.duration_since(x.time).is_ok_and(|d| d < Duration::from_secs(300))
+                    })
+                {
+                    return;
+                }
                 self.fresh.push(Fresh::Event(e.clone()));
                 self.events.push_back(e);
                 self.events_at.push_back(Some(Instant::now()));
@@ -441,7 +631,21 @@ impl Chat {
                 }
             }
             Item::Status { platform, channel, status } => {
-                self.status.insert(Channel { platform, name: channel }, status);
+                let c = Channel { platform, name: channel };
+                if self.status.get(&c) != Some(&status) {
+                    log::info!("Chat {} '{}': {}", platform.label(), c.name, short_status(Some(&status)));
+                }
+                if platform.by_page() && status != Status::Connected {
+                    self.stats.remove(&c);
+                }
+                self.status.insert(c, status);
+            }
+            Item::Stats { platform, channel, viewers, likes, followers } => {
+                let s = self.stats.entry(Channel { platform, name: channel }).or_default();
+                // Twitch rend tout à la fois : pas de spectateurs, pas de direct.
+                s.viewers = if platform == Platform::Twitch { viewers } else { viewers.or(s.viewers) };
+                s.likes = likes.or(s.likes);
+                s.followers = followers.or(s.followers);
             }
             Item::Room { platform: Platform::Twitch, channel, id } => {
                 if self.rooms_asked.get(&channel) != Some(&id) {
@@ -454,7 +658,14 @@ impl Chat {
     }
 
     fn add_channel(&mut self) {
-        let name = match normalize(&self.add_name) {
+        if let Some(p) = platform_of(&self.add_name) {
+            self.add_platform = p;
+        }
+        if let Err(e) = available(self.add_platform) {
+            self.add_error = Some(e.to_owned());
+            return;
+        }
+        let name = match normalize(self.add_platform, &self.add_name) {
             Ok(n) => n,
             Err(e) => {
                 self.add_error = Some(e.to_owned());
@@ -516,6 +727,7 @@ impl Chat {
                     .desired_width(f32::INFINITY),
             );
             body.add_space(4.0);
+            self.page_notice(&mut body);
             let Chat { lines, settings, emotes, search, third_global, third_rooms, .. } = self;
             let needle = search.trim().to_lowercase();
             let many = settings.channels.len() > 1;
@@ -550,8 +762,9 @@ impl Chat {
         // Barre d'outils du bas, comme celle du mixeur : état des connexions,
         // menus Chaînes et Options.
         let total = self.settings.channels.len();
-        let live = self.status.values().filter(|s| **s == Status::Connected).count();
-        let broken = self.status.values().any(|s| matches!(s, Status::Retrying(_)));
+        let states = || self.settings.channels.iter().filter_map(|c| self.status.get(c));
+        let live = states().filter(|s| **s == Status::Connected).count();
+        let broken = states().any(|s| matches!(s, Status::Retrying(_) | Status::Refused(_)));
         let (dot, text) = match total {
             0 => (ICON(), "aucune chaîne".to_owned()),
             n => (
@@ -562,16 +775,27 @@ impl Chat {
                 } else {
                     INFO()
                 },
-                format!(
-                    "{n} chaîne{} · {live} connectée{}",
-                    if n > 1 { "s" } else { "" },
-                    if live > 1 { "s" } else { "" }
-                ),
+                // Court : le bloc est étroit, et les spectateurs suivent.
+                if live == n {
+                    format!("{n} chaîne{}", if n > 1 { "s" } else { "" })
+                } else {
+                    format!("{live} sur {n} en ligne")
+                },
             ),
         };
         let (r, _) = bar.allocate_exact_size(Vec2::new(8.0, 8.0), Sense::hover());
         bar.painter().circle_filled(r.center(), 3.5, dot);
-        bar.label(RichText::new(text).small().color(ICON()));
+        // Le bloc est étroit : les spectateurs remplacent le compte des
+        // chaînes quand tout va bien.
+        match self.viewers() {
+            Some(n) if live == total => {
+                bar.label(RichText::new(format!("{}  {}", icon::EYE, thousands(n))).small().color(ICON()))
+                    .on_hover_text(format!("Spectateurs, toutes plateformes · {text}"));
+            }
+            _ => {
+                bar.label(RichText::new(text).small().color(ICON()));
+            }
+        }
         bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let opts = ui.add(egui::Button::new(RichText::new(format!("Options  {}", icon::CARET_DOWN)).small()));
             egui::Popup::menu(&opts)
@@ -585,10 +809,36 @@ impl Chat {
         ui.allocate_rect(full, Sense::hover());
     }
 
+    /// Bandeau d'une page qui attend une réponse (cookies de YouTube,
+    /// vérification de TikTok), avec le bouton qui l'ouvre.
+    fn page_notice(&mut self, ui: &mut egui::Ui) {
+        let Some((c, why)) = self.settings.channels.iter().find_map(|c| match self.status.get(c) {
+            Some(Status::Refused(why)) if c.platform.by_page() => Some((c.clone(), why.clone())),
+            _ => None,
+        }) else {
+            return;
+        };
+        egui::Frame::new().fill(SECTION()).corner_radius(4.0).inner_margin(8.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(platform_glyph(c.platform)).color(platform_color(c.platform)));
+                ui.label(RichText::new(format!("{} : {why}", c.name)).small().color(CHAT_TEXT()));
+            });
+            if ui.button(format!("{}  Ouvrir la page", icon::APP_WINDOW)).clicked() {
+                #[cfg(windows)]
+                {
+                    self.pages.open = Some(c.clone());
+                }
+            }
+        });
+        ui.add_space(4.0);
+    }
+
     /// Les chaînes suivies, avec leur état, puis l'ajout d'une chaîne.
     fn channels_menu(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(300.0);
         let mut remove = None;
+        let mut page = None;
         if !self.settings.channels.is_empty() {
             ui.label(RichText::new("Chaînes suivies").small().color(ICON()));
             for c in &self.settings.channels {
@@ -602,6 +852,16 @@ impl Chat {
                         if icon_button(ui, icon::TRASH, ICON(), "Ne plus suivre").clicked() {
                             remove = Some(c.clone());
                         }
+                        if c.platform.by_page()
+                            && icon_button(ui, icon::APP_WINDOW, ICON(), "Ouvrir la page lue par le Chat").clicked()
+                        {
+                            page = Some(c.clone());
+                            ui.close();
+                        }
+                        if let Some(n) = self.stats.get(c).and_then(|s| s.viewers) {
+                            ui.label(RichText::new(format!("{}  {}", icon::EYE, thousands(n))).small().color(ICON()))
+                                .on_hover_text(stats_text(&self.stats[c]));
+                        }
                         ui.label(RichText::new(short_status(self.status.get(c))).small().color(dot))
                             .on_hover_text(&text);
                     });
@@ -612,7 +872,111 @@ impl Chat {
         if let Some(c) = remove {
             self.remove_channel(&c);
         }
+        #[cfg(windows)]
+        if page.is_some() {
+            self.pages.open = page;
+        }
+        #[cfg(not(windows))]
+        let _ = page;
         self.add_form(ui);
+        ui.separator();
+        self.services_button(ui);
+    }
+
+    /// Bouton qui ouvre « Follows et dons ».
+    fn services_button(&mut self, ui: &mut egui::Ui) {
+        if ui.button(format!("{}  Follows et dons…", icon::HAND_HEART)).clicked() {
+            self.services_open = true;
+            ui.close();
+        }
+    }
+
+    /// Fenêtre « Follows et dons » : jetons de StreamElements et de
+    /// Streamlabs.
+    fn services_window(&mut self, ctx: &egui::Context) {
+        if !self.services_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Follows et dons")
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(460.0)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(
+                        "Reliez le service que vous utilisez déjà : vos follows et vos dons arrivent dans l'Activité, \
+                     les alertes et les widgets. Le jeton est chiffré pour votre session Windows.",
+                    )
+                    .small()
+                    .color(ICON()),
+                );
+                for (i, s) in Service::ALL.into_iter().enumerate() {
+                    ui.add_space(10.0);
+                    egui::Frame::new().fill(SECTION()).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let linked = !self.settings.token_field(s).is_empty();
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(s.label()).font(medium(14.0)).color(TITLE()));
+                            if linked {
+                                let st = self.status.get(&service_channel(s));
+                                let (dot, text) = status_text(st);
+                                ui.label(RichText::new(short_status(st)).small().color(dot)).on_hover_text(text);
+                            }
+                        });
+                        let (page, help) = match s {
+                            Service::StreamElements => (
+                                "https://streamelements.com/dashboard/account/channels",
+                                "Sur cette page, « Show secrets » affiche le « JWT Token » de votre chaîne.",
+                            ),
+                            Service::Streamlabs => (
+                                "https://streamlabs.com/dashboard#/settings/api-settings",
+                                "Sur cette page, onglet « API Tokens », « Your Socket API Token ».",
+                            ),
+                        };
+                        if linked {
+                            if ui.button("Déconnecter").clicked() {
+                                self.settings.set_token(s, "");
+                                self.stop_service(s);
+                            }
+                            return;
+                        }
+                        ui.label(RichText::new(help).small().color(ICON()));
+                        ui.hyperlink_to(
+                            RichText::new(format!("{}  Ouvrir cette page", icon::ARROW_SQUARE_OUT)).small(),
+                            page,
+                        );
+                        ui.horizontal(|ui| {
+                            let te = ui.add(
+                                egui::TextEdit::singleline(&mut self.token_edit[i])
+                                    .password(true)
+                                    .hint_text("Jeton")
+                                    .desired_width(280.0),
+                            );
+                            te.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::Role::PasswordInput,
+                                    true,
+                                    format!("Jeton {}", s.label()),
+                                )
+                            });
+                            let token = self.token_edit[i].trim().to_owned();
+                            let b = ui.add_enabled(!token.is_empty(), egui::Button::new("Connecter"));
+                            if b.clicked() {
+                                self.settings.set_token(s, &token);
+                                self.token_edit[i].clear();
+                                self.connect_service(s);
+                            }
+                        });
+                    });
+                }
+            });
+        if !open {
+            self.services_open = false;
+            self.token_edit = Default::default();
+        }
     }
 
     fn add_form(&mut self, ui: &mut egui::Ui) {
@@ -637,11 +1001,16 @@ impl Chat {
             }
         });
         ui.add_space(4.0);
+        let hint = match self.add_platform {
+            Platform::YouTube => "@zerator ou l'adresse du direct",
+            Platform::TikTok => "@pseudo",
+            _ => "zerator",
+        };
         let lbl = ui.label(RichText::new("Chaîne (nom ou adresse)").small().color(ICON()));
         let te = ui
             .add(
                 egui::TextEdit::singleline(&mut self.add_name)
-                    .hint_text("zerator")
+                    .hint_text(hint)
                     .desired_width(ui.available_width().min(260.0)),
             )
             .labelled_by(lbl.id);
@@ -656,8 +1025,8 @@ impl Chat {
         ui.add_space(4.0);
         ui.label(
             RichText::new(
-                "Lecture sans compte : messages, abonnements, abonnements offerts, raids, bits et annonces. \
-                 Les follows demandent la connexion d'un compte Twitch (pas encore).",
+                "Lecture sans compte : messages, abonnements, Super Chats, cadeaux, raids et bits. Les follows \
+                 Twitch et les dons viennent de StreamElements ou de Streamlabs.",
             )
             .small()
             .color(ICON()),
@@ -671,6 +1040,9 @@ impl Chat {
         ui.checkbox(&mut s.show_platform, "Plateforme et chaîne");
         ui.checkbox(&mut s.show_badges, "Badges");
         ui.checkbox(&mut s.show_emotes, "Emotes en images");
+        ui.checkbox(&mut s.twitch_stats, "Spectateurs et follows Twitch").on_hover_text(
+            "Lus chaque minute sur decapi.me, un service public : seul le nom de la chaîne y est envoyé",
+        );
         ui.horizontal(|ui| {
             ui.label("Taille du texte");
             ui.add(egui::Slider::new(&mut s.text_size, 11.0..=20.0).step_by(1.0).suffix(" px"));
@@ -709,7 +1081,7 @@ impl Chat {
                     || e.message.to_lowercase().contains(&needle)
                     || describe(&e.kind).to_lowercase().contains(&needle)
                     || {
-                        let (l, d) = event_label(&e.kind);
+                        let (l, d) = event_label(e);
                         format!("{l} {}", d.unwrap_or_default()).to_lowercase().contains(&needle)
                     }
             })
@@ -719,8 +1091,8 @@ impl Chat {
             let (title, text) = if self.events.is_empty() {
                 (
                     "Aucun événement pour l'instant",
-                    "Les abonnements, abonnements offerts, raids, bits et annonces des chaînes suivies \
-                     dans le bloc Chat arrivent ici en direct et restent d'une session à l'autre.",
+                    "Follows, abonnements, dons, cadeaux, bits et raids des chaînes suivies dans le bloc Chat \
+                     arrivent ici en direct et restent d'une session à l'autre.",
                 )
             } else {
                 ("Aucun événement ne correspond", "Les filtres ou la recherche masquent tout.")
@@ -789,6 +1161,8 @@ impl Chat {
         if ui.add_enabled(!self.settings.hidden.is_empty(), egui::Button::new("Tout afficher").frame(false)).clicked() {
             self.settings.hidden.clear();
         }
+        ui.separator();
+        self.services_button(ui);
     }
 }
 
@@ -814,10 +1188,39 @@ fn split_toolbar(ui: &mut egui::Ui, id: &str) -> (egui::Ui, egui::Ui, egui::Rect
 
 impl Drop for Chat {
     fn drop(&mut self) {
+        for (_, stop) in &self.services {
+            stop.store(true, Ordering::Release);
+        }
         if self.events_dirty && !self.ephemeral {
             self.save_events();
         }
     }
+}
+
+/// Nom sous lequel un service de dons donne son état.
+fn service_channel(s: Service) -> Channel {
+    Channel { platform: s.platform(), name: s.label().to_owned() }
+}
+
+/// `12 345`, espaces insécables.
+pub(crate) fn thousands(n: u64) -> String {
+    let d = n.to_string();
+    let mut out = String::new();
+    for (i, c) in d.chars().enumerate() {
+        if i > 0 && (d.len() - i).is_multiple_of(3) {
+            out.push('\u{a0}');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn stats_text(s: &Stats) -> String {
+    [(s.viewers, "spectateurs"), (s.likes, "j'aime"), (s.followers, "follows")]
+        .into_iter()
+        .filter_map(|(n, what)| n.map(|n| format!("{} {what}", thousands(n))))
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 // ------------------------------------------------------------------ Rendu
@@ -836,22 +1239,30 @@ fn empty(ui: &mut egui::Ui, glyph: &str, title: &str, text: &str) {
 fn platform_glyph(p: Platform) -> &'static str {
     match p {
         Platform::Twitch => icon::TWITCH_LOGO,
+        Platform::YouTube => icon::YOUTUBE_LOGO,
+        Platform::TikTok => icon::TIKTOK_LOGO,
         Platform::Kick => "K",
+        Platform::StreamElements | Platform::Streamlabs => icon::HAND_HEART,
     }
 }
 
 fn platform_color(p: Platform) -> Color32 {
     match p {
         Platform::Twitch => TWITCH,
+        Platform::YouTube => YOUTUBE,
+        Platform::TikTok => TIKTOK,
         Platform::Kick => KICK,
+        Platform::StreamElements | Platform::Streamlabs => INFO(),
     }
 }
 
 fn status_text(s: Option<&Status>) -> (Color32, String) {
     match s {
         None | Some(Status::Connecting) => (INFO(), "connexion…".into()),
-        Some(Status::Connected) => (METER_GREEN(), "connecté, chat lu en direct".into()),
+        Some(Status::Connected) => (METER_GREEN(), "connecté, lu en direct".into()),
         Some(Status::Retrying(e)) => (WARNING(), format!("coupé ({e}), nouvelle tentative bientôt")),
+        Some(Status::Offline) => (ICON(), "pas en direct : la page est revue chaque minute".into()),
+        Some(Status::Refused(e)) => (WARNING(), e.clone()),
         Some(Status::Stopped) => (ICON(), "arrêté".into()),
     }
 }
@@ -861,6 +1272,8 @@ fn short_status(s: Option<&Status>) -> &'static str {
         None | Some(Status::Connecting) => "connexion…",
         Some(Status::Connected) => "connectée",
         Some(Status::Retrying(_)) => "coupée",
+        Some(Status::Offline) => "hors direct",
+        Some(Status::Refused(_)) => "à vérifier",
         Some(Status::Stopped) => "arrêtée",
     }
 }
@@ -1023,6 +1436,10 @@ fn family_glyph(f: EventFamily) -> &'static str {
         EventFamily::Raids => icon::USERS_THREE,
         EventFamily::Bits => icon::DIAMOND,
         EventFamily::Announcements => icon::MEGAPHONE,
+        EventFamily::Follows => icon::HEART,
+        EventFamily::Tips => icon::COINS,
+        EventFamily::Presents => icon::CONFETTI,
+        EventFamily::Shares => icon::SHARE_FAT,
     }
 }
 
@@ -1033,6 +1450,10 @@ fn family_color(f: EventFamily) -> Color32 {
         EventFamily::Raids => INFO(),
         EventFamily::Bits => BITS,
         EventFamily::Announcements => ACCENT_LIGHT(),
+        EventFamily::Follows => Color32::from_rgb(0xff, 0x5c, 0x7a),
+        EventFamily::Tips => Color32::from_rgb(0x4a, 0xd9, 0x8b),
+        EventFamily::Presents => Color32::from_rgb(0xff, 0xb3, 0x47),
+        EventFamily::Shares => INFO(),
     }
 }
 
@@ -1059,6 +1480,12 @@ pub(crate) fn describe(k: &EventKind) -> String {
         EventKind::Raid { viewers } => format!("lance un raid avec {}", plural(*viewers, "spectateur", "spectateurs")),
         EventKind::Bits { amount } => format!("envoie {}", plural(*amount, "bit", "bits")),
         EventKind::Announcement => "fait une annonce".into(),
+        EventKind::Follow => "suit la chaîne".into(),
+        EventKind::Tip { amount } => format!("donne {amount}"),
+        EventKind::Present { name, count, coins } => {
+            format!("offre {count} × {name} ({})", plural(*coins, "pièce", "pièces"))
+        }
+        EventKind::Share => "partage le direct".into(),
     }
 }
 
@@ -1069,9 +1496,28 @@ const FRESH_SECS: f32 = 4.0;
 
 /// L'événement en libellé court, et son détail (niveau, mois, nombre…),
 /// comme les fils d'activité de Twitch et de StreamElements.
-pub(crate) fn event_label(k: &EventKind) -> (String, Option<String>) {
+pub(crate) fn event_label(e: &Event) -> (String, Option<String>) {
     let tier = |t: u8| if t == 0 { "Prime".to_owned() } else { format!("niveau {t}") };
-    match k {
+    // Les mots de YouTube et de TikTok ; leurs abonnements n'ont pas de niveau.
+    if e.platform == Platform::YouTube {
+        match &e.kind {
+            EventKind::Sub { .. } => return ("Nouveau membre".into(), None),
+            EventKind::Resub { months, .. } => return ("Membre".into(), Some(format!("{months} mois"))),
+            EventKind::GiftBomb { count, .. } => {
+                return (plural(*count, "adhésion offerte", "adhésions offertes"), None);
+            }
+            EventKind::Tip { amount } => return ("Super Chat".into(), Some(amount.clone())),
+            _ => {}
+        }
+    }
+    if e.platform == Platform::TikTok {
+        match &e.kind {
+            EventKind::Sub { .. } => return ("Abonnement".into(), None),
+            EventKind::Resub { months, .. } => return ("Réabonnement".into(), Some(format!("{months} mois"))),
+            _ => {}
+        }
+    }
+    match &e.kind {
         EventKind::Sub { tier: t } => ("Abonnement".into(), Some(tier(*t))),
         EventKind::Resub { tier: t, months } => ("Réabonnement".into(), Some(format!("{months} mois · {}", tier(*t)))),
         EventKind::GiftBomb { tier: t, count } => {
@@ -1081,6 +1527,12 @@ pub(crate) fn event_label(k: &EventKind) -> (String, Option<String>) {
         EventKind::Raid { viewers } => ("Raid".into(), Some(plural(*viewers, "spectateur", "spectateurs"))),
         EventKind::Bits { amount } => (plural(*amount, "bit", "bits"), None),
         EventKind::Announcement => ("Annonce".into(), None),
+        EventKind::Follow => ("Nouveau follow".into(), None),
+        EventKind::Tip { amount } => ("Don".into(), Some(amount.clone())),
+        EventKind::Present { name, count, coins } => {
+            (format!("{count} × {name}"), Some(plural(*coins, "pièce", "pièces")))
+        }
+        EventKind::Share => ("Direct partagé".into(), None),
     }
 }
 
@@ -1095,7 +1547,7 @@ pub(crate) fn event_row(ui: &mut egui::Ui, e: &Event, age: Option<f32>) {
     let under = ui.painter().add(egui::Shape::Noop);
     let top = ui.cursor().top();
     ui.add_space(7.0);
-    let (label, detail) = event_label(&e.kind);
+    let (label, detail) = event_label(e);
     let t = local(e.time);
     let today = t.date_naive() == chrono::Local::now().date_naive();
     let when = if today { t.format("%H:%M").to_string() } else { t.format("%d/%m %H:%M").to_string() };
@@ -1121,6 +1573,7 @@ pub(crate) fn event_row(ui: &mut egui::Ui, e: &Event, age: Option<f32>) {
                         e.platform.label(),
                         e.channel
                     ));
+                    ui.label(RichText::new(platform_glyph(e.platform)).size(12.0).color(platform_color(e.platform)));
                 });
             });
             let mut line = label;
@@ -1167,10 +1620,17 @@ mod tests {
 
     #[test]
     fn noms_de_chaine() {
-        assert_eq!(normalize(" #ZeRaTor "), Ok("zerator".into()));
-        assert_eq!(normalize("https://www.twitch.tv/zerator/"), Ok("zerator".into()));
-        assert!(normalize("deux mots").is_err());
-        assert!(normalize("").is_err());
+        let t = Platform::Twitch;
+        assert_eq!(normalize(t, " #ZeRaTor "), Ok("zerator".into()));
+        assert_eq!(normalize(t, "https://www.twitch.tv/zerator/"), Ok("zerator".into()));
+        assert!(normalize(t, "deux mots").is_err());
+        assert!(normalize(t, "").is_err());
+        let t = Platform::TikTok;
+        assert_eq!(normalize(t, "https://www.tiktok.com/@Un.Nom_1/live?x=1"), Ok("un.nom_1".into()));
+        assert_eq!(normalize(t, "@moi"), Ok("moi".into()));
+        assert!(normalize(t, "deux mots").is_err());
+        assert_eq!(platform_of("https://youtu.be/x"), Some(Platform::YouTube));
+        assert_eq!(platform_of("zerator"), None);
         let c = parse_channels("twitch:xqc, kick:absi,inconnu:x");
         assert_eq!(c.len(), 2);
         assert_eq!(c[1], Channel { platform: Platform::Kick, name: "absi".into() });
@@ -1202,6 +1662,50 @@ mod tests {
         assert_eq!(chat.lines.len(), MAX_MESSAGES);
         chat.apply(Item::Cleared { platform: Platform::Twitch, channel: "chaine".into() });
         assert!(chat.lines.iter().all(|l| l.deleted));
+    }
+
+    /// Un même follow annoncé par deux services ne compte qu'une fois ; les
+    /// chiffres d'une page coupée disparaissent.
+    #[test]
+    fn follows_en_double_et_chiffres() {
+        let mut chat = Chat::new(true, None);
+        let follow = |user: &str, p| {
+            Item::Event(Event {
+                platform: p,
+                channel: "x".into(),
+                user: user.into(),
+                kind: EventKind::Follow,
+                message: String::new(),
+                time: SystemTime::now(),
+            })
+        };
+        chat.apply(follow("Léa", Platform::Twitch));
+        chat.apply(follow("léa".to_uppercase().as_str(), Platform::Twitch));
+        chat.apply(follow("Max", Platform::Twitch));
+        assert!(chat.events.len() <= 3);
+        chat.apply(follow("max", Platform::Twitch));
+        assert_eq!(chat.events.iter().filter(|e| e.user.eq_ignore_ascii_case("max")).count(), 1);
+        let stats = |p, v| Item::Stats { platform: p, channel: "c".into(), viewers: v, likes: None, followers: None };
+        chat.apply(stats(Platform::TikTok, Some(1200)));
+        chat.apply(stats(Platform::Twitch, Some(34)));
+        assert_eq!(chat.viewers(), Some(1234));
+        chat.apply(stats(Platform::Twitch, None));
+        assert_eq!(chat.viewers(), Some(1200));
+        chat.apply(Item::Status { platform: Platform::TikTok, channel: "c".into(), status: Status::Offline });
+        assert_eq!(chat.viewers(), None);
+        assert_eq!(thousands(1_234_567), "1\u{a0}234\u{a0}567");
+    }
+
+    /// Le jeton n'est jamais gardé en clair.
+    #[test]
+    fn jeton_chiffre() {
+        let mut s = ChatSettings::default();
+        assert!(s.set_token(Service::StreamElements, "secret-d-essai"));
+        assert!(!serde_json::to_string(&s).unwrap().contains("secret-d-essai"));
+        assert_eq!(s.token(Service::StreamElements).as_deref(), Some("secret-d-essai"));
+        assert_eq!(s.token(Service::Streamlabs), None);
+        s.set_token(Service::StreamElements, "");
+        assert_eq!(s.token(Service::StreamElements), None);
     }
 
     #[test]

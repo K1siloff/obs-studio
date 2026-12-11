@@ -249,17 +249,17 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Compte du site (liaison des chaînes, comme SE.Live) | Partiel | page Compte de la barre latérale (`account.rs`) : connexion au site de l'éditeur par code d'appareil (OAuth 2, RFC 8628 : code affiché, page du site ouverte, attente, `slow_down`, expiration), profil et chaînes liées (`/api/v1/me`), rafraîchissement des jetons, déconnexion avec révocation (RFC 7009) ; jetons chiffrés par DPAPI dans `compte.json`. Contrat d'API pour le site : `docs/compte-site.md`. Vérifié de bout en bout contre un site d'essai local, dans l'interface. Manque : le vrai site (pas encore en ligne), puis les événements, la clé de stream et l'envoi dans le chat par le site |
 | Envoyer un message dans le chat | Absent | passera par le compte du site |
 | Modération (bannir, sourdine, supprimer, mode lent) | Absent | |
-| Fil d'activité | Partiel | abonnements, offerts, raids, bits, annonces ; pas les follows ni les dons |
-| Follows Twitch | Absent | compte requis (EventSub) |
-| Dons (StreamElements, Streamlabs, PayPal) | Absent | |
+| Fil d'activité | Fait | abonnements, offerts, raids, bits, annonces de Twitch ; membres, adhésions offertes et Super Chats de YouTube ; follows, cadeaux, abonnements et partages de TikTok ; follows et dons par StreamElements ou Streamlabs. Neuf familles filtrables, historique gardé |
+| Follows Twitch | Fait | par StreamElements (Astro) ou Streamlabs (Socket API), avec le jeton de la personne chiffré par DPAPI : Chat > Chaînes > « Follows et dons… ». Un follow annoncé par les deux services ne compte qu'une fois. Essayé contre des serveurs locaux qui suivent leur protocole, pas encore avec un vrai jeton |
+| Dons (StreamElements, Streamlabs, PayPal) | Fait | mêmes connexions ; les dons PayPal passent par ces deux services, comme dans OBS avec SE.Live. Alertes, objectifs et générique compris. Même réserve : pas encore essayé avec un vrai jeton |
 | Alertes à l'écran | Fait | la boîte d'alertes de la section 11 (source Navigateur servie en local), alimentée par les événements du Chat |
 | Overlays et widgets | Fait | les widgets de la section 11, servis en local et alimentés par le Chat |
 | Bot de chat (commandes, minuteurs, points de fidélité) | Absent | |
 | Demandes de musique (media request) | Absent | |
-| Statistiques de la chaîne (viewers, follows) | Absent | |
-| Kick | Partiel | lecteur écrit et testé, connexion bloquée (accès temps réel changé) : non proposé |
-| YouTube | Absent | |
-| TikTok Live | Absent | pas d'API officielle |
+| Statistiques de la chaîne (viewers, follows) | Fait | spectateurs de YouTube et de TikTok lus avec leur chat ; spectateurs et follows de Twitch chaque minute par decapi.me (seul le nom de la chaîne y est envoyé, case à décocher) ; bas du bloc Chat, menu Chaînes et tableau de bord |
+| Kick | Partiel | chat fermé aux lecteurs sans compte : Kick refuse l'accès à son temps réel. Les follows, abonnements et dons de Kick arrivent par StreamElements. Manque : le chat, par l'API officielle de Kick, donc par le compte du site |
+| YouTube | Fait | chat, spectateurs, membres, Super Chats (`youtube.rs`, `chat_pages.rs`) : la page publique du chat tourne dans un WebView2 caché, sans compte. Les deux façons dont YouTube envoie le chat sont lues (pages successives et réponse en flux). Vérifié sur de vrais directs |
+| TikTok Live | Fait | chat, spectateurs, j'aime, cadeaux, follows, abonnements, partages (`tiktok.rs`, `chat_pages.rs`) : la page publique du direct tourne dans un WebView2 caché, ses messages protobuf sont décodés en Rust. Si TikTok demande une vérification, le bloc Chat propose d'ouvrir la page. Vérifié sur de vrais directs |
 | Instagram Live, X | Absent | pas d'accès public au chat en direct |
 
 ## 13. Fond (fiabilité, distribution)
@@ -323,12 +323,12 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 9. Fenêtres et dialogues d'OBS | 16 | 0 | 1 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 15 | 0 | 1 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 13 | 0 | 0 | 13 |
-| 12. StreamElements (SE.Live) et multi-chat | 3 | 3 | 10 | 16 |
-| 13. Fond (fiabilité, distribution) | 8 | 1 | 2 | 11 |
+| 12. StreamElements (SE.Live) et multi-chat | 9 | 2 | 5 | 16 |
+| 13. Fond (fiabilité, distribution) | 9 | 1 | 1 | 11 |
 | 14. Motion design | 18 | 0 | 0 | 18 |
-| **Ensemble** | **184** | **7** | **16** | **207** |
+| **Ensemble** | **191** | **6** | **10** | **207** |
 
-Sur 207 fonctions : 184 faites (89 %), 7 partielles (3 %), 16 absentes (8 %).
+Sur 207 fonctions : 191 faites (92 %), 6 partielles (3 %), 10 absentes (5 %).
 
 ## Ordre de travail
 

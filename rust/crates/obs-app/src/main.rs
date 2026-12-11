@@ -32,6 +32,7 @@ mod browser_source;
 mod caption_sei;
 mod captions;
 mod chat;
+mod chat_pages;
 mod collab;
 mod composite_blur;
 mod context_bar;
@@ -1877,6 +1878,7 @@ impl eframe::App for App {
         }
 
         self.chat.poll(&ctx);
+        self.chat.windows(&ctx, if self.test { 0 } else { self.main_hwnd });
         self.account.poll(&ctx);
         self.confirm_modal(&ctx);
         self.color_modal(&ctx);

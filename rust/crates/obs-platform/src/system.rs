@@ -329,6 +329,32 @@ fn addresses() -> Vec<(String, String)> {
     out
 }
 
+/// Fenêtre de ce programme jamais montrée (0 si Windows la refuse), pour
+/// porter des pages web qui travaillent hors de vue. À créer sur le fil de
+/// l'interface, dont la boucle la sert.
+#[cfg(windows)]
+pub fn hidden_window(width: i32, height: i32) -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_OVERLAPPEDWINDOW};
+    let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+    // SAFETY : classe de Windows, chaînes terminées par un zéro.
+    unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            [0u16].as_ptr(),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            width,
+            height,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        ) as isize
+    }
+}
+
 /// Chiffre des données pour la session Windows de l'utilisateur (DPAPI,
 /// `CryptProtectData`) : seul ce compte Windows peut les relire.
 pub fn protect(data: &[u8]) -> Option<Vec<u8>> {

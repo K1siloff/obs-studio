@@ -193,8 +193,7 @@ impl App {
                     if let Some(s) = &ui.server {
                         s.event(&e);
                     }
-                    let w = &mut ui.settings.widgets;
-                    w.goal_current = w.goal_current.saturating_add(widgets::goal_gain(w.goal_kind, &e.kind));
+                    widgets::goal_add(&mut ui.settings.widgets, &e.kind);
                     lists = true;
                 }
                 Fresh::Message { msg, parts } => {
@@ -436,10 +435,14 @@ fn page_options(
             text(ui, &mut w.goal_title, 360.0, "Titre de l'objectif");
             ui.end_row();
             ui.label("Compte");
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut w.goal_kind, GoalKind::Subs, "Abonnements (offerts compris)");
-                ui.radio_value(&mut w.goal_kind, GoalKind::Bits, "Bits");
-            });
+            egui::ComboBox::from_id_salt("goal-kind").width(260.0).selected_text(w.goal_kind.label()).show_ui(
+                ui,
+                |ui| {
+                    for k in GoalKind::ALL {
+                        ui.selectable_value(&mut w.goal_kind, k, k.label());
+                    }
+                },
+            );
             ui.end_row();
             ui.label("But");
             number(ui, &mut w.goal_target, 1..=10_000_000, "", "But de l'objectif");
@@ -449,6 +452,7 @@ fn page_options(
                 number(ui, &mut w.goal_current, 0..=10_000_000, "", "Objectif atteint");
                 if button(ui, "Remettre à zéro".into(), "Remettre l'objectif à zéro") {
                     w.goal_current = 0;
+                    w.goal_cents = 0;
                 }
             });
             ui.end_row();
@@ -549,6 +553,9 @@ fn alerts_tab(ui: &mut egui::Ui, s: &mut Settings, asks: &mut Asks) {
         ui.label("Bits minimum");
         number(ui, &mut s.min_bits, 1..=1_000_000, "", "Bits minimum");
         ui.end_row();
+        ui.label("Pièces minimum (cadeaux TikTok)");
+        number(ui, &mut s.min_coins, 1..=1_000_000, "", "Pièces minimum");
+        ui.end_row();
     });
     for (key, title) in KINDS {
         ui.add_space(8.0);
@@ -606,7 +613,8 @@ fn alerts_tab(ui: &mut egui::Ui, s: &mut Settings, asks: &mut Asks) {
     ui.add_space(6.0);
     ui.label(
         RichText::new(
-            "Dans les messages : {nom}, {mois}, {nombre}, {destinataire}, {spectateurs}, {montant}, {niveau}.",
+            "Dans les messages : {nom}, {mois}, {nombre}, {destinataire}, {spectateurs}, {montant}, {niveau}, \
+             {cadeau}, {pieces}.",
         )
         .small()
         .color(ICON()),

@@ -27,10 +27,13 @@ use std::time::Duration;
 pub const DEFAULT_PORT: u16 = 4460;
 
 /// Les sortes d'alertes, dans l'ordre de la fenêtre.
-pub const KINDS: [(&str, &str); 5] = [
+pub const KINDS: [(&str, &str); 8] = [
+    ("follow", "Follow"),
     ("sub", "Abonnement"),
     ("resub", "Réabonnement"),
     ("gift", "Abonnements offerts"),
+    ("tip", "Don ou Super Chat"),
+    ("present", "Cadeau TikTok"),
     ("raid", "Raid"),
     ("bits", "Bits"),
 ];
@@ -41,7 +44,7 @@ pub const KINDS: [(&str, &str); 5] = [
 pub struct Alert {
     pub enabled: bool,
     /// Message, avec `{nom}`, `{mois}`, `{nombre}`, `{destinataire}`,
-    /// `{spectateurs}`, `{montant}`, `{niveau}`.
+    /// `{spectateurs}`, `{montant}`, `{niveau}`, `{cadeau}`, `{pieces}`.
     pub message: String,
     /// Image ou GIF (chemin sur le disque), vide pour aucune.
     pub image: String,
@@ -76,8 +79,13 @@ pub struct Settings {
     pub gift: Alert,
     pub raid: Alert,
     pub bits: Alert,
+    pub follow: Alert,
+    pub tip: Alert,
+    pub present: Alert,
     /// Bits en dessous desquels rien ne s'affiche.
     pub min_bits: u32,
+    /// Pièces TikTok en dessous desquelles un cadeau ne s'affiche pas.
+    pub min_coins: u32,
     /// Taille du texte, en pixels.
     pub font_size: u32,
     /// Couleur du texte et des mots mis en valeur (`#rrggbb`).
@@ -96,7 +104,11 @@ impl Default for Settings {
             gift: a("{nom} offre {nombre} abonnement(s) !"),
             raid: a("{nom} arrive en raid avec {spectateurs} spectateurs !"),
             bits: a("{nom} envoie {montant} bits !"),
+            follow: a("{nom} suit la chaîne !"),
+            tip: a("{nom} donne {montant} !"),
+            present: a("{nom} offre {nombre} × {cadeau} !"),
             min_bits: 1,
+            min_coins: 10,
             font_size: 42,
             text_color: "#ffffff".into(),
             accent: "#a970ff".into(),
@@ -113,6 +125,9 @@ impl Settings {
             "gift" => Some(&self.gift),
             "raid" => Some(&self.raid),
             "bits" => Some(&self.bits),
+            "follow" => Some(&self.follow),
+            "tip" => Some(&self.tip),
+            "present" => Some(&self.present),
             _ => None,
         }
     }
@@ -124,6 +139,9 @@ impl Settings {
             "gift" => Some(&mut self.gift),
             "raid" => Some(&mut self.raid),
             "bits" => Some(&mut self.bits),
+            "follow" => Some(&mut self.follow),
+            "tip" => Some(&mut self.tip),
+            "present" => Some(&mut self.present),
             _ => None,
         }
     }
@@ -208,17 +226,22 @@ pub fn values_of(e: &Event) -> Option<(&'static str, Vec<(&'static str, String)>
         }
         EventKind::Raid { viewers } => ("raid", vec![name, ("spectateurs", viewers.to_string())]),
         EventKind::Bits { amount } => ("bits", vec![name, ("montant", amount.to_string())]),
-        EventKind::Announcement => return None,
+        EventKind::Follow => ("follow", vec![name]),
+        EventKind::Tip { amount } => ("tip", vec![name, ("montant", amount.clone())]),
+        EventKind::Present { name: gift, count, coins } => (
+            "present",
+            vec![name, ("nombre", count.to_string()), ("cadeau", gift.clone()), ("pieces", coins.to_string())],
+        ),
+        EventKind::Announcement | EventKind::Share => return None,
     })
 }
 
 /// L'alerte envoyée à la page, ou `None` si cette sorte est coupée.
 pub fn alert_json(s: &Settings, kind: &str, values: &[(&str, String)], message: &str) -> Option<Value> {
     let a = s.kind(kind).filter(|a| a.enabled)?;
-    if kind == "bits"
-        && values.iter().find(|(k, _)| *k == "montant").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(0)
-            < s.min_bits
-    {
+    let number =
+        |key: &str| values.iter().find(|(k, _)| *k == key).and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(0);
+    if (kind == "bits" && number("montant") < s.min_bits) || (kind == "present" && number("pieces") < s.min_coins) {
         return None;
     }
     let file = |path: &str, what: &str| (!path.is_empty()).then(|| format!("/fichier/{kind}/{what}"));
@@ -241,6 +264,11 @@ pub fn sample(kind: &str) -> Vec<(&'static str, String)> {
         "gift" => vec![name, ("niveau", "1".into()), ("nombre", "5".into()), ("destinataire", String::new())],
         "raid" => vec![name, ("spectateurs", "42".into())],
         "bits" => vec![name, ("montant", "500".into())],
+        "tip" => vec![name, ("montant", "5,00 €".into())],
+        "present" => {
+            vec![name, ("nombre", "3".into()), ("cadeau", "Rose".into()), ("pieces", u32::MAX.to_string())]
+        }
+        "follow" => vec![name],
         _ => vec![name, ("niveau", "1".into())],
     }
 }
@@ -573,6 +601,20 @@ mod tests {
         assert!(a["image"].is_null());
         s.min_bits = 100;
         assert!(alert_json(&s, kind, &values, "").is_none(), "sous le minimum");
+        // Un cadeau sous le minimum de pièces n'a pas d'alerte, un don si.
+        let present = |coins| {
+            let k = EventKind::Present { name: "Rose".into(), count: 1, coins };
+            let (kind, v) = values_of(&Event { kind: k, ..e.clone() }).unwrap();
+            alert_json(&Settings::default(), kind, &v, "")
+        };
+        assert!(present(9).is_none());
+        assert!(present(10).unwrap()["html"].as_str().unwrap().contains("Rose"));
+        let (kind2, v) = values_of(&Event { kind: EventKind::Tip { amount: "5 €".into() }, ..e.clone() }).unwrap();
+        assert!(alert_json(&s, kind2, &v, "").unwrap()["html"].as_str().unwrap().contains("5 €"));
+        for (k, _) in KINDS {
+            assert!(Settings::default().kind(k).is_some_and(|a| !a.message.is_empty()), "{k}");
+            assert!(alert_json(&Settings::default(), k, &sample(k), "").is_some(), "{k}");
+        }
         s.bits.enabled = false;
         s.min_bits = 1;
         assert!(alert_json(&s, kind, &values, "").is_none(), "coupée");

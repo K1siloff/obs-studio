@@ -8,8 +8,12 @@
 //! - **Twitch** : le chat est lu sans compte, par le WebSocket IRC officiel
 //!   (`irc-ws.chat.twitch.tv`, connexion anonyme `justinfan`). Les abonnements,
 //!   réabonnements, abonnements offerts, raids, bits et annonces arrivent par
-//!   la même connexion. Les follows demandent un compte (EventSub) : pas
-//!   encore.
+//!   la même connexion.
+//! - **YouTube** et **TikTok** : la page publique du direct est ouverte dans le
+//!   navigateur intégré de l'interface, qui transmet ce qu'elle reçoit à
+//!   [`youtube`] et [`tiktok`].
+//! - **StreamElements** et **Streamlabs** ([`socket`]) : follows et dons, avec
+//!   le jeton personnel du streamer.
 //! - **Kick** : le salon est trouvé par l'API publique (ça marche), mais la
 //!   clé Pusher publique que le site utilisait est maintenant refusée : Kick
 //!   passe par un nouveau système temps réel qui donne sa configuration à la
@@ -19,9 +23,13 @@
 
 pub mod extra;
 pub mod kick;
+pub mod socket;
+pub mod tiktok;
 pub mod twitch;
+pub mod youtube;
 
 use serde::{Deserialize, Serialize};
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -30,17 +38,33 @@ use std::time::SystemTime;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Platform {
     Twitch,
+    YouTube,
+    TikTok,
     Kick,
+    /// Services de dons : pas de chat.
+    StreamElements,
+    Streamlabs,
 }
 
 impl Platform {
-    pub const ALL: [Platform; 2] = [Platform::Twitch, Platform::Kick];
+    /// Les plateformes qui ont un chat.
+    pub const ALL: [Platform; 4] = [Platform::Twitch, Platform::YouTube, Platform::TikTok, Platform::Kick];
 
     pub fn label(self) -> &'static str {
         match self {
             Platform::Twitch => "Twitch",
+            Platform::YouTube => "YouTube",
+            Platform::TikTok => "TikTok",
             Platform::Kick => "Kick",
+            Platform::StreamElements => "StreamElements",
+            Platform::Streamlabs => "Streamlabs",
         }
+    }
+
+    /// Le chat est lu par une page du navigateur intégré (pas par un fil
+    /// de connexion).
+    pub fn by_page(self) -> bool {
+        matches!(self, Platform::YouTube | Platform::TikTok)
     }
 
     /// Image d'une emote, sur le serveur de la plateforme.
@@ -48,6 +72,8 @@ impl Platform {
         match self {
             Platform::Twitch => format!("https://static-cdn.jtvnw.net/emoticons/v2/{id}/default/dark/2.0"),
             Platform::Kick => format!("https://files.kick.com/emotes/{id}/fullsize"),
+            // L'identifiant est déjà l'adresse de l'image.
+            _ => id.to_owned(),
         }
     }
 }
@@ -107,6 +133,14 @@ pub enum EventKind {
     Bits { amount: u32 },
     /// Annonce d'un modérateur.
     Announcement,
+    /// Nouveau follow.
+    Follow,
+    /// Don ou Super Chat, montant écrit avec sa monnaie.
+    Tip { amount: String },
+    /// Cadeau TikTok : `count` fois `name`, valant `coins` pièces en tout.
+    Present { name: String, count: u32, coins: u32 },
+    /// Direct partagé (TikTok).
+    Share,
 }
 
 impl EventKind {
@@ -118,6 +152,10 @@ impl EventKind {
             EventKind::Raid { .. } => EventFamily::Raids,
             EventKind::Bits { .. } => EventFamily::Bits,
             EventKind::Announcement => EventFamily::Announcements,
+            EventKind::Follow => EventFamily::Follows,
+            EventKind::Tip { .. } => EventFamily::Tips,
+            EventKind::Present { .. } => EventFamily::Presents,
+            EventKind::Share => EventFamily::Shares,
         }
     }
 }
@@ -129,11 +167,24 @@ pub enum EventFamily {
     Raids,
     Bits,
     Announcements,
+    Follows,
+    Tips,
+    Presents,
+    Shares,
 }
 
 impl EventFamily {
-    pub const ALL: [EventFamily; 5] =
-        [EventFamily::Subs, EventFamily::Gifts, EventFamily::Raids, EventFamily::Bits, EventFamily::Announcements];
+    pub const ALL: [EventFamily; 9] = [
+        EventFamily::Follows,
+        EventFamily::Subs,
+        EventFamily::Gifts,
+        EventFamily::Tips,
+        EventFamily::Presents,
+        EventFamily::Bits,
+        EventFamily::Raids,
+        EventFamily::Shares,
+        EventFamily::Announcements,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -142,6 +193,10 @@ impl EventFamily {
             EventFamily::Raids => "Raids",
             EventFamily::Bits => "Bits",
             EventFamily::Announcements => "Annonces",
+            EventFamily::Follows => "Follows",
+            EventFamily::Tips => "Dons et Super Chats",
+            EventFamily::Presents => "Cadeaux TikTok",
+            EventFamily::Shares => "Partages",
         }
     }
 }
@@ -165,6 +220,11 @@ pub enum Status {
     Connected,
     /// Coupée ; nouvelle tentative prévue.
     Retrying(String),
+    /// Pas de direct en ce moment : la page est revue régulièrement.
+    Offline,
+    /// Refusée (jeton faux, page qui demande une action) : rien ne sera
+    /// retenté sans la personne.
+    Refused(String),
     Stopped,
 }
 
@@ -190,6 +250,14 @@ pub enum Item {
         channel: String,
         status: Status,
     },
+    /// Chiffres de la chaîne (seuls ceux qui ont changé).
+    Stats {
+        platform: Platform,
+        channel: String,
+        viewers: Option<u64>,
+        likes: Option<u64>,
+        followers: Option<u64>,
+    },
     /// Numéro de la chaîne sur la plateforme (pour ses emotes tierces).
     Room {
         platform: Platform,
@@ -203,6 +271,31 @@ pub enum Item {
 pub struct Channel {
     pub platform: Platform,
     pub name: String,
+}
+
+/// Identifiants déjà vus : les [`Seen::MAX`] derniers.
+#[derive(Default)]
+pub struct Seen {
+    set: HashSet<String>,
+    order: VecDeque<String>,
+}
+
+impl Seen {
+    const MAX: usize = 5000;
+
+    /// Vrai la première fois que `id` passe.
+    pub fn first(&mut self, id: &str) -> bool {
+        if !self.set.insert(id.to_owned()) {
+            return false;
+        }
+        self.order.push_back(id.to_owned());
+        if self.order.len() > Self::MAX
+            && let Some(old) = self.order.pop_front()
+        {
+            self.set.remove(&old);
+        }
+        true
+    }
 }
 
 /// Connexions ouvertes et flux commun.
@@ -229,7 +322,7 @@ impl Hub {
             }
             keep
         });
-        for c in wanted {
+        for c in wanted.iter().filter(|c| matches!(c.platform, Platform::Twitch | Platform::Kick)) {
             if self.running.iter().any(|(r, _)| r == c) {
                 continue;
             }
@@ -237,9 +330,15 @@ impl Hub {
             match c.platform {
                 Platform::Twitch => twitch::spawn(c.name.clone(), self.tx.clone(), stop.clone()),
                 Platform::Kick => kick::spawn(c.name.clone(), self.tx.clone(), stop.clone()),
+                _ => continue,
             }
             self.running.push((c.clone(), stop));
         }
+    }
+
+    /// Entrée du flux commun, pour les pages et les services de dons.
+    pub fn sender(&self) -> Sender<Item> {
+        self.tx.clone()
     }
 
     /// Ce qui est arrivé depuis le dernier appel.

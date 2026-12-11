@@ -299,7 +299,7 @@ fn run(channel: String, tx: Sender<Item>, stop: Arc<AtomicBool>) {
     status(&tx, &channel, Status::Stopped);
 }
 
-fn set_timeout(ws: &tungstenite::WebSocket<MaybeTlsStream<std::net::TcpStream>>) {
+pub(crate) fn set_timeout(ws: &tungstenite::WebSocket<MaybeTlsStream<std::net::TcpStream>>) {
     let t = Some(Duration::from_millis(300));
     match ws.get_ref() {
         MaybeTlsStream::Plain(s) => {

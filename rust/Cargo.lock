@@ -3640,6 +3640,7 @@ dependencies = [
 name = "obs-chat"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "rustls",
  "serde",
  "serde_json",

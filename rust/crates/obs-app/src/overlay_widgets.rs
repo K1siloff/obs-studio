@@ -30,7 +30,7 @@ pub const PAGES: [Page; 8] = [
         title: "Alertes",
         source: "Boîte d'alertes",
         size: (800, 600),
-        help: "Abonnements, réabonnements, abonnements offerts, raids et bits des chaînes suivies dans le Chat, \
+        help: "Follows, abonnements, dons, cadeaux, raids et bits des chaînes suivies dans le Chat, \
                l'un après l'autre, avec image, son et texte.",
     },
     Page {
@@ -39,21 +39,21 @@ pub const PAGES: [Page; 8] = [
         source: "Chat à l'écran",
         size: (420, 640),
         help: "Les messages des chaînes suivies dans le Chat, avec les couleurs des pseudos et les emotes \
-               (Twitch, Kick, 7TV, BTTV, FFZ). Les messages supprimés par la modération disparaissent.",
+               (Twitch, YouTube, TikTok, 7TV, BTTV, FFZ). Les messages supprimés par la modération disparaissent.",
     },
     Page {
         path: "evenements",
         title: "Liste d'événements",
         source: "Liste d'événements",
         size: (420, 420),
-        help: "Les derniers événements de l'Activité : abonnements, offerts, raids, bits et annonces.",
+        help: "Les derniers événements de l'Activité : follows, abonnements, dons, cadeaux, raids et bits.",
     },
     Page {
         path: "objectif",
         title: "Objectif",
         source: "Objectif",
         size: (640, 140),
-        help: "Une barre qui avance avec les abonnements (offerts compris) ou les bits reçus.",
+        help: "Une barre qui avance avec les abonnements, les follows, les dons, les bits ou les cadeaux reçus.",
     },
     Page {
         path: "compteur",
@@ -68,7 +68,7 @@ pub const PAGES: [Page; 8] = [
         title: "Générique de fin",
         source: "Générique de fin",
         size: (800, 600),
-        help: "Le générique qui défile : nouveaux abonnés, réabonnés, abonnements offerts, raids et bits depuis \
+        help: "Le générique qui défile : follows, abonnés, dons, cadeaux, raids et bits depuis \
                le début du direct (ou de la session s'il n'y a pas de direct).",
     },
     Page {
@@ -93,6 +93,35 @@ pub const PAGES: [Page; 8] = [
 pub enum GoalKind {
     Subs,
     Bits,
+    Follows,
+    /// Dons et Super Chats, en unités de la monnaie.
+    Tips,
+    /// Pièces des cadeaux TikTok.
+    Presents,
+}
+
+impl GoalKind {
+    pub const ALL: [GoalKind; 5] =
+        [GoalKind::Subs, GoalKind::Follows, GoalKind::Tips, GoalKind::Bits, GoalKind::Presents];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            GoalKind::Subs => "Abonnements (offerts compris)",
+            GoalKind::Follows => "Follows",
+            GoalKind::Tips => "Dons et Super Chats (montant)",
+            GoalKind::Bits => "Bits",
+            GoalKind::Presents => "Pièces des cadeaux TikTok",
+        }
+    }
+
+    /// Unité écrite après le nombre.
+    pub fn unit(self) -> &'static str {
+        match self {
+            GoalKind::Bits => " bits",
+            GoalKind::Presents => " pièces",
+            _ => "",
+        }
+    }
 }
 
 /// Réglages des widgets (rangés avec ceux des alertes).
@@ -109,6 +138,8 @@ pub struct Widgets {
     pub goal_kind: GoalKind,
     pub goal_target: u32,
     pub goal_current: u32,
+    /// Centimes des dons pas encore comptés dans l'objectif.
+    pub goal_cents: u32,
     pub counter_title: String,
     pub counter_value: i64,
     /// Commande du chat qui ajoute 1 (vide : aucune).
@@ -135,6 +166,7 @@ impl Default for Widgets {
             goal_kind: GoalKind::Subs,
             goal_target: 10,
             goal_current: 0,
+            goal_cents: 0,
             counter_title: "Morts".into(),
             counter_value: 0,
             counter_command: "!mort".into(),
@@ -154,8 +186,22 @@ pub fn goal_gain(kind: GoalKind, e: &EventKind) -> u32 {
         (GoalKind::Subs, EventKind::Sub { .. } | EventKind::Resub { .. } | EventKind::Gift { .. }) => 1,
         (GoalKind::Subs, EventKind::GiftBomb { count, .. }) => *count,
         (GoalKind::Bits, EventKind::Bits { amount }) => *amount,
+        (GoalKind::Follows, EventKind::Follow) => 1,
+        (GoalKind::Presents, EventKind::Present { coins, .. }) => *coins,
         _ => 0,
     }
+}
+
+/// Fait avancer l'objectif. Les dons s'ajoutent au centime près, sans
+/// changer de monnaie.
+pub fn goal_add(w: &mut Widgets, e: &EventKind) {
+    let mut gain = goal_gain(w.goal_kind, e);
+    if let (GoalKind::Tips, EventKind::Tip { amount }) = (w.goal_kind, e) {
+        let total = u64::from(w.goal_cents) + obs_chat::socket::cents(amount);
+        w.goal_cents = (total % 100) as u32;
+        gain = u32::try_from(total / 100).unwrap_or(u32::MAX);
+    }
+    w.goal_current = w.goal_current.saturating_add(gain);
 }
 
 /// Le message est-il la commande du compteur, tapée par le streamer ou un
@@ -213,6 +259,9 @@ pub fn credits<'a>(events: impl Iterator<Item = &'a Event>, since: SystemTime) -
     let mut gifts: Vec<(String, u32)> = Vec::new();
     let mut raids: Vec<(String, u32)> = Vec::new();
     let mut bits: Vec<(String, u32)> = Vec::new();
+    let mut follows: Vec<String> = Vec::new();
+    let mut tips: Vec<String> = Vec::new();
+    let mut presents: Vec<(String, u32)> = Vec::new();
     fn once(list: &mut Vec<String>, name: &str) {
         if !list.iter().any(|n| n == name) {
             list.push(name.to_owned());
@@ -232,7 +281,10 @@ pub fn credits<'a>(events: impl Iterator<Item = &'a Event>, since: SystemTime) -
             EventKind::GiftBomb { count, .. } => add(&mut gifts, &e.user, *count),
             EventKind::Raid { viewers } => add(&mut raids, &e.user, *viewers),
             EventKind::Bits { amount } => add(&mut bits, &e.user, *amount),
-            EventKind::Announcement => {}
+            EventKind::Follow => once(&mut follows, &e.user),
+            EventKind::Tip { amount } => tips.push(format!("{} ({amount})", e.user)),
+            EventKind::Present { coins, .. } => add(&mut presents, &e.user, *coins),
+            EventKind::Announcement | EventKind::Share => {}
         }
     }
     let with = |l: Vec<(String, u32)>, unit: &str| -> Vec<String> {
@@ -242,6 +294,9 @@ pub fn credits<'a>(events: impl Iterator<Item = &'a Event>, since: SystemTime) -
         ("Nouveaux abonnés", subs),
         ("Réabonnés", resubs),
         ("Abonnements offerts", with(gifts, "offerts")),
+        ("Nouveaux follows", follows),
+        ("Dons", tips),
+        ("Cadeaux", with(presents, "pièces")),
         ("Raids", with(raids, "spectateurs")),
         ("Bits", with(bits, "bits")),
     ];
@@ -392,7 +447,7 @@ onReglages(r => {
   const p = w.goal_target > 0 ? Math.min(1, w.goal_current / w.goal_target) : 0;
   document.getElementById('fill').style.width = (p * 100) + '%';
   document.getElementById('v').textContent =
-    w.goal_current + ' / ' + w.goal_target + (w.goal_kind === 'bits' ? ' bits' : '');
+    w.goal_current + ' / ' + w.goal_target + ({ bits: ' bits', presents: ' pièces' }[w.goal_kind] || '');
 });
 ecouter();
 "#,
@@ -582,6 +637,12 @@ mod tests {
         assert_eq!(goal_gain(GoalKind::Subs, &EventKind::Resub { tier: 1, months: 3 }), 1);
         assert_eq!(goal_gain(GoalKind::Subs, &EventKind::Bits { amount: 100 }), 0);
         assert_eq!(goal_gain(GoalKind::Bits, &EventKind::Bits { amount: 100 }), 100);
+        assert_eq!(goal_gain(GoalKind::Follows, &EventKind::Follow), 1);
+        let mut w = Widgets { goal_kind: GoalKind::Tips, ..Widgets::default() };
+        for amount in ["2,50 €", "2,75 €", "$1"] {
+            goal_add(&mut w, &EventKind::Tip { amount: amount.into() });
+        }
+        assert_eq!((w.goal_current, w.goal_cents), (6, 25));
         let t0 = SystemTime::now();
         let old = t0 - std::time::Duration::from_secs(60);
         let list = [
@@ -592,6 +653,9 @@ mod tests {
             ev("Carl", EventKind::Gift { tier: 1, recipient: "Dan".into() }, t0),
             ev("Eve", EventKind::Bits { amount: 100 }, t0),
             ev("Eve", EventKind::Bits { amount: 50 }, t0),
+            ev("Fan", EventKind::Follow, t0),
+            ev("Don", EventKind::Tip { amount: "5 €".into() }, t0),
+            ev("Eve", EventKind::Bits { amount: 50 }, t0),
         ];
         let c = credits(list.iter(), t0);
         assert_eq!(
@@ -599,7 +663,9 @@ mod tests {
             json!([
                 {"title": "Nouveaux abonnés", "names": ["Alice"]},
                 {"title": "Abonnements offerts", "names": ["Carl (6 offerts)"]},
-                {"title": "Bits", "names": ["Eve (150 bits)"]},
+                {"title": "Nouveaux follows", "names": ["Fan"]},
+                {"title": "Dons", "names": ["Don (5 €)"]},
+                {"title": "Bits", "names": ["Eve (200 bits)"]},
             ])
         );
         let l = event_list(list.iter(), 2);

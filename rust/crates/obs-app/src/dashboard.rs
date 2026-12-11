@@ -22,6 +22,10 @@ pub(crate) struct Tally {
     pub bits: u32,
     pub raids: u32,
     pub viewers: u32,
+    pub follows: u32,
+    pub tips: u32,
+    /// Pièces des cadeaux TikTok.
+    pub coins: u32,
 }
 
 pub(crate) fn tally<'a>(events: impl Iterator<Item = &'a Event>, since: SystemTime) -> Tally {
@@ -37,7 +41,10 @@ pub(crate) fn tally<'a>(events: impl Iterator<Item = &'a Event>, since: SystemTi
                 t.raids += 1;
                 t.viewers += viewers;
             }
-            EventKind::Announcement => {}
+            EventKind::Follow => t.follows += 1,
+            EventKind::Tip { .. } => t.tips += 1,
+            EventKind::Present { coins, .. } => t.coins = t.coins.saturating_add(*coins),
+            EventKind::Announcement | EventKind::Share => {}
         }
     }
     t
@@ -124,10 +131,21 @@ impl App {
             ui.columns(2, |cols| {
                 card(&mut cols[0], icon::TROPHY, if live { "Ce direct" } else { "Cette session" }, |ui| {
                     egui::Grid::new("bilan").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
+                        if let Some(n) = self.chat.viewers() {
+                            kv(ui, "Spectateurs", crate::chat::thousands(n));
+                        }
+                        if let Some(n) = self.chat.followers() {
+                            kv(ui, "Follows de la chaîne", crate::chat::thousands(n));
+                        }
+                        kv(ui, "Nouveaux follows", t.follows.to_string());
                         kv(ui, "Nouveaux abonnés", t.subs.to_string());
                         kv(ui, "Réabonnements", t.resubs.to_string());
                         kv(ui, "Abonnements offerts", t.gifts.to_string());
+                        kv(ui, "Dons et Super Chats", t.tips.to_string());
                         kv(ui, "Bits", t.bits.to_string());
+                        if t.coins > 0 {
+                            kv(ui, "Pièces TikTok", crate::chat::thousands(u64::from(t.coins)));
+                        }
                         let raids = match t.raids {
                             0 => "0".to_owned(),
                             n => format!("{n} ({} spectateurs)", t.viewers),
@@ -136,7 +154,7 @@ impl App {
                     });
                     ui.add_space(10.0);
                     let (title, cur, target, kind) = goal;
-                    let unit = if kind == crate::overlay_widgets::GoalKind::Bits { " bits" } else { "" };
+                    let unit = kind.unit();
                     ui.label(RichText::new(format!("{title} : {cur} / {target}{unit}")).color(TITLE()));
                     let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 8.0), Sense::hover());
                     let p = if target > 0 { (cur as f32 / target as f32).min(1.0) } else { 0.0 };
@@ -203,6 +221,9 @@ mod tests {
             ev(EventKind::Raid { viewers: 40 }, t0),
             ev(EventKind::Raid { viewers: 2 }, t0),
         ];
-        assert_eq!(tally(list.iter(), t0), Tally { subs: 1, resubs: 1, gifts: 5, bits: 300, raids: 2, viewers: 42 });
+        assert_eq!(
+            tally(list.iter(), t0),
+            Tally { subs: 1, resubs: 1, gifts: 5, bits: 300, raids: 2, viewers: 42, ..Tally::default() }
+        );
     }
 }

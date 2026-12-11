@@ -1924,6 +1924,84 @@ fn chat_et_activite_animes() {
     }
 }
 
+/// Chat de toutes les plateformes, événements de chacune, fenêtre « Follows
+/// et dons ».
+#[test]
+fn chat_toutes_plateformes() {
+    use obs_chat::{Event, EventKind, Item, Message, Part, Platform, Status};
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let now = std::time::SystemTime::now();
+    {
+        let chat = &mut h.state_mut().chat;
+        for (p, user) in [(Platform::Twitch, "Alice"), (Platform::YouTube, "Bruno"), (Platform::TikTok, "Chloé")] {
+            chat.settings.channels.push(obs_chat::Channel { platform: p, name: "moi".into() });
+            chat.apply(Item::Status { platform: p, channel: "moi".into(), status: Status::Connected });
+            chat.apply(Item::Stats {
+                platform: p,
+                channel: "moi".into(),
+                viewers: Some(400),
+                likes: None,
+                followers: None,
+            });
+            chat.apply(Item::Message(Message {
+                platform: p,
+                channel: "moi".into(),
+                id: user.into(),
+                user_id: user.into(),
+                user: user.into(),
+                color: None,
+                badges: Vec::new(),
+                parts: vec![Part::Text(format!("bonjour de {user}"))],
+                bits: 0,
+                time: now,
+            }));
+        }
+        for (p, user, kind) in [
+            (Platform::Twitch, "Dan", EventKind::Follow),
+            (Platform::YouTube, "Eve", EventKind::Tip { amount: "5,00 €".into() }),
+            (Platform::StreamElements, "Fan", EventKind::Tip { amount: "2,50 €".into() }),
+            (Platform::TikTok, "Gus", EventKind::Present { name: "Rose".into(), count: 7, coins: 7 }),
+            (Platform::YouTube, "Hugo", EventKind::Sub { tier: 1 }),
+        ] {
+            chat.apply(Item::Event(Event {
+                platform: p,
+                channel: "moi".into(),
+                user: user.into(),
+                kind,
+                message: String::new(),
+                time: now,
+            }));
+        }
+        chat.services_open = true;
+    }
+    h.run_steps(4);
+    for t in [
+        "bonjour de Bruno",
+        "Nouveau follow",
+        "Super Chat · 5,00 €",
+        "Don · 2,50 €",
+        "7 × Rose · 7 pièces",
+        "Nouveau membre",
+        "1\u{a0}200",
+        "JWT Token",
+    ] {
+        assert!(h.query_all_by_label_contains(t).next().is_some(), "{t}");
+    }
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    // Une page qui attend une réponse : bandeau et bouton.
+    h.state_mut().chat.services_open = false;
+    h.state_mut().chat.apply(Item::Status {
+        platform: Platform::TikTok,
+        channel: "moi".into(),
+        status: Status::Refused("TikTok demande une vérification".into()),
+    });
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Ouvrir la page").is_some());
+}
+
 /// Listes animées : la sélection glisse de A à C, une scène ajoutée entre
 /// en fondu ; au repos tout est en place.
 #[test]
