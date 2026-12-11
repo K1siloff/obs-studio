@@ -8,7 +8,7 @@
 //! délai.
 
 use crate::App;
-use crate::streaming::{self, State, StreamPlan, Streaming};
+use crate::streaming::{self, PrepError, State, StreamPlan, Streaming};
 use eframe::egui;
 use egui_phosphor::regular as icon;
 use std::sync::atomic::Ordering;
@@ -40,6 +40,14 @@ pub(crate) enum Ask {
     Stop,
 }
 
+/// Question de la vidéo multipiste.
+pub(crate) enum MtAsk {
+    /// `MultitrackVideoError::warning` : continuer sans elle ?
+    Without { name: String, msg: String },
+    /// Avertissement du service : continuer quand même ?
+    Anyway { msg: String, plan: Box<StreamPlan> },
+}
+
 /// État des commandes de diffusion.
 #[derive(Default)]
 pub(crate) struct StreamUi {
@@ -49,7 +57,8 @@ pub(crate) struct StreamUi {
     pub ask: Option<Ask>,
     /// Préparation en cours (`StreamingPreparing`) : plan calculé à part,
     /// l'adresse d'ingestion pouvant venir du réseau.
-    pub(crate) preparing: Option<Receiver<Result<StreamPlan, String>>>,
+    pub(crate) preparing: Option<Receiver<Result<StreamPlan, PrepError>>>,
+    pub(crate) mt_ask: Option<MtAsk>,
     /// Débit affiché (`UpdateBandwidth`, toutes les deux secondes).
     pub kbps: Option<f64>,
     mark: Option<(u64, Instant)>,
@@ -172,6 +181,11 @@ impl App {
     /// `StartStreaming` : le plan se calcule à part (« Préparation... »),
     /// puis les encodeurs et la connexion partent.
     pub(crate) fn start_streaming(&mut self) {
+        self.prepare_stream(true);
+    }
+
+    /// `multitrack` faux : sans la vidéo multipiste, même cochée.
+    fn prepare_stream(&mut self, multitrack: bool) {
         // `disableOutputsRef` : rien pendant l'assistant de configuration.
         if self.streaming_active() || self.stream_ui.preparing.is_some() || self.autoconfig.is_some() {
             return;
@@ -181,12 +195,18 @@ impl App {
         };
         let fps = self.profile.as_ref().map_or((30, 1), |p| p.fps_frac);
         let obs_dir = self.dir.clone();
+        let canvases: Vec<(String, (u32, u32))> = self
+            .loaded
+            .as_ref()
+            .map(|l| l.canvases.iter().map(|(c, _)| (c.uuid.clone(), (c.size.width, c.size.height))).collect())
+            .unwrap_or_default();
         let (tx, rx) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new().name("obs-rs préparation diffusion".into()).spawn(move || {
             let r = obs_config::Config::open(&ini, obs_config::OpenType::Existing)
-                .map_err(|e| format!("profil illisible : {e}"))
+                .map_err(|e| PrepError::Fail(format!("profil illisible : {e}")))
                 .and_then(|c| {
-                    streaming::plan(&c, ini.parent().unwrap_or(std::path::Path::new(".")), obs_dir.as_deref(), fps)
+                    let dir = ini.parent().unwrap_or(std::path::Path::new("."));
+                    streaming::prepare(&c, dir, obs_dir.as_deref(), fps, &canvases, multitrack)
                 });
             let _ = tx.send(r);
         });
@@ -196,11 +216,22 @@ impl App {
         }
     }
 
-    fn launch_stream(&mut self, plan: Result<StreamPlan, String>) {
-        let plan = match plan {
+    fn launch_stream(&mut self, plan: Result<StreamPlan, PrepError>) {
+        use crate::multitrack::Error;
+        let mut plan = match plan {
             Ok(p) => p,
-            Err(e) => return self.stream_fail(e),
+            Err(PrepError::Fail(e) | PrepError::Multitrack(_, Error::Critical(e))) => return self.stream_fail(e),
+            Err(PrepError::Multitrack(name, Error::Warning(msg))) => {
+                log::warn!("Multitrack video: {msg}");
+                self.stream_ui.mt_ask = Some(MtAsk::Without { name, msg });
+                return;
+            }
         };
+        if let Some(msg) = plan.multitrack.as_mut().and_then(|m| m.confirm.take()) {
+            self.stream_ui.mt_ask = Some(MtAsk::Anyway { msg, plan: Box::new(plan) });
+            return;
+        }
+        let multitrack = plan.multitrack.as_ref().map(|m| m.name.clone());
         let Some(bin) = crate::outputs::bin_dir() else {
             return self.stream_fail("OBS Studio introuvable : ses DLL FFmpeg servent à encoder".into());
         };
@@ -240,7 +271,10 @@ impl App {
                     self.start_replay();
                 }
             }
-            Err(e) => self.stream_fail(e),
+            Err(e) => match multitrack {
+                Some(name) => self.stream_ui.mt_ask = Some(MtAsk::Without { name, msg: e }),
+                None => self.stream_fail(e),
+            },
         }
     }
 
@@ -315,8 +349,16 @@ impl App {
         }
         if let (Ok(l), Some(v), Some(s)) = (&self.loaded, self.video.as_mut(), self.stream_ui.stream.as_mut()) {
             if let Some(pts) = s.frame_due() {
-                let rb = v.output_frame(l, s.plan.size, s.plan.scale_type, crate::selective::Output::Stream);
-                s.push_frame(rb, pts);
+                match s.track_wants(pts) {
+                    Some(wants) => {
+                        let frames = v.track_frames(l, &s.track_canvases(), &wants);
+                        s.push_tracks(frames, pts);
+                    }
+                    None => {
+                        let rb = v.output_frame(l, s.plan.size, s.plan.scale_type, crate::selective::Output::Stream);
+                        s.push_frame(rb, pts);
+                    }
+                }
             }
             if !s.stopping {
                 s.flush(|rb, w| v.output_read(rb, w), false);
@@ -488,6 +530,9 @@ impl App {
             }
             return;
         }
+        if self.multitrack_dialog(ctx) {
+            return;
+        }
         let Some(ask) = self.stream_ui.ask else { return };
         let (title, text, yes, no) = match ask {
             Ask::NoSources => (
@@ -537,6 +582,41 @@ impl App {
             Ask::BwTest | Ask::Start => self.stream_steps(3),
             Ask::Stop => self.stop_streaming(false),
         }
+    }
+
+    /// Questions de la vidéo multipiste ; vrai si l'une est ouverte.
+    fn multitrack_dialog(&mut self, ctx: &egui::Context) -> bool {
+        let (title, text) = match &self.stream_ui.mt_ask {
+            None => return false,
+            Some(MtAsk::Without { name, msg }) => (
+                "Impossible de démarrer le streaming",
+                format!("{msg}\n\nÊtes vous certain de vouloir continuer le flux sans {name}?"),
+            ),
+            Some(MtAsk::Anyway { msg, .. }) => ("Avertissement", format!("{msg}\n\nVoulez vous continuer le flux?")),
+        };
+        let mut answer = None;
+        crate::fenetre::Modal::new(egui::Id::unique("diffusion-multipiste")).show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            crate::fenetre::heading(ui, title, 18.0);
+            ui.add_space(8.0);
+            ui.label(&text);
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if ui.button("Oui").clicked() {
+                    answer = Some(true);
+                }
+                if crate::fenetre::cancel(ui, "Non") {
+                    answer = Some(false);
+                }
+            });
+        });
+        let Some(yes) = answer else { return true };
+        match self.stream_ui.mt_ask.take() {
+            Some(MtAsk::Without { .. }) if yes => self.prepare_stream(false),
+            Some(MtAsk::Anyway { plan, .. }) if yes => self.launch_stream(Ok(*plan)),
+            _ => {}
+        }
+        true
     }
 
     /// Barre d'état : délai, reconnexion, paquets perdus, durée, débit et

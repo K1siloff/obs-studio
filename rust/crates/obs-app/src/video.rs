@@ -269,6 +269,8 @@ pub struct Video {
     vcam_target: Option<obs_video::Texture>,
     /// Cible des sorties d'un canevas de plus (vertical).
     canvas_target: Option<obs_video::Texture>,
+    /// Vidéo multipiste : une cible par qualité.
+    track_targets: Vec<Option<obs_video::Texture>>,
     /// Images par chemin (`None` : illisible).
     images: HashMap<String, Option<Img>>,
     /// Textes par source.
@@ -369,6 +371,12 @@ pub struct Video {
 
 /// `RESET_INTERVAL_SEC` : délai entre deux essais de duplication.
 const RESET_INTERVAL_SEC: f32 = 3.0;
+
+/// Textures des canevas rendus pour la vidéo multipiste.
+const TRACK_BASE: obs_video::TexId = u64::MAX - 0x100;
+
+/// Qualité due de la vidéo multipiste : canevas, taille, mise à l'échelle.
+pub type TrackWant = Option<(usize, (u32, u32), i64)>;
 
 /// Cible GPU d'une sortie : chacune a la sienne, relue à part.
 #[derive(Clone, Copy)]
@@ -1332,6 +1340,7 @@ impl Video {
             outputs_target: None,
             vcam_target: None,
             canvas_target: None,
+            track_targets: Vec::new(),
             images: HashMap::new(),
             texts: HashMap::new(),
             next_id: 1,
@@ -2264,10 +2273,8 @@ impl Video {
         self.engine.read(&t)
     }
 
-    /// Image du programme pour les sorties (`render_output_texture`) :
-    /// rendue à la taille de sortie avec l'effet de mise à l'échelle du
-    /// profil (`get_scale_effect`), puis relue sans attendre le GPU.
-    /// Image du programme pour une sortie : les éléments réservés à
+    /// Image du programme pour une sortie (`render_output_texture`), à sa
+    /// taille, relue sans attendre le GPU : les éléments réservés à
     /// l'autre sortie n'y paraissent pas (enregistrement sélectif).
     pub fn output_frame(
         &mut self,
@@ -2280,6 +2287,79 @@ impl Video {
         let nodes = self.main_nodes(l);
         self.render_for = None;
         self.output_nodes(l, nodes, out, scale_type, false)
+    }
+
+    /// Images de la vidéo multipiste : chaque canevas est rendu une fois,
+    /// puis mis à la taille de chaque qualité (`obs_encoder_set_gpu_scale_type`).
+    /// `canvases` : uuid d'un canevas en plus, ou `None` pour le principal ;
+    /// `wants` : canevas, taille et mise à l'échelle de chaque qualité due.
+    pub fn track_frames(
+        &mut self,
+        l: &Loaded,
+        canvases: &[Option<String>],
+        wants: &[TrackWant],
+    ) -> Vec<Option<obs_video::Readback>> {
+        let used: Vec<usize> = (0..canvases.len()).filter(|c| wants.iter().flatten().any(|w| w.0 == *c)).collect();
+        let mut bases = vec![(0, 0); canvases.len()];
+        for c in used {
+            self.render_for = Some(crate::selective::Output::Stream);
+            let (size, nodes) = match &canvases[c] {
+                None => ((l.base.width, l.base.height), self.main_nodes(l)),
+                Some(uuid) => match self.canvas_nodes(l, uuid) {
+                    Some((size, mut nodes)) => {
+                        nodes.extend(self.canvas_keyer_nodes(l, uuid, size));
+                        ((size.width, size.height), nodes)
+                    }
+                    None => ((l.base.width, l.base.height), Vec::new()),
+                },
+            };
+            self.render_for = None;
+            self.engine.render_into(TRACK_BASE + c as u64, size.0.max(1), size.1.max(1), &nodes);
+            bases[c] = size;
+        }
+        self.track_targets.resize_with(wants.len(), || None);
+        wants
+            .iter()
+            .enumerate()
+            .map(|(i, w)| {
+                let (c, out, scale) = (*w)?;
+                let base = bases[c];
+                let tex = Node::Texture {
+                    xf: Affine2::IDENTITY,
+                    width: base.0 as f32,
+                    height: base.1 as f32,
+                    tex: TRACK_BASE + c as u64,
+                    blend: obs_video::Blend::Premultiplied,
+                    srgb: true,
+                    point: false,
+                };
+                let nodes = if out == base {
+                    vec![tex]
+                } else {
+                    vec![Node::Filter(Box::new(obs_video::Filter {
+                        xf: Affine2::IDENTITY,
+                        width: out.0,
+                        height: out.1,
+                        in_width: base.0,
+                        in_height: base.1,
+                        input: vec![tex],
+                        fx: obs_video::FilterFx::Scale { kind: output_scale_kind(scale, base, out), undistort: None },
+                        srgb: true,
+                        premultiplied: true,
+                        hdr_in: false,
+                        tonemap: false,
+                    }))]
+                };
+                let (w, h) = (out.0.max(1), out.1.max(1));
+                let slot = &mut self.track_targets[i];
+                if slot.as_ref().is_none_or(|t| t.width != w || t.height != h) {
+                    *slot = Some(self.engine.create_target(w, h));
+                }
+                let t = slot.as_ref().expect("cible d'une qualité");
+                self.engine.render(t, &nodes);
+                Some(self.engine.read_start(t))
+            })
+            .collect()
     }
 
     /// Image de la caméra virtuelle (`virtualCamView`) : le programme,

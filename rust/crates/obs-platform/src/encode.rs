@@ -213,6 +213,36 @@ pub struct Streams {
     inner: imp::Streams,
 }
 
+impl Streams {
+    /// Ajoute les flux d'un autre encodeur à la suite ; rend le numéro du
+    /// premier (vidéo multipiste).
+    pub fn append(&mut self, other: Streams) -> usize {
+        #[cfg(windows)]
+        {
+            self.inner.append(other.inner)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = other;
+            0
+        }
+    }
+
+    /// Les `n` premiers flux : un [`Muxer`] ouvert dessus ignore les paquets
+    /// des autres.
+    pub fn head(&self, n: usize) -> Result<Streams, String> {
+        #[cfg(windows)]
+        {
+            self.inner.head(n).map(|inner| Streams { inner })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = n;
+            Err("sorties disponibles sous Windows seulement".into())
+        }
+    }
+}
+
 impl Encoder {
     /// Ouvre les encodeurs de `spec` ; `spec.format` (ou l'adresse) dit si
     /// le conteneur veut des en-têtes globaux.
@@ -249,6 +279,14 @@ impl Encoder {
         {
             let _ = (track, planes, pts);
             Ok(())
+        }
+    }
+
+    /// La prochaine image sera une image clé (`AV_PICTURE_TYPE_I`).
+    pub fn key_frame(&mut self) {
+        #[cfg(windows)]
+        {
+            self.inner.force_key = true;
         }
     }
 
@@ -799,6 +837,7 @@ mod imp {
     const FR_HEIGHT: usize = 108;
     const FR_NB_SAMPLES: usize = 112;
     const FR_FORMAT: usize = 116;
+    const FR_PICT_TYPE: usize = 120;
     const FR_PTS: usize = 136;
     const FR_COLOR_RANGE: usize = 280;
     const FR_COLORSPACE: usize = 292;
@@ -1051,6 +1090,8 @@ mod imp {
         pix_fmt: c_int,
         sws: Ptr,
         sws_size: (u32, u32),
+        /// Image clé demandée.
+        pub(super) force_key: bool,
         color: (ColorSpace, bool),
         out_size: (u32, u32),
         tracks: Vec<Track>,
@@ -1075,6 +1116,30 @@ mod imp {
     unsafe impl Send for Streams {}
     // SAFETY : voir ci-dessus.
     unsafe impl Sync for Streams {}
+
+    impl Streams {
+        pub(super) fn append(&mut self, mut other: Streams) -> usize {
+            let at = self.list.len();
+            self.list.append(&mut other.list);
+            at
+        }
+
+        pub(super) fn head(&self, n: usize) -> Result<Streams, String> {
+            let mut out = Streams { dir: self.dir.clone(), list: Vec::new(), api: Api::get(&self.dir)? };
+            for (p, tb, title) in self.list.iter().take(n) {
+                // SAFETY : copie d'un `AVCodecParameters` rempli.
+                unsafe {
+                    let mut c = (self.api.avcodec_parameters_alloc)();
+                    if c.is_null() || (self.api.avcodec_parameters_copy)(c, *p) < 0 {
+                        (self.api.avcodec_parameters_free)(&mut c);
+                        return Err("paramètres du flux".into());
+                    }
+                    out.list.push((c, *tb, title.clone()));
+                }
+            }
+            Ok(out)
+        }
+    }
 
     impl Drop for Streams {
         fn drop(&mut self) {
@@ -1139,6 +1204,7 @@ mod imp {
                 pix_fmt: AV_PIX_FMT_YUV420P,
                 sws: std::ptr::null_mut(),
                 sws_size: (0, 0),
+                force_key: false,
                 color: (ColorSpace::Bt709, false),
                 out_size: (0, 0),
                 tracks: Vec::new(),
@@ -1244,6 +1310,7 @@ mod imp {
                 pix_fmt: AV_PIX_FMT_YUV420P,
                 sws: std::ptr::null_mut(),
                 sws_size: (0, 0),
+                force_key: false,
                 color: (ColorSpace::Bt709, false),
                 out_size: (0, 0),
                 tracks: Vec::new(),
@@ -1651,6 +1718,9 @@ mod imp {
                     field(frame, FR_LINESIZE).cast(),
                 );
                 set::<i64>(frame, FR_PTS, pts);
+                if std::mem::take(&mut self.force_key) {
+                    set::<c_int>(frame, FR_PICT_TYPE, 1);
+                }
                 let res = self.drain(ctx, stream, tb, frame);
                 (self.api.av_frame_free)(&mut frame);
                 res

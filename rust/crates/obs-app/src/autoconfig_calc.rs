@@ -285,6 +285,27 @@ pub fn servers_to_test(
     servers
 }
 
+/// Serveurs de la configuration de la vidéo multipiste, mis en tête des
+/// serveurs essayés (à la place d'« Auto » de Twitch, trois en tout).
+pub fn with_config_servers(mut servers: Vec<ServerInfo>, config: &[String], twitch_auto: bool) -> Vec<ServerInfo> {
+    if config.is_empty() {
+        return servers;
+    }
+    if twitch_auto && !servers.is_empty() {
+        servers.remove(0);
+    }
+    for a in config.iter().rev() {
+        if let Some(i) = servers.iter().position(|s| s.address == *a) {
+            servers.remove(i);
+        }
+        servers.insert(0, ServerInfo::new(a, a));
+    }
+    if twitch_auto {
+        servers.resize(3, ServerInfo::new("", ""));
+    }
+    servers
+}
+
 /// Clé du test de bande passante : Twitch et Amazon IVS reçoivent
 /// `?bandwidthtest`, Restream `?test=true` (blancs de fin retirés).
 pub fn test_key(key: &str, service: Service, service_name: &str) -> String {

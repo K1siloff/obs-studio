@@ -409,7 +409,7 @@ pub fn messages(f: &Frame) -> Vec<Vec<u8>> {
 }
 
 /// `_copy_from_rbsp` : octets d'échappement (`00 00 03`).
-fn escape(out: &mut Vec<u8>, mut p: &[u8]) {
+pub(crate) fn escape(out: &mut Vec<u8>, mut p: &[u8]) {
     while !p.is_empty() {
         let size = p.len();
         let mut off = 2;
@@ -464,7 +464,7 @@ pub fn sei_from_text(text: &[u8]) -> Vec<u8> {
 }
 
 /// `encode_uleb128`.
-fn uleb128(mut v: u64, out: &mut Vec<u8>) {
+pub(crate) fn uleb128(mut v: u64, out: &mut Vec<u8>) {
     loop {
         let b = (v & 0x7F) as u8;
         v >>= 7;
@@ -554,50 +554,71 @@ pub fn add_caption(data: &mut Vec<u8>, text: &[u8], priority: u8, codec: Codec) 
     Some(true)
 }
 
-/// File de sous-titres d'une sortie (`caption_track_data`).
+/// Sous-titres d'une piste vidéo.
 #[derive(Default)]
-pub struct Track {
+struct Lane {
     queue: VecDeque<(Vec<u8>, f64)>,
     /// `caption_timestamp` : fin d'affichage du dernier sous-titre envoyé.
     next_at: f64,
 }
 
+/// File de sous-titres d'une sortie (`caption_track_data`), une par piste
+/// vidéo.
+pub struct Track {
+    lanes: Vec<Lane>,
+}
+
+impl Default for Track {
+    fn default() -> Self {
+        Self::new(1)
+    }
+}
+
 impl Track {
+    pub fn new(videos: usize) -> Self {
+        Self { lanes: (0..videos.max(1)).map(|_| Lane::default()).collect() }
+    }
+
     /// `obs_output_output_caption_text2` : texte coupé à `LINE_BYTES`
     /// octets (`snprintf`).
     pub fn push(&mut self, text: &str, duration: f64) {
         let b = text.as_bytes();
         let end = b.iter().position(|&c| c == 0).unwrap_or(b.len()).min(LINE_BYTES);
-        self.queue.push_back((b[..end].to_vec(), duration));
+        for l in &mut self.lanes {
+            l.queue.push_back((b[..end].to_vec(), duration));
+        }
     }
 
     /// `obs_output_actual_start` : nouvelle connexion.
     pub fn restart(&mut self) {
-        self.next_at = 0.0;
+        for l in &mut self.lanes {
+            l.next_at = 0.0;
+        }
     }
 
     /// Sous-titres en attente.
     #[cfg(test)]
     pub fn pending(&self) -> usize {
-        self.queue.len()
+        self.lanes[0].queue.len()
     }
 
-    /// `send_interleaved` : image vidéo à `seconds` (son `pts` dans la base
-    /// de l'encodeur).
-    pub fn on_video(&mut self, data: &mut Vec<u8>, seconds: f64, priority: u8, codec: Codec) {
-        let Some((text, duration)) = self.queue.front() else {
+    /// `send_interleaved` : image vidéo de la piste `lane` à `seconds` (son
+    /// `pts` dans la base de l'encodeur).
+    pub fn on_video(&mut self, lane: usize, data: &mut Vec<u8>, seconds: f64, priority: u8, codec: Codec) {
+        let Some(l) = self.lanes.get_mut(lane) else { return };
+        let Some((text, duration)) = l.queue.front() else {
             return;
         };
-        if self.next_at > seconds {
+        if l.next_at > seconds {
             return;
         }
         let duration = *duration;
         match add_caption(data, text, priority, codec) {
             None => {}
             Some(carried) => {
-                self.queue.pop_front();
+                l.queue.pop_front();
                 if carried {
-                    self.next_at = seconds + duration;
+                    l.next_at = seconds + duration;
                 }
             }
         }
@@ -639,16 +660,16 @@ mod tests {
         t.push("encore", 2.0);
         let mut p = vec![0, 0, 0, 1, 0x65];
         // Image de référence : rien.
-        t.on_video(&mut p, 0.0, 2, Codec::Avc);
+        t.on_video(0, &mut p, 0.0, 2, Codec::Avc);
         assert_eq!((p.len(), t.pending()), (5, 2));
-        t.on_video(&mut p, 0.0, 0, Codec::Avc);
+        t.on_video(0, &mut p, 0.0, 0, Codec::Avc);
         assert_eq!(&p[5..10], &[0, 0, 0, 1, 6]);
         assert_eq!(t.pending(), 1);
         // Le suivant attend la fin du premier.
         let mut q = vec![0, 0, 0, 1, 0x41];
-        t.on_video(&mut q, 1.9, 0, Codec::Avc);
+        t.on_video(0, &mut q, 1.9, 0, Codec::Avc);
         assert_eq!(q.len(), 5);
-        t.on_video(&mut q, 2.0, 0, Codec::Avc);
+        t.on_video(0, &mut q, 2.0, 0, Codec::Avc);
         assert!(q.len() > 5);
         // HEVC : en-tête de NAL repris, type 40.
         let mut h = vec![0, 0, 0, 1, 0x02, 0x01, 0xAA];

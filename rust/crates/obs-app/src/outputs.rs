@@ -135,6 +135,8 @@ pub fn video_encoder(id: &str, s: &Data, fps: (u32, u32)) -> Result<(String, Vec
             if !profile.is_empty() {
                 o.push(opt("profile", profile));
             }
+            // Reconnexion : une image clé demandée est une vraie reprise.
+            o.push(opt("forced-idr", 1));
             let k = keyint(s, fps);
             o.push(opt("g", if k > 0 { k } else { 250 }));
             o.push(opt("bf", s.get_int("bf")));
@@ -144,6 +146,9 @@ pub fn video_encoder(id: &str, s: &Data, fps: (u32, u32)) -> Result<(String, Vec
             }
             if s.get_bool("lookahead") {
                 o.push(opt("rc-lookahead", 8));
+            }
+            if s.get_bool("disable_scenecut") {
+                o.push(opt("no-scenecut", 1));
             }
             let max = s.get_int("max_bitrate");
             match rc.as_str() {

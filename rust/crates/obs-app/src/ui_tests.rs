@@ -7175,6 +7175,38 @@ fn assistant_de_configuration_diffusion() {
     assert!(c.get_int("SimpleOutput", "VBitrate") > 0);
 }
 
+/// Assistant, Twitch avec un encodeur matériel : la case de la vidéo
+/// multipiste suit « Préférer l'encodage matériel ».
+#[test]
+fn assistant_multipiste() {
+    let dir = autoconfig_fixture();
+    let mut h = harness_dt(&dir, 0.05);
+    h.state_mut().open_autoconfig();
+    h.run_steps(3);
+    {
+        let w = h.state_mut().autoconfig.as_mut().unwrap();
+        w.st.prefer_hardware = Some(true);
+        w.st.multitrack = true;
+        w.pick_service(Some("Twitch"));
+        w.page = crate::autoconfig::Page::Stream;
+    }
+    h.run_steps(3);
+    let on = |h: &Harness<'static, App>| h.state().autoconfig.as_ref().unwrap().st.multitrack;
+    assert!(h.query_by_label("Tester Enhanced Broadcasting").is_some() && on(&h));
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Préférer l’encodage matériel").click();
+    h.run_steps(3);
+    assert!(!on(&h));
+    h.get_by_label("Préférer l’encodage matériel").click();
+    h.run_steps(3);
+    assert!(on(&h));
+    h.state_mut().autoconfig.as_mut().unwrap().pick_service(Some("YouTube - RTMPS"));
+    h.run_steps(3);
+    assert!(h.query_by_label("Tester Enhanced Broadcasting").is_none());
+}
+
 // ------------------------------------------------------------ scripts
 
 /// Script livré avec OBS (`frontend-tools/data/scripts`), copié dans le
@@ -8790,6 +8822,119 @@ fn multistream_reel() {
         assert!(got.iter().any(|(n, c)| n == "h264" && *c >= 30), "{got:?}");
         assert!(got.iter().any(|(n, c)| n == "aac" && *c >= 30), "{got:?}");
     }
+}
+
+/// Vidéo multipiste de bout en bout, dans l'interface : le service ne
+/// répond pas (question « continuer sans »), puis il répond avec un
+/// avertissement à confirmer ; ses trois qualités arrivent alors, rendues
+/// par la carte graphique, dans une seule connexion RTMP.
+#[test]
+fn diffusion_multipiste() {
+    use crate::multitrack::tests::{fake_service, sample};
+    let Some(bin) = crate::outputs::bin_dir() else { return };
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    let plugin = crate::services::config_dir(&dir);
+    for d in [&prof, &plugin] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(
+        prof.join("basic.ini"),
+        "[General]\nName=Essai\n\n[Video]\nBaseCX=640\nBaseCY=360\nOutputCX=320\nOutputCY=180\nFPSCommon=30\n\n\
+         [Output]\nMode=Simple\n\n[SimpleOutput]\nStreamEncoder=x264\nVBitrate=600\nABitrate=128\n\n\
+         [Stream1]\nEnableMultitrackVideo=true\n",
+    )
+    .unwrap();
+    let port = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let server = format!("rtmp://127.0.0.1:{}/live", port());
+    std::fs::write(
+        prof.join("service.json"),
+        serde_json::json!({ "type": "rtmp_common",
+            "settings": { "service": "Plateforme d'essai", "server": server, "key": "cle" } })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n",
+    )
+    .unwrap();
+    let services = |url: &str| {
+        let list = serde_json::json!({ "format_version": 5, "services": [{
+            "name": "Plateforme d'essai", "common": true,
+            "multitrack_video_configuration_url": url, "multitrack_video_name": "Diffusion étendue",
+            "servers": [{ "name": "Local", "url": server }], "supported video codecs": ["h264"] }] });
+        std::fs::write(plugin.join("services.json"), list.to_string()).unwrap();
+    };
+    services(&format!("http://127.0.0.1:{}/config", port()));
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else { return };
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    let start = |h: &mut Harness<'static, App>, text: &str| {
+        h.get_by_label("Commencer le streaming").click();
+        h.run_steps(1);
+        if h.state().stream_ui.ask == Some(crate::streaming_ui::Ask::NoSources) {
+            h.get_by_label("Oui").click();
+            h.run_steps(1);
+        }
+        let t0 = std::time::Instant::now();
+        while h.state().stream_ui.mt_ask.is_none() {
+            assert!(t0.elapsed().as_secs() < 20, "{:?}", h.state().stream_ui.error);
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            h.run_steps(1);
+        }
+        h.run_steps(3);
+        assert!(h.query_by_label_contains(text).is_some(), "{text}");
+    };
+    start(&mut h, "continuer le flux sans Diffusion étendue");
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Non").click();
+    h.run_steps(2);
+    assert!(h.state().stream_ui.mt_ask.is_none() && !h.state().streaming_active());
+    // Le service répond, avec un avertissement.
+    let mut answer = sample(&server);
+    answer["status"] = serde_json::json!({ "result": "warning", "html_en_us": "<p>Pilote ancien.</p>" });
+    let (url, asked) = fake_service(answer);
+    services(&url);
+    let listener = {
+        let (b, url) = (bin.clone(), format!("{server}/cle"));
+        std::thread::spawn(move || obs_platform::encode::probe_with(&b, &url, &[("listen", "1"), ("timeout", "30")]))
+    };
+    start(&mut h, "Pilote ancien.");
+    let post = asked.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert_eq!(post["authentication"], "cle");
+    assert_eq!(post["preferences"]["canvases"][0]["width"], 320);
+    h.get_by_label("Oui").click();
+    h.run_steps(1);
+    let t0 = std::time::Instant::now();
+    let mut live = None;
+    while live.is_none_or(|t: std::time::Instant| t.elapsed().as_secs() < 4) {
+        assert!(t0.elapsed().as_secs() < 25, "{:?}", h.state().stream_ui.error);
+        let on = h.state().stream_ui.stream.as_ref().is_some_and(|s| s.stats.was_live.load(Ordering::Acquire));
+        if on && live.is_none() {
+            live = Some(std::time::Instant::now());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        h.run_steps(1);
+    }
+    h.get_by_label("Arrêter le streaming").click();
+    h.run_steps(1);
+    let t0 = std::time::Instant::now();
+    while h.state().streaming_active() {
+        assert!(t0.elapsed().as_secs() < 15);
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        h.run_steps(1);
+    }
+    assert!(h.state().stream_ui.error.is_none(), "{:?}", h.state().stream_ui.error);
+    let (_, got) = listener.join().unwrap().expect("réception");
+    let count = |n: &str| got.iter().filter(|t| t.0 == n).map(|t| t.1).collect::<Vec<_>>();
+    let (video, audio) = (count("h264"), count("aac"));
+    assert_eq!((video.len(), audio.len()), (3, 1), "{got:?}");
+    assert!(video[0] >= 20 && video[0].abs_diff(video[1]) <= 2, "{got:?}");
+    assert!(video[2] * 2 >= video[0] - 4 && video[2] * 2 <= video[0] + 4, "{got:?}");
 }
 
 /// Paramètres > Stream, section Multistream : une destination ajoutée,

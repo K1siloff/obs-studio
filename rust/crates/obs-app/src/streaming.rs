@@ -60,8 +60,9 @@ pub struct StreamPlan {
     pub target: Target,
     pub size: (u32, u32),
     pub scale_type: i64,
-    /// Piste du bus envoyée.
-    pub mix: usize,
+    /// Pistes du mixeur envoyées, une par piste audio : celle du direct,
+    /// puis celle de la VOD de Twitch (`VodTrackEnabled`).
+    pub mixes: Vec<usize>,
     pub canvas: Canvas,
     /// `DelaySec` si `DelayEnable`.
     pub delay: Duration,
@@ -80,6 +81,43 @@ pub struct StreamPlan {
     /// Multistream depuis le canevas vertical : un encodeur à part, à sa
     /// taille.
     pub vertical: Vec<crate::multistream::Extra>,
+    /// Vidéo multipiste : qualités à encoder (`spec.video` est la première).
+    pub multitrack: Option<crate::multitrack::Plan>,
+    /// Encodeur vidéo des réglages, remplacé par la vidéo multipiste.
+    pub own_video: Option<VideoSpec>,
+}
+
+impl StreamPlan {
+    /// Pistes vidéo : numéro de flux, encodeur d'avcodec, priorités.
+    fn videos(&self) -> Vec<(usize, crate::caption_sei::Codec, bool)> {
+        use crate::caption_sei::Codec;
+        let Some(first) = &self.spec.video else { return Vec::new() };
+        let mut out = vec![(0, Codec::of(&first.codec), self.encoder_priority)];
+        if let Some(m) = &self.multitrack {
+            let base = 1 + self.spec.audio.len();
+            out.extend(
+                m.renditions[1..]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| (base + i, Codec::of(&r.spec.codec), r.encoder_priority)),
+            );
+        }
+        out
+    }
+}
+
+/// Pourquoi une diffusion ne part pas.
+#[derive(Clone, Debug)]
+pub enum PrepError {
+    Fail(String),
+    /// Vidéo multipiste : son nom et l'erreur.
+    Multitrack(String, crate::multitrack::Error),
+}
+
+impl From<String> for PrepError {
+    fn from(e: String) -> Self {
+        Self::Fail(e)
+    }
 }
 
 /// Encodeurs d'OBS qui renseignent `packet->priority`.
@@ -411,6 +449,31 @@ pub fn plan(
         }
         (vid, vd, aenc, akbps, mix) = (st.encoder.clone(), d, st.aencoder.clone(), a, track);
     }
+    // `IsVodTrackEnabled`, `VodTrackMixerIdx`.
+    let vod_on = match s.kind {
+        Kind::Custom => obs_dir
+            .and_then(|d| obs_config::Config::open(d.join("user.ini"), obs_config::OpenType::Existing).ok())
+            .is_some_and(|u| {
+                u.has_user_value("General", "EnableCustomServerVodTrack")
+                    && u.get_bool("General", "EnableCustomServerVodTrack")
+            }),
+        Kind::Common => s.service == "Twitch" && (v.advanced || v.simple.use_advanced),
+        Kind::Whip => false,
+    };
+    let vod = match (vod_on, v.advanced) {
+        (false, _) => None,
+        (true, false) => v.simple.vod.then_some((1usize, akbps)),
+        (true, true) => {
+            let t = (v.stream.vod_track.clamp(1, 6) - 1) as usize;
+            let mut a = fit_bitrate(v.track_bitrate[t], surround);
+            if let Some(m) = service_rec.as_ref().and_then(|r| r.get("max audio bitrate")).and_then(Value::as_i64)
+                && enforce
+            {
+                a = a.min(m);
+            }
+            (v.stream.vod && t != mix).then_some((t, a))
+        }
+    };
     if protocol == "WHIP" {
         // `WHIPService::ApplyEncoderSettings`.
         vd.set_int("bf", 0);
@@ -440,6 +503,20 @@ pub fn plan(
         let max = c.get_string("Output", "MaxRetries").and_then(|v| v.parse().ok()).unwrap_or(25u32).clamp(1, 10000);
         (retry, max)
     });
+    let track = |kbps: i64| AudioSpec {
+        codec: acodec.to_owned(),
+        sample_rate: canvas.sample_rate,
+        channels: canvas.channels,
+        bitrate: if kbps > 0 { kbps as u32 } else { 160 },
+        title: String::new(),
+        options: Vec::new(),
+    };
+    let mut audio = vec![track(akbps)];
+    let mut mixes = vec![mix];
+    if let Some((m, kbps)) = vod {
+        audio.push(track(kbps));
+        mixes.push(m);
+    }
     Ok(StreamPlan {
         spec: Spec {
             url: tgt.url.clone(),
@@ -455,19 +532,12 @@ pub fn plan(
                 full_range: canvas.full_range,
                 pix_fmt: canvas.pix_fmt.to_owned(),
             }),
-            audio: vec![AudioSpec {
-                codec: acodec.to_owned(),
-                sample_rate: canvas.sample_rate,
-                channels: canvas.channels,
-                bitrate: akbps as u32,
-                title: String::new(),
-                options: Vec::new(),
-            }],
+            audio,
         },
         target: tgt,
         size,
         scale_type,
-        mix,
+        mixes,
         canvas,
         delay,
         preserve,
@@ -476,7 +546,143 @@ pub fn plan(
         encoder_priority: sets_priority(&vid),
         extras,
         vertical,
+        multitrack: None,
+        own_video: None,
     })
+}
+
+/// Prépare la diffusion, avec la vidéo multipiste si elle est cochée
+/// (`SetupMultitrackVideo`). `canvases` : canevas en plus de la collection
+/// (uuid et taille) ; `multitrack` faux : la personne a choisi de continuer
+/// sans.
+pub fn prepare(
+    c: &obs_config::Config,
+    profile_dir: &Path,
+    obs_dir: Option<&Path>,
+    fps: (u32, u32),
+    canvases: &[(String, (u32, u32))],
+    multitrack: bool,
+) -> Result<StreamPlan, PrepError> {
+    let mut p = plan(c, profile_dir, obs_dir, fps)?;
+    if !multitrack {
+        return Ok(p);
+    }
+    let catalog = Catalog::load(obs_dir.map(crate::services::config_dir).as_deref());
+    let fpsf = f64::from(fps.0) / f64::from(fps.1.max(1));
+    let again = Catalog::load(obs_dir.map(crate::services::config_dir).as_deref());
+    let form = StreamForm::load(profile_dir, c, again, p.canvas.output, fpsf);
+    let Some(name) = form.multitrack_on() else { return Ok(p) };
+    multitrack_plan(&mut p, c, &form, &catalog, obs_dir, canvases, &name)
+        .map_err(|e| PrepError::Multitrack(name, e))?;
+    Ok(p)
+}
+
+/// `MultitrackVideoOutput::PrepareStreaming`.
+fn multitrack_plan(
+    p: &mut StreamPlan,
+    c: &obs_config::Config,
+    form: &StreamForm,
+    catalog: &Catalog,
+    obs_dir: Option<&Path>,
+    extra: &[(String, (u32, u32))],
+    name: &str,
+) -> Result<(), crate::multitrack::Error> {
+    use crate::multitrack::{self as mt, CanvasInfo, Error};
+    let s = &form.now;
+    let mut canvases = vec![CanvasInfo { uuid: None, output: p.canvas.output, base: p.canvas.base }];
+    if let Some(uuid) = c.get_string("Stream1", "MultitrackExtraCanvas").filter(|u| !u.is_empty()) {
+        let (_, size) = extra
+            .iter()
+            .find(|(u, _)| u == uuid)
+            .ok_or_else(|| Error::Critical("Un canevas configuré supplémentaire est manquant".into()))?;
+        canvases.push(CanvasInfo { uuid: Some(uuid.to_owned()), output: *size, base: *size });
+    }
+    let encoders = crate::encoders::Encoders::load(obs_dir);
+    let vod = p.mixes.get(1).copied();
+    let mut key = s.key.clone();
+    if s.bwtest && s.service == "Twitch" {
+        key.push_str("?bandwidthtest=true");
+    }
+    let (config, confirm) = match s.kind {
+        Kind::Common => {
+            let url =
+                mt::config_url(&catalog.link(&s.service, "multitrack_video_configuration_url").unwrap_or_default());
+            let int = |k: &str| if c.get_string("Audio", k).is_some() { c.get_bool("Audio", k) } else { false };
+            let post = mt::post_data(
+                &mt::Preferences {
+                    key: &key,
+                    max_bitrate: (!s.mt_bitrate_auto).then_some(s.mt_bitrate),
+                    max_tracks: (!s.mt_tracks_auto).then_some(s.mt_tracks),
+                    vod: vod.is_some(),
+                    canvases: &canvases,
+                    fps: p.canvas.fps,
+                    sample_rate: p.canvas.sample_rate,
+                    channels: p.canvas.channels,
+                    adapter: c.get_int("Video", "AdapterIdx"),
+                    low_latency: int("LowLatencyAudioBuffering"),
+                },
+                &encoders,
+                mt::capabilities(),
+            );
+            mt::fetch(&url, &post, name)?
+        }
+        _ if s.mt_override_on => (mt::custom(&s.mt_override)?, None),
+        _ => return Err(Error::Warning("Configuration manquante".into())),
+    };
+    let caps = crate::encoder_props::nvenc_caps().unwrap_or_default();
+    let renditions = mt::renditions(&config, &p.canvas, canvases.len(), &encoders, &caps)?;
+    let codec = p.spec.audio[0].codec.clone();
+    let audio = mt::audio(&config, name, &codec, &p.canvas, p.mixes[0], vod)?;
+    // Serveur « auto » : celui de la configuration.
+    let server = match s.kind {
+        Kind::Common if s.server == CUSTOM_SERVER => Some(s.service_custom_server.as_str()),
+        Kind::Common if s.server.starts_with("auto") => None,
+        Kind::Common => Some(s.server.as_str()),
+        _ => Some(s.custom_server.as_str()),
+    };
+    let rtmps = server.is_none().then(|| s.server.to_ascii_lowercase().contains("rtmps"));
+    let (url, key) = mt::endpoint(&config, server, &key, rtmps)?;
+    let protocol = if url.starts_with("rtmps://") { "RTMPS" } else { "RTMP" };
+    let fail = |e: String| Error::Warning(format!("Le démarrage du flux à l'aide de {name} a échoué.\n\n{e}"));
+    p.target = target(protocol, &url, &key, None, 2).map_err(fail)?;
+    p.spec.url.clone_from(&p.target.url);
+    p.spec.format = Some(p.target.format.to_owned());
+    p.own_video = p.spec.video.take();
+    p.spec.video = Some(renditions[0].spec.clone());
+    p.size = (renditions[0].spec.width, renditions[0].spec.height);
+    p.scale_type = renditions[0].scale_type;
+    p.encoder_priority = renditions[0].encoder_priority;
+    (p.spec.audio, p.mixes) = audio.into_iter().unzip();
+    let dump = (form.now.mt_dump).then(|| dump_path(c, &p.canvas)).flatten();
+    p.multitrack = Some(mt::Plan { name: name.to_owned(), renditions, canvases, confirm, dump });
+    Ok(())
+}
+
+/// `GenerateMultitrackVideoStreamDumpConfig` : fichier de la copie du flux.
+fn dump_path(c: &obs_config::Config, canvas: &Canvas) -> Option<String> {
+    let mp4 = c.get_bool("Stream1", "MultitrackVideoStreamDumpAsMP4");
+    let format = crate::rec_names::format_string(
+        c.get_string("Output", "FilenameFormatting").unwrap_or("%CCYY-%MM-%DD %hh-%mm-%ss"),
+        "",
+        "",
+    );
+    let path = crate::rec_names::output_filename(
+        c.get_string("SimpleOutput", "FilePath").unwrap_or(""),
+        if mp4 { "mp4" } else { "flv" },
+        c.get_bool("SimpleOutput", "FileNameWithoutSpace"),
+        c.get_bool("Output", "OverwriteIfExists"),
+        &format,
+        &crate::rec_names::NameInfo {
+            fps: canvas.fps,
+            base: canvas.base,
+            output: canvas.output,
+            format: canvas.format.clone(),
+        },
+    );
+    if path.is_none() {
+        log::warn!("Multitrack stream dump: recording path missing");
+    }
+    path
 }
 
 /// Avant de commencer : message de « Configuration du Stream manquante »
@@ -578,6 +784,9 @@ impl StreamStats {
     }
 }
 
+/// Flux d'une connexion : pistes vidéo et audio.
+const MAX_STREAMS: usize = 32;
+
 #[derive(Default)]
 struct Q {
     /// Paquets retenus par le délai, avec l'instant où ils partent.
@@ -588,8 +797,11 @@ struct Q {
     closed: bool,
     /// Arrêt immédiat : la file est abandonnée.
     force: bool,
-    /// `min_priority` : images abandonnées jusqu'à cette priorité.
-    min_priority: u8,
+    /// `min_priority` de chaque flux : images abandonnées jusqu'à cette
+    /// priorité.
+    min_priority: [u8; MAX_STREAMS],
+    /// Connexion rétablie : rien ne part avant une image clé.
+    wait_key: bool,
     /// `last_dts_usec` de la dernière image mise en file.
     last_video_dts: i64,
     /// Connexion établie (sinon la file est vidée, hors délai préservé).
@@ -602,6 +814,8 @@ struct Q {
 struct PacketQueue {
     q: Mutex<Q>,
     cv: Condvar,
+    /// Images clés demandées aux encodeurs (reconnexions).
+    keys: AtomicU64,
 }
 
 enum Pop {
@@ -655,7 +869,7 @@ impl PacketQueue {
             let before = q.ready.len();
             q.ready.retain(|p| !p.video || priority(p) >= keep);
             stats.dropped.fetch_add((before - q.ready.len()) as u64, Ordering::Relaxed);
-            q.min_priority = keep;
+            q.min_priority = [keep; MAX_STREAMS];
         }
     }
 
@@ -664,12 +878,16 @@ impl PacketQueue {
         if p.video {
             Self::check_to_drop(q, false, stats);
             Self::check_to_drop(q, true, stats);
-            if priority(&p) < q.min_priority {
+            let lane = p.stream.min(MAX_STREAMS - 1);
+            if priority(&p) < q.min_priority[lane] {
                 stats.dropped.fetch_add(1, Ordering::Relaxed);
                 return;
             }
-            q.min_priority = 0;
+            q.min_priority[lane] = 0;
             q.last_video_dts = p.dts_usec();
+            q.wait_key = false;
+        } else if q.wait_key {
+            return;
         }
         q.ready.push_back(p);
     }
@@ -716,7 +934,8 @@ impl PacketQueue {
             Self::add_ready(&mut q, p, stats);
         }
         q.ready.clear();
-        q.min_priority = 0;
+        q.min_priority = [0; MAX_STREAMS];
+        q.wait_key = false;
     }
 
     /// Connexion rétablie : les paquets retenus partent `outage` plus tard
@@ -729,13 +948,27 @@ impl PacketQueue {
                 *t += outage;
             }
         }
-        let has_video = q.has_video;
-        // Jusqu'à la première image clé : rien ne part.
-        while let Some(p) = q.ready.front() {
-            if !has_video || (p.video && p.key) {
-                break;
+        if !q.has_video {
+            return;
+        }
+        // Jusqu'à la première image clé, rien ne part ; chaque piste vidéo
+        // reprend ensuite sur la sienne.
+        let mut open = [false; MAX_STREAMS];
+        let mut started = false;
+        q.ready.retain(|p| {
+            let lane = p.stream.min(MAX_STREAMS - 1);
+            if p.video && p.key {
+                open[lane] = true;
+                started = true;
             }
-            q.ready.pop_front();
+            started && (!p.video || open[lane])
+        });
+        q.wait_key = !started;
+        if !started {
+            self.keys.fetch_add(1, Ordering::Release);
+        }
+        for (min, open) in q.min_priority.iter_mut().zip(open) {
+            *min = if open { 0 } else { PRIORITY_HIGHEST };
         }
     }
 
@@ -747,8 +980,84 @@ impl PacketQueue {
 
 enum Msg {
     Video(Arc<Vec<u8>>, u32, u32, i64),
-    Audio(Vec<Vec<f32>>, i64),
+    /// Piste, un plan par canal, position.
+    Audio(usize, Vec<Vec<f32>>, i64),
     Stop,
+}
+
+/// Sortie des encodeurs vers toutes les connexions : les paquets y sont
+/// remis en ordre quand il y a plusieurs pistes vidéo.
+struct Fan {
+    merge: Mutex<(crate::stream_tracks::Merge, usize)>,
+    /// File et nombre de flux qu'elle prend.
+    queues: Vec<(Arc<PacketQueue>, usize)>,
+    delay: Duration,
+}
+
+impl Fan {
+    fn send(&self, list: Vec<Packet>) {
+        for p in list {
+            let Some(((last, n), rest)) = self.queues.split_last() else { return };
+            for (q, n) in rest.iter().filter(|(_, n)| p.stream < *n) {
+                let _ = n;
+                q.push(p.clone(), self.delay);
+            }
+            if p.stream < *n {
+                last.push(p, self.delay);
+            }
+        }
+    }
+
+    fn push(&self, p: Packet) {
+        let mut m = self.merge.lock().unwrap_or_else(|e| e.into_inner());
+        let out = m.0.push(p);
+        // Sous le verrou : les files reçoivent toutes le même ordre.
+        self.send(out);
+    }
+
+    /// Encodeur terminé ; le dernier ferme les files.
+    fn done(&self, video: usize) {
+        let mut m = self.merge.lock().unwrap_or_else(|e| e.into_inner());
+        let out = m.0.done(video);
+        self.send(out);
+        m.1 = m.1.saturating_sub(1);
+        if m.1 == 0 {
+            self.close(false);
+        }
+    }
+
+    fn close(&self, force: bool) {
+        for (q, _) in &self.queues {
+            q.close(force);
+        }
+    }
+
+    /// Images clés demandées jusqu'ici par les connexions rétablies.
+    fn keys(&self) -> u64 {
+        self.queues.iter().map(|(q, _)| q.keys.load(Ordering::Acquire)).sum()
+    }
+}
+
+/// Images gardées en attente de chaque encodeur de la vidéo multipiste.
+const TRACK_BACKLOG: usize = 30;
+
+/// Encodeurs de la vidéo multipiste.
+struct Tracks {
+    pump: crate::stream_tracks::MultiPump<obs_video::Readback>,
+    /// File de chaque encodeur et ses images en attente.
+    txs: Vec<(SyncSender<Msg>, Arc<std::sync::atomic::AtomicUsize>)>,
+}
+
+/// Ce qui distingue un encodeur de la vidéo multipiste.
+struct TrackEncoder {
+    /// Flux de sa vidéo ; son décalage pour les autres paquets.
+    offset: usize,
+    codec: crate::caption_sei::Codec,
+    divisor: u32,
+    fps: (u32, u32),
+    waiting: Arc<std::sync::atomic::AtomicUsize>,
+    /// Heure du rang 0.
+    start: chrono::DateTime<chrono::Utc>,
 }
 
 /// Une plateforme de plus (multistream) pendant la diffusion.
@@ -779,9 +1088,10 @@ impl ExtraOut {
 pub struct Streaming {
     pub plan: StreamPlan,
     tx: SyncSender<Msg>,
-    encoder: Option<JoinHandle<()>>,
+    encoders: Vec<JoinHandle<()>>,
     sender: Option<JoinHandle<()>>,
     audio: Option<u64>,
+    tracks: Option<Tracks>,
     pub stats: Arc<StreamStats>,
     pub started: Instant,
     queue: Arc<PacketQueue>,
@@ -827,11 +1137,23 @@ impl Streaming {
 
     /// Bloc de son (un plan par canal) à l'échantillon `pts`.
     pub fn send_audio(&self, planes: Vec<Vec<f32>>, pts: i64) -> bool {
-        self.tx.try_send(Msg::Audio(planes, pts)).is_ok()
+        self.tx.try_send(Msg::Audio(0, planes, pts)).is_ok()
     }
 
     fn start_with(plan: StreamPlan, bin_dir: &Path, mix_audio: bool) -> Result<Self, String> {
-        let (encoder, streams) = Encoder::open(bin_dir, &plan.spec)?;
+        let (encoder, mut streams) = Encoder::open(bin_dir, &plan.spec)?;
+        // Vidéo multipiste : un encodeur de plus par qualité.
+        let mut others = Vec::new();
+        if let Some(m) = &plan.multitrack {
+            for r in &m.renditions[1..] {
+                let spec = Spec { video: Some(r.spec.clone()), audio: Vec::new(), ..plan.spec.clone() };
+                let (e, s) = Encoder::open(bin_dir, &spec).map_err(|e| format!("{} : {e}", r.id))?;
+                others.push((e, streams.append(s)));
+            }
+        }
+        // Les autres plateformes : la première vidéo et le son du direct.
+        let shared = usize::from(plan.spec.video.is_some()) + 1;
+        let head = Arc::new(streams.head(shared)?);
         let streams = Arc::new(streams);
         let stats = Arc::new(StreamStats::default());
         stats.set_state(Some(State::Connecting));
@@ -844,7 +1166,19 @@ impl Streaming {
         let cancel = Arc::new(AtomicBool::new(false));
         // Multistream : une file et un fil d'envoi par plateforme.
         let mut extras = Vec::new();
-        for x in &plan.extras {
+        let mut queues = vec![(queue.clone(), usize::MAX)];
+        let dump = plan.multitrack.as_ref().and_then(|m| m.dump.as_ref()).map(|path| crate::multistream::Extra {
+            name: "Copie du flux".into(),
+            target: Ok(Target {
+                protocol: "FLV".into(),
+                url: path.clone(),
+                format: if path.ends_with(".mp4") { "mp4" } else { "flv" },
+                io: Vec::new(),
+                muxer: String::new(),
+            }),
+            vertical: false,
+        });
+        for (x, all) in plan.extras.iter().map(|x| (x, false)).chain(dump.iter().map(|x| (x, true))) {
             let st = Arc::new(StreamStats::default());
             let (protocol, queue, sender) = match &x.target {
                 Ok(t) => {
@@ -854,8 +1188,11 @@ impl Streaming {
                     p.target = t.clone();
                     p.service.clone_from(&x.name);
                     p.extras.clear();
-                    let (q2, st2, c, bin, streams) =
-                        (q.clone(), st.clone(), cancel.clone(), bin_dir.to_owned(), streams.clone());
+                    if !all {
+                        p.multitrack = None;
+                    }
+                    let streams = if all { streams.clone() } else { head.clone() };
+                    let (q2, st2, c, bin) = (q.clone(), st.clone(), cancel.clone(), bin_dir.to_owned());
                     let h = std::thread::Builder::new()
                         .name("obs-rs envoi multistream".into())
                         .spawn(move || {
@@ -863,6 +1200,7 @@ impl Streaming {
                             send_loop(&bin, &streams, &p, &q2, &st2, &c, &none);
                         })
                         .map_err(|e| e.to_string())?;
+                    queues.push((q.clone(), if all { usize::MAX } else { shared }));
                     (t.protocol.clone(), Some(q), Some(h))
                 }
                 Err(e) => {
@@ -876,16 +1214,54 @@ impl Streaming {
         }
         let (tx, rx) = sync_channel::<Msg>(256);
         let started = Instant::now();
-        let enc = {
-            let mut qs = vec![queue.clone()];
-            qs.extend(extras.iter().filter_map(|x| x.queue.clone()));
-            let (st, delay) = (stats.clone(), plan.delay);
-            std::thread::Builder::new()
+        let videos = plan.videos();
+        let lanes: Vec<usize> = videos.iter().map(|v| v.0).collect();
+        let fan = Arc::new(Fan {
+            merge: Mutex::new((crate::stream_tracks::Merge::new(&lanes), 1 + others.len())),
+            queues,
+            delay: plan.delay,
+        });
+        let mut encoders = Vec::new();
+        let mut spawn = |enc: Encoder, rx: Receiver<Msg>, track: Option<TrackEncoder>| -> Result<(), String> {
+            let (st, fan) = (stats.clone(), fan.clone());
+            let h = std::thread::Builder::new()
                 .name("obs-rs encodage diffusion".into())
-                .spawn(move || encode_loop(encoder, &rx, &qs, &st, delay))
-                .map_err(|e| e.to_string())?
+                .spawn(move || encode_loop(enc, &rx, &fan, &st, track))
+                .map_err(|e| e.to_string())?;
+            encoders.push(h);
+            Ok(())
         };
-        let captions = Arc::new(Mutex::new(crate::caption_sei::Track::default()));
+        let tracks = match &plan.multitrack {
+            None => {
+                spawn(encoder, rx, None)?;
+                None
+            }
+            Some(m) => {
+                let start = chrono::Utc::now();
+                let mut txs = Vec::new();
+                let mut first = Some((encoder, 0usize, tx.clone(), rx));
+                let rest = others.into_iter().map(|(e, at)| {
+                    let (tx, rx) = sync_channel::<Msg>(256);
+                    (e, at, tx, rx)
+                });
+                for (i, (enc, offset, tx, rx)) in first.take().into_iter().chain(rest).enumerate() {
+                    let waiting = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                    let track = TrackEncoder {
+                        offset,
+                        codec: videos[i].1,
+                        divisor: m.renditions[i].divisor,
+                        fps: plan.canvas.fps,
+                        waiting: waiting.clone(),
+                        start,
+                    };
+                    txs.push((tx, waiting));
+                    spawn(enc, rx, Some(track))?;
+                }
+                let divisors = m.renditions.iter().map(|r| r.divisor).collect();
+                Some(Tracks { pump: crate::stream_tracks::MultiPump::new(divisors), txs })
+            }
+        };
+        let captions = Arc::new(Mutex::new(crate::caption_sei::Track::new(lanes.len())));
         if mix_audio {
             // La diffusion du programme : cible des sous-titres reconnus.
             crate::captions::set_stream_track(&captions);
@@ -899,7 +1275,7 @@ impl Streaming {
                 .map_err(|e| e.to_string())?
         };
         let audio = mix_audio.then(|| {
-            let sub = audio_subscriber(tx.clone(), plan.mix, started, plan.canvas.sample_rate);
+            let sub = audio_subscriber(tx.clone(), plan.mixes.clone(), started, plan.canvas.sample_rate);
             crate::mixbus::hub().subscribe(
                 plan.canvas.sample_rate,
                 plan.canvas.channels as usize,
@@ -910,9 +1286,10 @@ impl Streaming {
         Ok(Self {
             plan,
             tx,
-            encoder: Some(enc),
+            encoders,
             sender: Some(send),
             audio,
+            tracks,
             stats,
             started,
             queue,
@@ -939,6 +1316,9 @@ impl Streaming {
             return None;
         }
         let elapsed = self.elapsed();
+        if let Some(t) = &mut self.tracks {
+            return t.pump.due(elapsed, self.plan.canvas.fps, &self.stats.lagged);
+        }
         self.pump.due(elapsed, self.plan.canvas.fps, &self.stats.lagged)
     }
 
@@ -946,7 +1326,36 @@ impl Streaming {
         self.pump.push(r, pts);
     }
 
+    /// Vidéo multipiste : ce que chaque qualité demande au rang `rank`
+    /// (canevas, taille, mise à l'échelle).
+    pub fn track_wants(&self, rank: i64) -> Option<Vec<crate::video::TrackWant>> {
+        let (t, m) = (self.tracks.as_ref()?, self.plan.multitrack.as_ref()?);
+        Some(
+            m.renditions
+                .iter()
+                .enumerate()
+                .map(|(i, r)| t.pump.takes(i, rank).then_some((r.canvas, (r.spec.width, r.spec.height), r.scale_type)))
+                .collect(),
+        )
+    }
+
+    /// Canevas de la vidéo multipiste (`None` : le principal).
+    pub fn track_canvases(&self) -> Vec<Option<String>> {
+        self.plan.multitrack.iter().flat_map(|m| &m.canvases).map(|c| c.uuid.clone()).collect()
+    }
+
+    pub fn push_tracks(&mut self, frames: Vec<Option<obs_video::Readback>>, rank: i64) {
+        if let Some(t) = &mut self.tracks {
+            t.pump.push(frames, rank);
+        }
+    }
+
     pub fn flush(&mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Vec<u8>>, wait: bool) {
+        if let (Some(t), Some(m)) = (&mut self.tracks, &self.plan.multitrack) {
+            let txs = &t.txs;
+            t.pump.flush(read, wait, |set| send_set(txs, &m.renditions, set), &self.stats.skipped);
+            return;
+        }
         let (w, h) = self.plan.size;
         let tx = &self.tx;
         self.pump.flush(read, wait, |img, pts| tx.try_send(Msg::Video(img, w, h, pts)).is_ok(), &self.stats.skipped);
@@ -961,7 +1370,16 @@ impl Streaming {
             if let Some(id) = self.audio.take() {
                 crate::mixbus::hub().unsubscribe(id);
             }
-            let _ = self.tx.send(Msg::Stop);
+            match &self.tracks {
+                Some(t) => {
+                    for (tx, _) in &t.txs {
+                        let _ = tx.send(Msg::Stop);
+                    }
+                }
+                None => {
+                    let _ = self.tx.send(Msg::Stop);
+                }
+            }
         }
         if force || self.plan.delay.is_zero() {
             for q in self.queues() {
@@ -997,7 +1415,9 @@ impl Streaming {
             crate::mixbus::hub().unsubscribe(id);
         }
         let _ = self.tx.try_send(Msg::Stop);
-        if let Some(e) = self.encoder.take() {
+        // Lâchées, les files arrêtent aussi leurs encodeurs.
+        self.tracks = None;
+        for e in self.encoders.drain(..) {
             let _ = e.join();
         }
         if let Some(s) = self.sender.take() {
@@ -1024,50 +1444,131 @@ impl Drop for Streaming {
     }
 }
 
-/// Son de la diffusion : sa piste seule, depuis son début.
-fn audio_subscriber(tx: SyncSender<Msg>, mix: usize, started: Instant, rate: u32) -> crate::mixbus::Subscriber {
+/// Images d'un rang vers les encodeurs de la vidéo multipiste ; faux si
+/// l'un d'eux ne suit pas (aucun n'en reçoit alors).
+fn send_set(
+    txs: &[(SyncSender<Msg>, Arc<std::sync::atomic::AtomicUsize>)],
+    renditions: &[crate::multitrack::Rendition],
+    set: Vec<(usize, Arc<Vec<u8>>, i64)>,
+) -> bool {
+    if set.iter().any(|(i, ..)| txs[*i].1.load(Ordering::Acquire) >= TRACK_BACKLOG) {
+        return false;
+    }
+    for (i, img, pts) in set {
+        let (tx, waiting) = &txs[i];
+        let v = &renditions[i].spec;
+        waiting.fetch_add(1, Ordering::AcqRel);
+        if tx.try_send(Msg::Video(img, v.width, v.height, pts)).is_err() {
+            waiting.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+    true
+}
+
+/// Son de la diffusion : ses pistes, depuis son début.
+fn audio_subscriber(tx: SyncSender<Msg>, mixes: Vec<usize>, started: Instant, rate: u32) -> crate::mixbus::Subscriber {
     let mut written: Option<i64> = None;
     Box::new(move |tracks, at| {
         if at < started {
             return true;
         }
         let w = written.get_or_insert_with(|| (at.duration_since(started).as_secs_f64() * f64::from(rate)) as i64);
-        match tx.try_send(Msg::Audio(tracks[mix].clone(), *w)) {
-            Err(TrySendError::Disconnected(_)) => return false,
-            _ => *w += AUDIO_BLOCK as i64,
+        for (i, mix) in mixes.iter().enumerate() {
+            if let Err(TrySendError::Disconnected(_)) = tx.try_send(Msg::Audio(i, tracks[*mix].clone(), *w)) {
+                return false;
+            }
         }
+        *w += AUDIO_BLOCK as i64;
         true
     })
 }
 
-/// Fil d'encodage : images et son vers les encodeurs, paquets vers la file.
-/// Chaque paquet part dans toutes les files (multistream).
-fn encode_loop(mut enc: Encoder, rx: &Receiver<Msg>, qs: &[Arc<PacketQueue>], stats: &StreamStats, delay: Duration) {
-    let mut v0: Option<i64> = None;
-    let push = |p: Packet| {
-        if let Some((last, rest)) = qs.split_last() {
-            for q in rest {
-                q.push(p.clone(), delay);
-            }
-            last.push(p, delay);
+/// Mesures de diffusion d'un encodeur de la vidéo multipiste.
+#[derive(Default)]
+struct Bpm {
+    metrics: crate::bpm::Metrics,
+    /// Images demandées : `pts`, heures de composition et de demande.
+    asked: VecDeque<(i64, chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>,
+    input: u32,
+    encoded: u32,
+}
+
+impl Bpm {
+    fn ask(&mut self, t: &TrackEncoder, pts: i64) {
+        let rank = pts * i64::from(t.divisor);
+        let ms = rank as f64 * f64::from(t.fps.1) * 1000.0 / f64::from(t.fps.0.max(1));
+        let cts = t.start + chrono::Duration::microseconds((ms * 1000.0) as i64);
+        self.asked.push_back((pts, cts, chrono::Utc::now()));
+        // Images abandonnées par l'encodeur : oubliées.
+        while self.asked.len() > 256 {
+            self.asked.pop_front();
         }
+        self.input += 1;
+    }
+
+    fn inject(&mut self, t: &TrackEncoder, p: &mut Packet, stats: &StreamStats) {
+        self.encoded += 1;
+        let Some(at) = self.asked.iter().position(|a| a.0 == p.pts) else { return };
+        let Some((pts, cts, fer)) = self.asked.remove(at) else { return };
+        if !p.key {
+            return;
+        }
+        let now = chrono::Utc::now();
+        let n = |v: &AtomicU64| v.load(Ordering::Relaxed) as u32;
+        let counters = crate::bpm::Counters {
+            rendered: (pts * i64::from(t.divisor) + 1) as u32,
+            lagged: n(&stats.lagged),
+            dropped: n(&stats.dropped),
+            output: n(&stats.frames),
+            input: self.input,
+            skipped: n(&stats.skipped),
+            encoded: self.encoded,
+        };
+        let times = crate::bpm::Times { cts, fer, ferc: now, pir: now };
+        self.metrics.inject(&mut p.data, t.codec, &times, counters, pts == 0);
+    }
+}
+
+/// Fil d'encodage : images et son vers l'encodeur, paquets vers les files.
+fn encode_loop(mut enc: Encoder, rx: &Receiver<Msg>, fan: &Fan, stats: &StreamStats, track: Option<TrackEncoder>) {
+    // Vidéo multipiste : les pistes partagent le rang 0.
+    let mut v0: Option<i64> = track.as_ref().map(|_| 0);
+    let lane = track.as_ref().map_or(0, |t| t.offset);
+    let mut bpm = Bpm::default();
+    let mut keys = 0;
+    let push = |mut p: Packet, bpm: &mut Bpm| {
+        if p.video {
+            stats.frames.fetch_add(1, Ordering::Relaxed);
+            if let Some(t) = &track {
+                bpm.inject(t, &mut p, stats);
+            }
+        }
+        p.stream += lane;
+        fan.push(p);
     };
     let fail = |e: String| {
         log::warn!("Stream encoder error: {e}");
         stats.fail("Erreur d'encodage", format!("Une erreur d'encodeur s'est produite durant le streaming :\n\n{e}"));
-        for q in qs {
-            q.close(true);
-        }
+        fan.close(true);
     };
     while let Ok(msg) = rx.recv() {
         let r = match msg {
             Msg::Video(img, w, h, pts) => {
                 let base = *v0.get_or_insert(pts);
+                if let Some(t) = &track {
+                    t.waiting.fetch_sub(1, Ordering::AcqRel);
+                    bpm.ask(t, pts);
+                }
+                let want = fan.keys();
+                if want != keys {
+                    keys = want;
+                    enc.key_frame();
+                }
                 enc.video(&img, w, h, pts - base)
             }
-            Msg::Audio(planes, pts) => {
+            Msg::Audio(track, planes, pts) => {
                 let refs: Vec<&[f32]> = planes.iter().map(Vec::as_slice).collect();
-                enc.audio(0, &refs, pts)
+                enc.audio(track, &refs, pts)
             }
             Msg::Stop => break,
         };
@@ -1076,23 +1577,18 @@ fn encode_loop(mut enc: Encoder, rx: &Receiver<Msg>, qs: &[Arc<PacketQueue>], st
             return;
         }
         for p in enc.take() {
-            if p.video {
-                stats.frames.fetch_add(1, Ordering::Relaxed);
-            }
-            push(p);
+            push(p, &mut bpm);
         }
     }
     match enc.finish() {
         Ok(rest) => {
             for p in rest {
-                push(p);
+                push(p, &mut bpm);
             }
         }
         Err(e) => log::warn!("Stream encoder flush: {e}"),
     }
-    for q in qs {
-        q.close(false);
-    }
+    fan.done(lane);
 }
 
 /// Attend `d`, ou moins si l'arrêt est demandé.
@@ -1121,7 +1617,8 @@ fn send_loop(
     captions: &Mutex<crate::caption_sei::Track>,
 ) {
     let t = &plan.target;
-    let codec = crate::caption_sei::Codec::of(plan.spec.video.as_ref().map_or("", |v| v.codec.as_str()));
+    let videos = plan.videos();
+    let mut short_lives = 0;
     let mut attempt: u32 = 0;
     let mut retry_ms: f64 = 0.0;
     let mut lost_at: Option<Instant> = None;
@@ -1161,6 +1658,7 @@ fn send_loop(
         stats.set_state(Some(State::Live));
         captions.lock().unwrap_or_else(|e| e.into_inner()).restart();
         attempt = 0;
+        let up = Instant::now();
         let mut offset: Option<i64> = None;
         let mut sent_before = 0u64;
         let lost = loop {
@@ -1171,15 +1669,18 @@ fn send_loop(
                         continue;
                     }
                     shift(&mut p, off);
-                    if p.video {
+                    if let Some((lane, (_, codec, prio))) =
+                        videos.iter().enumerate().find(|(_, v)| p.video && v.0 == p.stream)
+                    {
                         // `send_interleaved` : l'image porte le sous-titre dû.
                         let seconds = (p.pts * i64::from(p.tb.0)) as f64 / f64::from(p.tb.1);
-                        let priority = if plan.encoder_priority { p.priority } else { 0 };
+                        let priority = if *prio { p.priority } else { 0 };
                         captions.lock().unwrap_or_else(|e| e.into_inner()).on_video(
+                            lane,
                             &mut p.data,
                             seconds,
                             priority,
-                            codec,
+                            *codec,
                         );
                     }
                     if let Err(e) = mux.write(&p) {
@@ -1209,6 +1710,14 @@ fn send_loop(
             break;
         }
         drop(mux);
+        // `MAX_RECONNECT_ATTEMPTS` : la configuration de la vidéo multipiste
+        // ne vaut que pour une diffusion ; une clé refusée n'est pas
+        // redemandée sans fin.
+        short_lives = if up.elapsed() < Duration::from_secs(5) { short_lives + 1 } else { 0 };
+        if plan.multitrack.is_some() && short_lives > 5 {
+            stats.fail("Échec de la connexion", "Déconnecté du serveur.".into());
+            break;
+        }
         lost_at = Some(Instant::now());
         q.disconnected(plan.preserve && !plan.delay.is_zero(), stats);
         if plan.reconnect.is_none() {
@@ -1345,9 +1854,9 @@ mod tests {
             PacketQueue::add_ready(&mut q2, pkt(true, false, 2, i * 33), &stats);
         }
         assert!(q2.ready.iter().filter(|p| p.video).all(|p| p.key), "seule l'image clé reste");
-        assert_eq!(q2.min_priority, PRIORITY_HIGHEST);
+        assert_eq!(q2.min_priority[0], PRIORITY_HIGHEST);
         PacketQueue::add_ready(&mut q2, pkt(true, true, 3, 1000), &stats);
-        assert_eq!(q2.min_priority, 0);
+        assert_eq!(q2.min_priority[0], 0);
     }
 
     /// Délai : un paquet ne part qu'après `delay` ; l'arrêt forcé abandonne
@@ -1382,7 +1891,29 @@ mod tests {
             Pop::Packet(p) => assert!(p.video && p.key),
             _ => panic!("paquet attendu"),
         }
+        // Rien encore d'utile : le son attend aussi la prochaine image clé,
+        // et chaque piste vidéo la sienne.
+        let q = PacketQueue::default();
+        q.lock().has_video = true;
+        q.reconnected(Duration::from_secs(1), false);
+        let on = |stream: usize, p: Packet| Packet { stream, ..p };
+        for p in [
+            pkt(false, true, 3, 0),
+            pkt(true, false, 2, 10),
+            pkt(true, true, 3, 20),
+            on(2, pkt(true, false, 2, 20)),
+            pkt(false, true, 3, 21),
+            on(2, pkt(true, true, 3, 30)),
+        ] {
+            q.push(p, Duration::ZERO);
+        }
+        let mut got = Vec::new();
+        while let Pop::Packet(p) = q.pop(Duration::ZERO, &stats) {
+            got.push((p.stream, p.dts));
+        }
+        assert_eq!(got, [(0, 20), (1, 21), (2, 30)]);
     }
+
     /// Relais TCP : la première connexion part vers `ports[0]` et est
     /// coupée après `cut` ; la suivante part vers `ports[1]`.
     fn relais_coupe(l: &std::net::TcpListener, ports: [u16; 2], cut: Duration) {
@@ -1509,6 +2040,106 @@ ABitrate=128
         assert!(states.contains(&"attente") && states.ends_with(&["direct"]), "{states:?}");
     }
 
+    /// Vidéo multipiste complète : la configuration donnée par la personne,
+    /// trois qualités et deux pistes de son envoyées à un vrai serveur RTMP
+    /// (FFmpeg), et leur copie dans un fichier.
+    #[test]
+    fn multipiste_reelle() {
+        use crate::multitrack::tests::sample;
+        let Some(bin) = crate::outputs::bin_dir() else { return };
+        let dir = std::env::temp_dir().join(format!("obs-rs-multipiste-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let url = format!("rtmp://127.0.0.1:{port}/live");
+        std::fs::write(
+            dir.join("basic.ini"),
+            format!(
+                "[Video]\nBaseCX=640\nBaseCY=360\nOutputCX=320\nOutputCY=180\nFPSCommon=30\n\
+                 [Output]\nMode=Simple\nReconnect=false\n\
+                 [SimpleOutput]\nStreamEncoder=x264\nVBitrate=600\nABitrate=128\nVodTrackEnabled=true\n\
+                 FilePath={}\n\
+                 [Stream1]\nEnableMultitrackVideo=true\nMultitrackVideoStreamDumpEnabled=true\n\
+                 MultitrackVideoConfigOverrideEnabled=true\n",
+                dir.display().to_string().replace('\\', "/"),
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("service.json"),
+            format!(r#"{{"type":"rtmp_custom","settings":{{"server":"{url}","key":"cle"}}}}"#),
+        )
+        .unwrap();
+        std::fs::write(dir.join("user.ini"), "[General]\nEnableCustomServerVodTrack=true\n").unwrap();
+        let mut c = obs_config::Config::open(dir.join("basic.ini"), obs_config::OpenType::Existing).unwrap();
+        let text = serde_json::json!({ "text": sample(&url).to_string() }).to_string();
+        c.set_string("Stream1", "MultitrackVideoConfigOverride", &text);
+        // « Continuer sans » : la diffusion ordinaire, avec sa piste VOD.
+        let simple = prepare(&c, &dir, Some(&dir), (30, 1), &[], false).unwrap();
+        assert!(simple.multitrack.is_none());
+        assert_eq!((simple.spec.audio.len(), simple.mixes.clone()), (2, vec![0, 1]));
+        let p = prepare(&c, &dir, Some(&dir), (30, 1), &[], true).unwrap();
+        let m = p.multitrack.as_ref().unwrap();
+        assert_eq!(
+            m.renditions.iter().map(|r| (r.spec.width, r.divisor)).collect::<Vec<_>>(),
+            [(320, 1), (160, 1), (96, 2)]
+        );
+        assert_eq!(p.mixes, [0, 1]);
+        assert!(p.own_video.is_some());
+        let dump = m.dump.clone().unwrap();
+        let listener = {
+            let b = bin.clone();
+            std::thread::spawn(move || {
+                let url = format!("rtmp://127.0.0.1:{port}/live/cle");
+                obs_platform::encode::probe_with(&b, &url, &[("listen", "1"), ("timeout", "20")])
+            })
+        };
+        std::thread::sleep(Duration::from_millis(400));
+        let mut s = Streaming::start_test(p, &bin).unwrap();
+        let m = s.plan.multitrack.clone().unwrap();
+        let imgs: Vec<_> =
+            m.renditions.iter().map(|r| Arc::new(vec![110u8; (r.spec.width * r.spec.height * 4) as usize])).collect();
+        let (rate, ch) = (f64::from(s.plan.canvas.sample_rate), s.plan.canvas.channels as usize);
+        let block = AUDIO_BLOCK as i64;
+        let (start, mut v, mut a) = (Instant::now(), 0i64, 0i64);
+        while start.elapsed() < Duration::from_secs(5) {
+            let el = start.elapsed().as_secs_f64();
+            while v <= (el * 30.0) as i64 {
+                let set = (0..imgs.len())
+                    .filter(|&i| v % i64::from(m.renditions[i].divisor) == 0)
+                    .map(|i| (i, imgs[i].clone(), v / i64::from(m.renditions[i].divisor)))
+                    .collect();
+                assert!(send_set(&s.tracks.as_ref().unwrap().txs, &m.renditions, set));
+                v += 1;
+            }
+            while a + block <= (el * rate) as i64 {
+                for i in 0..2 {
+                    s.tx.send(Msg::Audio(i, vec![vec![0.0; block as usize]; ch], a)).unwrap();
+                }
+                a += block;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(s.stats.state(), Some(State::Live));
+        s.request_stop(|_, _| None, false);
+        let t0 = Instant::now();
+        while !s.finished() {
+            assert!(t0.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(s.join(), None);
+        let count = |got: &[(String, u64)], n: &str| got.iter().filter(|t| t.0 == n).map(|t| t.1).collect::<Vec<_>>();
+        let (_, got) = listener.join().unwrap().expect("réception");
+        let (_, file) = obs_platform::encode::probe_with(&bin, &dump, &[]).expect("copie du flux");
+        let _ = std::fs::remove_dir_all(&dir);
+        for list in [&got, &file] {
+            let (h, a) = (count(list, "h264"), count(list, "aac"));
+            assert_eq!((h.len(), a.len()), (3, 2), "{got:?} {file:?}");
+            assert!(h[0] >= 130 && h[1] >= 130 && (60..=90).contains(&h[2]), "{list:?}");
+            assert!(a[0] > 200 && a[1] > 200, "{list:?}");
+        }
+    }
+
     /// Sous-titre dans une vraie diffusion RTMP : un serveur FFmpeg local
     /// enregistre le flux, puis le décodeur de sous-titres d'FFmpeg
     /// (`subcc`) relit le texte porté par les SEI.
@@ -1577,7 +2208,7 @@ ABitrate=128
             target,
             size: (320, 240),
             scale_type: canvas.scale_type,
-            mix: 0,
+            mixes: vec![0],
             canvas: canvas.clone(),
             delay: Duration::ZERO,
             preserve: false,
@@ -1586,6 +2217,8 @@ ABitrate=128
             encoder_priority: false,
             extras: Vec::new(),
             vertical: Vec::new(),
+            multitrack: None,
+            own_video: None,
         };
         let mut s = Streaming::start_test(plan, &bin).unwrap();
         let img = Arc::new(vec![128u8; 320 * 240 * 4]);

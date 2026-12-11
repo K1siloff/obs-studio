@@ -83,6 +83,14 @@ pub fn stream_plan(main: &StreamPlan, size: Canvas) -> Result<StreamPlan, String
     let mut p = main.clone();
     p.spec.url.clone_from(&target.url);
     p.spec.format = Some(target.format.to_owned());
+    // La vidéo multipiste et la piste de VOD ne valent que pour le principal.
+    p.multitrack = None;
+    if let Some(own) = p.own_video.take() {
+        p.spec.video = Some(own);
+        p.scale_type = main.canvas.scale_type;
+    }
+    p.spec.audio.truncate(1);
+    p.mixes.truncate(1);
     if let Some(v) = &mut p.spec.video {
         v.width = size.width;
         v.height = size.height;

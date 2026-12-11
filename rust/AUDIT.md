@@ -13,8 +13,7 @@ filtres audio, raccourcis, modules) sont portées et testées contre le C, mais
 **l'application enregistre (vidéo et pistes audio) et diffuse (RTMP, RTMPS,
 SRT, RIST, avec délai et reconnexion)**, tient un tampon de relecture et
 alimente la caméra virtuelle d'OBS ; la modification des collections a
-commencé (lot 1). Restent surtout le multipiste vidéo et une partie des
-sources.
+commencé (lot 1).
 
 ## 1. Fenêtre principale et menus
 
@@ -157,7 +156,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Encodeurs x264, NVENC, AMF, QuickSync, AV1 | Partiel | x264, NVENC (H.264, HEVC, AV1), AMF (H.264, HEVC, AV1), SVT-AV1 et AOM AV1 par le FFmpeg livré avec OBS, réglages du profil traduits (débit, CRF/CQP, préréglage, profil, images clés, images B, x264opts) ; QuickSync manque (plugin `obs-qsv11` non repris, refusé avec un message) |
 | RTMP, RTMPS, SRT, RIST, WHIP | Partiel | par le FFmpeg d'OBS (`streaming.rs`, `encode.rs`) : services de la liste (serveur « auto » de Twitch et d'Amazon IVS par leur API d'ingest, Nimo, SHOWROOM, Dacast), « Personnalisé... » avec identifiants, réglages recommandés du service appliqués comme `apply_video_encoder_settings`, test de bande passante Twitch ; RTMP (`rtmp_app`, `rtmp_playpath`), SRT (clé en `streamid`, mot de passe en `passphrase`), RIST (clé en secret partagé chiffré), RTMPS. Vérifiés contre de vrais serveurs locaux : RTMP, RTMPS (derrière un terminateur TLS au certificat auto-signé), SRT, RIST chiffré. WHIP (muxer `whip` du FFmpeg d'OBS, Opus, sans images B) : vérifié jusqu'à l'offre, contre un serveur HTTP local (POST `application/sdp` à l'adresse du service, jeton en `Authorization: Bearer`, offre H.264 et Opus avec empreinte DTLS et identifiants ICE, refus du serveur qui arrête la diffusion). Manque : l'échange complet (ICE, DTLS, SRTP) contre un vrai serveur WHIP ; l'essai `whip_reel` (MediaMTX, jeton contrôlé par son authentification HTTP, flux relu en RTSP) est écrit, mais Claude Code a refusé de lancer MediaMTX sur ce PC |
 | Enregistrement MP4 / MKV / MOV / FLV, hybride, découpage, remux | Fait | MKV, MP4, MOV, FLV, MPEG-TS, HLS, fragmentés ; hybride écrit en fragments puis réécrit en fichier ordinaire à la fermeture ; découpage par durée, taille ou à la main (nouveau fichier qui commence sur une image clé) ; remux automatique en MP4 (`SetupAutoRemux`) ; mode FFmpeg personnalisé (fichier) ; sans perte (UT Video + PCM en AVI) |
-| Multipiste vidéo (Twitch Enhanced Broadcasting) | Absent | avec elle viendra aussi la case « Tester Vidéo multipiste » de l'assistant de configuration |
+| Multipiste vidéo (Twitch Enhanced Broadcasting) | Fait | comme `MultitrackVideoOutput` : description de l'ordinateur et des canevas envoyée au service (seulement si la case est cochée), sa réponse donne les qualités ; un encodeur par qualité (sa taille, ses images par seconde, son canevas), rendus par la carte graphique, remis en ordre dans une seule connexion RTMP étendue, avec la piste audio de la VOD ; mesures BPM dans les images clés, copie du flux dans un fichier, canevas supplémentaire, configuration personnalisée, questions « continuer sans », avertissements du service ; la piste VOD marche aussi sans multipiste ; case « Tester Enhanced Broadcasting » de l'assistant. Vérifié contre un service et un serveur RTMP locaux (trois pistes H.264 et deux AAC reçues), pas contre Twitch, faute de clé d'essai |
 | Délai de diffusion, reconnexion | Fait | logique de `rtmp-stream.c` et `obs-output-delay.c` : délai `DelaySec` (paquets retenus, arrêt après le délai, `DelayPreserve` à la reconnexion), abandon des images sous congestion (seuils 700 / 900 ms et priorités d'OBS), reconnexion après `RetryDelay` multiplié par 1,5 à chaque essai (plafond 15 min), `MaxRetries` essais, reprise sur une image clé. Tests : file sous congestion, délai puis arrêt, reprise sur image clé, et reconnexion réelle (un relais coupe la connexion en pleine diffusion, un second serveur reçoit la suite) |
 | Statistiques de diffusion (images perdues, rendu, encodage) | Fait | trames perdues (réseau) et congestion de la sortie, images manquées à cause d'un retard de rendu, images ignorées à cause d'un retard d'encodage (comptées à part, comme `MissedFrames` et `SkippedFrames`), octets et débit ; barre d'état, bloc Statistiques et `GetStreamStatus` |
 
@@ -318,7 +317,7 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 4. Aperçu et éditeur | 16 | 0 | 0 | 16 |
 | 5. Audio | 16 | 1 | 0 | 17 |
 | 6. Transitions | 5 | 0 | 0 | 5 |
-| 7. Commandes et sorties | 7 | 2 | 1 | 10 |
+| 7. Commandes et sorties | 8 | 2 | 0 | 10 |
 | 8. Paramètres | 10 | 0 | 0 | 10 |
 | 9. Fenêtres et dialogues d'OBS | 16 | 0 | 1 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 15 | 0 | 1 | 16 |
@@ -326,9 +325,9 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 12. StreamElements (SE.Live) et multi-chat | 13 | 2 | 1 | 16 |
 | 13. Fond (fiabilité, distribution) | 9 | 1 | 1 | 11 |
 | 14. Motion design | 18 | 0 | 0 | 18 |
-| **Ensemble** | **196** | **6** | **5** | **207** |
+| **Ensemble** | **197** | **6** | **4** | **207** |
 
-Sur 207 fonctions : 196 faites (95 %), 6 partielles (3 %), 5 absentes (2 %).
+Sur 207 fonctions : 197 faites (95 %), 6 partielles (3 %), 4 absentes (2 %).
 
 ## Ordre de travail
 

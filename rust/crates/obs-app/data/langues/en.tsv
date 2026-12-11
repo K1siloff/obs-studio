@@ -1540,3 +1540,9 @@ Le volume du micro et de l'ordinateur. Le vert bouge, le rouge sature.	The volum
 C'est ici que tout commence	This is where it all starts
 « Commencer le streaming » vous met en direct.	"Start Streaming" puts you live.
 Passer la visite	Skip the tour
+Le démarrage du flux à l'aide de {} a échoué.	Starting the stream using {} has failed.
+Échec de la création de l'encodeur vidéo « multitrack video video encoder {} » (type : « {} »)	Failed to create the video encoder 'multitrack video video encoder {}' (type: '{}')
+Copie du flux	Stream copy
+Une erreur d'encodeur s'est produite durant le streaming :	An encoder error occurred while streaming:
+Récupération de la configuration de la vidéo multipiste...	Fetching the multitrack video configuration...
+Tester {}	Test {}

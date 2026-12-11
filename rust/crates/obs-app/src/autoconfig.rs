@@ -14,9 +14,9 @@
 //!   comme `FindIdealHardwareResolution`.
 //!
 //! Les calculs sont dans [`crate::autoconfig_calc`], comparés au C d'OBS.
-//! La case « Vidéo multipiste » de Twitch n'est pas montrée : la vidéo
-//! multipiste n'existe pas encore ici (ligne 160 de l'audit), ce qui revient
-//! à la laisser décochée dans OBS.
+//! Vidéo multipiste de Twitch : la case envoie la description de
+//! l'ordinateur au service, qui répond par les qualités à encoder ; leur
+//! débit total est celui que le test de bande passante essaie.
 
 use crate::App;
 use crate::autoconfig_calc::{self as ac, Res, ServerInfo};
@@ -113,6 +113,30 @@ pub(crate) enum FpsType {
 const FPS_TYPES: [FpsType; 5] =
     [FpsType::PreferHighFps, FpsType::PreferHighRes, FpsType::UseCurrent, FpsType::Fps30, FpsType::Fps60];
 
+/// Vidéo multipiste (`multitrackVideo`, `testMultitrackVideo`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Multitrack {
+    /// Case cochée, pour Twitch.
+    pub test: bool,
+    /// Le service a donné une configuration.
+    pub ok: bool,
+    pub target: Option<i32>,
+    pub bitrate: Option<i32>,
+    /// Serveurs de la configuration (`serviceConfigServers`).
+    pub servers: Vec<String>,
+    /// Case pas proposée (page d'accueil) : réglages du profil gardés.
+    pub unasked: bool,
+}
+
+impl Multitrack {
+    /// Débit que la connexion permet, une fois mesuré.
+    fn measured(&mut self, ideal: i32) {
+        if self.test && self.ok && self.bitrate.is_none() {
+            self.bitrate = Some(ideal);
+        }
+    }
+}
+
 /// État de l'assistant (membres d'`AutoConfig`), aux mêmes valeurs de départ.
 #[derive(Clone, Debug)]
 pub(crate) struct Wiz {
@@ -145,6 +169,7 @@ pub(crate) struct Wiz {
     pub prefer_high_fps: bool,
     pub prefer_hardware: bool,
     pub specific_fps: (i32, i32),
+    pub mt: Multitrack,
 }
 
 impl Default for Wiz {
@@ -178,6 +203,7 @@ impl Default for Wiz {
             prefer_high_fps: false,
             prefer_hardware: false,
             specific_fps: (0, 0),
+            mt: Multitrack::default(),
         }
     }
 }
@@ -189,6 +215,11 @@ pub(crate) struct Env {
     pub bin: Option<PathBuf>,
     /// `plugin_config/rtmp-services` d'OBS.
     pub plugin_config: Option<PathBuf>,
+    /// Dossier d'OBS (encodeurs chargés).
+    pub obs_dir: Option<PathBuf>,
+    /// `[Video] AdapterIdx`, `[Audio] LowLatencyAudioBuffering`.
+    pub adapter: i64,
+    pub low_latency: bool,
     /// Vidéo et son du profil (sortie et fréquence actuelles).
     pub canvas: Canvas,
     pub pcores: i32,
@@ -337,6 +368,47 @@ impl Tester {
         None
     }
 
+    /// Configuration de la vidéo multipiste : le débit total demandé est
+    /// celui à essayer. Un service muet laisse la diffusion ordinaire.
+    fn multitrack(&mut self, w: &mut Wiz) {
+        use crate::multitrack as mt;
+        let catalog = self.env.catalog();
+        let url =
+            mt::config_url(&catalog.link(&w.service_name, "multitrack_video_configuration_url").unwrap_or_default());
+        let name = catalog.multitrack(&w.service_name).unwrap_or_else(|| "Vidéo multipiste".into());
+        let c = &self.env.canvas;
+        let canvases = [mt::CanvasInfo { uuid: None, output: c.output, base: c.base }];
+        let post = mt::post_data(
+            &mt::Preferences {
+                key: &w.key,
+                max_bitrate: None,
+                max_tracks: None,
+                vod: false,
+                canvases: &canvases,
+                fps: c.fps,
+                sample_rate: c.sample_rate,
+                channels: c.channels,
+                adapter: self.env.adapter,
+                low_latency: self.env.low_latency,
+            },
+            &crate::encoders::Encoders::load(self.env.obs_dir.as_deref()),
+            mt::capabilities(),
+        );
+        match mt::fetch(&url, &post, &name) {
+            Ok((config, _)) => {
+                w.mt.servers = mt::addresses(&config);
+                let total = mt::bitrates(&config).0 as i32;
+                if total > 0 {
+                    w.starting_bitrate = total;
+                    w.ideal_bitrate = total;
+                    w.mt.target = Some(total);
+                    w.mt.ok = true;
+                }
+            }
+            Err(mt::Error::Warning(e) | mt::Error::Critical(e)) => log::warn!("Multitrack video test: {e}"),
+        }
+    }
+
     /// `TestBandwidthThread`.
     fn bandwidth(&mut self, w: &mut Wiz) -> Option<()> {
         self.progress(0);
@@ -378,7 +450,12 @@ impl Tester {
                 .map(|(n, u)| ServerInfo::new(&n, &u))
                 .collect()
         };
-        let mut servers = ac::servers_to_test(servers, w.service, &w.service_name, w.twitch_auto, w.ivs_auto);
+        let servers = ac::servers_to_test(servers, w.service, &w.service_name, w.twitch_auto, w.ivs_auto);
+        let mut servers =
+            ac::with_config_servers(servers, &w.mt.servers, w.service == ac::Service::Twitch && w.twitch_auto);
+        if w.mt.ok {
+            vd.set_int("bitrate", i64::from(w.starting_bitrate));
+        }
 
         // Sortie du protocole : RTMP(S), HLS, SRT et RIST.
         if !matches!(protocol.as_str(), "RTMP" | "RTMPS" | "HLS" | "SRT" | "RIST") {
@@ -441,7 +518,9 @@ impl Tester {
                 encoder_priority: false,
                 extras: Vec::new(),
                 vertical: Vec::new(),
-                mix: 0,
+                mixes: vec![0],
+                multitrack: None,
+                own_video: None,
                 canvas: canvas.clone(),
                 delay: Duration::ZERO,
                 preserve: false,
@@ -651,6 +730,7 @@ impl Tester {
         w.ideal_res = (r.cx, r.cy);
         w.ideal_fps = (r.fps_num, r.fps_den);
         let upper = ac::upper_bitrate(r, w.streaming_encoder == Enc::X264);
+        w.mt.measured(w.ideal_bitrate);
         if w.ideal_bitrate > upper {
             w.ideal_bitrate = upper;
         }
@@ -729,6 +809,15 @@ fn run_tests(mut w: Wiz, env: Env, tx: Sender<Ev>, cancel: Arc<AtomicBool>) {
     let mut t = Tester { env, tx, cancel, software_tested: false, rng: MsRand(1) };
     let ok = (|| {
         if w.kind == Kind::Streaming {
+            if w.mt.test {
+                let _ = t.tx.send(Ev::Label(TEST_BW));
+                t.sub("Récupération de la configuration de la vidéo multipiste...");
+                t.multitrack(&mut w);
+                t.sub("");
+            }
+            if t.cancelled() {
+                return None;
+            }
             if w.bandwidth_test {
                 let _ = t.tx.send(Ev::Label(TEST_BW));
                 t.bandwidth(&mut w)?;
@@ -756,6 +845,7 @@ pub(crate) fn finalize(w: &mut Wiz, env: &Env) -> Vec<(String, String)> {
     let mut rows: Vec<(String, String)> = Vec::new();
     let row = |rows: &mut Vec<(String, String)>, k: &str, v: String| rows.push((k.to_owned(), v));
     if w.kind == Kind::Streaming {
+        w.mt.measured(w.ideal_bitrate);
         let mut vd = Data::new();
         vd.set_int("bitrate", i64::from(w.ideal_bitrate));
         let (mut list, mut max_fps) = (Vec::new(), 0);
@@ -783,9 +873,15 @@ pub(crate) fn finalize(w: &mut Wiz, env: &Env) -> Vec<(String, String)> {
             row(&mut rows, "Service", w.service_name.clone());
         }
         row(&mut rows, "Serveur", w.server_name.clone());
-        row(&mut rows, "Vidéo multipiste", "Non".into());
-        row(&mut rows, "Débit vidéo", w.ideal_bitrate.to_string());
-        row(&mut rows, "Encodeur de streaming", w.streaming_encoder.name().into());
+        row(&mut rows, "Vidéo multipiste", if w.mt.ok { "Oui" } else { "Non" }.into());
+        if w.mt.ok {
+            for k in ["Débit vidéo", "Encodeur de streaming", "Résolution (à l'échelle) de streaming"] {
+                row(&mut rows, k, "Automatique".into());
+            }
+        } else {
+            row(&mut rows, "Débit vidéo", w.ideal_bitrate.to_string());
+            row(&mut rows, "Encodeur de streaming", w.streaming_encoder.name().into());
+        }
     }
     if w.recording_encoder != Enc::Stream || w.recording_quality != Quality::Stream {
         row(&mut rows, "Encodeur d'enregistrement", w.recording_encoder.name().into());
@@ -815,8 +911,9 @@ pub(crate) fn save(
         c.set_int("SimpleOutput", "VBitrate", i64::from(w.ideal_bitrate));
         c.set_string("SimpleOutput", "StreamEncoder", w.streaming_encoder.id());
         c.remove_value("SimpleOutput", "UseAdvanced");
-        c.set_bool("Stream1", "EnableMultitrackVideo", false);
-        c.remove_value("Stream1", "MultitrackVideoTargetBitrate");
+        if !w.mt.unasked {
+            save_multitrack(&w.mt, c);
+        }
     }
     if w.recording_encoder != Enc::Stream {
         c.set_string("SimpleOutput", "RecEncoder", w.recording_encoder.id());
@@ -833,6 +930,24 @@ pub(crate) fn save(
         c.set_string("Video", "FPSCommon", &w.ideal_fps.0.to_string());
     }
     c.save_safe("tmp", None).map_err(|e| format!("basic.ini non écrit : {e:?}"))
+}
+
+/// `SaveStreamSettings` : la vidéo multipiste, dont le débit total reste
+/// automatique si la connexion en donne au moins 90 %.
+fn save_multitrack(m: &Multitrack, c: &mut Config) {
+    c.set_bool("Stream1", "EnableMultitrackVideo", m.ok);
+    match m.target {
+        Some(t) => c.set_int("Stream1", "MultitrackVideoTargetBitrate", i64::from(t)),
+        None => {
+            c.remove_value("Stream1", "MultitrackVideoTargetBitrate");
+        }
+    }
+    let Some(b) = m.bitrate else { return };
+    let auto = m.target.is_some_and(|t| f64::from(b) / f64::from(t) >= 0.90);
+    c.set_bool("Stream1", "MultitrackVideoMaximumAggregateBitrateAuto", auto);
+    if !auto {
+        c.set_int("Stream1", "MultitrackVideoMaximumAggregateBitrate", i64::from(b));
+    }
 }
 
 /// `SaveStreamSettings` : le service, son serveur et sa clé.
@@ -911,6 +1026,9 @@ pub(crate) struct StreamPage {
     pub bitrate: i32,
     /// `preferHardware` : absente sans encodeur matériel.
     pub prefer_hardware: Option<bool>,
+    /// `useMultitrackVideo` (Twitch) et son état dans le profil.
+    pub multitrack: bool,
+    multitrack_profile: bool,
     pub bandwidth: bool,
     pub us: bool,
     pub eu: bool,
@@ -1083,7 +1201,11 @@ impl Wizard {
         };
         // NVENC récent : matériel préféré d'office (`preferHardware`).
         let prefer = w.nvenc || w.apple || env.pcores <= 4;
+        let multitrack =
+            !c.has_user_value("Stream1", "EnableMultitrackVideo") || c.get_bool("Stream1", "EnableMultitrackVideo");
         let mut st = StreamPage {
+            multitrack: w.hardware && multitrack,
+            multitrack_profile: multitrack,
             show_all: false,
             extra,
             custom: false,
@@ -1248,6 +1370,11 @@ impl Wizard {
             w.prefer_hardware = p;
         }
         w.key = st.key.clone();
+        w.mt = Multitrack {
+            test: !st.custom && st.service == "Twitch" && st.multitrack,
+            unasked: w.mt.unasked,
+            ..Multitrack::default()
+        };
         w.service = if st.custom {
             ac::Service::Other
         } else if w.service_name == "Twitch" {
@@ -1382,6 +1509,9 @@ impl Wizard {
 
     pub(crate) fn optimize(&mut self) {
         self.validate_video();
+        // L'accueil ne propose pas la vidéo multipiste : rien n'est envoyé.
+        self.st.multitrack = false;
+        self.w.mt.unasked = true;
         if self.w.kind == Kind::Streaming {
             self.st.bandwidth &= self.stream_ready();
             self.validate_stream();
@@ -1517,6 +1647,9 @@ impl App {
         let env = Env {
             bin: crate::outputs::bin_dir(),
             plugin_config: self.dir.as_deref().map(crate::services::config_dir),
+            obs_dir: self.dir.clone(),
+            adapter: c.get_int("Video", "AdapterIdx"),
+            low_latency: c.get_bool("Audio", "LowLatencyAudioBuffering"),
             canvas,
             pcores: sysinfo::System::physical_core_count().unwrap_or(1) as i32,
             lcores: std::thread::available_parallelism().map_or(1, |n| n.get()) as i32,
@@ -1868,10 +2001,29 @@ fn stream_page(ui: &mut egui::Ui, wz: &mut Wizard) {
         }
         if let Some(p) = st.prefer_hardware.as_mut() {
             ui.label("");
-            ui.checkbox(p, "Préférer l’encodage matériel").on_hover_text(
+            let r = ui.checkbox(p, "Préférer l’encodage matériel").on_hover_text(
                 "L'encodage matériel minimise l'utilisation du processeur (CPU), mais peut nécessiter un débit vidéo \
                  plus élevé pour obtenir une niveau de qualité équivalent.",
             );
+            if r.clicked() {
+                st.multitrack = *p && st.multitrack_profile;
+            }
+            ui.end_row();
+        }
+        if !st.custom && st.service == "Twitch" {
+            let name = st.catalog.multitrack(&st.service).unwrap_or_else(|| "Vidéo multipiste".into());
+            let on = st.prefer_hardware.unwrap_or(false);
+            ui.label("");
+            ui.vertical(|ui| {
+                ui.add_enabled(on, egui::Checkbox::new(&mut st.multitrack, format!("Tester {name}")));
+                let info = format!(
+                    "{name} optimise automatiquement vos paramètres de flux, ce qui peut inclure l'encodage de plusieurs \
+                     qualités vidéo et/ou orientations de canevas. Sélectionner cette option enverra à {} des \
+                     informations sur votre ordinateur et votre configuration logicielle.",
+                    st.service
+                );
+                ui.add_enabled(on, egui::Label::new(RichText::new(info).small()).wrap());
+            });
             ui.end_row();
         }
         ui.label("");
@@ -1969,6 +2121,9 @@ mod tests {
         Env {
             bin: None,
             plugin_config: None,
+            obs_dir: None,
+            adapter: 0,
+            low_latency: false,
             canvas: Canvas::load(&c, (60, 1)).unwrap(),
             pcores: 8,
             lcores: 16,
@@ -2033,6 +2188,78 @@ mod tests {
         let rows = finalize(&mut w, &env());
         assert_eq!(rows[0], ("Encodeur d'enregistrement".into(), "Logiciel (x264)".into()));
         assert_eq!(rows[1].1, "Haute qualité, taille de fichier moyenne");
+    }
+
+    /// Vidéo multipiste de Twitch : configuration d'un service local, débit
+    /// total essayé, résultats et réglages écrits.
+    #[test]
+    fn multipiste_de_l_assistant() {
+        use crate::multitrack::tests::{fake_service, sample};
+        let dir = std::env::temp_dir().join(format!("obs-rs-assistant-mt-{}", std::process::id()));
+        let plugin = crate::services::config_dir(&dir);
+        std::fs::create_dir_all(&plugin).unwrap();
+        let (url, asked) = fake_service(sample("rtmp://serveur.invalid/app"));
+        let list = serde_json::json!({ "format_version": 5, "services": [{
+            "name": "Twitch", "common": true, "multitrack_video_configuration_url": url,
+            "multitrack_video_name": "Enhanced Broadcasting",
+            "servers": [{ "name": "Local", "url": "rtmp://serveur.invalid/app" }] }] });
+        std::fs::write(plugin.join("services.json"), list.to_string()).unwrap();
+        let (tx, _rx) = channel();
+        let mut t = Tester {
+            env: Env { plugin_config: Some(plugin), obs_dir: Some(dir.clone()), ..env() },
+            tx,
+            cancel: Arc::default(),
+            software_tested: false,
+            rng: MsRand(1),
+        };
+        let mut w = Wiz {
+            service: ac::Service::Twitch,
+            service_name: "Twitch".into(),
+            server: "rtmp://serveur.invalid/app".into(),
+            key: "cle".into(),
+            ..Wiz::default()
+        };
+        w.mt.test = true;
+        t.multitrack(&mut w);
+        let post = asked.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(post["authentication"], "cle");
+        assert!(w.mt.ok && w.mt.target == Some(800) && w.starting_bitrate == 800 && w.ideal_bitrate == 800);
+        assert_eq!(w.mt.servers, ["rtmp://serveur.invalid/app", "rtmps://127.0.0.1:1/app"]);
+        // La connexion ne tient que 600 kbps.
+        w.ideal_bitrate = 600;
+        let rows = finalize(&mut w, &t.env);
+        let row = |k: &str| rows.iter().find(|r| r.0 == k).map(|r| r.1.as_str());
+        assert_eq!(row("Vidéo multipiste"), Some("Oui"));
+        assert_eq!(row("Débit vidéo"), Some("Automatique"));
+        assert_eq!(row("Résolution (à l'échelle) de streaming"), Some("Automatique"));
+        let save_to = |w: &Wiz| {
+            let ini = dir.join("basic.ini");
+            let mut c = Config::open(&ini, OpenType::Always).unwrap();
+            save(w, None, &dir, &mut c, &t.env.catalog()).unwrap();
+            Config::open(&ini, OpenType::Existing).unwrap()
+        };
+        let c = save_to(&w);
+        assert!(c.get_bool("Stream1", "EnableMultitrackVideo"));
+        assert_eq!(c.get_int("Stream1", "MultitrackVideoTargetBitrate"), 800);
+        assert!(!c.get_bool("Stream1", "MultitrackVideoMaximumAggregateBitrateAuto"));
+        assert_eq!(c.get_int("Stream1", "MultitrackVideoMaximumAggregateBitrate"), 600);
+        // 90 % suffisent : le débit reste automatique.
+        w.mt.bitrate = Some(720);
+        assert!(save_to(&w).get_bool("Stream1", "MultitrackVideoMaximumAggregateBitrateAuto"));
+        // L'accueil n'y touche pas.
+        w.mt = Multitrack { unasked: true, ..Multitrack::default() };
+        assert!(save_to(&w).get_bool("Stream1", "EnableMultitrackVideo"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn serveurs_de_la_configuration() {
+        let s = |l: &[&str]| l.iter().map(|a| ServerInfo::new(a, a)).collect::<Vec<_>>();
+        let names = |l: Vec<ServerInfo>| l.into_iter().map(|s| s.address).collect::<Vec<_>>();
+        let cfg = ["x".to_owned(), "b".to_owned()];
+        assert_eq!(names(ac::with_config_servers(s(&["a", "b", "c"]), &cfg, true)), ["x", "b", "c"]);
+        assert_eq!(names(ac::with_config_servers(s(&["a", "b"]), &cfg, false)), ["x", "b", "a"]);
+        assert_eq!(names(ac::with_config_servers(s(&["a"]), &[], true)), ["a"]);
     }
 
     #[test]

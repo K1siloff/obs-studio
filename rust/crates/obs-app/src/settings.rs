@@ -588,13 +588,21 @@ impl SettingsState {
         let obs_dir = user_ini.parent().unwrap_or(Path::new("."));
         let app_path = obs_dir.join("global.ini");
         let app = Config::open(&app_path, OpenType::Always).map_err(|e| format!("{e:?}"))?;
-        let stream = crate::settings_stream::StreamForm::load(
+        let mut stream = crate::settings_stream::StreamForm::load(
             profile_ini.parent().unwrap_or(Path::new(".")),
             &c,
             crate::services::Catalog::load(Some(&crate::services::config_dir(obs_dir))),
             output,
             num as f64 / den.max(1) as f64,
         );
+        // Ni le principal ni les canevas temporaires (`EPHEMERAL`).
+        stream.canvases = l.map_or_else(Vec::new, |l| {
+            l.canvases
+                .iter()
+                .filter(|(i, _)| i.flags & (1 << 4) == 0)
+                .map(|(i, _)| (i.uuid.clone(), i.name.clone()))
+                .collect()
+        });
         let base = (int("BaseCX", primary.0 as i64) as u32, int("BaseCY", primary.1 as i64) as u32);
         let output_form = crate::settings_output::OutputForm::load(
             &c,

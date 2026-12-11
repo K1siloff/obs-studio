@@ -55,6 +55,8 @@ pub(crate) struct StreamValues {
     pub mt_dump: bool,
     pub mt_override_on: bool,
     pub mt_override: String,
+    /// `MultitrackExtraCanvas` (uuid, vide : aucun).
+    pub mt_canvas: String,
     /// Compte d'OBS repris par ce service (`auth`).
     pub auth: Option<String>,
     /// « Activer le mode Test de bande passante » (`bwtest`, Twitch connecté).
@@ -108,6 +110,8 @@ pub(crate) struct StreamForm {
     /// Clés des destinations affichées en clair.
     multi_shown: Vec<bool>,
     profile_dir: PathBuf,
+    /// Canevas de la collection offerts à la vidéo multipiste : uuid, nom.
+    pub(crate) canvases: Vec<(String, String)>,
 }
 
 /// `FindProtocol` d'une adresse personnalisée.
@@ -170,6 +174,7 @@ impl StreamForm {
             mt_tracks: i("MultitrackVideoMaximumVideoTracks", 0).clamp(0, 100),
             mt_dump: b("MultitrackVideoStreamDumpEnabled", false),
             mt_override_on: b("MultitrackVideoConfigOverrideEnabled", false),
+            mt_canvas: c.get_string("Stream1", "MultitrackExtraCanvas").unwrap_or("").to_owned(),
             mt_override: c
                 .get_string("Stream1", "MultitrackVideoConfigOverride")
                 .map(deserialize_text)
@@ -241,6 +246,7 @@ impl StreamForm {
             multi_original: Vec::new(),
             multi_shown: Vec::new(),
             profile_dir: profile_dir.to_owned(),
+            canvases: Vec::new(),
         };
         form.multi_original = form.multi.clone();
         form.attach_auth();
@@ -484,6 +490,9 @@ impl StreamForm {
         }
         bool_if(c, "MultitrackVideoStreamDumpEnabled", n.mt_dump, o.mt_dump);
         bool_if(c, "MultitrackVideoConfigOverrideEnabled", n.mt_override_on, o.mt_override_on);
+        if n.mt_canvas != o.mt_canvas {
+            c.set_string("Stream1", "MultitrackExtraCanvas", &n.mt_canvas);
+        }
         if n.mt_override != o.mt_override {
             c.set_string("Stream1", "MultitrackVideoConfigOverride", &serialize_text(&n.mt_override));
         }
@@ -745,10 +754,23 @@ pub(crate) fn stream_page(ui: &mut egui::Ui, f: &mut StreamForm) {
                     });
                 });
                 ui.end_row();
-                ui.add_enabled_ui(on, |ui| label(ui, "Canevas supplémentaire", false));
-                // Seul le canevas principal existe : pas de canevas en plus.
-                ui.add_enabled_ui(false, |ui| {
-                    egui::ComboBox::from_id_salt("canevas-multipiste").selected_text("Aucune").show_ui(ui, |_| {});
+                ui.add_enabled_ui(on, |ui| label(ui, "Canevas supplémentaire", f.now.mt_canvas != o.mt_canvas));
+                // `multitrackVideoAdditionalCanvas` : un canevas de la
+                // collection (le vertical, pour le double format de Twitch).
+                ui.add_enabled_ui(on, |ui| {
+                    let name = f
+                        .canvases
+                        .iter()
+                        .find(|(u, _)| *u == f.now.mt_canvas)
+                        .map_or_else(|| "Aucune".to_owned(), |(_, n)| n.clone());
+                    egui::ComboBox::from_id_salt("canevas-multipiste").selected_text(name).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut f.now.mt_canvas, String::new(), "Aucune");
+                        for (uuid, n) in &f.canvases {
+                            egui::translate::untranslated(|| {
+                                ui.selectable_value(&mut f.now.mt_canvas, uuid.clone(), n);
+                            });
+                        }
+                    });
                 });
                 ui.end_row();
             });

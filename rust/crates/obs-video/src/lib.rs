@@ -864,6 +864,16 @@ impl Engine {
         );
     }
 
+    /// Rend `nodes` dans la texture `id`, utilisable ensuite comme source.
+    pub fn render_into(&mut self, id: TexId, width: u32, height: u32, nodes: &[Node]) {
+        let t = match self.textures.remove(&id) {
+            Some(t) if t.width == width && t.height == height && t.depth == Depth::Unorm8 => t,
+            _ => Texture::new(&self.device, width, height, "obs-video canevas"),
+        };
+        self.render(&t, nodes);
+        self.textures.insert(id, t);
+    }
+
     pub fn has_texture(&self, id: TexId) -> bool {
         self.textures.contains_key(&id)
     }

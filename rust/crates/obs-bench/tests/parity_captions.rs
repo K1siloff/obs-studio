@@ -112,7 +112,7 @@ fn texte_coupe_comme_snprintf() {
         track.push(t, 2.0);
         // Le sous-titre gardé est porté par le premier paquet H.264.
         let mut p = vec![0, 0, 0, 1, 0x65];
-        track.on_video(&mut p, 0.0, 0, cs::Codec::Avc);
+        track.on_video(0, &mut p, 0.0, 0, cs::Codec::Avc);
         let mut want = vec![0, 0, 0, 1, 0x65, 0, 0, 0, 1];
         want.extend(c_sei(&out[..n]));
         assert_eq!(p, want, "{t}");
