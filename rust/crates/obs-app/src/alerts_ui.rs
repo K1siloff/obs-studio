@@ -187,6 +187,16 @@ impl App {
             lists = true;
         }
         ui.was_live = live;
+        let now = std::time::Instant::now();
+        let info = crate::bot::Live {
+            uptime: live.then(|| ui.session_start.elapsed().map_or(0, |d| d.as_secs())),
+            viewers: self.chat.viewers(),
+        };
+        let mut replies = Vec::new();
+        if !ui.published {
+            // Serveur (re)lancé : il n'a plus la musique en cours.
+            self.music.sent = None;
+        }
         for f in fresh {
             match f {
                 Fresh::Event(e) => {
@@ -203,6 +213,7 @@ impl App {
                     if let Some(s) = &ui.server {
                         s.send(&widgets::chat_json(&msg, &parts));
                     }
+                    replies.extend(self.bot.message(&msg, info, now));
                 }
                 Fresh::Deleted { user_id, message_id } => {
                     if let Some(s) = &ui.server {
@@ -222,10 +233,11 @@ impl App {
             ui.published = true;
         }
         ui.commit();
+        self.bot_tick(replies, info, now);
     }
 
     /// Source Navigateur d'une page des overlays dans la scène affichée.
-    fn add_overlay_source(&mut self, page: usize) {
+    pub(crate) fn add_overlay_source(&mut self, page: usize) {
         let p = &PAGES[page];
         let Some(url) = self.alerts_ui.server.as_ref().map(|s| s.url(p.path)) else { return };
         let scene = self.scene.clone();

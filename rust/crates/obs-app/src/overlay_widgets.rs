@@ -24,7 +24,7 @@ pub struct Page {
     pub help: &'static str,
 }
 
-pub const PAGES: [Page; 8] = [
+pub const PAGES: [Page; 9] = [
     Page {
         path: "alertes",
         title: "Alertes",
@@ -84,6 +84,14 @@ pub const PAGES: [Page; 8] = [
         source: "Mur d'emotes",
         size: (1920, 1080),
         help: "Les emotes envoyées dans le chat montent à l'écran.",
+    },
+    Page {
+        path: "musique",
+        title: "Musique",
+        source: "Musique",
+        size: (640, 440),
+        help: "Les vidéos YouTube demandées par le chat (Outils > Bot de chat > Musique), jouées l'une après l'autre \
+               par le lecteur de YouTube.",
     },
 ];
 
@@ -607,6 +615,7 @@ pub fn html(path: &str) -> Option<String> {
         "credits" => CREDITS,
         "roue" => WHEEL,
         "emotes" => EMOTES,
+        "musique" => crate::music::PAGE,
         _ => return None,
     };
     Some(format!(

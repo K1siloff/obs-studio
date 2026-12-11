@@ -27,11 +27,13 @@ mod async_video;
 mod audio;
 mod autoconfig;
 mod autoconfig_calc;
+mod bot;
 mod browser_docks;
 mod browser_source;
 mod caption_sei;
 mod captions;
 mod chat;
+mod chat_actions;
 mod chat_pages;
 mod collab;
 mod composite_blur;
@@ -73,6 +75,7 @@ mod move_filter_app;
 mod move_transition;
 mod multistream;
 mod multiview;
+mod music;
 mod output_timer;
 mod outputs;
 mod overlay;
@@ -642,6 +645,9 @@ struct App {
     vertical: vertical::VerticalUi,
     /// Boîte d'alertes et son serveur local d'overlays.
     alerts_ui: alerts_ui::AlertsUi,
+    /// Bot de chat et lecteur des musiques demandées.
+    bot: bot::Bot,
+    music: music::Player,
     /// Moments forts.
     highlights: highlights::Highlights,
     /// Invités à distance (Collab Cam).
@@ -953,6 +959,8 @@ impl App {
             stream_ui: streaming_ui::StreamUi::default(),
             vertical: vertical::VerticalUi::default(),
             alerts_ui: alerts_ui::AlertsUi::new(false),
+            bot: bot::Bot::new(!ephemeral),
+            music: music::Player::default(),
             highlights: highlights::Highlights::new(false),
             collab: collab::CollabUi::new(false),
             replay_ui: replay_ui::ReplayUi::default(),
@@ -1880,6 +1888,7 @@ impl eframe::App for App {
         self.chat.poll(&ctx);
         self.chat.windows(&ctx, if self.test { 0 } else { self.main_hwnd });
         self.account.poll(&ctx);
+        self.chat_actions_tick(&ctx);
         self.confirm_modal(&ctx);
         self.color_modal(&ctx);
         self.manage_window(&ctx);
@@ -1915,6 +1924,7 @@ impl eframe::App for App {
         self.streaming_dialogs(&ctx);
         self.golive_window(&ctx);
         self.alerts_window(&ctx);
+        self.bot_window(&ctx);
         self.collab_window(&ctx);
         self.replay_dialogs(&ctx);
         self.vcam_dialogs(&ctx);

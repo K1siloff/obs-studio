@@ -132,7 +132,24 @@ Le logiciel envoie la recherche 300 ms après la dernière frappe, une à la foi
 
 Réponse 200 ou 204 si la plateforme a accepté. Sinon, un statut d'erreur avec `{"error", "error_description"}` : le logiciel affiche `error_description` sous la chaîne concernée et propose de passer en direct quand même. Il n'envoie que les chaînes modifiées.
 
-## 4. À venir (pas encore dans le logiciel)
+## 4. Chat : écrire et modérer
+
+Le logiciel n'agit que sur les chaînes de la personne, celles de `/api/v1/me`. `{platform}` vaut `twitch`, `youtube`, `kick` ou `tiktok`. Les corps sont en `application/x-www-form-urlencoded`.
+
+| Requête | Champs | Effet |
+|---|---|---|
+| `POST /api/v1/chat/{platform}/messages` | `message` | envoie un message |
+| `DELETE /api/v1/chat/{platform}/messages/{id}` | | supprime un message |
+| `POST /api/v1/chat/{platform}/bans` | `user_id`, `duration` en secondes (absent : définitif) | sourdine ou bannissement |
+| `DELETE /api/v1/chat/{platform}/bans/{user_id}` | | lève la sanction |
+| `POST /api/v1/chat/{platform}/settings` | un seul : `slow` (secondes, 0 : coupé), `followers_only`, `subs_only` ou `emotes_only` (1 ou 0) | change un mode du chat |
+| `POST /api/v1/chat/{platform}/clear` | | vide le chat |
+
+Réponse 200 ou 204 si la plateforme a accepté. Sinon, un statut d'erreur avec `{"error", "error_description"}` : le logiciel affiche `error_description` dans le bloc Chat. Une plateforme qui n'a pas la fonction répond de la même façon (par exemple `{"error": "unsupported", "error_description": "TikTok n'a pas de mode lent"}`).
+
+Les requêtes partent une à une, dans l'ordre. Le bot de chat envoie ses réponses par la première.
+
+## 5. À venir (pas encore dans le logiciel)
 
 Les points suivants sont prévus. Ils seront écrits quand le site pourra les servir :
 
@@ -143,7 +160,6 @@ Les points suivants sont prévus. Ils seront écrits quand le site pourra les se
 
   Le logiciel les afficherait dans ses blocs Chat et Activité.
 - **Clé de stream** : `GET /api/v1/stream?platform=twitch`, qui rendrait `{"server", "key"}`. Elle remplirait Paramètres > Stream, comme le fait OBS quand un compte est lié.
-- **Envoi dans le chat et modération** : des requêtes `POST` sous `/api/v1/chat/…`.
 
 ## Ce que le logiciel garde
 

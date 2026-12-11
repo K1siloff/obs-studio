@@ -2002,6 +2002,193 @@ fn chat_toutes_plateformes() {
     assert!(h.query_by_label_contains("Ouvrir la page").is_some());
 }
 
+/// Chaînes liées au compte : écrire dans le chat, refus du site affiché,
+/// menu d'un message (bannir). Site d'essai local.
+#[test]
+fn ecrire_et_moderer() {
+    use obs_chat::{Item, Message, Part, Platform};
+    let site = crate::account::tests::FakeSite::start();
+    let dir = fixture();
+    let mut h = harness(&dir);
+    {
+        let app = h.state_mut();
+        app.account.site_edit = site.url.clone();
+        app.account.sign_in();
+        app.chat.follow_offline("moi_tv");
+        app.chat.follow_offline("quelqu_un");
+        for (channel, text) in [("moi_tv", "chez moi"), ("quelqu_un", "chez un autre")] {
+            app.chat.apply(Item::Message(Message {
+                platform: Platform::Twitch,
+                channel: channel.into(),
+                id: "m1".into(),
+                user_id: "42".into(),
+                user: "Alice".into(),
+                color: None,
+                badges: Vec::new(),
+                parts: vec![Part::Text(text.into())],
+                bits: 0,
+                time: std::time::SystemTime::now(),
+            }));
+        }
+    }
+    let wait = |h: &mut Harness<'static, App>, what: &str, ok: &dyn Fn(&Harness<'static, App>) -> bool| {
+        let start = std::time::Instant::now();
+        while !ok(h) {
+            assert!(start.elapsed().as_secs() < 15, "{what}");
+            h.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    let called = |c: &str| site.calls.lock().unwrap().iter().any(|x| x == c);
+    wait(&mut h, "chaînes liées", &|h| h.state().chat.linked.len() == 2);
+    h.run_steps(2);
+    let write = |h: &mut Harness<'static, App>, text: &str| {
+        h.get_by_label("Écrire dans le chat").click();
+        h.run_steps(1);
+        h.get_by_label("Écrire dans le chat").type_text(text);
+        h.run_steps(1);
+        h.get_by_label("Envoyer").click();
+        h.run_steps(1);
+    };
+    write(&mut h, "salut");
+    wait(&mut h, "message envoyé", &|_| {
+        called("/api/v1/chat/twitch/messages message=salut") && called("/api/v1/chat/tiktok/messages message=salut")
+    });
+    write(&mut h, "refus");
+    wait(&mut h, "refus affiché", &|h| {
+        h.query_by_label_contains("Message non envoyé : refusé par la plateforme").is_some()
+    });
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("chez un autre").click_secondary();
+    h.run_steps(3);
+    assert!(h.query_by_label("Copier le message").is_some());
+    assert!(h.query_by_label("Bannir").is_none(), "jamais chez quelqu'un d'autre");
+    h.get_by_label("Copier le pseudo").click();
+    h.run_steps(3);
+    h.get_by_label("chez moi").click_secondary();
+    h.run_steps(3);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT2") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Bannir").click();
+    h.run_steps(1);
+    wait(&mut h, "bannissement", &|_| called("/api/v1/chat/twitch/bans user_id=42"));
+    h.run_steps(2);
+    assert!(h.query_by_label("Bannir").is_none(), "menu fermé");
+}
+
+/// Bot de chat : il répond à l'écran sans compte, dans le chat avec ; la
+/// fenêtre et ses onglets ; une musique passe par la file et la page.
+#[test]
+fn bot_de_chat() {
+    use egui::accesskit::Role;
+    use obs_chat::{Item, Message, Part, Platform};
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let say = |h: &mut Harness<'static, App>, user: &str, badge: &str, text: &str| {
+        h.state_mut().chat.apply(Item::Message(Message {
+            platform: Platform::Twitch,
+            channel: "moi".into(),
+            id: user.into(),
+            user_id: user.into(),
+            user: user.into(),
+            color: None,
+            badges: vec![badge.into()],
+            parts: vec![Part::Text(text.into())],
+            bits: 0,
+            time: std::time::SystemTime::now(),
+        }));
+        h.run_steps(3);
+    };
+    {
+        let app = h.state_mut();
+        app.chat.follow_offline("moi");
+        app.alerts_ui.server = Some(crate::overlay::Server::start(0, Default::default()).unwrap());
+        let s = &mut app.bot.settings;
+        s.enabled = true;
+        s.points = true;
+        s.music.enabled = true;
+        s.commands.push(crate::bot::Command {
+            name: "!discord".into(),
+            reply: "Rejoins-nous, {nom}".into(),
+            ..Default::default()
+        });
+    }
+    h.run_steps(2);
+    say(&mut h, "Léa", "", "!discord");
+    assert!(h.query_by_label("Rejoins-nous, Léa").is_some());
+    assert!(h.query_by_label_contains("Bot:").is_some());
+    say(&mut h, "Léa", "", "!sr pas une adresse");
+    assert!(h.query_by_label_contains("il faut l'adresse d'une vidéo YouTube").is_some());
+    // Lié : la réponse part dans la file d'envoi, rien n'est affiché ici.
+    h.state_mut().chat.linked = vec![obs_chat::Channel { platform: Platform::Twitch, name: "moi".into() }];
+    let chan = h.state().chat.linked[0].clone();
+    assert!(h.state().chat.owns(Platform::Twitch, &chan.name));
+    h.state_mut().chat.linked.clear();
+    h.state_mut().bot.open = true;
+    h.run_steps(3);
+    for t in ["Minuteurs", "Points", "Musique", "Commandes"] {
+        h.get_by_role_and_label(Role::Tab, &format!("Onglet {t}")).click();
+        h.run_steps(3);
+        if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+            let p = std::path::PathBuf::from(p).join(format!("bot_{t}.png"));
+            h.render().expect("rendu wgpu").save(p).unwrap();
+        }
+    }
+    h.get_by_label_contains("Ajouter une commande").click();
+    h.run_steps(2);
+    assert_eq!(h.state().bot.settings.commands.len(), 2);
+}
+
+/// Une vraie vidéo YouTube (Internet, volume à zéro) jouée par la page
+/// « Musique » dans une source Navigateur : la page annonce sa durée, la
+/// pause arrête l'image, « Passer » vide la page.
+#[test]
+#[ignore = "demande Internet et WebView2"]
+fn musique_youtube_reelle() {
+    use obs_platform::screen::Pixels;
+    let dir = fixture();
+    let mut h = harness(&dir);
+    {
+        let app = h.state_mut();
+        app.video = Some(crate::video::Video::new(None).expect("GPU"));
+        app.alerts_ui.server = Some(crate::overlay::Server::start(0, Default::default()).unwrap());
+        app.bot.settings.music.volume = 0;
+        app.music.add_source = true;
+    }
+    h.run_steps(3);
+    let url = h.state().alerts_ui.server.as_ref().unwrap().url("musique");
+    let doc = h.state().doc.as_ref().unwrap();
+    let uuid = doc.coll.sources().into_iter().find(|s| s.settings.get_string("url") == url).unwrap().uuid.clone();
+    let s = h.state().bot.settings.music.clone();
+    h.state_mut().music.request(&s, "https://youtu.be/aqz-KE-bpKQ", "Vous", None).unwrap();
+    let start = std::time::Instant::now();
+    let wait = |h: &mut Harness<'static, App>, what: &str, ok: &dyn Fn(&Harness<'static, App>) -> bool| {
+        while !ok(h) {
+            assert!(start.elapsed().as_secs() < 60, "{what}");
+            h.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    wait(&mut h, "durée annoncée", &|h| h.state().music.current.as_ref().is_some_and(|c| c.secs > 600));
+    println!("{:?}", h.state().music.current);
+    let end = std::time::Instant::now();
+    while end.elapsed().as_secs() < 6 {
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let f = h.state().video.as_ref().unwrap().browser_frame(&uuid).unwrap();
+    let Pixels::Rgba8(px) = &f.pixels else { panic!() };
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        image::save_buffer(p, px, f.width, f.height, image::ColorType::Rgba8).unwrap();
+    }
+    h.state_mut().music.skip();
+    h.run_steps(5);
+    assert!(h.state().music.current.is_none());
+}
+
 /// Listes animées : la sélection glisse de A à C, une scène ajoutée entre
 /// en fondu ; au repos tout est en place.
 #[test]
@@ -9083,10 +9270,11 @@ fn widgets_reels() {
         uuids.insert(p.path, s.uuid.clone());
     }
     let start = std::time::Instant::now();
-    while h.state().alerts_ui.server.as_ref().unwrap().listeners() < 7 {
+    let pages = crate::overlay_widgets::PAGES.len() - 1;
+    while h.state().alerts_ui.server.as_ref().unwrap().listeners() < pages {
         h.run_steps(1);
         let n = h.state().alerts_ui.server.as_ref().unwrap().listeners();
-        assert!(start.elapsed().as_secs() < 90, "pages jamais abonnées : {n} sur 7");
+        assert!(start.elapsed().as_secs() < 90, "pages jamais abonnées : {n} sur {pages}");
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     // Pixels d'une page : (largeur, hauteur, RGBA).

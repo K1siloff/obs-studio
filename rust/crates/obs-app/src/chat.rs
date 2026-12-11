@@ -7,6 +7,7 @@
 //! Les follows et les dons viennent de StreamElements ou de Streamlabs, avec
 //! le jeton de la personne, chiffré pour sa session Windows (DPAPI).
 
+use crate::chat_actions::{Action, Mode};
 use crate::theme::*;
 use crate::widgets::icon_button;
 use base64::Engine as _;
@@ -290,6 +291,15 @@ pub struct Chat {
     /// Fenêtre « Follows et dons » et ses jetons en cours de saisie.
     pub(crate) services_open: bool,
     token_edit: [String; 2],
+    /// Chaînes de la personne, liées à son compte du site : on peut y
+    /// écrire et y modérer.
+    pub(crate) linked: Vec<Channel>,
+    pub(crate) actions: crate::chat_actions::Actions,
+    write: String,
+    /// Où écrire (`None` : sur toutes les chaînes liées).
+    write_to: Option<Platform>,
+    /// Message dont le menu est ouvert, et où.
+    menu: Option<(Message, egui::Pos2)>,
 }
 
 /// Chiffres d'une chaîne.
@@ -375,6 +385,11 @@ impl Chat {
             services: Vec::new(),
             services_open: false,
             token_edit: Default::default(),
+            linked: Vec::new(),
+            actions: Default::default(),
+            write: String::new(),
+            write_to: None,
+            menu: None,
             saved: settings.clone(),
             settings,
             hub: Hub::default(),
@@ -486,6 +501,28 @@ impl Chat {
     /// Événements arrivés depuis l'appel précédent.
     pub(crate) fn take_fresh(&mut self) -> Vec<Fresh> {
         std::mem::take(&mut self.fresh)
+    }
+
+    /// Cette chaîne est-elle celle de la personne, liée à son compte ?
+    pub(crate) fn owns(&self, p: Platform, channel: &str) -> bool {
+        let name = channel.trim_start_matches('@').to_lowercase();
+        self.linked.iter().any(|c| c.platform == p && c.name == name)
+    }
+
+    /// Message qui n'est affiché qu'ici et sur les overlays (le bot).
+    pub(crate) fn say_local(&mut self, platform: Platform, channel: &str, user: &str, text: &str) {
+        self.apply(Item::Message(Message {
+            platform,
+            channel: channel.to_owned(),
+            id: String::new(),
+            user_id: String::new(),
+            user: user.to_owned(),
+            color: None,
+            badges: Vec::new(),
+            parts: vec![Part::Text(text.to_owned())],
+            bits: 0,
+            time: SystemTime::now(),
+        }));
     }
 
     /// Tests : une chaîne suivie, sans connexion (le hub n'est pas prévenu).
@@ -695,6 +732,21 @@ impl Chat {
 
     pub fn chat_ui(&mut self, ui: &mut egui::Ui) {
         let (mut body, mut bar, full) = split_toolbar(ui, "chat");
+        // Chaînes liées : une ligne pour écrire, au-dessus de la barre.
+        if !self.linked.is_empty() && !self.settings.channels.is_empty() {
+            let r = body.max_rect();
+            let (top, bottom) = r.split_top_bottom_at_y(r.bottom() - 28.0);
+            let mut row = body.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("chat-ecrire")
+                    .max_rect(bottom)
+                    .layout(Layout::left_to_right(Align::Center)),
+            );
+            self.write_row(&mut row);
+            body = body.new_child(
+                egui::UiBuilder::new().id_salt("chat-messages").max_rect(top.with_max_y(top.bottom() - 4.0)),
+            );
+        }
         if self.settings.channels.is_empty() {
             // Le formulaire d'ajout directement dans le bloc vide : pas de
             // menu à trouver pour commencer.
@@ -728,9 +780,15 @@ impl Chat {
             );
             body.add_space(4.0);
             self.page_notice(&mut body);
+            self.refusal(&mut body);
             let Chat { lines, settings, emotes, search, third_global, third_rooms, .. } = self;
             let needle = search.trim().to_lowercase();
             let many = settings.channels.len() > 1;
+            // Clic droit sur un message : son menu.
+            let click = body
+                .input(|i| i.pointer.secondary_clicked().then(|| i.pointer.interact_pos()).flatten())
+                .filter(|p| body.ctx().layer_id_at(*p) == Some(body.layer_id()));
+            let mut menu = None;
             let mut shown = 0;
             egui::ScrollArea::vertical().id_salt("chat").stick_to_bottom(true).auto_shrink(false).show(
                 &mut body,
@@ -742,9 +800,15 @@ impl Chat {
                     }) {
                         let extra = Extra { room: third_rooms.get(&l.msg.channel), global: third_global };
                         let (offset, opacity) = crate::motion::arrival(l.at.map(|t| t.elapsed().as_secs_f32()));
-                        crate::motion::shifted(ui, offset, opacity, |ui| {
+                        let (_, rect) = crate::motion::shifted_rect(ui, offset, opacity, |ui| {
                             message_row(ui, l, settings, emotes, &extra, many)
                         });
+                        if let Some(p) = click
+                            && rect.y_range().contains(p.y)
+                            && ui.clip_rect().contains(p)
+                        {
+                            menu = Some((l.msg.clone(), p));
+                        }
                         shown += 1;
                     }
                     if shown == 0 {
@@ -757,6 +821,10 @@ impl Chat {
                     }
                 },
             );
+            if menu.is_some() {
+                self.menu = menu;
+            }
+            self.message_menu(&body);
         }
 
         // Barre d'outils du bas, comme celle du mixeur : état des connexions,
@@ -807,6 +875,147 @@ impl Chat {
                 .show(|ui| self.channels_menu(ui));
         });
         ui.allocate_rect(full, Sense::hover());
+    }
+
+    /// Ligne pour écrire dans le chat.
+    fn write_row(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if self.linked.len() > 1 {
+            let text = self.write_to.map_or("Partout", Platform::label);
+            let r = egui::ComboBox::from_id_salt("chat-vers").width(80.0).selected_text(text).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.write_to, None, "Partout");
+                for c in &self.linked {
+                    ui.selectable_value(&mut self.write_to, Some(c.platform), c.platform.label());
+                }
+            });
+            r.response.on_hover_text("Où envoyer le message");
+        }
+        let w = (ui.available_width() - 32.0).max(40.0);
+        let te = ui.add(
+            egui::TextEdit::singleline(&mut self.write)
+                .hint_text("Écrire dans le chat")
+                .char_limit(450)
+                .desired_width(w),
+        );
+        te.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Écrire dans le chat"));
+        let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let b = icon_button(ui, icon::PAPER_PLANE_RIGHT, ICON(), "Envoyer");
+        let text = self.write.trim().to_owned();
+        if (enter || b.clicked()) && !text.is_empty() {
+            for c in self.linked.iter().filter(|c| self.write_to.is_none_or(|p| p == c.platform)) {
+                self.actions.push(Action::Send { platform: c.platform, text: text.clone() });
+            }
+            self.write.clear();
+            te.request_focus();
+        }
+    }
+
+    /// Dernier refus du site, jusqu'à ce qu'on le ferme.
+    fn refusal(&mut self, ui: &mut egui::Ui) {
+        let Some(e) = self.actions.error.clone() else { return };
+        ui.horizontal(|ui| {
+            if icon_button(ui, icon::X, ICON(), "Fermer").clicked() {
+                self.actions.error = None;
+            }
+            ui.add(egui::Label::new(RichText::new(e).small().color(WARNING())).wrap());
+        });
+    }
+
+    /// Menu d'un message : copier, et modérer sur sa propre chaîne.
+    fn message_menu(&mut self, ui: &egui::Ui) {
+        let Some((m, pos)) = self.menu.clone() else { return };
+        let mut open = true;
+        let own = self.owns(m.platform, &m.channel);
+        let mut act = None;
+        egui::Popup::new(ui.scope_id().with("menu-message"), ui.ctx().clone(), pos, ui.layer_id())
+            .kind(egui::PopupKind::Menu)
+            .layout(Layout::top_down_justified(Align::Min))
+            .style(egui::containers::menu::menu_style)
+            .open_bool(&mut open)
+            .show(|ui| {
+                ui.set_min_width(190.0);
+                ui.label(RichText::new(&m.user).small().color(ICON()));
+                if ui.button("Copier le message").clicked() {
+                    ui.ctx().copy_text(m.text());
+                }
+                if ui.button("Copier le pseudo").clicked() {
+                    ui.ctx().copy_text(m.user.clone());
+                }
+                ui.separator();
+                if !own || m.user_id.is_empty() {
+                    ui.label(RichText::new("Modérer : seulement sur vos chaînes liées").small().color(ICON()));
+                    return;
+                }
+                let platform = m.platform;
+                let user = || m.user_id.clone();
+                if ui.button("Supprimer le message").clicked() {
+                    act = Some(Action::Delete { platform, message_id: m.id.clone() });
+                }
+                for (label, secs) in [("1 minute", 60), ("10 minutes", 600), ("1 heure", 3600)] {
+                    if ui.button(format!("Sourdine {label}")).clicked() {
+                        act = Some(Action::Ban { platform, user_id: user(), seconds: Some(secs) });
+                    }
+                }
+                if ui.button(RichText::new("Bannir").color(WARNING())).clicked() {
+                    act = Some(Action::Ban { platform, user_id: user(), seconds: None });
+                }
+                if ui.button("Lever la sanction").clicked() {
+                    act = Some(Action::Unban { platform, user_id: user() });
+                }
+            });
+        if let Some(a) = act {
+            self.actions.push(a);
+        }
+        if !open {
+            self.menu = None;
+        }
+    }
+
+    /// Modes du chat d'une chaîne liée (Options du bloc).
+    fn modes_menu(&mut self, ui: &mut egui::Ui) {
+        if self.linked.is_empty() {
+            return;
+        }
+        ui.separator();
+        ui.label(RichText::new("Modération").small().color(ICON()));
+        let mut act = None;
+        for c in &self.linked {
+            let platform = c.platform;
+            ui.menu_button(format!("{}  {}", platform_glyph(platform), platform.label()), |ui| {
+                let mut set = |mode, value| act = Some(Action::Mode { platform, mode, value });
+                ui.menu_button("Mode lent", |ui| {
+                    for s in [5, 10, 30, 60, 120] {
+                        if ui.button(format!("{s} secondes")).clicked() {
+                            set(Mode::Slow, s);
+                        }
+                    }
+                    if ui.button("Désactiver").clicked() {
+                        set(Mode::Slow, 0);
+                    }
+                });
+                for (label, mode) in [
+                    ("Follows seulement", Mode::Followers),
+                    ("Abonnés seulement", Mode::Subs),
+                    ("Emotes seulement", Mode::Emotes),
+                ] {
+                    ui.menu_button(label, |ui| {
+                        if ui.button("Activer").clicked() {
+                            set(mode, 1);
+                        }
+                        if ui.button("Désactiver").clicked() {
+                            set(mode, 0);
+                        }
+                    });
+                }
+                ui.separator();
+                if ui.button("Vider le chat pour tout le monde").clicked() {
+                    act = Some(Action::Clear { platform });
+                }
+            });
+        }
+        if let Some(a) = act {
+            self.actions.push(a);
+        }
     }
 
     /// Bandeau d'une page qui attend une réponse (cookies de YouTube,
@@ -1052,6 +1261,7 @@ impl Chat {
             self.lines.clear();
             ui.close();
         }
+        self.modes_menu(ui);
     }
 
     // ------------------------------------------------------------ Activité

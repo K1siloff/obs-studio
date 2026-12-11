@@ -246,16 +246,16 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Fonction | Statut | Remarque |
 |---|---|---|
 | Chat Twitch (lecture) | Fait | sans compte, badges, couleurs, emotes Twitch / 7TV / BTTV / FFZ, modération affichée |
-| Compte du site (liaison des chaînes, comme SE.Live) | Partiel | page Compte de la barre latérale (`account.rs`) : connexion au site de l'éditeur par code d'appareil (OAuth 2, RFC 8628 : code affiché, page du site ouverte, attente, `slow_down`, expiration), profil et chaînes liées (`/api/v1/me`), rafraîchissement des jetons, déconnexion avec révocation (RFC 7009) ; jetons chiffrés par DPAPI dans `compte.json`. Contrat d'API pour le site : `docs/compte-site.md`. Vérifié de bout en bout contre un site d'essai local, dans l'interface. Manque : le vrai site (pas encore en ligne), puis les événements, la clé de stream et l'envoi dans le chat par le site |
-| Envoyer un message dans le chat | Absent | passera par le compte du site |
-| Modération (bannir, sourdine, supprimer, mode lent) | Absent | |
+| Compte du site (liaison des chaînes, comme SE.Live) | Partiel | page Compte de la barre latérale (`account.rs`) : connexion au site de l'éditeur par code d'appareil (OAuth 2, RFC 8628 : code affiché, page du site ouverte, attente, `slow_down`, expiration), profil et chaînes liées (`/api/v1/me`), rafraîchissement des jetons, déconnexion avec révocation (RFC 7009) ; jetons chiffrés par DPAPI dans `compte.json`. Contrat d'API pour le site : `docs/compte-site.md`. Vérifié de bout en bout contre un site d'essai local, dans l'interface. Manque : le vrai site (pas encore en ligne), puis les événements et la clé de stream par le site |
+| Envoyer un message dans le chat | Fait | ligne « Écrire dans le chat » sous le bloc Chat, vers une plateforme ou toutes (`chat_actions.rs`), par le compte du site. Vérifié dans l'interface contre le site d'essai local ; sur les vraies plateformes, il faut que le site soit en ligne |
+| Modération (bannir, sourdine, supprimer, mode lent) | Fait | clic droit sur un message : supprimer, sourdine 1 min / 10 min / 1 h, bannir, lever la sanction ; Options > Modération : mode lent, follows / abonnés / emotes seulement, vider le chat. Seulement sur ses propres chaînes liées. Même réserve : il faut que le site soit en ligne |
 | Fil d'activité | Fait | abonnements, offerts, raids, bits, annonces de Twitch ; membres, adhésions offertes et Super Chats de YouTube ; follows, cadeaux, abonnements et partages de TikTok ; follows et dons par StreamElements ou Streamlabs. Neuf familles filtrables, historique gardé |
 | Follows Twitch | Fait | par StreamElements (Astro) ou Streamlabs (Socket API), avec le jeton de la personne chiffré par DPAPI : Chat > Chaînes > « Follows et dons… ». Un follow annoncé par les deux services ne compte qu'une fois. Essayé contre des serveurs locaux qui suivent leur protocole, pas encore avec un vrai jeton |
 | Dons (StreamElements, Streamlabs, PayPal) | Fait | mêmes connexions ; les dons PayPal passent par ces deux services, comme dans OBS avec SE.Live. Alertes, objectifs et générique compris. Même réserve : pas encore essayé avec un vrai jeton |
 | Alertes à l'écran | Fait | la boîte d'alertes de la section 11 (source Navigateur servie en local), alimentée par les événements du Chat |
 | Overlays et widgets | Fait | les widgets de la section 11, servis en local et alimentés par le Chat |
-| Bot de chat (commandes, minuteurs, points de fidélité) | Absent | |
-| Demandes de musique (media request) | Absent | |
+| Bot de chat (commandes, minuteurs, points de fidélité) | Fait | Outils > Bot de chat (`bot.rs`) : commandes avec variables, droits et attente, créées aussi depuis le chat (`!commande`) ; minuteurs (minutes et messages) ; points, classement, dons, mises. Répond dans le chat par le compte du site ; sans compte, à l'écran (bloc Chat et widget « Chat à l'écran ») |
+| Demandes de musique (media request) | Fait | `!sr` et une adresse YouTube (`music.rs`) : file, durée et nombre limités, pause, passer, ordre, volume ; jouées par la page « Musique » des overlays avec le lecteur de YouTube. Vérifié avec une vraie vidéo. Pas de recherche par titre (YouTube la réserve aux logiciels avec une clé) |
 | Statistiques de la chaîne (viewers, follows) | Fait | spectateurs de YouTube et de TikTok lus avec leur chat ; spectateurs et follows de Twitch chaque minute par decapi.me (seul le nom de la chaîne y est envoyé, case à décocher) ; bas du bloc Chat, menu Chaînes et tableau de bord |
 | Kick | Partiel | chat fermé aux lecteurs sans compte : Kick refuse l'accès à son temps réel. Les follows, abonnements et dons de Kick arrivent par StreamElements. Manque : le chat, par l'API officielle de Kick, donc par le compte du site |
 | YouTube | Fait | chat, spectateurs, membres, Super Chats (`youtube.rs`, `chat_pages.rs`) : la page publique du chat tourne dans un WebView2 caché, sans compte. Les deux façons dont YouTube envoie le chat sont lues (pages successives et réponse en flux). Vérifié sur de vrais directs |
@@ -323,12 +323,12 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 9. Fenêtres et dialogues d'OBS | 16 | 0 | 1 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 15 | 0 | 1 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 13 | 0 | 0 | 13 |
-| 12. StreamElements (SE.Live) et multi-chat | 9 | 2 | 5 | 16 |
+| 12. StreamElements (SE.Live) et multi-chat | 13 | 2 | 1 | 16 |
 | 13. Fond (fiabilité, distribution) | 9 | 1 | 1 | 11 |
 | 14. Motion design | 18 | 0 | 0 | 18 |
-| **Ensemble** | **191** | **6** | **10** | **207** |
+| **Ensemble** | **195** | **6** | **6** | **207** |
 
-Sur 207 fonctions : 191 faites (92 %), 6 partielles (3 %), 10 absentes (5 %).
+Sur 207 fonctions : 195 faites (94 %), 6 partielles (3 %), 6 absentes (3 %).
 
 ## Ordre de travail
 

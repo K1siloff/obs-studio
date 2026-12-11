@@ -283,10 +283,14 @@ pub struct Server {
     settings: Arc<RwLock<Settings>>,
     /// Données des widgets (`/etat`), par clé.
     state: State,
+    reports: Reports,
     stop: Arc<AtomicBool>,
 }
 
 type State = Arc<RwLock<serde_json::Map<String, Value>>>;
+
+/// Ce que la page « Musique » dit au logiciel (`12/fini`).
+type Reports = Arc<Mutex<Vec<String>>>;
 
 impl Server {
     /// Écoute sur `127.0.0.1:port` (0 : un port libre, pour les essais).
@@ -297,7 +301,9 @@ impl Server {
         let settings = Arc::new(RwLock::new(settings));
         let stop = Arc::new(AtomicBool::new(false));
         let state: State = Arc::default();
+        let reports = Reports::default();
         let (s2, set2, st2, stop2) = (subs.clone(), settings.clone(), state.clone(), stop.clone());
+        let r2 = reports.clone();
         std::thread::Builder::new()
             .name("overlays".into())
             .spawn(move || {
@@ -306,14 +312,15 @@ impl Server {
                         break;
                     }
                     let Ok(c) = c else { continue };
-                    let (s3, set3, st3) = (s2.clone(), set2.clone(), st2.clone());
-                    let _ =
-                        std::thread::Builder::new().name("overlay".into()).spawn(move || serve(c, &s3, &set3, &st3));
+                    let (s3, set3, st3, r3) = (s2.clone(), set2.clone(), st2.clone(), r2.clone());
+                    let _ = std::thread::Builder::new()
+                        .name("overlay".into())
+                        .spawn(move || serve(c, &s3, &set3, &st3, &r3));
                 }
             })
             .map_err(|e| e.to_string())?;
         log::info!("Overlays: http://127.0.0.1:{port}/alertes");
-        Ok(Self { port, subs, settings, state, stop })
+        Ok(Self { port, subs, settings, state, reports, stop })
     }
 
     pub fn url(&self, page: &str) -> String {
@@ -336,6 +343,11 @@ impl Server {
         let line = v.to_string();
         // Une page fermée (ou trop lente) quitte la liste.
         self.subs.lock().unwrap_or_else(|e| e.into_inner()).retain(|tx| tx.try_send(line.clone()).is_ok());
+    }
+
+    /// Ce que la page « Musique » a dit depuis l'appel précédent.
+    pub fn reports(&self) -> Vec<String> {
+        std::mem::take(&mut *self.reports.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// Pages ouvertes sur le flux.
@@ -394,7 +406,7 @@ fn mime(path: &str) -> &'static str {
 }
 
 /// Une requête : la page, son flux, ses réglages, ses fichiers.
-fn serve(stream: TcpStream, subs: &Subscribers, settings: &RwLock<Settings>, state: &State) {
+fn serve(stream: TcpStream, subs: &Subscribers, settings: &RwLock<Settings>, state: &State, reports: &Reports) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut r = BufReader::new(stream);
     let mut line = String::new();
@@ -402,15 +414,19 @@ fn serve(stream: TcpStream, subs: &Subscribers, settings: &RwLock<Settings>, sta
         return;
     }
     let mut ws_key = None;
+    let mut same_origin = false;
     loop {
         let mut h = String::new();
         if r.read_line(&mut h).map_or(true, |n| n == 0) || h.trim().is_empty() {
             break;
         }
-        if let Some((k, v)) = h.split_once(':')
-            && k.trim().eq_ignore_ascii_case("sec-websocket-key")
-        {
-            ws_key = Some(v.trim().to_owned());
+        if let Some((k, v)) = h.split_once(':') {
+            match k.trim().to_ascii_lowercase().as_str() {
+                "sec-websocket-key" => ws_key = Some(v.trim().to_owned()),
+                // Posé par le navigateur, qu'une page ne peut pas falsifier.
+                "sec-fetch-site" => same_origin = v.trim() == "same-origin",
+                _ => {}
+            }
         }
     }
     let mut parts = line.split_whitespace();
@@ -478,6 +494,19 @@ fn serve(stream: TcpStream, subs: &Subscribers, settings: &RwLock<Settings>, sta
                     return;
                 }
             }
+        }
+        p if p.starts_with("/musique/") => {
+            // Seule notre page peut parler : un site ouvert ailleurs sur la
+            // machine ne peut pas passer les musiques.
+            if !same_origin {
+                return respond(&mut s, "403 Forbidden", "text/plain", b"");
+            }
+            let mut r = reports.lock().unwrap_or_else(|e| e.into_inner());
+            if r.len() < 100 {
+                r.push(p["/musique/".len()..].to_owned());
+            }
+            drop(r);
+            respond(&mut s, "204 No Content", "text/plain", b"");
         }
         p if p.starts_with("/fichier/") => {
             let mut it = p["/fichier/".len()..].split('/');

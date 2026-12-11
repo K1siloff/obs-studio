@@ -885,6 +885,10 @@ impl App {
                     self.alerts_ui.open = true;
                     ui.close();
                 }
+                if ui.button("Bot de chat").clicked() {
+                    self.bot.open = true;
+                    ui.close();
+                }
                 if ui.button("Collab Cam").clicked() {
                     self.collab.open = true;
                     ui.close();

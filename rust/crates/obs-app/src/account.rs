@@ -332,6 +332,23 @@ impl Api {
         serde_json::from_value(v["categories"].clone()).map_err(|e| format!("réponse illisible : {e}"))
     }
 
+    /// Demande du chat (`/api/v1/chat/…`) : `POST` ou `DELETE`.
+    pub fn act(&mut self, method: &str, path: &str, form: &[(&str, String)]) -> Result<(), String> {
+        let (status, v) = self.call(|a, site, auth| {
+            let url = format!("{site}{path}");
+            if method == "DELETE" {
+                a.delete(url).header("Authorization", auth).call()
+            } else {
+                let form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                a.post(url).header("Authorization", auth).send_form(form)
+            }
+        })?;
+        match status {
+            200 | 204 => Ok(()),
+            s => Err(Self::failed(&v, s)),
+        }
+    }
+
     /// `POST /api/v1/channels/{platform}` : nouveau titre et catégorie.
     pub fn update(&mut self, platform: &str, title: &str, category: Option<&str>) -> Result<(), String> {
         let (status, v) = self.call(|a, site, auth| {
@@ -854,6 +871,13 @@ pub(crate) mod tests {
                             }
                         }
                         "/oauth/revoke" => (200, "{}".to_owned()),
+                        p if p.starts_with("/api/v1/chat/") && auth == "Bearer acces-secret" => {
+                            if body.contains("refus") {
+                                (403, r#"{"error":"forbidden","error_description":"refusé par la plateforme"}"#.to_owned())
+                            } else {
+                                (204, String::new())
+                            }
+                        }
                         _ => (404, "{}".to_owned()),
                     };
                     let mut s = r.into_inner();
