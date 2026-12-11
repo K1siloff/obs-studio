@@ -29,6 +29,44 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const FORMAT_SRGB: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Textures en espace étendu (`GS_RGBA16F`).
 const FORMAT_F16: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// Textures de calcul (`GS_RG32F`) : deux flottants 32 bits.
+const FORMAT_F32: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
+
+/// Format d'une texture ou d'une cible.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Depth {
+    /// RGBA 8 bits, vue sRGB ou brute.
+    #[default]
+    Unorm8,
+    /// `GS_RGBA16F` : valeurs linéaires, au-delà de 1 comprises.
+    F16,
+    /// `GS_RG32F` : rouge et vert en flottants 32 bits (coordonnées,
+    /// distances), sans mélange.
+    F32,
+}
+
+impl Depth {
+    /// `true` : `GS_RGBA16F`, `false` : RGBA 8 bits.
+    pub fn of(hdr: bool) -> Self {
+        if hdr { Self::F16 } else { Self::Unorm8 }
+    }
+
+    /// Format de la cible (vue sRGB ou brute pour le RGBA 8 bits).
+    pub(crate) fn format(self, srgb: bool) -> wgpu::TextureFormat {
+        match self {
+            Self::F16 => FORMAT_F16,
+            Self::F32 => FORMAT_F32,
+            Self::Unorm8 if srgb => FORMAT_SRGB,
+            Self::Unorm8 => FORMAT,
+        }
+    }
+
+    /// Mélange de la cible : les flottants 32 bits n'en ont pas
+    /// (`gs_enable_blending(false)` des filtres qui les écrivent).
+    pub(crate) fn blend(self, b: Blend) -> Option<wgpu::BlendState> {
+        if self == Self::F32 { None } else { Some(blend_state(b)) }
+    }
+}
 
 /// Une texture : vues sRGB et brute.
 pub struct Texture {
@@ -37,24 +75,23 @@ pub struct Texture {
     pub raw_view: wgpu::TextureView,
     pub width: u32,
     pub height: u32,
-    /// `GS_RGBA16F` : valeurs linéaires, au-delà de 1 comprises.
-    pub hdr: bool,
+    pub depth: Depth,
 }
 
 impl Texture {
     fn new(device: &wgpu::Device, width: u32, height: u32, label: &str) -> Self {
-        Self::with_format(device, width, height, label, false)
+        Self::with_format(device, width, height, label, Depth::Unorm8)
     }
 
-    fn with_format(device: &wgpu::Device, width: u32, height: u32, label: &str, hdr: bool) -> Self {
-        if hdr {
+    fn with_format(device: &wgpu::Device, width: u32, height: u32, label: &str, depth: Depth) -> Self {
+        if depth != Depth::Unorm8 {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: FORMAT_F16,
+                format: depth.format(false),
                 usage: wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::COPY_SRC
@@ -63,7 +100,7 @@ impl Texture {
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let raw_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            return Self { texture, view, raw_view, width: width.max(1), height: height.max(1), hdr };
+            return Self { texture, view, raw_view, width: width.max(1), height: height.max(1), depth };
         }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
@@ -81,7 +118,7 @@ impl Texture {
         let view =
             texture.create_view(&wgpu::TextureViewDescriptor { format: Some(FORMAT_SRGB), ..Default::default() });
         let raw_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        Self { texture, view, raw_view, width: width.max(1), height: height.max(1), hdr: false }
+        Self { texture, view, raw_view, width: width.max(1), height: height.max(1), depth: Depth::Unorm8 }
     }
 
     fn view(&self, srgb: bool) -> &wgpu::TextureView {
@@ -629,8 +666,7 @@ struct Pass {
     /// `None` : la cible finale ; sinon une texture intermédiaire.
     target: Option<usize>,
     srgb: bool,
-    /// Cible en `GS_RGBA16F`.
-    hdr: bool,
+    depth: Depth,
     clear: bool,
     draws: Vec<DrawCmd>,
 }
@@ -642,7 +678,7 @@ pub struct Engine {
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     module: wgpu::ShaderModule,
-    pipelines: HashMap<(Shader, Blend, bool, bool), wgpu::RenderPipeline>,
+    pipelines: HashMap<(Shader, Blend, bool, Depth), wgpu::RenderPipeline>,
     linear: wgpu::Sampler,
     point: wgpu::Sampler,
     repeat: wgpu::Sampler,
@@ -774,8 +810,9 @@ impl Engine {
     /// Fonctions du GPU que le moteur demande quand la carte les a :
     /// `AddressU = Border` des effets d'OBS (bord transparent, sinon
     /// ramené au bord de l'image).
+    /// Filtrage des flottants 32 bits (`GS_RG32F` lu par les effets).
     pub fn wanted_features(adapter: &wgpu::Adapter) -> wgpu::Features {
-        adapter.features() & wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER
+        adapter.features() & (wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER | wgpu::Features::FLOAT32_FILTERABLE)
     }
 
     /// Périphérique à part (rendu OpenGL de l'interface, tests).
@@ -808,7 +845,8 @@ impl Engine {
     /// Texture d'une source, en RGBA 8 bits (sRGB), déjà prémultipliée si
     /// la source dessine en prémultiplié.
     pub fn upload(&mut self, id: TexId, width: u32, height: u32, rgba: &[u8]) {
-        let same = self.textures.get(&id).is_some_and(|t| t.width == width && t.height == height && !t.hdr);
+        let same =
+            self.textures.get(&id).is_some_and(|t| t.width == width && t.height == height && t.depth == Depth::Unorm8);
         if !same {
             self.textures.insert(id, Texture::new(&self.device, width, height, "obs-video source"));
         }
@@ -846,9 +884,11 @@ impl Engine {
     /// Texture `GS_RGBA16F` (demi-flottants RGBA linéaires, petit-boutistes,
     /// capture d'un écran HDR).
     pub fn upload_f16(&mut self, id: TexId, width: u32, height: u32, bytes: &[u8]) {
-        let same = self.textures.get(&id).is_some_and(|t| t.width == width && t.height == height && t.hdr);
+        let same =
+            self.textures.get(&id).is_some_and(|t| t.width == width && t.height == height && t.depth == Depth::F16);
         if !same {
-            self.textures.insert(id, Texture::with_format(&self.device, width, height, "obs-video source HDR", true));
+            self.textures
+                .insert(id, Texture::with_format(&self.device, width, height, "obs-video source HDR", Depth::F16));
         }
         let Some(t) = self.textures.get(&id) else { return };
         self.queue.write_texture(
@@ -907,9 +947,21 @@ impl Engine {
     /// gardée d'une image à l'autre (délai de rendu).
     /// `hdr` : en `GS_RGBA16F` (source en espace étendu).
     pub fn render_to_texture(&mut self, id: TexId, width: u32, height: u32, hdr: bool, nodes: &[Node]) {
+        self.render_to_texture_depth(id, width, height, Depth::of(hdr), nodes);
+    }
+
+    /// `render_to_texture` dans une texture du format `depth` : en
+    /// `Depth::F32` (`GS_RG32F`), demi-flottants RGBA quand la carte ne
+    /// sait pas filtrer les flottants 32 bits.
+    pub fn render_to_texture_depth(&mut self, id: TexId, width: u32, height: u32, depth: Depth, nodes: &[Node]) {
+        let depth = if depth == Depth::F32 && !self.device.features().contains(wgpu::Features::FLOAT32_FILTERABLE) {
+            Depth::F16
+        } else {
+            depth
+        };
         let tex = match self.textures.remove(&id) {
-            Some(t) if t.width == width.max(1) && t.height == height.max(1) && t.hdr == hdr => t,
-            _ => Texture::with_format(&self.device, width, height, "obs-video image gardée", hdr),
+            Some(t) if t.width == width.max(1) && t.height == height.max(1) && t.depth == depth => t,
+            _ => Texture::with_format(&self.device, width, height, "obs-video image gardée", depth),
         };
         self.render(&tex, nodes);
         self.textures.insert(id, tex);
@@ -969,8 +1021,8 @@ impl Engine {
             write(&p.chroma, f.chroma, cw, ch, cb);
         }
         let out = match self.textures.remove(&id) {
-            Some(t) if t.width == w && t.height == h && t.hdr => t,
-            _ => Texture::with_format(&self.device, w, h, "obs-video image YUV", true),
+            Some(t) if t.width == w && t.height == h && t.depth == Depth::F16 => t,
+            _ => Texture::with_format(&self.device, w, h, "obs-video image YUV", Depth::F16),
         };
         let m = &f.matrix;
         let transfer = match f.transfer {
@@ -1014,7 +1066,7 @@ impl Engine {
             ..Default::default()
         };
         self.queue.write_buffer(&self.uniforms, 0, &u.bytes());
-        self.pipeline(Shader::Yuv, Blend::Premultiplied, false, true);
+        self.pipeline(Shader::Yuv, Blend::Premultiplied, false, Depth::F16);
         let p = &self.yuv[&id];
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
@@ -1054,7 +1106,7 @@ impl Engine {
                 })],
                 ..Default::default()
             });
-            rp.set_pipeline(&self.pipelines[&(Shader::Yuv, Blend::Premultiplied, false, true)]);
+            rp.set_pipeline(&self.pipelines[&(Shader::Yuv, Blend::Premultiplied, false, Depth::F16)]);
             rp.set_bind_group(0, &group, &[0]);
             rp.draw(0..4, 0..1);
         }
@@ -1062,8 +1114,8 @@ impl Engine {
         self.textures.insert(id, out);
     }
 
-    fn pipeline(&mut self, shader: Shader, blend: Blend, srgb: bool, hdr: bool) -> &wgpu::RenderPipeline {
-        let key = (shader, blend, srgb && !hdr, hdr);
+    fn pipeline(&mut self, shader: Shader, blend: Blend, srgb: bool, depth: Depth) -> &wgpu::RenderPipeline {
+        let key = (shader, blend, srgb && depth == Depth::Unorm8, depth);
         if !self.pipelines.contains_key(&key) {
             let p = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(shader.entry()),
@@ -1085,14 +1137,8 @@ impl Engine {
                     entry_point: Some(shader.entry()),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format: if hdr {
-                            FORMAT_F16
-                        } else if srgb {
-                            FORMAT_SRGB
-                        } else {
-                            FORMAT
-                        },
-                        blend: Some(blend_state(blend)),
+                        format: depth.format(srgb),
+                        blend: depth.blend(blend),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -1109,13 +1155,13 @@ impl Engine {
     pub fn render(&mut self, target: &Texture, nodes: &[Node]) {
         let mut passes: Vec<Pass> = Vec::new();
         let mut uniforms: Vec<Uniforms> = Vec::new();
-        let mut layers: Vec<(u32, u32, bool)> = Vec::new();
+        let mut layers: Vec<(u32, u32, Depth)> = Vec::new();
         let mut fxd: Vec<fx::FxDraw> = Vec::new();
         record(
             nodes,
             None,
             (target.width, target.height),
-            target.hdr,
+            target.depth,
             &mut passes,
             &mut uniforms,
             &mut layers,
@@ -1126,9 +1172,9 @@ impl Engine {
         while self.pool.len() < layers.len() {
             self.pool.push(Texture::new(&self.device, 1, 1, "obs-video calque"));
         }
-        for (i, &(w, h, hdr)) in layers.iter().enumerate() {
-            if self.pool[i].width != w.max(1) || self.pool[i].height != h.max(1) || self.pool[i].hdr != hdr {
-                self.pool[i] = Texture::with_format(&self.device, w, h, "obs-video calque", hdr);
+        for (i, &(w, h, depth)) in layers.iter().enumerate() {
+            if self.pool[i].width != w.max(1) || self.pool[i].height != h.max(1) || self.pool[i].depth != depth {
+                self.pool[i] = Texture::with_format(&self.device, w, h, "obs-video calque", depth);
             }
         }
 
@@ -1148,9 +1194,9 @@ impl Engine {
         for p in &passes {
             for d in &p.draws {
                 if d.shader == Shader::Effect {
-                    self.fx_prepare(&fxd[d.uniform], d.blend, d.srgb, p.hdr);
+                    self.fx_prepare(&fxd[d.uniform], d.blend, d.srgb, p.depth);
                 } else {
-                    self.pipeline(d.shader, d.blend, d.srgb, p.hdr);
+                    self.pipeline(d.shader, d.blend, d.srgb, p.depth);
                 }
             }
         }
@@ -1241,11 +1287,11 @@ impl Engine {
                 let Some(g) = g else { continue };
                 if d.shader == Shader::Effect {
                     if let Some(res) = &fx_res[d.uniform] {
-                        self.fx_draw(&mut rp, &fxd[d.uniform], res, g, d.blend, d.srgb, p.hdr);
+                        self.fx_draw(&mut rp, &fxd[d.uniform], res, g, d.blend, d.srgb, p.depth);
                     }
                     continue;
                 }
-                rp.set_pipeline(&self.pipelines[&(d.shader, d.blend, d.srgb && !p.hdr, p.hdr)]);
+                rp.set_pipeline(&self.pipelines[&(d.shader, d.blend, d.srgb && p.depth == Depth::Unorm8, p.depth)]);
                 rp.set_bind_group(0, g, &[(d.uniform as u64 * UNIFORM_STRIDE) as u32]);
                 rp.draw(0..4, 0..1);
             }
@@ -1313,7 +1359,7 @@ impl Engine {
     /// Relit une cible en RGBA 8 bits (valeurs sRGB), pour les sorties et
     /// les tests ; une texture étendue en demi-flottants RGBA.
     pub fn read(&self, t: &Texture) -> Vec<u8> {
-        let bpp = if t.hdr { 8 } else { 4 };
+        let bpp = if t.depth == Depth::Unorm8 { 4 } else { 8 };
         let row = (bpp * t.width).div_ceil(256) * 256;
         let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("obs-video lecture"),
@@ -1368,10 +1414,10 @@ fn record(
     nodes: &[Node],
     target: Option<usize>,
     size: (u32, u32),
-    hdr: bool,
+    depth: Depth,
     passes: &mut Vec<Pass>,
     uniforms: &mut Vec<Uniforms>,
-    layers: &mut Vec<(u32, u32, bool)>,
+    layers: &mut Vec<(u32, u32, Depth)>,
     fx: &mut Vec<fx::FxDraw>,
 ) {
     // Calques d'abord.
@@ -1388,12 +1434,12 @@ fn record(
                     FxTex::Tex(id) => Src::Tex(*id),
                     FxTex::Nodes { width, height, nodes: children } => {
                         let i = layers.len();
-                        layers.push((*width, *height, false));
+                        layers.push((*width, *height, Depth::Unorm8));
                         record(
                             children,
                             Some(i),
                             ((*width).max(1), (*height).max(1)),
-                            false,
+                            Depth::Unorm8,
                             passes,
                             uniforms,
                             layers,
@@ -1408,24 +1454,33 @@ fn record(
         fx_srcs.push(srcs);
         if let Node::Layer(l) = n {
             let i = layers.len();
-            layers.push((l.width, l.height, false));
-            record(&l.children, Some(i), (l.width.max(1), l.height.max(1)), false, passes, uniforms, layers, fx);
+            layers.push((l.width, l.height, Depth::Unorm8));
+            record(
+                &l.children,
+                Some(i),
+                (l.width.max(1), l.height.max(1)),
+                Depth::Unorm8,
+                passes,
+                uniforms,
+                layers,
+                fx,
+            );
             layer_index.push(Some(i));
             trans_index.push((Src::None, Src::None, Src::None));
         } else if let Node::Filter(f) = n {
             let i = layers.len();
-            layers.push((f.in_width, f.in_height, f.hdr_in));
+            layers.push((f.in_width, f.in_height, Depth::of(f.hdr_in)));
             let in_size = (f.in_width.max(1), f.in_height.max(1));
-            record(&f.input, Some(i), in_size, f.hdr_in, passes, uniforms, layers, fx);
+            record(&f.input, Some(i), in_size, Depth::of(f.hdr_in), passes, uniforms, layers, fx);
             // Mappage tonal en sortie (`DrawTonemap`) : l'effet est d'abord
             // dessiné tel quel dans une texture étendue de sa taille.
             if f.tonemap {
                 let t = layers.len();
-                layers.push((f.width, f.height, true));
+                layers.push((f.width, f.height, Depth::F16));
                 let d = filter_draw(f, i, &Affine2::IDENTITY, (f.width.max(1), f.height.max(1)), uniforms);
                 let mut d = d;
                 d.blend = Blend::Premultiplied;
-                passes.push(Pass { target: Some(t), srgb: true, hdr: true, clear: true, draws: vec![d] });
+                passes.push(Pass { target: Some(t), srgb: true, depth: Depth::F16, clear: true, draws: vec![d] });
                 layer_index.push(Some(t));
             } else {
                 layer_index.push(Some(i));
@@ -1435,8 +1490,17 @@ fn record(
             let mut child = |c: &Option<Vec<Node>>| match c {
                 Some(children) => {
                     let i = layers.len();
-                    layers.push((tr.width, tr.height, false));
-                    record(children, Some(i), (tr.width.max(1), tr.height.max(1)), false, passes, uniforms, layers, fx);
+                    layers.push((tr.width, tr.height, Depth::Unorm8));
+                    record(
+                        children,
+                        Some(i),
+                        (tr.width.max(1), tr.height.max(1)),
+                        Depth::Unorm8,
+                        passes,
+                        uniforms,
+                        layers,
+                        fx,
+                    );
                     Src::Layer(i)
                 }
                 None => Src::None,
@@ -1456,7 +1520,7 @@ fn record(
         let n = passes.len();
         match passes.last_mut() {
             Some(p) if n > first && p.srgb == srgb => p.draws.push(d),
-            _ => passes.push(Pass { target, srgb, hdr, clear: n == first, draws: vec![d] }),
+            _ => passes.push(Pass { target, srgb, depth, clear: n == first, draws: vec![d] }),
         }
     };
     let base = |xf: &Affine2, w: f32, h: f32| Uniforms {
@@ -1674,7 +1738,7 @@ fn record(
     }
     // Cible vide : vidée quand même.
     if passes.len() == first {
-        passes.push(Pass { target, srgb: true, hdr, clear: true, draws: Vec::new() });
+        passes.push(Pass { target, srgb: true, depth, clear: true, draws: Vec::new() });
     }
 }
 

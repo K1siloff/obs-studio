@@ -1,0 +1,4 @@
+[env]
+# Un test à la fois : chacun ouvre son périphérique GPU, et le pilote se
+# bloque parfois quand des dizaines s'ouvrent ensemble.
+RUST_TEST_THREADS = "1"

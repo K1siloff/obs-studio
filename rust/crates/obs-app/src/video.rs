@@ -294,6 +294,10 @@ pub struct Video {
     slides: HashMap<String, crate::slideshow::SlideShow>,
     /// Sources « Source Clone », par source.
     clones: HashMap<String, crate::source_clone::CloneState>,
+    /// Sources « Contour », « Lueur » et « Ombre ».
+    stroke_glow: HashMap<String, StrokeGlow>,
+    /// Sources rendues pour connaître leur taille (garde contre une boucle).
+    probing: Vec<String>,
     /// Sources média, par source.
     media: HashMap<String, MediaSlot>,
     /// Captures d'écran, par uuid.
@@ -1245,6 +1249,17 @@ pub enum ViewSrc {
 
 /// Une source de la collection par son identifiant : entrée, scène ou
 /// canal audio global.
+/// Source « Contour », « Lueur » ou « Ombre » entre deux images.
+#[derive(Default)]
+struct StrokeGlow {
+    /// Textures de ses passes.
+    ids: Vec<TexId>,
+    rendering: bool,
+    /// Dernière image où elle a été rendue, et ce qu'elle y dessine.
+    seen: u64,
+    done: Option<Content>,
+}
+
 fn any_source<'a>(l: &'a Loaded, uuid: &str) -> Option<&'a Source> {
     l.source(uuid)
         .or_else(|| l.globals.iter().map(|(_, g)| g).find(|g| g.uuid == uuid))
@@ -1329,6 +1344,8 @@ impl Video {
             preview: None,
             slides: HashMap::new(),
             clones: HashMap::new(),
+            stroke_glow: HashMap::new(),
+            probing: Vec::new(),
             media: HashMap::new(),
             screens: HashMap::new(),
             windows: HashMap::new(),
@@ -1465,6 +1482,13 @@ impl Video {
             let keep = st.seen + 1 >= frame;
             if !keep {
                 freed.extend(st.textures());
+            }
+            keep
+        });
+        self.stroke_glow.retain(|_, st| {
+            let keep = st.seen + 1 >= frame;
+            if !keep {
+                freed.extend(&st.ids);
             }
             keep
         });
@@ -1693,6 +1717,7 @@ impl Video {
         self.texts.clear();
         self.images.clear();
         self.filter_states.clear();
+        self.stroke_glow.clear();
         self.shader_transitions.clear();
         // Les textures des scripts leur appartiennent : elles restent.
         let keep = self.script_tex.clone();
@@ -1827,6 +1852,9 @@ impl Video {
                 Some((size, nodes))
             }
             crate::source_clone::ID => Some(self.clone_content(l, src, depth)),
+            id if crate::stroke_glow::source(id).is_some() => {
+                Some(self.stroke_glow_content(l, src, crate::stroke_glow::source(id)?, depth))
+            }
             crate::downstream_keyer::OUTPUT_ID => Some(self.output_source_content(l, src, depth)),
             "scene" | "group" if depth < 16 => {
                 let (s, scene) = l.scene_or_group(&src.name)?;
@@ -1905,6 +1933,67 @@ impl Video {
         // `gs_texrender_begin` : GS_RGBA vidé, mélange ONE / ZERO.
         self.engine.render_to_texture(tex, cx, cy, false, &transformed(c.1, &m));
         ((cx, cy), draw(tex))
+    }
+
+    /// Source « Contour », « Lueur » ou « Ombre »
+    /// (`stroke_filter_video_render`, `glow_filter_video_render`) : l'effet
+    /// seul, autour de la source qu'elle montre ; rendu une fois par image.
+    fn stroke_glow_content(
+        &mut self,
+        l: &Loaded,
+        src: &Source,
+        kind: crate::stroke_glow::Kind,
+        depth: usize,
+    ) -> Content {
+        use crate::stroke_glow as sg;
+        let empty = ((0, 0), Vec::new());
+        let mut s = src.settings.clone();
+        sg::defaults(kind, &mut s);
+        // `obs_get_source_by_name`
+        let find = |name: &str| {
+            if name.is_empty() {
+                return None;
+            }
+            l.sources.iter().chain(l.scenes.iter().map(|(s, _)| s)).find(|s| s.name == name)
+        };
+        let Some(target) = find(sg::input_name(kind, &s)) else { return empty };
+        let frame = self.frame;
+        let st = self.stroke_glow.entry(src.uuid.clone()).or_default();
+        // `rendering` : la source se dessine elle-même (scène qui la
+        // contient) ; `rendered` : déjà rendue pour cette image.
+        if st.rendering || depth >= 16 {
+            return (self.sizes.get(&target.uuid).copied().unwrap_or_default(), Vec::new());
+        }
+        if st.seen == frame
+            && let Some(c) = &st.done
+        {
+            return c.clone();
+        }
+        st.seen = frame;
+        st.rendering = true;
+        let image = self.content(l, target, depth + 1);
+        let fill = sg::fill_name(kind, &s).and_then(find).and_then(|f| self.content(l, f, depth + 1));
+        let layer = |((width, height), nodes): Content| {
+            (width != 0 && height != 0).then_some(obs_video::FxTex::Nodes { width, height, nodes })
+        };
+        let fill = fill.and_then(layer);
+        let size = image.as_ref().map(|c| c.0).unwrap_or_default();
+        let image = image.and_then(layer);
+        let Some(st) = self.stroke_glow.get_mut(&src.uuid) else { return empty };
+        st.rendering = false;
+        let Some(image) = image else {
+            st.done = None;
+            return empty;
+        };
+        let input = sg::Input { filter: false, image, size, fill };
+        let kept = sg::Kept { ids: &mut st.ids, next: &mut self.next_id };
+        let r = sg::render(kind, &s, &input, kept);
+        for (id, size, nodes, depth) in &r.captures {
+            self.engine.render_to_texture_depth(*id, size.0, size.1, *depth, nodes);
+        }
+        let c = (r.size, r.nodes);
+        st.done = Some(c.clone());
+        c
     }
 
     /// `source_clone_video_tick` de chaque « Source Clone » : réglages

@@ -766,11 +766,15 @@ mod tests {
                 "Capture d'écran",
                 "Capture de fenêtre",
                 "Capture de jeu",
+                // Module réécrit (`stroke_glow.rs`).
+                "Contour",
                 "Couleur",
                 "Diaporama",
                 "Image",
+                "Lueur",
                 "Média",
                 "Navigateur web",
+                "Ombre",
                 "Périphérique de capture vidéo",
                 "Scène",
                 // Module réécrit (`source_clone.rs`).

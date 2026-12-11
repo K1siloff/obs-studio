@@ -90,6 +90,11 @@ pub fn defaults(versioned_id: &str, base: (u32, u32), s: &mut Data) {
             s.set_default_bool("linear_alpha", false);
         }
         crate::source_clone::ID => crate::source_clone::defaults(s),
+        id if crate::stroke_glow::source(id).is_some() => {
+            if let Some(kind) = crate::stroke_glow::source(id) {
+                crate::stroke_glow::defaults(kind, s);
+            }
+        }
         "vlc_source" => crate::vlc_source::defaults(s),
         "slideshow_v2" => {
             s.set_default_string("transition", "fade");
@@ -1963,6 +1968,11 @@ impl App {
             // `output_source_properties` : vues et canaux du module.
             let mut eff = effective(&src.versioned_id, &src.settings, base);
             let mut p = self.output_source_properties();
+            p.apply_settings(&mut eff);
+            Some((p, eff))
+        } else if let Some(kind) = crate::stroke_glow::source(&src.id) {
+            let mut eff = effective(&src.versioned_id, &src.settings, base);
+            let mut p = crate::stroke_glow::properties(kind, true, &crate::shader_filter::enum_sources(l));
             p.apply_settings(&mut eff);
             Some((p, eff))
         } else if src.id == crate::source_clone::ID {

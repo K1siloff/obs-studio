@@ -31,6 +31,8 @@ pub(super) struct FilterState {
     pub(super) freeze: Option<Frozen>,
     /// Filtre « Composite Blur » : noyau gaussien, temps de l'animation.
     blur: Option<crate::composite_blur::State>,
+    /// Filtres « Contour », « Lueur », « Ombre » : textures de leurs passes.
+    passes: Vec<TexId>,
 }
 
 /// `gs_texrender` du filtre « Freeze » : l'image figée, sa taille, et
@@ -156,6 +158,26 @@ struct ShaderInputs<'a> {
     parent: Option<&'a str>,
 }
 
+impl ShaderInputs<'_> {
+    /// Source rendue à sa taille (filtres compris) sur fond transparent
+    /// (`obs_source_get_width`, `obs_source_video_render`).
+    fn rendered(&mut self, name: &str) -> Option<FxTex> {
+        use crate::scripting_lua::gfx::SOURCE_REF;
+        let (k, base) = crate::shader_filter::Inputs::source(self, name)?;
+        let size = self.v.sizes.get(&self.refs[k]).copied().unwrap_or(base);
+        let node = Node::Texture {
+            xf: Affine2::IDENTITY,
+            width: 0.0,
+            height: 0.0,
+            tex: SOURCE_REF + k as TexId,
+            blend: Blend::Straight,
+            srgb: true,
+            point: false,
+        };
+        Some(FxTex::Nodes { width: size.0, height: size.1, nodes: vec![node] })
+    }
+}
+
 impl crate::shader_filter::Inputs for ShaderInputs<'_> {
     /// `gs_image_file_init` (`GS_IMAGE_ALPHA_PREMULTIPLY_SRGB`), relu quand
     /// le fichier du paramètre change.
@@ -197,7 +219,15 @@ impl crate::shader_filter::Inputs for ShaderInputs<'_> {
 
     /// `obs_get_source_by_name`, taille de base à la dernière image.
     fn source(&mut self, name: &str) -> Option<(usize, (u32, u32))> {
-        let src = self.l.sources.iter().find(|s| s.name == name)?;
+        let l = self.l;
+        let src = l.sources.iter().find(|s| s.name == name)?;
+        // Source encore jamais dessinée (affichée nulle part) : rendue une
+        // fois pour connaître sa taille.
+        if self.v.base_size(&src.uuid).is_none() && !self.v.probing.contains(&src.uuid) {
+            self.v.probing.push(src.uuid.clone());
+            let _ = self.v.content(l, src, 1);
+            self.v.probing.pop();
+        }
         let size = self.v.base_size(&src.uuid).filter(|s| s.0 != 0 && s.1 != 0)?;
         let k = match self.refs.iter().position(|r| *r == src.uuid) {
             Some(k) => k,
@@ -256,6 +286,7 @@ impl FilterState {
         out.extend(self.shader_prev.tex.iter().flatten().flatten());
         out.extend(self.freeze.as_ref().map(|f| f.tex));
         out.extend(self.blur.as_ref().and_then(|b| b.scratch));
+        out.extend(&self.passes);
         out
     }
 }
@@ -848,9 +879,9 @@ impl Video {
                 Draw::Freeze { uuid, mask } => self.freeze(uuid, *mask, step, nodes),
                 Draw::Script(uuid, out, captures) => {
                     let refs = self.render_refs(l, uuid, depth);
-                    for (id, size, c) in captures {
+                    for (id, size, c, depth) in captures {
                         let c = resolve_script(c.clone(), &nodes, step.in_size, &refs);
-                        self.engine.render_to_texture(*id, size.0, size.1, false, &c);
+                        self.engine.render_to_texture_depth(*id, size.0, size.1, *depth, &c);
                     }
                     resolve_script(out.clone(), &nodes, step.in_size, &refs)
                 }
@@ -1169,6 +1200,28 @@ impl Video {
                     Some(r) => (Some(Draw::Script(f.uuid.clone(), r.nodes, r.captures)), r.size, Space::Srgb),
                     None => (None, size, space),
                 }
+            }
+            // `stroke_filter_video_render`, `glow_filter_video_render`.
+            id if crate::stroke_glow::filter(id).is_some() => {
+                use crate::stroke_glow as sg;
+                let kind = sg::filter(id).unwrap_or(sg::Kind::Stroke);
+                let mut images = ShaderImages::new();
+                let mut inputs = ShaderInputs {
+                    v: self,
+                    l,
+                    images: &mut images,
+                    refs: Vec::new(),
+                    prev: None,
+                    parent: Some(parent),
+                };
+                let fill = sg::fill_name(kind, &s).and_then(|n| inputs.rendered(n));
+                let refs = inputs.refs;
+                let image = FxTex::Tex(crate::scripting_lua::gfx::FILTER_INPUT);
+                let input = sg::Input { filter: true, image, size, fill };
+                let kept = sg::Kept { ids: &mut st.passes, next: &mut self.next_id };
+                let r = sg::render(kind, &s, &input, kept);
+                self.script_refs.insert(f.uuid.clone(), refs);
+                (Some(Draw::Script(f.uuid.clone(), r.nodes, r.captures)), r.size, Space::Srgb)
             }
             // `shader_filter_tick`, `_render` : trois passes dessinées
             // comme le dessin d'un filtre de script.

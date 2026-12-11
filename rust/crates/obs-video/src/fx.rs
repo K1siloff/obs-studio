@@ -82,7 +82,7 @@ struct Prog {
 #[derive(Default)]
 pub(crate) struct FxCache {
     progs: HashMap<(u64, usize, usize), Prog>,
-    pipes: HashMap<(u64, usize, usize, Blend, bool, bool), wgpu::RenderPipeline>,
+    pipes: HashMap<(u64, usize, usize, Blend, bool, crate::Depth), wgpu::RenderPipeline>,
     samplers: HashMap<SamplerInfo, wgpu::Sampler>,
     blank_cube: Option<wgpu::TextureView>,
 }
@@ -250,9 +250,9 @@ impl Engine {
     }
 
     /// Pipeline d'un dessin d'effet (créé au besoin).
-    pub(crate) fn fx_prepare(&mut self, d: &FxDraw, blend: Blend, srgb: bool, hdr: bool) {
+    pub(crate) fn fx_prepare(&mut self, d: &FxDraw, blend: Blend, srgb: bool, depth: crate::Depth) {
         let n = &d.node;
-        let pk = (n.key, n.technique, n.pass, blend, srgb && !hdr, hdr);
+        let pk = (n.key, n.technique, n.pass, blend, srgb && depth == crate::Depth::Unorm8, depth);
         if self.fx.pipes.contains_key(&pk) {
             return;
         }
@@ -260,13 +260,7 @@ impl Engine {
             return;
         }
         let prog = &self.fx.progs[&(n.key, n.technique, n.pass)];
-        let format = if hdr {
-            crate::FORMAT_F16
-        } else if srgb {
-            crate::FORMAT_SRGB
-        } else {
-            crate::FORMAT
-        };
+        let format = depth.format(srgb);
         let p = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("effet"),
             layout: Some(&prog.pipeline_layout),
@@ -289,7 +283,7 @@ impl Engine {
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend: Some(crate::blend_state(blend)),
+                    blend: depth.blend(blend),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -498,10 +492,14 @@ impl Engine {
         group: &wgpu::BindGroup,
         blend: Blend,
         srgb: bool,
-        hdr: bool,
+        depth: crate::Depth,
     ) {
         let n = &d.node;
-        let Some(p) = self.fx.pipes.get(&(n.key, n.technique, n.pass, blend, srgb && !hdr, hdr)) else { return };
+        let Some(p) =
+            self.fx.pipes.get(&(n.key, n.technique, n.pass, blend, srgb && depth == crate::Depth::Unorm8, depth))
+        else {
+            return;
+        };
         rp.set_pipeline(p);
         rp.set_bind_group(0, group, &[]);
         rp.set_vertex_buffer(0, res.vertices.slice(..));

@@ -120,6 +120,7 @@ mod stinger;
 mod stream_checks;
 mod streaming;
 mod streaming_ui;
+mod stroke_glow;
 mod studio_options;
 mod subtitles;
 mod switch;

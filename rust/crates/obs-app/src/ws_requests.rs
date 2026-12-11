@@ -198,6 +198,7 @@ pub fn output_flags(versioned: &str) -> u32 {
         "browser_source" => VIDEO | AUDIO | CUSTOM_DRAW | INTERACTION | DO_NOT_DUPLICATE | SRGB,
         crate::source_clone::ID => VIDEO | CUSTOM_DRAW | AUDIO,
         crate::downstream_keyer::OUTPUT_ID => VIDEO | CUSTOM_DRAW,
+        id if crate::stroke_glow::source(id).is_some() => VIDEO | CUSTOM_DRAW | SRGB,
         _ => 0,
     }
 }

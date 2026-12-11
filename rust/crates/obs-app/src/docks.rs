@@ -32,6 +32,8 @@ pub fn source_icon(id: &str) -> &'static str {
         "color_source" => icon::PALETTE,
         "text_gdiplus" | "text_ft2_source" => icon::TEXT_T,
         crate::source_clone::ID => icon::COPY,
+        // `OBS_ICON_TYPE_COLOR`
+        id if crate::stroke_glow::source(id).is_some() => icon::PALETTE,
         crate::downstream_keyer::OUTPUT_ID => icon::STACK_SIMPLE,
         _ => icon::SQUARE,
     }

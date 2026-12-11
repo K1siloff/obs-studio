@@ -6359,6 +6359,9 @@ fn ajouter_une_source_par_le_dialogue() {
     assert!(h.query_by_label("Ajouter un élément existant").is_some());
     assert!(h.query_by_label("Ajouter un nouveau Couleur").is_some());
     assert!(h.query_by_role_and_label(egui::Role::CheckBox, "Titre").is_none());
+    // Plus bas dans la liste défilante.
+    h.get_by_label("Texte (GDI+)").scroll_to_me();
+    h.run_steps(6);
     h.get_by_label("Texte (GDI+)").click();
     h.run_steps(2);
     h.get_by_role_and_label(egui::Role::CheckBox, "Titre").click();
@@ -10481,6 +10484,171 @@ fn composite_blur_reel() {
     h.state_mut().refresh();
     h.run_steps(2);
     assert_eq!(desc(&h, "CompositeBlur.Enable").as_deref(), Some("Activer Doux"));
+}
+
+/// Stroke Glow Shadow dans l'application, au pixel sur le GPU : contour
+/// extérieur, décalé, intérieur, en lignes ; ombre ; lueur extérieure et
+/// intérieure ; marge qui agrandit la source ; remplissage par une source
+/// affichée nulle part ; source « Contour » autour d'une autre, avec et sans
+/// l'intérieur ; propriétés affichées.
+#[test]
+fn stroke_glow_shadow_reel() {
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let carre = "00000000-0000-4000-8000-000000000f01";
+    let vert = "00000000-0000-4000-8000-000000000f02";
+    let trait_ = "00000000-0000-4000-8000-000000000f03";
+    let b = "00000000-0000-4000-8000-00000000000b";
+    let color = |name: &str, uuid: &str, c: u32| {
+        serde_json::json!({"name": name, "uuid": uuid, "id": "color_source", "versioned_id": "color_source_v3",
+            "settings": {"color": c, "width": 100, "height": 100}})
+    };
+    json["sources"].as_array_mut().unwrap().extend([
+        color("Carré", carre, 0xFF00_00FF),
+        color("Vert", vert, 0xFF00_FF00),
+        serde_json::json!({"name": "Trait", "uuid": trait_, "id": "obs_stroke_source",
+            "versioned_id": "obs_stroke_source", "settings": {}}),
+    ]);
+    json["sources"][1]["settings"]["items"].as_array_mut().unwrap().push(serde_json::json!({"name": "Carré",
+        "source_uuid": carre, "id": 1, "visible": true, "locked": false, "pos": {"x": 200.0, "y": 200.0}}));
+    json["sources"][0]["settings"]["items"].as_array_mut().unwrap().extend([
+        serde_json::json!({"name": "B", "source_uuid": b, "id": 3, "visible": true, "locked": false}),
+        serde_json::json!({"name": "Trait", "source_uuid": trait_, "id": 4, "visible": true, "locked": false,
+            "pos": {"x": 600.0, "y": 200.0}}),
+    ]);
+    json["sources"][1]["filters"] = serde_json::json!([{"name": "Effet", "uuid":
+        "00000000-0000-4000-8000-000000000f04", "id": "obs_stroke_filter",
+        "versioned_id": "obs_stroke_filter", "enabled": true, "settings": {}}]);
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    h.state_mut().video = Some(v);
+    h.run_steps(3);
+    let px = |h: &Harness<'static, App>, x: usize, y: usize| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(crate::video::Video::OUTPUT).unwrap();
+        let i = (y * w as usize + x) * 4;
+        [img[i], img[i + 1], img[i + 2]]
+    };
+    let near = |p: [u8; 3], q: [u8; 3]| p.iter().zip(q).all(|(a, b)| a.abs_diff(b) <= 3);
+    // Filtre de la scène B : type et réglages.
+    let filter = |h: &mut Harness<'static, App>, id: &str, json: &str| {
+        let settings = obs_data::Data::from_json(json).unwrap();
+        h.state_mut().doc.as_mut().unwrap().edit_source_quiet(b, |s| {
+            s.filters[0].id = id.to_owned();
+            s.filters[0].versioned_id = id.to_owned();
+            s.filters[0].settings = settings;
+        });
+        h.state_mut().refresh();
+        h.run_steps(3);
+    };
+    let check = |h: &Harness<'static, App>, what: &str, list: &[(usize, usize, [u8; 3])]| {
+        for &(x, y, q) in list {
+            assert!(near(px(h, x, y), q), "{what} ({x}, {y}) : {:?} au lieu de {q:?}", px(h, x, y));
+        }
+    };
+    const GRIS: [u8; 3] = [209, 209, 209];
+    const ROUGE: [u8; 3] = [255, 0, 0];
+    const BLEU: [u8; 3] = [0, 0, 255];
+    const VERT: [u8; 3] = [0, 255, 0];
+    let blue = 0xFFFF_0000u32;
+    // Trait extérieur de 10 : la distance part du dernier pixel du carré
+    // (299), les coins sont ronds.
+    let s = format!(r#"{{"stroke_size": 10.0, "stroke_fill_color": {blue}}}"#);
+    filter(&mut h, "obs_stroke_filter", &s);
+    check(&h, "trait", &[(250, 250, ROUGE), (299, 250, ROUGE), (300, 250, BLEU), (307, 250, BLEU), (192, 250, BLEU)]);
+    check(&h, "trait", &[(250, 192, BLEU), (250, 307, BLEU), (304, 304, BLEU), (308, 308, GRIS), (311, 250, GRIS)]);
+    // Décalé de 5 : le fond entre le carré et le trait.
+    let s = format!(r#"{{"stroke_size": 5.0, "stroke_offset": 5.0, "stroke_fill_color": {blue}}}"#);
+    filter(&mut h, "obs_stroke_filter", &s);
+    check(&h, "décalé", &[(299, 250, ROUGE), (302, 250, GRIS), (307, 250, BLEU), (312, 250, GRIS)]);
+    // Intérieur.
+    let s = format!(r#"{{"stroke_position": 2, "stroke_size": 10.0, "stroke_fill_color": {blue}}}"#);
+    filter(&mut h, "obs_stroke_filter", &s);
+    check(
+        &h,
+        "intérieur",
+        &[(250, 250, ROUGE), (295, 250, BLEU), (204, 250, BLEU), (287, 250, ROUGE), (302, 250, GRIS)],
+    );
+    // Lignes de 4 espacées de 6.
+    let s =
+        format!(r#"{{"stroke_position": 3, "stroke_size": 4.0, "contour_spacing": 6.0, "stroke_fill_color": {blue}}}"#);
+    filter(&mut h, "obs_stroke_filter", &s);
+    check(&h, "lignes", &[(250, 250, ROUGE), (301, 250, BLEU), (306, 250, GRIS), (311, 250, BLEU), (316, 250, GRIS)]);
+    // Remplissage par une source affichée nulle part.
+    filter(
+        &mut h,
+        "obs_stroke_filter",
+        r#"{"stroke_size": 10.0, "stroke_fill_type": 2, "stroke_fill_source": "Vert"}"#,
+    );
+    check(&h, "source", &[(250, 250, ROUGE), (305, 250, VERT), (315, 250, GRIS)]);
+    // Remplissage introuvable : rien autour.
+    filter(
+        &mut h,
+        "obs_stroke_filter",
+        r#"{"stroke_size": 10.0, "stroke_fill_type": 2, "stroke_fill_source": "Rien"}"#,
+    );
+    check(&h, "introuvable", &[(250, 250, ROUGE), (305, 250, GRIS)]);
+    // Ombre de 20 vers la droite.
+    filter(
+        &mut h,
+        "obs_shadow_filter",
+        r#"{"glow_size": 1.0, "glow_offset_angle": 0.0, "glow_offset_distance": 20.0}"#,
+    );
+    check(&h, "ombre", &[(250, 250, ROUGE), (310, 250, [17; 3]), (190, 250, GRIS), (325, 250, GRIS)]);
+    // Lueur verte : elle faiblit en s'éloignant.
+    let green = 0xFF00_FF00u32;
+    for blur in [1, 2] {
+        let s = format!(r#"{{"blur_type": {blur}, "glow_size": 12.0, "glow_fill_color": {green}}}"#);
+        filter(&mut h, "obs_glow_filter", &s);
+        check(&h, "lueur", &[(250, 250, ROUGE), (360, 250, GRIS)]);
+        let (a, b) = (px(&h, 301, 250), px(&h, 306, 250));
+        assert!(a[0] < b[0] && b[0] < 209 && a[1] > 209 && a[0] == a[2], "flou {blur} : {a:?} {b:?}");
+    }
+    // Lueur intérieure : le bord s'éclaire, le milieu et le fond restent.
+    let s = format!(r#"{{"blur_type": 1, "glow_position": 2, "glow_size": 12.0, "glow_fill_color": {green}}}"#);
+    filter(&mut h, "obs_glow_filter", &s);
+    check(&h, "lueur intérieure", &[(250, 250, ROUGE), (305, 250, GRIS)]);
+    let p = px(&h, 298, 250);
+    assert!(p[1] > 60 && p[0] < 250, "{p:?}");
+    // Source « Contour » : marge de 10, autour du carré de 100.
+    let source = |h: &mut Harness<'static, App>, fill: bool| {
+        h.state_mut().doc.as_mut().unwrap().edit_source_quiet(trait_, |s| {
+            s.settings = obs_data::Data::from_json(&format!(
+                r#"{{"stroke_source": "Carré", "stroke_size": 8.0, "stroke_padding": 2, "padding_amount": 10,
+                    "fill": {fill}, "stroke_fill_color": {blue}}}"#
+            ))
+            .unwrap();
+        });
+        h.state_mut().refresh();
+        h.run_steps(3);
+    };
+    source(&mut h, true);
+    assert_eq!(h.state().video.as_ref().unwrap().sizes().get(trait_), Some(&(120, 120)));
+    check(&h, "source", &[(605, 260, BLEU), (660, 260, BLEU), (600, 260, GRIS), (715, 260, BLEU)]);
+    source(&mut h, false);
+    check(&h, "sans l'intérieur", &[(605, 260, BLEU), (660, 260, GRIS)]);
+    // Marge automatique d'un filtre : la source grandit.
+    h.state_mut().doc.as_mut().unwrap().edit_source_quiet(carre, |s| {
+        let mut f = s.clone();
+        f.id = "obs_stroke_filter".into();
+        f.versioned_id = "obs_stroke_filter".into();
+        f.uuid = "00000000-0000-4000-8000-000000000f05".into();
+        f.settings = obs_data::Data::from_json(r#"{"stroke_padding": 1, "stroke_size": 10.0}"#).unwrap();
+        s.filters.push(f);
+    });
+    h.state_mut().refresh();
+    h.run_steps(3);
+    assert_eq!(h.state().video.as_ref().unwrap().sizes().get(carre), Some(&(120, 120)));
+    // Propriétés de la source.
+    h.state_mut().open_properties(trait_);
+    h.run_steps(4);
+    for label in ["Position", "Épaisseur du trait", "Remplissage", "Taille de la marge"] {
+        assert!(h.query_all_by_label_contains(label).next().is_some(), "{label}");
+    }
 }
 
 /// « Source Clone » dans l'application : la cible (hors de toute scène)

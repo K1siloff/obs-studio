@@ -183,6 +183,33 @@ const COMPOSITE_BLUR: FilterType = FilterType {
     obsolete: false,
 };
 
+/// « Contour » de Stroke Glow Shadow (`stroke_glow.rs`).
+const STROKE: FilterType = FilterType {
+    id: crate::stroke_glow::STROKE_FILTER,
+    versioned: crate::stroke_glow::STROKE_FILTER,
+    name: crate::stroke_glow::STROKE_NAME,
+    flags: VIDEO,
+    obsolete: false,
+};
+
+/// « Lueur » de Stroke Glow Shadow (`stroke_glow.rs`).
+const GLOW: FilterType = FilterType {
+    id: crate::stroke_glow::GLOW_FILTER,
+    versioned: crate::stroke_glow::GLOW_FILTER,
+    name: crate::stroke_glow::GLOW_NAME,
+    flags: VIDEO,
+    obsolete: false,
+};
+
+/// « Ombre » de Stroke Glow Shadow (`stroke_glow.rs`).
+const SHADOW: FilterType = FilterType {
+    id: crate::stroke_glow::SHADOW_FILTER,
+    versioned: crate::stroke_glow::SHADOW_FILTER,
+    name: crate::stroke_glow::SHADOW_NAME,
+    flags: VIDEO,
+    obsolete: false,
+};
+
 /// Filtres d'autres modules qu'une collection peut contenir : reconnus
 /// pour leur nom et leur liste (le filtre shader est rendu et réglable).
 const OTHERS: &[FilterType] = &[
@@ -198,6 +225,9 @@ const OTHERS: &[FilterType] = &[
     MOVE_DIRECTSHOW,
     FREEZE,
     COMPOSITE_BLUR,
+    STROKE,
+    GLOW,
+    SHADOW,
     FilterType {
         id: "vst_filter",
         versioned: "vst_filter",
@@ -353,7 +383,7 @@ pub fn source_accepts(source: u32, filter: u32) -> bool {
 pub fn addable(async_list: bool, source: u32) -> Vec<&'static FilterType> {
     let mut v: Vec<&FilterType> = TYPES
         .iter()
-        .chain([&SHADER, &MOVE_OVERRIDE, &FREEZE, &COMPOSITE_BLUR])
+        .chain([&SHADER, &MOVE_OVERRIDE, &FREEZE, &COMPOSITE_BLUR, &STROKE, &GLOW, &SHADOW])
         .chain(script_filters())
         .filter(|t| !t.obsolete && compatible(async_list, source, t.flags))
         .collect();
@@ -522,7 +552,10 @@ pub fn defaults(versioned: &str, s: &mut Data) -> bool {
         crate::move_filter::DIRECTSHOW_ID => crate::move_filter::directshow_defaults(s),
         crate::freeze_filter::ID => crate::freeze_filter::defaults(s),
         crate::composite_blur::ID => crate::composite_blur::defaults(s),
-        _ => return false,
+        id => match crate::stroke_glow::filter(id) {
+            Some(kind) => crate::stroke_glow::defaults(kind, s),
+            None => return false,
+        },
     }
     true
 }
@@ -601,6 +634,9 @@ pub fn properties(versioned: &str, s: &Data, ctx: &Ctx) -> Option<Properties> {
     }
     if versioned == crate::freeze_filter::ID {
         return Some(crate::freeze_filter::properties());
+    }
+    if let Some(kind) = crate::stroke_glow::filter(versioned) {
+        return Some(crate::stroke_glow::properties(kind, false, &ctx.sources));
     }
     if versioned == crate::composite_blur::ID {
         return Some(crate::composite_blur::properties(&ctx.sources));

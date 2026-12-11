@@ -967,8 +967,8 @@ fn loudest(v: &[f32]) -> f32 {
 }
 
 /// Dessins à rendre dans une texture gardée avant ceux du filtre : texture,
-/// taille, dessins (la cible du filtre y est encore `FILTER_INPUT`).
-pub(crate) type Capture = (obs_video::TexId, (u32, u32), Vec<obs_video::Node>);
+/// taille, dessins (la cible du filtre y est encore `FILTER_INPUT`), format.
+pub(crate) type Capture = (obs_video::TexId, (u32, u32), Vec<obs_video::Node>, obs_video::Depth);
 
 /// Rendu d'un filtre : taille de sortie, dessins et textures à rendre
 /// d'abord, dans l'ordre.
@@ -1195,7 +1195,7 @@ pub(crate) fn render(
     let mut captures = Vec::new();
     let image = match c.has("previous_image").then(|| inputs.previous(0, total)).flatten() {
         Some((read, write)) => {
-            captures.push((write, total, input));
+            captures.push((write, total, input, obs_video::Depth::Unorm8));
             textures.push(("previous_image".into(), read.map_or_else(empty, FxTex::Tex), false));
             FxTex::Tex(write)
         }
@@ -1210,7 +1210,7 @@ pub(crate) fn render(
     let shaded = passes(&c.effect, c.key, "Draw", &values, &textures, total, NO_BLEND, false);
     let output = match prev_out {
         Some((_, write)) => {
-            captures.push((write, total, shaded));
+            captures.push((write, total, shaded, obs_video::Depth::Unorm8));
             FxTex::Tex(write)
         }
         None => FxTex::Nodes { width: total.0, height: total.1, nodes: shaded },

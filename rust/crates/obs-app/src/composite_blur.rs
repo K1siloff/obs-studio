@@ -17,7 +17,7 @@ use crate::App;
 use crate::shader_filter::Rendered;
 use obs_data::Data;
 use obs_properties::{ComboFormat, ComboType, GroupType, ListValue, PathType, Properties, PropertyContainer, TextType};
-use obs_video::{Blend, FxTex, Node, TexId};
+use obs_video::{Blend, Depth, FxTex, Node, TexId};
 use std::sync::Arc;
 
 pub const ID: &str = "obs_composite_blur";
@@ -799,7 +799,7 @@ impl Ctx<'_> {
         if let FxTex::Nodes { nodes, .. } = &img.tex
             && let Some(id) = self.scratch.take()
         {
-            self.captures.borrow_mut().push((id, img.size, nodes.clone()));
+            self.captures.borrow_mut().push((id, img.size, nodes.clone(), Depth::Unorm8));
             return Img { tex: FxTex::Tex(id), size: img.size };
         }
         img
@@ -909,7 +909,7 @@ impl Ctx<'_> {
             NO_BLEND,
             false,
         );
-        self.captures.borrow_mut().push((write, self.size(), nodes));
+        self.captures.borrow_mut().push((write, self.size(), nodes, Depth::Unorm8));
         Some(Img { tex: FxTex::Tex(write), size: self.size() })
     }
 
@@ -1031,7 +1031,7 @@ pub(crate) fn render(st: &mut State, s: &Data, size: (u32, u32), io: &Io) -> Opt
     let mut captures: Vec<Capture> = Vec::new();
     let mut nodes = Vec::new();
     if matches!(c.algo, ALGO_GAUSSIAN | ALGO_BOX | ALGO_DUAL_KAWASE | ALGO_PIXELATE | ALGO_TEMPORAL) {
-        captures.push((io.input, size, input_nodes));
+        captures.push((io.input, size, input_nodes, Depth::Unorm8));
         let ctx = Ctx {
             c: &c,
             w,
@@ -1078,7 +1078,7 @@ fn sorted_sources(sources: &[(String, bool)]) -> Vec<String> {
 }
 
 /// Liste modifiable des sources et scènes, `none` en tête (valeur vide).
-fn source_list(p: &mut Properties, key: &str, desc: &str, none: &str, sources: &[(String, bool)]) {
+pub(crate) fn source_list(p: &mut Properties, key: &str, desc: &str, none: &str, sources: &[(String, bool)]) {
     if let Some(l) = p.add_list(key, desc, ComboType::Editable, ComboFormat::String) {
         for n in sorted_sources(sources) {
             l.list_add_string(&n, &n);
@@ -1088,14 +1088,20 @@ fn source_list(p: &mut Properties, key: &str, desc: &str, none: &str, sources: &
 }
 
 /// `setting_visibility` : visible et actif.
-fn vis(props: &mut Properties, name: &str, on: bool) {
+pub(crate) fn vis(props: &mut Properties, name: &str, on: bool) {
     if let Some(p) = props.get_mut(name) {
         p.set_enabled(on);
         p.set_visible(on);
     }
 }
 
-fn float(p: &mut Properties, key: &str, desc: &str, (min, max, step): (f64, f64, f64), suffix: Option<&str>) {
+pub(crate) fn float(
+    p: &mut Properties,
+    key: &str,
+    desc: &str,
+    (min, max, step): (f64, f64, f64),
+    suffix: Option<&str>,
+) {
     if let Some(f) = p.add_float_slider(key, desc, min, max, step) {
         f.float_set_suffix(suffix);
     }

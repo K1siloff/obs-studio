@@ -158,7 +158,7 @@ fn value_string(v: &Value) -> Option<String> {
 
 /// Types qu'OBS inscrit lui-même (sources, filtres, transitions, scènes).
 fn builtin_type(id: &str) -> bool {
-    const OTHERS: [&str; 22] = [
+    const OTHERS: [&str; 28] = [
         "scene",
         "group",
         "cut_transition",
@@ -181,6 +181,12 @@ fn builtin_type(id: &str) -> bool {
         crate::move_filter::DIRECTSHOW_ID,
         crate::freeze_filter::ID,
         crate::composite_blur::ID,
+        crate::stroke_glow::STROKE_FILTER,
+        crate::stroke_glow::GLOW_FILTER,
+        crate::stroke_glow::SHADOW_FILTER,
+        crate::stroke_glow::STROKE_SOURCE,
+        crate::stroke_glow::GLOW_SOURCE,
+        crate::stroke_glow::SHADOW_SOURCE,
     ];
     crate::doc::ADDABLE.iter().any(|(i, v, _)| *i == id || *v == id)
         || crate::props_filters::builtin(id)
