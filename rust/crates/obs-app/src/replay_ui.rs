@@ -177,7 +177,7 @@ impl App {
         }
         if let (Ok(l), Some(v), Some(rb)) = (&self.loaded, self.video.as_mut(), self.replay_ui.rb.as_mut()) {
             if let Some(pts) = rb.frame_due() {
-                let rows = crate::outputs::nv12_rows(rb.plan.rec.spec.video.as_ref());
+                let rows = crate::outputs::nv12_rows(rb.plan.rec.spec.video.as_ref(), rb.gpu);
                 let r = v.output_frame(
                     l,
                     rb.plan.rec.size,

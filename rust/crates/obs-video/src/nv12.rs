@@ -175,48 +175,15 @@ impl Converter {
                 plane("obs-video plan UV", w / 2, h / 2, wgpu::TextureFormat::Rg8Unorm),
             )
         });
-        let mut u = [0f32; 16];
-        for (i, r) in rows.iter().enumerate() {
-            u[i * 4..i * 4 + 4].copy_from_slice(r);
-        }
-        u[12..16].copy_from_slice(&[w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32]);
-        let bytes: Vec<u8> = u.iter().flat_map(|f| f.to_le_bytes()).collect();
-        queue.write_buffer(&self.uniforms, 0, &bytes);
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("obs-video NV12"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() },
-                // `gs_effect_set_texture` : valeurs telles quelles.
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&src.raw_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-            ],
-        });
+        let (yv, uvv) = (
+            ty.create_view(&wgpu::TextureViewDescriptor::default()),
+            tuv.create_view(&wgpu::TextureViewDescriptor::default()),
+        );
+        let (ty, tuv) = (ty.clone(), tuv.clone());
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("obs-video NV12") });
-        for (tex, pipe) in [(&*ty, &self.y), (&*tuv, &self.uv)] {
-            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("obs-video NV12"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(pipe);
-            pass.set_bind_group(0, &bind, &[]);
-            pass.draw(0..3, 0..1);
-        }
+        self.passes(device, queue, src, rows, (&yv, &uvv), &mut enc);
         let row = aligned(w);
-        for (tex, offset, width, height) in [(&*ty, 0u64, w, h), (&*tuv, u64::from(row * h), w / 2, h / 2)] {
+        for (tex, offset, width, height) in [(&ty, 0u64, w, h), (&tuv, u64::from(row * h), w / 2, h / 2)] {
             enc.copy_texture_to_buffer(
                 wgpu::TexelCopyTextureInfo {
                     texture: tex,
@@ -236,6 +203,58 @@ impl Converter {
             );
         }
         queue.submit([enc.finish()]);
+    }
+
+    /// Les deux passes (`NV12_Y`, `NV12_UV`) de `src` vers les vues des
+    /// plans `views` (R8 en `w × h`, RG8 en `w/2 × h/2`), dans `enc`.
+    pub(crate) fn passes(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        src: &Texture,
+        rows: &[[f32; 4]; 3],
+        views: (&wgpu::TextureView, &wgpu::TextureView),
+        enc: &mut wgpu::CommandEncoder,
+    ) {
+        let (w, h) = (src.width, src.height);
+        let mut u = [0f32; 16];
+        for (i, r) in rows.iter().enumerate() {
+            u[i * 4..i * 4 + 4].copy_from_slice(r);
+        }
+        u[12..16].copy_from_slice(&[w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32]);
+        let bytes: Vec<u8> = u.iter().flat_map(|f| f.to_le_bytes()).collect();
+        queue.write_buffer(&self.uniforms, 0, &bytes);
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("obs-video NV12"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() },
+                // `gs_effect_set_texture` : valeurs telles quelles.
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&src.raw_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        });
+        for (view, pipe) in [(views.0, &self.y), (views.1, &self.uv)] {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("obs-video NV12"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(pipe);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
     }
 
     /// Plans gardés qui ne servent plus (changement de taille).

@@ -243,6 +243,10 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
             d.required_features |= obs_video::Engine::wanted_features(adapter);
             d
         });
+        // DX12 d'abord : textures partagées avec NVENC (sorties sans relecture).
+        c.native_adapter_selector = Some(std::sync::Arc::new(|adapters, surface| {
+            obs_video::Engine::pick_adapter(adapters, surface).ok_or_else(|| "aucune carte graphique".to_owned())
+        }));
     }
     o
 }
@@ -725,6 +729,9 @@ impl App {
             }
         }
         app.video = video::Video::new(cc.wgpu_render_state.clone());
+        if let Some(v) = app.video.as_mut() {
+            v.share_with_encoders();
+        }
         if app.video.is_none() {
             log::warn!("Video engine unavailable: no GPU device");
         }

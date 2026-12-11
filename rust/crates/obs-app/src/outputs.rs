@@ -307,9 +307,11 @@ pub struct Canvas {
 /// Lignes de la conversion en NV12 par le GPU pour un flux dont
 /// l'encodeur est en 4:2:0 8 bits (`NV12`, `I420`) ; `None` : l'image est
 /// relue en RGBA et convertie par swscale (4:4:4, 10 bits, alpha).
-pub fn nv12_rows(v: Option<&VideoSpec>) -> Option<crate::video::Rows> {
+/// `gpu` : l'encodeur prend ses images sur le GPU ([`Img::Gpu`]).
+pub fn nv12_rows(v: Option<&VideoSpec>, gpu: bool) -> Option<crate::video::Yuv> {
     let v = v?;
-    matches!(v.pix_fmt.as_str(), "yuv420p" | "nv12").then(|| crate::vcam::yuv_rows(v.color, v.full_range))
+    matches!(v.pix_fmt.as_str(), "yuv420p" | "nv12")
+        .then(|| crate::video::Yuv { rows: crate::vcam::yuv_rows(v.color, v.full_range), gpu })
 }
 
 /// `enum obs_scale_type` d'un nom de `ScaleType`.
@@ -732,8 +734,56 @@ pub(crate) fn bad_path() -> String {
         .into()
 }
 
+/// Image d'une sortie : relue (NV12 ou RGBA), ou restée sur le GPU pour
+/// un encodeur qui la copie sur place.
+#[derive(Clone)]
+pub enum Img {
+    Cpu(Arc<Vec<u8>>),
+    #[cfg(windows)]
+    Gpu(GpuImage),
+}
+
+/// Ce qui encode les images d'une sortie ([`Writer`],
+/// [`obs_platform::encode::Encoder`]).
+pub trait VideoSink {
+    fn video(&mut self, data: &[u8], w: u32, h: u32, pts: i64) -> Result<(), String>;
+    #[cfg(windows)]
+    fn video_gpu(&mut self, f: &dyn obs_platform::encode::GpuFrame, pts: i64) -> Result<(), String>;
+}
+
+impl VideoSink for Writer {
+    fn video(&mut self, data: &[u8], w: u32, h: u32, pts: i64) -> Result<(), String> {
+        Writer::video(self, data, w, h, pts)
+    }
+    #[cfg(windows)]
+    fn video_gpu(&mut self, f: &dyn obs_platform::encode::GpuFrame, pts: i64) -> Result<(), String> {
+        Writer::video_gpu(self, f, pts)
+    }
+}
+
+impl VideoSink for obs_platform::encode::Encoder {
+    fn video(&mut self, data: &[u8], w: u32, h: u32, pts: i64) -> Result<(), String> {
+        obs_platform::encode::Encoder::video(self, data, w, h, pts)
+    }
+    #[cfg(windows)]
+    fn video_gpu(&mut self, f: &dyn obs_platform::encode::GpuFrame, pts: i64) -> Result<(), String> {
+        obs_platform::encode::Encoder::video_gpu(self, f, pts)
+    }
+}
+
+impl Img {
+    /// Encode l'image (`w` × `h`) au rang `pts`.
+    pub fn encode(&self, sink: &mut impl VideoSink, w: u32, h: u32, pts: i64) -> Result<(), String> {
+        match self {
+            Self::Cpu(data) => sink.video(data, w, h, pts),
+            #[cfg(windows)]
+            Self::Gpu(g) => sink.video_gpu(g, pts),
+        }
+    }
+}
+
 enum Msg {
-    Video(Arc<Vec<u8>>, u32, u32, i64),
+    Video(Img, u32, u32, i64),
     Audio(Vec<Vec<Vec<f32>>>, i64),
     Split,
     /// Repère à la prochaine image (nom, ou aucun).
@@ -765,17 +815,44 @@ enum Pending {
     Dup(i64),
 }
 
+/// Image NV12 restée sur le GPU ([`obs_video::SharedFrame`]), que
+/// l'encodeur copie sur place.
+#[cfg(windows)]
+#[derive(Clone)]
+pub struct GpuImage(pub Arc<obs_video::SharedFrame>);
+
+#[cfg(windows)]
+impl obs_platform::encode::GpuFrame for GpuImage {
+    fn texture(&self) -> &obs_platform::encode::d3d11::ID3D11Texture2D {
+        &self.0.texture
+    }
+    fn ready(&self) -> (&obs_platform::encode::d3d11::ID3D11Fence, u64) {
+        (&self.0.fence, self.0.value)
+    }
+    fn size(&self) -> (u32, u32) {
+        (self.0.width, self.0.height)
+    }
+    fn copied(&self, ctx: &obs_platform::encode::d3d11::ID3D11DeviceContext4) {
+        self.0.copied(ctx);
+    }
+}
+
 /// Cadence des images d'une sortie : rang dû selon l'horloge, échéances
 /// manquées répétées (comptées comme images manquées), relectures rendues
 /// dans l'ordre.
-#[derive(Default)]
-pub struct FramePump {
+pub struct FramePump<I = Arc<Vec<u8>>> {
     next_frame: i64,
     pending: VecDeque<Pending>,
-    last: Option<Arc<Vec<u8>>>,
+    last: Option<I>,
 }
 
-impl FramePump {
+impl<I> Default for FramePump<I> {
+    fn default() -> Self {
+        Self { next_frame: 0, pending: VecDeque::new(), last: None }
+    }
+}
+
+impl<I: Clone> FramePump<I> {
     /// Rang de l'image à rendre maintenant, s'il y en a une.
     pub fn due(&mut self, elapsed: Duration, fps: (u32, u32), lagged: &AtomicU64) -> Option<i64> {
         let (n, d) = fps;
@@ -800,9 +877,9 @@ impl FramePump {
     /// comptée dans `lagged` (l'encodeur ne suit pas).
     pub fn flush(
         &mut self,
-        read: impl Fn(&obs_video::Readback, bool) -> Option<Arc<Vec<u8>>>,
+        read: impl Fn(&obs_video::Readback, bool) -> Option<I>,
         wait: bool,
-        mut send: impl FnMut(Arc<Vec<u8>>, i64) -> bool,
+        mut send: impl FnMut(I, i64) -> bool,
         lagged: &AtomicU64,
     ) {
         while let Some(p) = self.pending.front() {
@@ -840,13 +917,16 @@ pub struct Recording {
     pub started: Instant,
     paused: Arc<Mutex<Option<Instant>>>,
     paused_total: Arc<Mutex<Duration>>,
-    pump: FramePump,
+    pump: FramePump<Img>,
+    /// L'encodeur vidéo prend ses images sur le GPU.
+    pub gpu: bool,
 }
 
 impl Recording {
     /// Ouvre la sortie et lance les fils ; le bus commence à garder le son.
     pub fn start(plan: RecPlan, bin_dir: &Path) -> Result<Self, String> {
         let writer = Writer::open(bin_dir, &plan.spec)?;
+        let gpu = writer.gpu_input();
         let stats = Arc::new(Stats::default());
         stats.files.lock().unwrap_or_else(|e| e.into_inner()).push(plan.spec.url.clone());
         let (tx, rx) = sync_channel::<Msg>(256);
@@ -880,6 +960,7 @@ impl Recording {
             paused,
             paused_total,
             pump: FramePump::default(),
+            gpu,
         })
     }
 
@@ -922,7 +1003,7 @@ impl Recording {
     }
 
     /// Envoie au fil d'écriture les images relues, dans l'ordre.
-    pub fn flush(&mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Arc<Vec<u8>>>, wait: bool) {
+    pub fn flush(&mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Img>, wait: bool) {
         let (w, h) = self.plan.size;
         let tx = &self.tx;
         self.pump.flush(read, wait, |img, pts| tx.try_send(Msg::Video(img, w, h, pts)).is_ok(), &self.stats.skipped);
@@ -950,7 +1031,7 @@ impl Recording {
 
     /// Arrête : dernières images, fin des fils, fichier fermé. Rend les
     /// fichiers écrits et l'erreur éventuelle.
-    pub fn stop(mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Arc<Vec<u8>>>) -> StopResult {
+    pub fn stop(mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Img>) -> StopResult {
         self.flush(read, true);
         if let Some(id) = self.audio.take() {
             crate::mixbus::hub().unsubscribe(id);
@@ -1038,7 +1119,7 @@ fn write_loop(writer: Writer, rx: Receiver<Msg>, stats: &Stats, plan: &RecPlan, 
                     log::info!("Adding chapter \"{name}\" at {at:.3} s");
                     marks.push(crate::markers::Mark { at, name });
                 }
-                let r = w.video(&img, wd, ht, pts - base);
+                let r = img.encode(w, wd, ht, pts - base);
                 stats.frames.fetch_add(1, Ordering::Relaxed);
                 r
             }
@@ -1178,7 +1259,7 @@ pub fn bin_dir() -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn data(json: &str) -> Data {
@@ -1319,6 +1400,107 @@ mod tests {
         }
     }
 
+    /// Les essais qui choisissent le périphérique partagé des encodeurs
+    /// (réglage global) passent l'un après l'autre.
+    pub(crate) static GPU_DEVICE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Entrée GPU de NVENC (texture NV12 partagée, sans relecture) : le
+    /// fichier relu a toutes ses images et les mêmes couleurs que le chemin
+    /// par relecture du même rendu.
+    #[test]
+    fn nvenc_entree_gpu() {
+        use obs_platform::encode::{ColorSpace, Spec, VideoSpec, Writer};
+        use obs_scene::Affine2;
+        use obs_video::{Blend, Node};
+        let (Some(bin), Some(mut e)) = (crate::encoder_props::obs_bin_dir(), obs_video::Engine::headless()) else {
+            return;
+        };
+        if obs_platform::encode::encoders_available(&bin, &["h264_nvenc"]).is_empty() {
+            eprintln!("NVENC absent : passé");
+            return;
+        }
+        let Some(dev) = e.shared_device() else {
+            eprintln!("pas de partage D3D11 : passé");
+            return;
+        };
+        let _lock = GPU_DEVICE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (w, h, frames) = (1280u32, 720u32, 90i64);
+        let rows = crate::vcam::yuv_rows(ColorSpace::Bt709, false);
+        let target = e.create_target(w, h);
+        let dir = std::env::temp_dir().join("obs-rs-nvenc-gpu");
+        let _ = std::fs::create_dir_all(&dir);
+        let mut pixels = Vec::new();
+        for gpu in [true, false] {
+            let mut d = data(r#"{"rate_control": "CQP", "cqp": 18}"#);
+            crate::encoder_props::defaults("obs_nvenc_h264_tex", &NvCaps::default(), &mut d);
+            let (codec, options) = video_encoder("obs_nvenc_h264_tex", &d, (60, 1)).unwrap();
+            let file = dir.join(format!("gpu-{gpu}.mp4"));
+            let spec = Spec {
+                url: file.to_string_lossy().into_owned(),
+                format: None,
+                muxer: String::new(),
+                video: Some(VideoSpec {
+                    codec,
+                    width: w,
+                    height: h,
+                    fps: (60, 1),
+                    options,
+                    color: ColorSpace::Bt709,
+                    full_range: false,
+                    pix_fmt: "yuv420p".into(),
+                }),
+                audio: Vec::new(),
+            };
+            obs_platform::encode::set_gpu_device(gpu.then(|| dev.clone()));
+            let mut wr = Writer::open(&bin, &spec).expect("encodeur");
+            obs_platform::encode::set_gpu_device(None);
+            assert_eq!(wr.gpu_input(), gpu);
+            for f in 0..frames {
+                let solid = |x: f32, width: f32, color: [f32; 4]| Node::Solid {
+                    xf: Affine2 { tx: x, ..Affine2::IDENTITY },
+                    width,
+                    height: h as f32,
+                    color,
+                    blend: Blend::Straight,
+                    srgb: true,
+                };
+                let nodes = vec![
+                    // Couleurs linéaires (sRGB ≈ 220 et 20).
+                    solid(0.0, w as f32 / 2.0, [0.72, 0.007, 0.007, 1.0]),
+                    solid(w as f32 / 2.0, w as f32 / 2.0, [0.007, 0.007, 0.72, 1.0]),
+                    solid((f * 8 % i64::from(w)) as f32, 32.0, [1.0, 1.0, 1.0, 1.0]),
+                ];
+                e.render(&target, &nodes);
+                if gpu {
+                    let img = GpuImage(Arc::new(e.gpu_start_nv12(&target, &rows).expect("texture partagée")));
+                    wr.video_gpu(&img, f).expect("image");
+                } else {
+                    let rb = e.read_start_nv12(&target, &rows).expect("NV12");
+                    let img = e.read_finish(&rb, true).expect("relu");
+                    wr.video(&img, w, h, f).expect("image");
+                }
+            }
+            wr.finish().unwrap();
+            let (_, streams) = obs_platform::encode::probe(&bin, &spec.url).expect("relu");
+            assert_eq!(streams[0].1, frames as u64, "{streams:?}");
+            let (fw, fh, px) = obs_platform::encode::first_frame(&bin, &spec.url).expect("image");
+            assert_eq!((fw, fh), (w, h));
+            let at = |x: u32, y: u32| {
+                let i = ((y * w + x) * 4) as usize;
+                [px[i], px[i + 1], px[i + 2]]
+            };
+            let (l, r) = (at(300, 360), at(1000, 360));
+            assert!(l[0] > 180 && l[2] < 60, "gpu={gpu} : gauche {l:?}");
+            assert!(r[2] > 180 && r[0] < 60, "gpu={gpu} : droite {r:?}");
+            pixels.push(px);
+            let _ = std::fs::remove_file(&file);
+        }
+        // Même entrée NV12 : mêmes images décodées.
+        let diff: u64 = pixels[0].iter().zip(&pixels[1]).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+        let mean = diff as f64 / pixels[0].len() as f64;
+        assert!(mean < 0.5, "écart moyen {mean}");
+    }
+
     /// Temps processeur cumulé du programme (ms).
     fn cpu_ms() -> u64 {
         use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
@@ -1346,6 +1528,7 @@ mod tests {
             return;
         };
         let rows = crate::vcam::yuv_rows(ColorSpace::Bt709, false);
+        let _lock = GPU_DEVICE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join("obs-rs-perf");
         let _ = std::fs::create_dir_all(&dir);
         for (w, h) in [(1920u32, 1080u32), (3840, 2160)] {
@@ -1360,11 +1543,19 @@ mod tests {
                 .collect();
             e.upload(7, w, h, &noise);
             let target = e.create_target(w, h);
-            for nv12 in [false, true] {
+            for mode in 0..3 {
+                let (nv12, gpu) = (mode >= 1, mode == 2);
+                if gpu {
+                    let Some(dev) = e.shared_device() else {
+                        eprintln!("pas de partage D3D11 : entrée GPU passée");
+                        continue;
+                    };
+                    obs_platform::encode::set_gpu_device(Some(dev));
+                }
                 let mut d = data(r#"{"rate_control": "CBR", "bitrate": 40000}"#);
                 crate::encoder_props::defaults("obs_nvenc_h264_tex", &NvCaps::default(), &mut d);
                 let (codec, options) = video_encoder("obs_nvenc_h264_tex", &d, (60, 1)).unwrap();
-                let file = dir.join(format!("perf-{w}-{nv12}.mp4"));
+                let file = dir.join(format!("perf-{w}-{mode}.mp4"));
                 let spec = Spec {
                     url: file.to_string_lossy().into_owned(),
                     format: None,
@@ -1382,6 +1573,8 @@ mod tests {
                     audio: Vec::new(),
                 };
                 let mut wr = Writer::open(&bin, &spec).expect("encodeur");
+                obs_platform::encode::set_gpu_device(None);
+                assert_eq!(wr.gpu_input(), gpu);
                 let frames = 180i64;
                 let (mut t_gpu, mut t_enc) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
                 let (cpu0, t0) = (cpu_ms(), std::time::Instant::now());
@@ -1408,6 +1601,14 @@ mod tests {
                         },
                     ];
                     e.render(&target, &nodes);
+                    if gpu {
+                        let img = GpuImage(Arc::new(e.gpu_start_nv12(&target, &rows).expect("texture partagée")));
+                        let m = std::time::Instant::now();
+                        t_gpu += m - s;
+                        wr.video_gpu(&img, f).expect("image");
+                        t_enc += m.elapsed();
+                        continue;
+                    }
                     let rb =
                         if nv12 { e.read_start_nv12(&target, &rows).expect("NV12") } else { e.read_start(&target) };
                     let img = e.read_finish(&rb, true).expect("relu");
@@ -1421,7 +1622,7 @@ mod tests {
                 let n = frames as f64;
                 eprintln!(
                     "{w}×{h} {} : {:.2} ms/image (rendu + relecture {:.2}, encodeur {:.2}), {:.0} images/s, processeur {:.2} ms/image",
-                    if nv12 { "NV12 GPU " } else { "RGBA+sws" },
+                    ["RGBA+sws", "NV12 relu", "NV12 GPU "][mode],
                     total.as_secs_f64() * 1000.0 / n,
                     t_gpu.as_secs_f64() * 1000.0 / n,
                     t_enc.as_secs_f64() * 1000.0 / n,

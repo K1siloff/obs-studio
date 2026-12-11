@@ -14,7 +14,7 @@
 //!   les siens (une pause de l'enregistrement ne l'arrête donc pas).
 
 use crate::mixbus::AUDIO_BLOCK;
-use crate::outputs::{FramePump, RecPlan};
+use crate::outputs::{FramePump, Img, RecPlan};
 use crate::rec_names::NameInfo;
 use obs_platform::encode::{Encoder, Muxer, Packet, Streams};
 use std::collections::VecDeque;
@@ -227,7 +227,7 @@ impl Buffer {
 }
 
 enum Msg {
-    Video(Arc<Vec<u8>>, u32, u32, i64),
+    Video(Img, u32, u32, i64),
     Audio(Vec<Vec<Vec<f32>>>, i64),
     /// Sauvegarde demandée à cet instant (µs depuis le début).
     Save(i64),
@@ -260,7 +260,9 @@ pub struct ReplayBuffer {
     audio: Option<u64>,
     pub stats: Arc<ReplayStats>,
     pub started: Instant,
-    pump: FramePump,
+    pump: FramePump<Img>,
+    /// L'encodeur vidéo prend ses images sur le GPU.
+    pub gpu: bool,
 }
 
 impl ReplayBuffer {
@@ -270,6 +272,7 @@ impl ReplayBuffer {
         spec.url = format!("relecture.{}", plan.ext);
         spec.format = plan.container.clone();
         let (enc, streams) = Encoder::open(bin_dir, &spec)?;
+        let gpu = enc.gpu_input();
         let stats = Arc::new(ReplayStats::default());
         let (tx, rx) = sync_channel::<Msg>(256);
         let started = Instant::now();
@@ -290,7 +293,7 @@ impl ReplayBuffer {
                 sub,
             )
         });
-        Ok(Self { plan, tx, thread: Some(thread), audio, stats, started, pump: FramePump::default() })
+        Ok(Self { plan, tx, thread: Some(thread), audio, stats, started, pump: FramePump::default(), gpu })
     }
 
     pub fn frame_due(&mut self) -> Option<i64> {
@@ -302,7 +305,7 @@ impl ReplayBuffer {
         self.pump.push(r, pts);
     }
 
-    pub fn flush(&mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Arc<Vec<u8>>>, wait: bool) {
+    pub fn flush(&mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Img>, wait: bool) {
         let (w, h) = self.plan.rec.size;
         let tx = &self.tx;
         self.pump.flush(read, wait, |img, pts| tx.try_send(Msg::Video(img, w, h, pts)).is_ok(), &self.stats.skipped);
@@ -421,7 +424,7 @@ fn buffer_loop(
             Msg::Video(img, w, h, pts) => {
                 let base = *v0.get_or_insert(pts);
                 stats.frames.fetch_add(1, Ordering::Relaxed);
-                enc.video(&img, w, h, pts - base)
+                img.encode(&mut enc, w, h, pts - base)
             }
             Msg::Audio(tracks, pts) => tracks.iter().enumerate().try_for_each(|(i, planes)| {
                 let refs: Vec<&[f32]> = planes.iter().map(Vec::as_slice).collect();

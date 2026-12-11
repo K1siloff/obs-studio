@@ -16,7 +16,7 @@
 //! en MPEG-TS, WHIP par le multiplexeur WHIP de FFmpeg, HLS en segments.
 
 use crate::mixbus::AUDIO_BLOCK;
-use crate::outputs::{Canvas, FramePump, audio_encoder, video_encoder};
+use crate::outputs::{Canvas, FramePump, Img, audio_encoder, video_encoder};
 use crate::services::{CUSTOM_SERVER, Catalog};
 use crate::settings_stream::{Kind, StreamForm};
 use obs_data::Data;
@@ -990,7 +990,7 @@ impl PacketQueue {
 }
 
 enum Msg {
-    Video(Arc<Vec<u8>>, u32, u32, i64),
+    Video(Img, u32, u32, i64),
     /// Piste, un plan par canal, position.
     Audio(usize, Vec<Vec<f32>>, i64),
     Stop,
@@ -1054,7 +1054,7 @@ const TRACK_BACKLOG: usize = 30;
 
 /// Encodeurs de la vidéo multipiste.
 struct Tracks {
-    pump: crate::stream_tracks::MultiPump<obs_video::Readback>,
+    pump: crate::stream_tracks::MultiPump<obs_video::Readback, Img>,
     /// File de chaque encodeur et ses images en attente.
     txs: Vec<(SyncSender<Msg>, Arc<std::sync::atomic::AtomicUsize>)>,
 }
@@ -1107,7 +1107,10 @@ pub struct Streaming {
     pub started: Instant,
     queue: Arc<PacketQueue>,
     cancel: Arc<AtomicBool>,
-    pump: FramePump,
+    pump: FramePump<Img>,
+    /// Les encodeurs vidéo (le principal, puis chaque qualité de la
+    /// vidéo multipiste) prennent leurs images sur le GPU.
+    pub gpu: Vec<bool>,
     /// Arrêt demandé (attente de la fin du délai).
     pub stopping: bool,
     /// Sous-titres en attente d'une image (`caption_tracks`) ; le fil
@@ -1135,7 +1138,7 @@ impl Streaming {
     /// de l'encodeur est pleine.
     pub fn send_video(&self, img: Arc<Vec<u8>>, pts: i64) -> bool {
         let (w, h) = self.plan.size;
-        self.tx.try_send(Msg::Video(img, w, h, pts)).is_ok()
+        self.tx.try_send(Msg::Video(Img::Cpu(img), w, h, pts)).is_ok()
     }
 
     /// `obs_output_output_caption_text1` : sous-titre affiché deux
@@ -1153,12 +1156,14 @@ impl Streaming {
 
     fn start_with(plan: StreamPlan, bin_dir: &Path, mix_audio: bool) -> Result<Self, String> {
         let (encoder, mut streams) = Encoder::open(bin_dir, &plan.spec)?;
+        let mut gpu = vec![encoder.gpu_input()];
         // Vidéo multipiste : un encodeur de plus par qualité.
         let mut others = Vec::new();
         if let Some(m) = &plan.multitrack {
             for r in &m.renditions[1..] {
                 let spec = Spec { video: Some(r.spec.clone()), audio: Vec::new(), ..plan.spec.clone() };
                 let (e, s) = Encoder::open(bin_dir, &spec).map_err(|e| format!("{} : {e}", r.id))?;
+                gpu.push(e.gpu_input());
                 others.push((e, streams.append(s)));
             }
         }
@@ -1306,6 +1311,7 @@ impl Streaming {
             queue,
             cancel,
             pump: FramePump::default(),
+            gpu,
             stopping: false,
             captions,
             extras,
@@ -1351,12 +1357,13 @@ impl Streaming {
     }
 
     /// Conversion en NV12 de chaque qualité (`None` : relue en RGBA).
-    pub fn track_rows(&self) -> Vec<Option<crate::video::Rows>> {
+    pub fn track_rows(&self) -> Vec<Option<crate::video::Yuv>> {
         self.plan
             .multitrack
             .iter()
             .flat_map(|m| &m.renditions)
-            .map(|r| crate::outputs::nv12_rows(Some(&r.spec)))
+            .enumerate()
+            .map(|(i, r)| crate::outputs::nv12_rows(Some(&r.spec), self.gpu.get(i).copied().unwrap_or(false)))
             .collect()
     }
 
@@ -1371,7 +1378,7 @@ impl Streaming {
         }
     }
 
-    pub fn flush(&mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Arc<Vec<u8>>>, wait: bool) {
+    pub fn flush(&mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Img>, wait: bool) {
         if let (Some(t), Some(m)) = (&mut self.tracks, &self.plan.multitrack) {
             let txs = &t.txs;
             t.pump.flush(read, wait, |set| send_set(txs, &m.renditions, set), &self.stats.skipped);
@@ -1384,7 +1391,7 @@ impl Streaming {
 
     /// Arrêt : les encodeurs se vident ; avec un délai, l'envoi continue
     /// jusqu'à sa fin, sauf `force` (« Arrêter le streaming (immédiatement) »).
-    pub fn request_stop(&mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Arc<Vec<u8>>>, force: bool) {
+    pub fn request_stop(&mut self, read: impl Fn(&obs_video::Readback, bool) -> Option<Img>, force: bool) {
         if !self.stopping {
             self.flush(read, true);
             self.stopping = true;
@@ -1470,7 +1477,7 @@ impl Drop for Streaming {
 fn send_set(
     txs: &[(SyncSender<Msg>, Arc<std::sync::atomic::AtomicUsize>)],
     renditions: &[crate::multitrack::Rendition],
-    set: Vec<(usize, Arc<Vec<u8>>, i64)>,
+    set: Vec<(usize, Img, i64)>,
 ) -> bool {
     if set.iter().any(|(i, ..)| txs[*i].1.load(Ordering::Acquire) >= TRACK_BACKLOG) {
         return false;
@@ -1585,7 +1592,7 @@ fn encode_loop(mut enc: Encoder, rx: &Receiver<Msg>, fan: &Fan, stats: &StreamSt
                     keys = want;
                     enc.key_frame();
                 }
-                enc.video(&img, w, h, pts - base)
+                img.encode(&mut enc, w, h, pts - base)
             }
             Msg::Audio(track, planes, pts) => {
                 let refs: Vec<&[f32]> = planes.iter().map(Vec::as_slice).collect();
@@ -2228,7 +2235,7 @@ ABitrate=128
         let img = Arc::new(vec![120u8; (w * h * 4) as usize]);
         let mut states = Vec::new();
         for i in 0..150 {
-            s.tx.send(Msg::Video(img.clone(), w, h, i)).unwrap();
+            s.tx.send(Msg::Video(Img::Cpu(img.clone()), w, h, i)).unwrap();
             if let Some(st) = s.stats.state() {
                 let name = match st {
                     State::Connecting => "connexion",
@@ -2326,7 +2333,7 @@ ABitrate=128
             while v <= (el * 30.0) as i64 {
                 let set = (0..imgs.len())
                     .filter(|&i| v % i64::from(m.renditions[i].divisor) == 0)
-                    .map(|i| (i, imgs[i].clone(), v / i64::from(m.renditions[i].divisor)))
+                    .map(|i| (i, Img::Cpu(imgs[i].clone()), v / i64::from(m.renditions[i].divisor)))
                     .collect();
                 assert!(send_set(&s.tracks.as_ref().unwrap().txs, &m.renditions, set));
                 v += 1;

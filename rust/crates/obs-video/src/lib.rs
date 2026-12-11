@@ -13,6 +13,10 @@
 pub mod effect;
 pub mod fx;
 mod nv12;
+#[cfg(windows)]
+mod share;
+#[cfg(windows)]
+pub use share::SharedFrame;
 
 pub use fx::{EffectNode, FxTex};
 
@@ -697,6 +701,9 @@ pub struct Engine {
     /// Tampons de relecture rendus par [`Engine::read_finish`], repris
     /// par les relectures suivantes de même taille.
     read_pool: std::sync::Mutex<Vec<wgpu::Buffer>>,
+    /// Textures partagées avec l'encodeur (`None` : pas encore essayé).
+    #[cfg(windows)]
+    share: Option<Option<share::Share>>,
 }
 
 impl Engine {
@@ -812,6 +819,8 @@ impl Engine {
             fx: Default::default(),
             nv12: None,
             read_pool: std::sync::Mutex::new(Vec::new()),
+            #[cfg(windows)]
+            share: None,
         }
     }
 
@@ -820,19 +829,53 @@ impl Engine {
     /// ramené au bord de l'image).
     /// Filtrage des flottants 32 bits (`GS_RG32F` lu par les effets).
     pub fn wanted_features(adapter: &wgpu::Adapter) -> wgpu::Features {
-        adapter.features() & (wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER | wgpu::Features::FLOAT32_FILTERABLE)
+        // NV12 et capacités propres à la carte : rendu dans les textures
+        // partagées avec l'encodeur (plans en cible de rendu).
+        adapter.features()
+            & (wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER
+                | wgpu::Features::FLOAT32_FILTERABLE
+                | wgpu::Features::TEXTURE_FORMAT_NV12
+                | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
+    }
+
+    /// La carte de rendu parmi `adapters` (compatibles avec `surface`) : la
+    /// plus puissante (`WGPU_POWER_PREF` sinon), pas la puce intégrée d'un
+    /// portable ou d'un processeur à graphique ; sur une même carte, DX12
+    /// avant Vulkan puis OpenGL, comme OBS rend en Direct3D sous Windows :
+    /// ses textures se partagent avec les encodeurs matériels (sorties sans
+    /// relecture).
+    pub fn pick_adapter(adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>) -> Option<wgpu::Adapter> {
+        let low = wgpu::PowerPreference::from_env() == Some(wgpu::PowerPreference::LowPower);
+        adapters
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| surface.is_none_or(|s| a.is_surface_supported(s)))
+            .max_by_key(|&(i, a)| {
+                let info = a.get_info();
+                let kind = match info.device_type {
+                    wgpu::DeviceType::DiscreteGpu if !low => 3,
+                    wgpu::DeviceType::IntegratedGpu if low => 3,
+                    wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu => 2,
+                    wgpu::DeviceType::VirtualGpu | wgpu::DeviceType::Other => 1,
+                    wgpu::DeviceType::Cpu => 0,
+                };
+                let api = match info.backend {
+                    wgpu::Backend::Dx12 => 3,
+                    wgpu::Backend::Vulkan | wgpu::Backend::Metal => 2,
+                    _ => 1,
+                };
+                // Le premier des égaux (ordre de wgpu).
+                (kind, api, std::cmp::Reverse(i))
+            })
+            .map(|(_, a)| a.clone())
     }
 
     /// Périphérique à part (rendu OpenGL de l'interface, tests).
     pub fn headless() -> Option<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        // La carte la plus puissante (comme la fenêtre, egui-wgpu), pas la
-        // puce intégrée d'un portable ou d'un processeur à graphique.
-        let opts = wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance),
-            ..Default::default()
-        };
-        let adapter = pollster::block_on(instance.request_adapter(&opts)).ok()?;
+        let backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
+        let adapters = pollster::block_on(instance.enumerate_adapters(backends));
+        let adapter = Self::pick_adapter(&adapters, None)?;
         let desc = wgpu::DeviceDescriptor { required_features: Self::wanted_features(&adapter), ..Default::default() };
         let (device, queue) = pollster::block_on(adapter.request_device(&desc)).ok()?;
         Some(Self::new(device, queue))
@@ -1371,6 +1414,52 @@ impl Engine {
         Some(Self::map_readback(buf, t.width, t.height, row, true))
     }
 
+    /// Le périphérique Direct3D 11 de la carte de rendu, partagé avec les
+    /// encodeurs matériels (créé à la première demande) ; aucun hors de
+    /// DX12 ou sans rendu NV12.
+    #[cfg(windows)]
+    pub fn shared_device(&mut self) -> Option<windows::Win32::Graphics::Direct3D11::ID3D11Device> {
+        if self.share.is_none() {
+            let ok = self.device.features().contains(wgpu::Features::TEXTURE_FORMAT_NV12)
+                && self.device.features().contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
+            let made =
+                if ok { share::Share::new(&self.device, &self.queue) } else { Err("NV12 absent du rendu".into()) };
+            self.share = Some(made.map_err(|e| log::warn!("sorties sans relecture indisponibles : {e}")).ok());
+        }
+        self.share.as_ref()?.as_ref().map(|s| s.device.clone())
+    }
+
+    /// Comme [`Engine::read_start_nv12`], mais l'image reste sur le GPU
+    /// ([`Readback::shared`]) : rien à relire, l'encodeur la copie sur place.
+    #[cfg(windows)]
+    pub fn read_start_gpu(&mut self, t: &Texture, rows: &[[f32; 4]; 3]) -> Option<Readback> {
+        let f = self.gpu_start_nv12(t, rows)?;
+        Some(Readback {
+            buf: None,
+            width: f.width,
+            height: f.height,
+            row: 0,
+            nv12: true,
+            shared: Some(std::sync::Arc::new(f)),
+            done: Default::default(),
+            data: Default::default(),
+        })
+    }
+
+    /// Conversion NV12 de `t` rendue dans une texture partagée, que
+    /// l'encodeur lit sans relecture ([`SharedFrame`]) ; aucune si le
+    /// partage n'existe pas ou si toutes les textures sont chez l'encodeur.
+    #[cfg(windows)]
+    pub fn gpu_start_nv12(&mut self, t: &Texture, rows: &[[f32; 4]; 3]) -> Option<SharedFrame> {
+        if t.depth != Depth::Unorm8 || !t.width.is_multiple_of(2) || !t.height.is_multiple_of(2) {
+            return None;
+        }
+        self.shared_device()?;
+        let conv = self.nv12.get_or_insert_with(|| nv12::Converter::new(&self.device));
+        let share = self.share.as_mut()?.as_mut()?;
+        share.render(&self.device, &self.queue, conv, t, rows)
+    }
+
     /// Un tampon de relecture de `size` octets : repris du pool, sinon créé.
     fn read_buffer(&self, size: u64) -> wgpu::Buffer {
         let mut pool = self.read_pool.lock().unwrap_or_else(|e| e.into_inner());
@@ -1394,7 +1483,17 @@ impl Engine {
                 flag.store(true, std::sync::atomic::Ordering::Release);
             }
         });
-        Readback { buf, width, height, row, nv12, done, data: Default::default() }
+        Readback {
+            buf: Some(buf),
+            #[cfg(windows)]
+            shared: None,
+            width,
+            height,
+            row,
+            nv12,
+            done,
+            data: Default::default(),
+        }
     }
 
     /// L'image d'une relecture lancée, si le GPU l'a copiée (sans
@@ -1407,12 +1506,13 @@ impl Engine {
         if let Some(d) = data.as_ref() {
             return Some(d.clone());
         }
+        let buf = r.buf.as_ref()?;
         let poll = if wait { wgpu::PollType::wait_indefinitely() } else { wgpu::PollType::Poll };
         let _ = self.device.poll(poll);
         if !r.done.swap(false, std::sync::atomic::Ordering::AcqRel) {
             return None;
         }
-        let mapped = r.buf.slice(..).get_mapped_range().ok()?;
+        let mapped = buf.slice(..).get_mapped_range().ok()?;
         let (w, h, row) = (r.width as usize, r.height as usize, r.row as usize);
         // Rangées : (largeur utile, nombre) de chaque plan.
         let planes: &[(usize, usize)] = if r.nv12 { &[(w, h), (w, h / 2)] } else { &[(4 * w, h)] };
@@ -1430,10 +1530,10 @@ impl Engine {
             at += row * rows;
         }
         drop(mapped);
-        r.buf.unmap();
+        buf.unmap();
         let mut pool = self.read_pool.lock().unwrap_or_else(|e| e.into_inner());
         if pool.len() < 16 {
-            pool.push(r.buf.clone());
+            pool.push(buf.clone());
         }
         let out = std::sync::Arc::new(out);
         *data = Some(out.clone());
@@ -1485,7 +1585,11 @@ impl Engine {
 /// Relecture en cours d'une cible ([`Engine::read_start`]).
 #[derive(Clone)]
 pub struct Readback {
-    buf: wgpu::Buffer,
+    /// Tampon relu (aucun pour une image restée sur le GPU).
+    buf: Option<wgpu::Buffer>,
+    /// Image NV12 restée sur le GPU ([`Engine::read_start_gpu`]).
+    #[cfg(windows)]
+    shared: Option<std::sync::Arc<SharedFrame>>,
     pub width: u32,
     pub height: u32,
     row: u32,
@@ -1494,6 +1598,14 @@ pub struct Readback {
     done: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Image relue, gardée pour les copies de la relecture.
     data: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<Vec<u8>>>>>,
+}
+
+impl Readback {
+    /// L'image restée sur le GPU ([`Engine::read_start_gpu`]).
+    #[cfg(windows)]
+    pub fn shared(&self) -> Option<&std::sync::Arc<SharedFrame>> {
+        self.shared.as_ref()
+    }
 }
 
 /// Parcourt l'arbre : les calques sont enregistrés (et rendus) avant la

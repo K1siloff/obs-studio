@@ -57,30 +57,30 @@ impl Merge {
 }
 
 /// Image d'une qualité.
-enum Slot<R> {
+enum Slot<R, I> {
     /// Cette qualité ne prend pas ce rang (`divisor`).
     Skip,
     /// Image précédente répétée.
     Dup,
     /// Relecture en cours.
     Read(R),
-    Done(Arc<Vec<u8>>),
+    Done(I),
 }
 
-struct Set<R> {
+struct Set<R, I> {
     rank: i64,
-    slots: Vec<Slot<R>>,
+    slots: Vec<Slot<R, I>>,
 }
 
 /// Images des qualités, rang par rang (`FramePump` à plusieurs tailles).
-pub struct MultiPump<R> {
+pub struct MultiPump<R, I = Arc<Vec<u8>>> {
     divisors: Vec<u32>,
     next: i64,
-    pending: VecDeque<Set<R>>,
-    last: Vec<Option<Arc<Vec<u8>>>>,
+    pending: VecDeque<Set<R, I>>,
+    last: Vec<Option<I>>,
 }
 
-impl<R> MultiPump<R> {
+impl<R, I: Clone> MultiPump<R, I> {
     pub fn new(divisors: Vec<u32>) -> Self {
         let last = vec![None; divisors.len()];
         Self { divisors, next: 0, pending: VecDeque::new(), last }
@@ -119,9 +119,9 @@ impl<R> MultiPump<R> {
     /// toutes les qualités, qui gardent ainsi leurs images clés alignées.
     pub fn flush(
         &mut self,
-        read: impl Fn(&R, bool) -> Option<Arc<Vec<u8>>>,
+        read: impl Fn(&R, bool) -> Option<I>,
         wait: bool,
-        mut send: impl FnMut(Vec<(usize, Arc<Vec<u8>>, i64)>) -> bool,
+        mut send: impl FnMut(Vec<(usize, I, i64)>) -> bool,
         skipped: &AtomicU64,
     ) {
         while let Some(set) = self.pending.front_mut() {

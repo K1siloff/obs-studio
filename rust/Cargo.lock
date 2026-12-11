@@ -4120,6 +4120,7 @@ dependencies = [
  "obs-scene",
  "pollster 0.4.0",
  "wgpu",
+ "windows",
 ]
 
 [[package]]

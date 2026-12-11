@@ -507,6 +507,45 @@ impl Writer<'_> {
         self.sp.samplers.iter().any(|s| s.name == name)
     }
 
+    /// Le jeton `i` commence le dernier argument de l'appel en cours (pas de
+    /// virgule avant la parenthèse fermante).
+    fn last_arg(&self, i: usize) -> bool {
+        self.call_end(i).is_some()
+    }
+
+    /// Position de la parenthèse qui ferme l'appel en cours, depuis le
+    /// jeton `i` de son dernier argument ; aucune s'il en reste d'autres.
+    fn call_end(&self, i: usize) -> Option<usize> {
+        let mut depth = 0i32;
+        let t = &self.sp.cfp.t;
+        for (k, tok) in t.iter().enumerate().skip(i) {
+            match &*tok.text {
+                "(" | "[" => depth += 1,
+                ")" | "]" if depth == 0 => return Some(k),
+                ")" | "]" => depth -= 1,
+                "," if depth == 0 => return None,
+                _ => {}
+            }
+            if tok.kind == Kind::None {
+                break;
+            }
+        }
+        None
+    }
+
+    /// L'échantillonneur filtre de la même façon en réduction et en
+    /// agrandissement, sans anisotropie : sur les textures du moteur (un
+    /// seul niveau de mip), `Sample` y lit exactement le niveau 0.
+    fn sampler_lod_free(&self, name: &str) -> bool {
+        use super::Filter;
+        self.sp.samplers.iter().find(|s| s.name == name).is_some_and(|s| {
+            matches!(
+                super::sampler_info(&s.states, &s.values).filter,
+                Filter::Point | Filter::Linear | Filter::MinMagPointMipLinear | Filter::MinMagLinearMipPoint
+            )
+        })
+    }
+
     fn write_var(&mut self, v: &SVar) {
         match v.var_type {
             VarType::InOut => self.out.push_str("inout "),
@@ -784,14 +823,34 @@ impl Writer<'_> {
             return false;
         }
         // Dans un shader de sommets, `Sample` lit le niveau 0 (Direct3D le
-        // refuse sans niveau ; naga n'y accepte pas les dérivées).
-        let lod0 = self.stage == Stage::Vertex && call == "texture";
+        // refuse sans niveau ; naga n'y accepte pas les dérivées). Dans un
+        // shader de pixels aussi quand c'est le même résultat (un seul
+        // niveau de mip, même filtre dans les deux sens) : sans dérivées,
+        // FXC (DX12) compile les boucles à nombre de tours variable qui
+        // échantillonnent (`drop_shadow.shader`), comme le fait OBS.
+        let lod0 = call == "texture"
+            && (self.stage == Stage::Vertex || (self.sampler_lod_free(&sampler) && self.last_arg(*i + 1)));
         let call = if lod0 { "textureLod" } else { call };
         self.out.push_str(&format!("{call}({}({}, {sampler}), ", sampler_ctor(&var.ty), var.name));
         if !self.next(i) {
             return false;
         }
+        let end = if lod0 { self.call_end(*i) } else { None };
         self.contents(i, Some(")"));
+        // `contents` s'arrête à la parenthèse d'un groupe qui ouvre
+        // l'argument (`(a + b) / c`) : la suite, jusqu'à la vraie fin, avant
+        // le niveau de mip.
+        if let Some(end) = end {
+            while *i < end {
+                self.out.push(')');
+                if !self.next(i) {
+                    return false;
+                }
+                if *i < end {
+                    self.contents(i, Some(")"));
+                }
+            }
+        }
         self.out.push_str(if lod0 { ", 0.0)" } else { ")" });
         true
     }

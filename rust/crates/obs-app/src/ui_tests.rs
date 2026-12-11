@@ -6150,6 +6150,79 @@ fn enregistrement_reel() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Enregistrement NVENC sans relecture : le moteur partage sa carte avec
+/// les encodeurs (`share_with_encoders`), le bouton démarre un
+/// enregistrement NVENC H.264 dont l'encodeur prend ses images sur le GPU ;
+/// le fichier a ses images (une par trentième de seconde) et le gris de
+/// la scène.
+#[test]
+fn enregistrement_nvenc_sans_relecture() {
+    let Some(bin) = crate::outputs::bin_dir() else {
+        eprintln!("OBS introuvable : test sauté");
+        return;
+    };
+    if obs_platform::encode::encoders_available(&bin, &["h264_nvenc"]).is_empty() {
+        eprintln!("NVENC absent : test sauté");
+        return;
+    }
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    let rec = dir.join("videos");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::create_dir_all(&rec).unwrap();
+    std::fs::write(
+        prof.join("basic.ini"),
+        format!(
+            "[General]\nName=Essai\n\n[Video]\nBaseCX=1280\nBaseCY=720\nOutputCX=1280\nOutputCY=720\nFPSCommon=30\n\
+             AutoRemux=false\n\n[Output]\nMode=Simple\nFilenameFormatting=gpu %CCYY\n\n[SimpleOutput]\n\
+             FilePath={}\nRecQuality=Small\nRecEncoder=nvenc\nRecFormat2=mkv\nRecTracks=1\n",
+            rec.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n",
+    )
+    .unwrap();
+    let _lock = crate::outputs::tests::GPU_DEVICE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = harness(&dir);
+    let Some(mut v) = crate::video::Video::new(None) else {
+        eprintln!("pas de GPU : test sauté");
+        return;
+    };
+    v.share_with_encoders();
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    h.get_by_label("Démarrer l'enregistrement").click();
+    h.run_steps(1);
+    assert!(h.state().recording_active(), "{:?}", h.state().rec_ui.error);
+    let gpu = h.state().rec_ui.rec.as_ref().unwrap().gpu;
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        h.run_steps(1);
+    }
+    let secs = h.state().rec_ui.rec.as_ref().unwrap().elapsed().as_secs_f64();
+    h.get_by_label("Arrêter l'enregistrement").click();
+    h.run_steps(1);
+    obs_platform::encode::set_gpu_device(None);
+    assert!(h.state().rec_ui.error.is_none(), "{:?}", h.state().rec_ui.error);
+    let year = chrono::Local::now().format("%Y").to_string();
+    let file = rec.join(format!("gpu {year}.mkv"));
+    let (_, streams) = obs_platform::encode::probe(&bin, &file.to_string_lossy()).expect("relu");
+    assert_eq!(streams[0].0, "h264");
+    let want = (secs * 30.0) as u64;
+    assert!(streams[0].1.abs_diff(want) <= 3, "{streams:?} pour {secs} s");
+    let (w, hh, img) = obs_platform::encode::first_frame(&bin, &file.to_string_lossy()).expect("image");
+    assert_eq!((w, hh), (1280, 720));
+    let c = &img[(360 * 1280 + 640) * 4..][..3];
+    assert!(c.iter().all(|v| v.abs_diff(0xD1) <= 4), "{c:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+    // Sous DX12, l'encodeur a bien pris ses images sur le GPU.
+    let dx12 = obs_video::Engine::headless().is_some_and(|mut e| e.shared_device().is_some());
+    assert_eq!(gpu, dx12, "entrée GPU de l'encodeur");
+}
+
 /// Minuteur de sortie pour de vrai : réglages lus dans `modules` >
 /// `output-timer` (1 s, « à chaque fois »), l'enregistrement s'arrête seul ;
 /// puis la fenêtre (Outils > Minuteur de sortie) le démarre par son bouton,
@@ -9238,13 +9311,14 @@ fn stream_et_enregistrement_partagent_le_rendu() {
     };
     h.state_mut().video = Some(v);
     h.run_steps(3);
-    let rows = crate::vcam::yuv_rows(obs_platform::encode::ColorSpace::Bt709, false);
-    let read = |h: &mut Harness<'static, App>, kind, yuv: Option<&crate::video::Rows>| {
+    let rows =
+        crate::video::Yuv { rows: crate::vcam::yuv_rows(obs_platform::encode::ColorSpace::Bt709, false), gpu: false };
+    let read = |h: &mut Harness<'static, App>, kind, yuv: Option<&crate::video::Yuv>| {
         let app = h.state_mut();
         let l = app.loaded.as_ref().unwrap();
         let v = app.video.as_mut().unwrap();
         let rb = v.output_frame(l, (1280, 720), 2, kind, yuv);
-        v.output_read(&rb, true).expect("image relue")
+        v.output_bytes(&rb, true).expect("image relue")
     };
     use crate::selective::Output::{Recording, Stream};
     let a = read(&mut h, Stream, Some(&rows));
@@ -9300,7 +9374,7 @@ fn enregistrement_selectif() {
             Some(k) => v.output_frame(l, base, 0, k, None),
             None => v.vcam_frame(l, &crate::video::ViewSrc::Program, base, 0, None),
         };
-        let img = v.output_read(&rb, true).expect("image relue");
+        let img = v.output_bytes(&rb, true).expect("image relue");
         let px = |x: usize, y: usize| {
             let i = (y * base.0 as usize + x) * 4;
             [img[i], img[i + 1], img[i + 2]]
@@ -9468,13 +9542,13 @@ fn canevas_vertical_reel() {
         let l = app.loaded.as_ref().unwrap();
         let v = app.video.as_mut().unwrap();
         let rb = v.canvas_frame(l, &uuid, (720, 1280), 0, crate::selective::Output::Recording, None);
-        let img = v.output_read(&rb, true).expect("image verticale");
+        let img = v.output_bytes(&rb, true).expect("image verticale");
         assert_eq!(img.len(), 720 * 1280 * 4);
         let px = |x: usize, y: usize| [img[(y * 720 + x) * 4], img[(y * 720 + x) * 4 + 1], img[(y * 720 + x) * 4 + 2]];
         assert_eq!(px(150, 150), [0, 0, 255], "le bleu dans le vertical");
         assert_ne!(px(50, 50), [0, 0, 255]);
         let rb = v.output_frame(l, (320, 180), 0, crate::selective::Output::Recording, None);
-        let img = v.output_read(&rb, true).expect("programme");
+        let img = v.output_bytes(&rb, true).expect("programme");
         assert_eq!(&img[(50 * 320 + 50) * 4..][..3], [255, 0, 0], "le rouge au programme");
     }
     if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {

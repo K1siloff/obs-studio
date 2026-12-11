@@ -13,5 +13,23 @@ naga = { version = "30", features = ["glsl-in"] }
 log.workspace = true
 pollster = "0.4"
 
-[lints]
-workspace = true
+# Sorties sans relecture : texture NV12 partagée avec l'encodeur (Direct3D 11).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+] }
+
+# Sans code `unsafe`, sauf le partage des textures avec l'encodeur
+# (`share.rs`, appels Direct3D).
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

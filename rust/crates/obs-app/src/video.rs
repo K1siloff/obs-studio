@@ -390,10 +390,18 @@ pub type TrackWant = Option<(usize, (u32, u32), i64)>;
 
 /// Relecture du programme partagée : image d'interface, taille, mise à
 /// l'échelle, conversion, relecture.
-type OutShare = (u64, (u32, u32), i64, Option<Rows>, obs_video::Readback);
+type OutShare = (u64, (u32, u32), i64, Option<Yuv>, obs_video::Readback);
 
 /// Lignes Y, U, V de la conversion en NV12 d'une sortie (`color_vec0..2`).
 pub type Rows = [[f32; 4]; 3];
+
+/// Conversion en NV12 d'une sortie : ses lignes, et si l'image reste sur
+/// le GPU (encodeur qui la copie sur place) ou est relue.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Yuv {
+    pub rows: Rows,
+    pub gpu: bool,
+}
 
 /// Image de `base` mise à la taille d'une sortie.
 fn scaled(nodes: Vec<Node>, base: (u32, u32), out: (u32, u32), scale_type: i64) -> Vec<Node> {
@@ -2241,7 +2249,7 @@ impl Video {
         out: (u32, u32),
         scale_type: i64,
         kind: crate::selective::Output,
-        yuv: Option<&Rows>,
+        yuv: Option<&Yuv>,
     ) -> obs_video::Readback {
         self.render_for = Some(kind);
         let (size, mut nodes) =
@@ -2327,7 +2335,7 @@ impl Video {
         out: (u32, u32),
         scale_type: i64,
         kind: crate::selective::Output,
-        yuv: Option<&Rows>,
+        yuv: Option<&Yuv>,
     ) -> obs_video::Readback {
         if let Some((f, o, st, r, rb)) = &self.out_share
             && (*f, *o, *st, r.as_ref()) == (self.frame, out, scale_type, yuv)
@@ -2352,7 +2360,7 @@ impl Video {
         l: &Loaded,
         canvases: &[Option<String>],
         wants: &[TrackWant],
-        rows: &[Option<Rows>],
+        rows: &[Option<Yuv>],
     ) -> Vec<Option<obs_video::Readback>> {
         let used: Vec<usize> = (0..canvases.len()).filter(|c| wants.iter().flatten().any(|w| w.0 == *c)).collect();
         let mut bases = vec![(0, 0); canvases.len()];
@@ -2412,10 +2420,8 @@ impl Video {
                 }
                 let t = slot.as_ref().expect("cible d'une qualité");
                 self.engine.render(t, &nodes);
-                match rows.get(i).copied().flatten().and_then(|r| self.engine.read_start_nv12(t, &r)) {
-                    Some(r) => Some(r),
-                    None => Some(self.engine.read_start(t)),
-                }
+                let yuv = rows.get(i).copied().flatten();
+                Some(Self::read_out(&mut self.engine, t, yuv.as_ref()))
             })
             .collect()
     }
@@ -2430,7 +2436,7 @@ impl Video {
         what: &ViewSrc,
         out: (u32, u32),
         scale_type: i64,
-        yuv: Option<&Rows>,
+        yuv: Option<&Yuv>,
     ) -> obs_video::Readback {
         let base = (l.base.width, l.base.height);
         let nodes = match what {
@@ -2515,7 +2521,7 @@ impl Video {
         out: (u32, u32),
         scale_type: i64,
         vcam: bool,
-        yuv: Option<&Rows>,
+        yuv: Option<&Yuv>,
     ) -> obs_video::Readback {
         let which = if vcam { OutTarget::Vcam } else { OutTarget::Outputs };
         self.output_nodes_at(l.base, nodes, out, scale_type, which, yuv)
@@ -2528,7 +2534,7 @@ impl Video {
         out: (u32, u32),
         scale_type: i64,
         which: OutTarget,
-        yuv: Option<&Rows>,
+        yuv: Option<&Yuv>,
     ) -> obs_video::Readback {
         let nodes = scaled(nodes, (canvas.width, canvas.height), out, scale_type);
         let (w, h) = (out.0.max(1), out.1.max(1));
@@ -2542,17 +2548,45 @@ impl Video {
         }
         let t = slot.as_ref().expect("cible des sorties");
         self.engine.render(t, &nodes);
-        // NV12 converti par le GPU pour un encodeur en 4:2:0 8 bits
-        // (`render_convert_texture`), sinon RGBA.
-        match yuv.and_then(|r| self.engine.read_start_nv12(t, r)) {
+        Self::read_out(&mut self.engine, t, yuv)
+    }
+
+    /// NV12 converti par le GPU pour un encodeur en 4:2:0 8 bits
+    /// (`render_convert_texture`) : laissé sur le GPU pour un encodeur qui
+    /// l'y prend (comme `OBS_ENCODER_CAP_PASS_TEXTURE`), sinon relu ; RGBA
+    /// relu pour les autres. Une texture partagée indisponible (toutes chez
+    /// l'encodeur) passe par la relecture.
+    fn read_out(engine: &mut obs_video::Engine, t: &obs_video::Texture, yuv: Option<&Yuv>) -> obs_video::Readback {
+        #[cfg(windows)]
+        if let Some(r) = yuv.filter(|y| y.gpu).and_then(|y| engine.read_start_gpu(t, &y.rows)) {
+            return r;
+        }
+        match yuv.and_then(|y| engine.read_start_nv12(t, &y.rows)) {
             Some(r) => r,
-            None => self.engine.read_start(t),
+            None => engine.read_start(t),
         }
     }
 
-    /// Relecture des sorties terminée ? (`wait` : attendre le GPU).
-    pub fn output_read(&self, r: &obs_video::Readback, wait: bool) -> Option<std::sync::Arc<Vec<u8>>> {
+    /// Image d'une sortie prête ? (`wait` : attendre le GPU) : relue, ou
+    /// restée sur le GPU.
+    pub fn output_read(&self, r: &obs_video::Readback, wait: bool) -> Option<crate::outputs::Img> {
+        #[cfg(windows)]
+        if let Some(f) = r.shared() {
+            return Some(crate::outputs::Img::Gpu(crate::outputs::GpuImage(f.clone())));
+        }
+        self.engine.read_finish(r, wait).map(crate::outputs::Img::Cpu)
+    }
+
+    /// Image relue d'une sortie (caméra virtuelle, essais).
+    pub fn output_bytes(&self, r: &obs_video::Readback, wait: bool) -> Option<std::sync::Arc<Vec<u8>>> {
         self.engine.read_finish(r, wait)
+    }
+
+    /// Les encodeurs NVENC ouverts ensuite prennent leurs images sur la
+    /// carte de rendu, sans relecture (DX12 seulement).
+    pub fn share_with_encoders(&mut self) {
+        #[cfg(windows)]
+        obs_platform::encode::set_gpu_device(self.engine.shared_device());
     }
 
     /// `obs_render_main_texture` : la vue principale, canal 0 (le

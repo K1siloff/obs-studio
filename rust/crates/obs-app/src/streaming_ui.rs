@@ -366,7 +366,7 @@ impl App {
                         s.push_tracks(frames, pts);
                     }
                     None => {
-                        let rows = crate::outputs::nv12_rows(s.plan.spec.video.as_ref());
+                        let rows = crate::outputs::nv12_rows(s.plan.spec.video.as_ref(), s.gpu.first() == Some(&true));
                         let rb = v.output_frame(
                             l,
                             s.plan.size,

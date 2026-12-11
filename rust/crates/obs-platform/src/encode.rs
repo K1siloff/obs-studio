@@ -97,6 +97,32 @@ pub fn encoders_available(bin_dir: &Path, names: &[&str]) -> Vec<String> {
     }
 }
 
+/// Interfaces Direct3D 11 des images GPU ([`GpuFrame`]).
+#[cfg(windows)]
+pub use windows::Win32::Graphics::Direct3D11 as d3d11;
+
+/// Image d'une texture NV12 Direct3D 11 partagée avec le rendu, que
+/// l'encodeur copie sur place dans ses propres images (comme
+/// `nvenc_encode_tex` d'OBS) : ni relecture ni envoi par le processeur.
+#[cfg(windows)]
+pub trait GpuFrame {
+    fn texture(&self) -> &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
+    /// Barrière et valeur à attendre (sur le GPU) avant de la lire.
+    fn ready(&self) -> (&windows::Win32::Graphics::Direct3D11::ID3D11Fence, u64);
+    fn size(&self) -> (u32, u32);
+    /// Appelé sous le verrou du périphérique, la copie tout juste mise dans
+    /// `ctx`.
+    fn copied(&self, ctx: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext4);
+}
+
+/// Le périphérique Direct3D 11 de la carte de rendu, dont les textures
+/// partagées ([`GpuFrame`]) viennent : les encodeurs NVENC ouverts ensuite
+/// prennent leurs images sur ce périphérique.
+#[cfg(windows)]
+pub fn set_gpu_device(device: Option<windows::Win32::Graphics::Direct3D11::ID3D11Device>) {
+    imp::set_gpu_device(device);
+}
+
 /// Sortie ouverte : en-tête écrit, encodeurs prêts.
 pub struct Writer {
     #[cfg(windows)]
@@ -129,6 +155,24 @@ impl Writer {
             let _ = (rgba, width, height, pts);
             Ok(())
         }
+    }
+
+    /// L'encodeur vidéo prend des [`GpuFrame`].
+    pub fn gpu_input(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.inner.gpu.is_some()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    /// Encode une image restée sur le GPU (voir [`Writer::gpu_input`]).
+    #[cfg(windows)]
+    pub fn video_gpu(&mut self, frame: &dyn GpuFrame, pts: i64) -> Result<(), String> {
+        self.inner.video_gpu(frame, pts)
     }
 
     /// Ajoute des échantillons à une piste (un plan par canal). `pts` est
@@ -280,6 +324,24 @@ impl Encoder {
             let _ = (track, planes, pts);
             Ok(())
         }
+    }
+
+    /// L'encodeur vidéo prend des [`GpuFrame`].
+    pub fn gpu_input(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.inner.gpu.is_some()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    /// Encode une image restée sur le GPU (voir [`Encoder::gpu_input`]).
+    #[cfg(windows)]
+    pub fn video_gpu(&mut self, frame: &dyn GpuFrame, pts: i64) -> Result<(), String> {
+        self.inner.video_gpu(frame, pts)
     }
 
     /// La prochaine image sera une image clé (`AV_PICTURE_TYPE_I`).
@@ -972,6 +1034,11 @@ mod imp {
         av_opt_find: avutil => fn(Ptr, *const c_char, *const c_char, c_int, c_int) -> Ptr;
         av_hwdevice_ctx_create: avutil => fn(*mut Ptr, c_int, *const c_char, Ptr, c_int) -> c_int;
         av_hwframe_transfer_data: avutil => fn(Ptr, Ptr, c_int) -> c_int;
+        av_hwdevice_ctx_alloc: avutil => fn(c_int) -> Ptr;
+        av_hwdevice_ctx_init: avutil => fn(Ptr) -> c_int;
+        av_hwframe_ctx_alloc: avutil => fn(Ptr) -> Ptr;
+        av_hwframe_ctx_init: avutil => fn(Ptr) -> c_int;
+        av_hwframe_get_buffer: avutil => fn(Ptr, Ptr, c_int) -> c_int;
         av_buffer_ref: avutil => fn(Ptr) -> Ptr;
         av_buffer_unref: avutil => fn(*mut Ptr);
         avcodec_get_hw_config: avcodec => fn(Ptr, c_int) -> Ptr;
@@ -1108,7 +1175,37 @@ mod imp {
         /// Sans conteneur (`Encoder`) : paquets rendus, paramètres des flux.
         collect: Option<Vec<Packet>>,
         pars: Vec<(Ptr, Rational, String)>,
+        /// Entrée sur le GPU (images Direct3D 11 de l'encodeur).
+        pub(super) gpu: Option<Gpu>,
     }
+
+    /// Images Direct3D 11 de l'encodeur (`AVHWFramesContext`) et le
+    /// contexte du périphérique partagé.
+    pub(super) struct Gpu {
+        frames: Ptr,
+        frame: Ptr,
+        ctx: windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext4,
+        mt: windows::Win32::Graphics::Direct3D11::ID3D11Multithread,
+    }
+
+    static GPU_DEVICE: std::sync::Mutex<Option<windows::Win32::Graphics::Direct3D11::ID3D11Device>> =
+        std::sync::Mutex::new(None);
+
+    pub(super) fn set_gpu_device(device: Option<windows::Win32::Graphics::Direct3D11::ID3D11Device>) {
+        *GPU_DEVICE.lock().unwrap_or_else(|e| e.into_inner()) = device;
+    }
+
+    // AVBufferRef, AVHWDeviceContext, AVHWFramesContext (FFmpeg 8).
+    const BUF_DATA: usize = 8;
+    const HWDEV_TYPE: usize = 8;
+    const HWDEV_HWCTX: usize = 16;
+    const HWFR_DEVICE_CTX: usize = 16;
+    const HWFR_POOL_SIZE: usize = 56;
+    const HWFR_FORMAT: usize = 60;
+    const HWFR_SW_FORMAT: usize = 64;
+    const HWFR_WIDTH: usize = 68;
+    const HWFR_HEIGHT: usize = 72;
+    const AV_HWDEVICE_TYPE_D3D11VA: c_int = 7;
 
     /// Paramètres des flux d'un `Encoder` (copies d'`AVCodecParameters`).
     pub(super) struct Streams {
@@ -1178,6 +1275,10 @@ mod imp {
                 if !self.frame.is_null() {
                     (a.av_frame_free)(&mut self.frame);
                 }
+                if let Some(mut g) = self.gpu.take() {
+                    (a.av_frame_free)(&mut g.frame);
+                    (a.av_buffer_unref)(&mut g.frames);
+                }
                 if !self.pkt.is_null() {
                     (a.av_packet_free)(&mut self.pkt);
                 }
@@ -1238,6 +1339,7 @@ mod imp {
                 header: false,
                 collect: None,
                 pars: Vec::new(),
+                gpu: None,
             };
             let a = &me.api;
             let format = spec.format.as_deref().map(cstr).transpose()?;
@@ -1261,7 +1363,8 @@ mod imp {
                 let global = get::<c_int>(ofmt, OFMT_FLAGS) & AVFMT_GLOBALHEADER != 0;
                 me.pkt = (a.av_packet_alloc)();
                 if let Some(v) = &spec.video.as_ref().map(native_nv12) {
-                    let ctx = me.open_video(v, global)?;
+                    let (ctx, gpu) = me.open_video(v, global)?;
+                    me.gpu = gpu;
                     let st = me.add_stream(ctx, "")?;
                     me.video = Some((ctx, st, Rational { num: v.fps.1 as c_int, den: v.fps.0 as c_int }));
                     me.color = (v.color, v.full_range);
@@ -1346,12 +1449,14 @@ mod imp {
                 header: false,
                 collect: Some(Vec::new()),
                 pars: Vec::new(),
+                gpu: None,
             };
             // SAFETY : comme `open`.
             unsafe {
                 me.pkt = (me.api.av_packet_alloc)();
                 if let Some(v) = &spec.video.as_ref().map(native_nv12) {
-                    let ctx = me.open_video(v, global)?;
+                    let (ctx, gpu) = me.open_video(v, global)?;
+                    me.gpu = gpu;
                     let tb = Rational { num: v.fps.1 as c_int, den: v.fps.0 as c_int };
                     let st = me.add_par(ctx, tb, "")?;
                     me.video = Some((ctx, st, tb));
@@ -1471,7 +1576,94 @@ mod imp {
             if codec.is_null() { Err(format!("encodeur « {name} » absent du FFmpeg d'OBS")) } else { Ok(codec) }
         }
 
-        fn open_video(&self, v: &VideoSpec, global: bool) -> Result<Ptr, String> {
+        /// Contexte d'encodage vidéo ; NVENC en NV12 prend ses images sur
+        /// le périphérique partagé s'il y en a un (sinon, ou s'il refuse,
+        /// des images en mémoire comme avant).
+        fn open_video(&self, v: &VideoSpec, global: bool) -> Result<(Ptr, Option<Gpu>), String> {
+            let dev = (v.codec.ends_with("_nvenc")
+                && v.pix_fmt == "nv12"
+                && std::env::var_os("OBS_RS_NO_GPU_INPUT").is_none())
+            .then(|| GPU_DEVICE.lock().unwrap_or_else(|e| e.into_inner()).clone())
+            .flatten();
+            if let Some(dev) = dev {
+                match self.open_video_on(v, global, Some(&dev)) {
+                    Ok(r) => return Ok(r),
+                    Err(e) => log::warn!("{} : entrée GPU refusée ({e}), images relues", v.codec),
+                }
+            }
+            self.open_video_on(v, global, None)
+        }
+
+        /// Images Direct3D 11 NV12 de `v` sur `dev` (`AVHWFramesContext`).
+        ///
+        /// # Safety
+        /// Positions des champs de FFmpeg 8, vérifiées en chemin.
+        unsafe fn hw_frames(
+            &self,
+            v: &VideoSpec,
+            dev: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
+        ) -> Result<Gpu, String> {
+            use windows::core::Interface;
+            let a = &self.api;
+            // SAFETY : objets alloués par FFmpeg ; le périphérique confié
+            // (référence ajoutée) est libéré par FFmpeg avec son contexte.
+            unsafe {
+                let d3d11 = (a.av_get_pix_fmt)(c"d3d11".as_ptr());
+                let mut dref = (a.av_hwdevice_ctx_alloc)(AV_HWDEVICE_TYPE_D3D11VA);
+                if dref.is_null() || d3d11 < 0 {
+                    return Err("périphérique D3D11 de FFmpeg".into());
+                }
+                let dctx = get::<Ptr>(dref, BUF_DATA);
+                if get::<c_int>(dctx, HWDEV_TYPE) != AV_HWDEVICE_TYPE_D3D11VA {
+                    (a.av_buffer_unref)(&mut dref);
+                    return Err("disposition d'AVHWDeviceContext inattendue".into());
+                }
+                // AVD3D11VADeviceContext::device
+                set::<Ptr>(get::<Ptr>(dctx, HWDEV_HWCTX), 0, dev.clone().into_raw());
+                let r = (a.av_hwdevice_ctx_init)(dref);
+                if r < 0 {
+                    (a.av_buffer_unref)(&mut dref);
+                    return Err(a.err("périphérique D3D11", r));
+                }
+                let mut frames = (a.av_hwframe_ctx_alloc)(dref);
+                (a.av_buffer_unref)(&mut dref);
+                if frames.is_null() {
+                    return Err("images D3D11".into());
+                }
+                let fctx = get::<Ptr>(frames, BUF_DATA);
+                if get::<Ptr>(fctx, HWFR_DEVICE_CTX) != dctx {
+                    (a.av_buffer_unref)(&mut frames);
+                    return Err("disposition d'AVHWFramesContext inattendue".into());
+                }
+                set::<c_int>(fctx, HWFR_POOL_SIZE, 0);
+                set::<c_int>(fctx, HWFR_FORMAT, d3d11);
+                set::<c_int>(fctx, HWFR_SW_FORMAT, AV_PIX_FMT_NV12);
+                set::<c_int>(fctx, HWFR_WIDTH, v.width as c_int);
+                set::<c_int>(fctx, HWFR_HEIGHT, v.height as c_int);
+                let r = (a.av_hwframe_ctx_init)(frames);
+                let frame = if r < 0 { std::ptr::null_mut() } else { (a.av_frame_alloc)() };
+                let ctx = dev.GetImmediateContext().ok().and_then(|c| c.cast().ok());
+                let mt = dev.cast().ok();
+                match (frame.is_null(), ctx, mt) {
+                    (false, Some(ctx), Some(mt)) => Ok(Gpu { frames, frame, ctx, mt }),
+                    _ => {
+                        let mut frame = frame;
+                        if !frame.is_null() {
+                            (a.av_frame_free)(&mut frame);
+                        }
+                        (a.av_buffer_unref)(&mut frames);
+                        Err(if r < 0 { a.err("images D3D11", r) } else { "contexte D3D11".into() })
+                    }
+                }
+            }
+        }
+
+        fn open_video_on(
+            &self,
+            v: &VideoSpec,
+            global: bool,
+            dev: Option<&windows::Win32::Graphics::Direct3D11::ID3D11Device>,
+        ) -> Result<(Ptr, Option<Gpu>), String> {
             let a = &self.api;
             let codec = self.find(&v.codec)?;
             // SAFETY : encodeur trouvé.
@@ -1479,10 +1671,29 @@ mod imp {
             if ctx.is_null() {
                 return Err("contexte d'encodage".into());
             }
+            // SAFETY : contexte tout juste alloué.
+            let gpu = match dev.map(|d| unsafe { self.hw_frames(v, d) }).transpose() {
+                Ok(g) => g,
+                Err(e) => {
+                    // SAFETY : contexte alloué ci-dessus.
+                    unsafe { (a.avcodec_free_context)(&mut ctx) };
+                    return Err(e);
+                }
+            };
+            let free_gpu = |g: Option<Gpu>| {
+                if let Some(mut g) = g {
+                    // SAFETY : objets de `hw_frames`, libérés une fois.
+                    unsafe {
+                        (a.av_frame_free)(&mut g.frame);
+                        (a.av_buffer_unref)(&mut g.frames);
+                    }
+                }
+            };
             let (prim, trc, matrix) = color_names(v.color);
+            let pix = if gpu.is_some() { "d3d11".to_owned() } else { v.pix_fmt.clone() };
             let mut base = vec![
                 ("video_size", format!("{}x{}", v.width, v.height)),
-                ("pixel_format", v.pix_fmt.clone()),
+                ("pixel_format", pix),
                 ("time_base", format!("{}/{}", v.fps.1, v.fps.0)),
                 ("color_primaries", prim.to_owned()),
                 ("color_trc", trc.to_owned()),
@@ -1498,15 +1709,25 @@ mod imp {
                 }
                 // `framerate` n'existe que pour certains encodeurs : facultatif.
                 let _ = a.opt(ctx, "framerate", &format!("{}/{}", v.fps.0, v.fps.1));
+                if let Some(g) = &gpu {
+                    // `hw_frames_ctx`, juste avant `hw_device_ctx` ; la
+                    // référence est libérée avec le contexte.
+                    // SAFETY : contexte alloué, position vérifiée.
+                    unsafe {
+                        let off = hw_device_offset(a, ctx).ok_or("disposition d'AVCodecContext inattendue")?;
+                        set::<Ptr>(ctx, off - 8, (a.av_buffer_ref)(g.frames));
+                    }
+                }
                 // SAFETY : contexte alloué pour cet encodeur.
                 unsafe { self.open_codec(ctx, codec, &v.options) }
             })();
             if let Err(e) = res {
                 // SAFETY : contexte alloué ci-dessus.
                 unsafe { (a.avcodec_free_context)(&mut ctx) };
+                free_gpu(gpu);
                 return Err(e);
             }
-            Ok(ctx)
+            Ok((ctx, gpu))
         }
 
         fn open_audio(&self, t: &AudioSpec, global: bool) -> Result<Track, String> {
@@ -1797,7 +2018,66 @@ mod imp {
                 }
                 set::<i64>(frame, FR_PTS, pts);
                 set::<c_int>(frame, FR_PICT_TYPE, if std::mem::take(&mut self.force_key) { 1 } else { 0 });
+                if let Some(g) = &self.gpu {
+                    // Image en mémoire pour un encodeur à entrée GPU :
+                    // envoyée dans une de ses images Direct3D 11.
+                    let hw = g.frame;
+                    let r = (a.av_hwframe_get_buffer)(g.frames, hw, 0);
+                    if r < 0 {
+                        return Err(a.err("image D3D11", r));
+                    }
+                    let r = (a.av_hwframe_transfer_data)(hw, frame, 0);
+                    if r < 0 {
+                        (a.av_frame_unref)(hw);
+                        return Err(a.err("envoi de l'image", r));
+                    }
+                    set::<i64>(hw, FR_PTS, pts);
+                    set::<c_int>(hw, FR_PICT_TYPE, get::<c_int>(frame, FR_PICT_TYPE));
+                    let r = self.drain(ctx, stream, tb, hw);
+                    (self.api.av_frame_unref)(hw);
+                    return r;
+                }
                 self.drain(ctx, stream, tb, frame)
+            }
+        }
+
+        /// Une image restée sur le GPU : copiée (sur le GPU, après sa
+        /// barrière) dans une image Direct3D 11 de l'encodeur.
+        pub(super) fn video_gpu(&mut self, f: &dyn super::GpuFrame, pts: i64) -> Result<(), String> {
+            use windows::Win32::Graphics::Direct3D11::ID3D11Resource;
+            use windows::core::Interface;
+            let Some((ctx, stream, tb)) = self.video else { return Ok(()) };
+            let Some(g) = &self.gpu else { return Err("encodeur sans entrée GPU".into()) };
+            if f.size() != self.out_size {
+                return Err("taille de l'image GPU".into());
+            }
+            let a = &self.api;
+            let hw = g.frame;
+            // SAFETY : image allouée par le pool de FFmpeg : `data[0]` est
+            // sa texture, `data[1]` sa tranche ; copie faite sous le verrou
+            // du périphérique, qui est celui de la texture partagée.
+            unsafe {
+                let r = (a.av_hwframe_get_buffer)(g.frames, hw, 0);
+                if r < 0 {
+                    return Err(a.err("image D3D11", r));
+                }
+                let data = get::<[Ptr; 8]>(hw, FR_DATA);
+                let Some(dst) = ID3D11Resource::from_raw_borrowed(&data[0]) else {
+                    (a.av_frame_unref)(hw);
+                    return Err("image D3D11 vide".into());
+                };
+                let (fence, value) = f.ready();
+                g.mt.Enter();
+                let _ = g.ctx.Wait(fence, value);
+                g.ctx.CopySubresourceRegion(dst, data[1] as usize as u32, 0, 0, 0, f.texture(), 0, None);
+                f.copied(&g.ctx);
+                g.ctx.Flush();
+                g.mt.Leave();
+                set::<i64>(hw, FR_PTS, pts);
+                set::<c_int>(hw, FR_PICT_TYPE, if std::mem::take(&mut self.force_key) { 1 } else { 0 });
+                let r = self.drain(ctx, stream, tb, hw);
+                (self.api.av_frame_unref)(hw);
+                r
             }
         }
 
