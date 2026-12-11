@@ -811,6 +811,39 @@ pub(crate) fn save(
     catalog: &Catalog,
 ) -> Result<(), String> {
     if w.kind == Kind::Streaming {
+        save_service(w, auth, profile_dir, c, catalog)?;
+        c.set_int("SimpleOutput", "VBitrate", i64::from(w.ideal_bitrate));
+        c.set_string("SimpleOutput", "StreamEncoder", w.streaming_encoder.id());
+        c.remove_value("SimpleOutput", "UseAdvanced");
+        c.set_bool("Stream1", "EnableMultitrackVideo", false);
+        c.remove_value("Stream1", "MultitrackVideoTargetBitrate");
+    }
+    if w.recording_encoder != Enc::Stream {
+        c.set_string("SimpleOutput", "RecEncoder", w.recording_encoder.id());
+    }
+    let quality = if w.recording_quality == Quality::High { "Small" } else { "Stream" };
+    c.set_string("Output", "Mode", "Simple");
+    c.set_string("SimpleOutput", "RecQuality", quality);
+    c.set_int("Video", "BaseCX", i64::from(w.base.0));
+    c.set_int("Video", "BaseCY", i64::from(w.base.1));
+    c.set_int("Video", "OutputCX", i64::from(w.ideal_res.0));
+    c.set_int("Video", "OutputCY", i64::from(w.ideal_res.1));
+    if w.fps_type != FpsType::UseCurrent {
+        c.set_uint("Video", "FPSType", 0);
+        c.set_string("Video", "FPSCommon", &w.ideal_fps.0.to_string());
+    }
+    c.save_safe("tmp", None).map_err(|e| format!("basic.ini non écrit : {e:?}"))
+}
+
+/// `SaveStreamSettings` : le service, son serveur et sa clé.
+fn save_service(
+    w: &Wiz,
+    auth: Option<&str>,
+    profile_dir: &Path,
+    c: &mut Config,
+    catalog: &Catalog,
+) -> Result<(), String> {
+    {
         let mut s = Data::new();
         if !w.custom_server {
             s.set_string("service", &w.service_name);
@@ -849,27 +882,8 @@ pub(crate) fn save(
                 c.remove_value("Auth", "Type");
             }
         }
-        c.set_int("SimpleOutput", "VBitrate", i64::from(w.ideal_bitrate));
-        c.set_string("SimpleOutput", "StreamEncoder", w.streaming_encoder.id());
-        c.remove_value("SimpleOutput", "UseAdvanced");
-        c.set_bool("Stream1", "EnableMultitrackVideo", false);
-        c.remove_value("Stream1", "MultitrackVideoTargetBitrate");
     }
-    if w.recording_encoder != Enc::Stream {
-        c.set_string("SimpleOutput", "RecEncoder", w.recording_encoder.id());
-    }
-    let quality = if w.recording_quality == Quality::High { "Small" } else { "Stream" };
-    c.set_string("Output", "Mode", "Simple");
-    c.set_string("SimpleOutput", "RecQuality", quality);
-    c.set_int("Video", "BaseCX", i64::from(w.base.0));
-    c.set_int("Video", "BaseCY", i64::from(w.base.1));
-    c.set_int("Video", "OutputCX", i64::from(w.ideal_res.0));
-    c.set_int("Video", "OutputCY", i64::from(w.ideal_res.1));
-    if w.fps_type != FpsType::UseCurrent {
-        c.set_uint("Video", "FPSType", 0);
-        c.set_string("Video", "FPSCommon", &w.ideal_fps.0.to_string());
-    }
-    c.save_safe("tmp", None).map_err(|e| format!("basic.ini non écrit : {e:?}"))
+    Ok(())
 }
 
 /// Page en cours (`StartPage`… `TestPage`).
@@ -893,7 +907,7 @@ pub(crate) struct StreamPage {
     pub server: String,
     pub custom_server: String,
     pub key: String,
-    show_key: bool,
+    pub show_key: bool,
     pub bitrate: i32,
     /// `preferHardware` : absente sans encodeur matériel.
     pub prefer_hardware: Option<bool>,
@@ -1326,6 +1340,112 @@ impl Wizard {
     }
 }
 
+/// Où en sont les essais, pour l'accueil.
+pub(crate) enum Status {
+    Idle,
+    Running { label: String, sub: String, progress: i32 },
+    Failed(String),
+    Done(Vec<(String, String)>),
+}
+
+/// Les mêmes essais, menés depuis le parcours de première ouverture.
+impl Wizard {
+    /// Service, serveur et clé choisis, pour voir s'ils ont changé.
+    pub(crate) fn stream_choice(&self) -> (bool, String, String, String) {
+        let s = &self.st;
+        let server = if s.custom { s.custom_server.trim().to_owned() } else { s.server.clone() };
+        (s.custom, s.service.clone(), server, s.key.clone())
+    }
+
+    /// Choix du service : un nom de la liste, ou une adresse à donner.
+    pub(crate) fn pick_service(&mut self, name: Option<&str>) {
+        match name {
+            Some(n) => self.st.select(false, n),
+            None => self.st.select(true, ""),
+        }
+    }
+
+    pub(crate) fn services(&mut self) -> Vec<String> {
+        self.st.catalog.names(true)
+    }
+
+    /// Page où la plateforme donne la clé.
+    pub(crate) fn key_link(&self) -> Option<String> {
+        if self.st.custom { None } else { self.st.catalog.link(&self.st.service, "stream_key_link") }
+    }
+
+    /// De quoi diffuser : une clé (ou un compte), et une adresse.
+    pub(crate) fn stream_ready(&self) -> bool {
+        let s = &self.st;
+        if s.custom { !s.custom_server.trim().is_empty() } else { !s.key.trim().is_empty() || s.auth.is_some() }
+    }
+
+    pub(crate) fn optimize(&mut self) {
+        self.validate_video();
+        if self.w.kind == Kind::Streaming {
+            self.st.bandwidth &= self.stream_ready();
+            self.validate_stream();
+        }
+        self.page = Page::Test;
+        self.start_tests();
+    }
+
+    /// Arrête les essais en cours.
+    pub(crate) fn stop(&mut self) {
+        self.test = None;
+    }
+
+    pub(crate) fn status(&self) -> Status {
+        let Some(t) = &self.test else { return Status::Idle };
+        if let Some(e) = &t.error {
+            Status::Failed(e.clone())
+        } else if let Some(rows) = &t.rows {
+            Status::Done(rows.clone())
+        } else {
+            Status::Running { label: t.label.clone(), sub: t.sub.clone(), progress: t.progress }
+        }
+    }
+
+    pub(crate) fn tick(&mut self) -> bool {
+        self.poll()
+    }
+}
+
+impl App {
+    /// Enregistre seulement le service, son serveur et sa clé.
+    pub(crate) fn save_stream_choice(&mut self) -> Result<(), String> {
+        let ini = self.profile_ini().ok_or("aucun profil chargé")?;
+        let Some(wz) = self.autoconfig.as_mut() else { return Ok(()) };
+        wz.st.key = wz.st.key.trim().to_owned();
+        wz.validate_stream();
+        let catalog = wz.env.catalog();
+        let mut c = Config::open(&ini, OpenType::Always).map_err(|e| format!("basic.ini illisible : {e:?}"))?;
+        let dir = ini.parent().unwrap_or(Path::new("."));
+        save_service(&wz.w, wz.st.auth.as_deref(), dir, &mut c, &catalog)?;
+        c.save_safe("tmp", None).map_err(|e| format!("basic.ini non écrit : {e:?}"))?;
+        self.settings = None;
+        Ok(())
+    }
+
+    /// « Appliquer les paramètres » : le profil est écrit puis relu
+    /// (`ResetVideo`, `ResetOutputs`).
+    pub(crate) fn apply_autoconfig(&mut self) -> Result<(), String> {
+        let ini = self.profile_ini().ok_or("aucun profil chargé")?;
+        let Some(wz) = self.autoconfig.as_ref() else { return Ok(()) };
+        let profile_dir = ini.parent().unwrap_or(Path::new(".")).to_owned();
+        let catalog = wz.env.catalog();
+        let mut c = Config::open(&ini, OpenType::Always).map_err(|e| format!("basic.ini illisible : {e:?}"))?;
+        save(&wz.w, wz.st.auth.as_deref(), &profile_dir, &mut c, &catalog)?;
+        log::info!("Auto-config wizard settings applied");
+        if let (Some(dir), Some(p)) = (self.dir.clone(), self.profile_dir.clone()) {
+            self.profile = crate::model::profile(&dir, &p);
+        }
+        self.settings = None;
+        self.refresh();
+        Ok(())
+    }
+}
+
 fn radio(ui: &mut egui::Ui, on: bool, text: &str) -> bool {
     ui.radio(on, text).clicked()
 }
@@ -1411,6 +1531,10 @@ impl App {
     }
 
     pub(crate) fn autoconfig_window(&mut self, ctx: &egui::Context) {
+        // L'accueil montre les mêmes essais dans ses pages.
+        if self.accueil.is_some() {
+            return;
+        }
         let Some(wz) = self.autoconfig.as_mut() else { return };
         if wz.poll() {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -1556,26 +1680,13 @@ impl App {
             wz.go_next();
         }
         if apply {
-            let Some(ini) = ini else { return };
-            let profile_dir = ini.parent().unwrap_or(Path::new(".")).to_owned();
-            let w = wz.w.clone();
-            let auth = wz.st.auth.clone();
-            let catalog = wz.env.catalog();
-            let r = Config::open(&ini, OpenType::Always)
-                .map_err(|e| format!("basic.ini illisible : {e:?}"))
-                .and_then(|mut c| save(&w, auth.as_deref(), &profile_dir, &mut c, &catalog));
-            match r {
-                Ok(()) => {
-                    log::info!("Auto-config wizard settings applied");
-                    self.autoconfig = None;
-                    // `ResetVideo`, `ResetOutputs` : le profil est relu.
-                    if let (Some(dir), Some(p)) = (self.dir.clone(), self.profile_dir.clone()) {
-                        self.profile = crate::model::profile(&dir, &p);
+            match self.apply_autoconfig() {
+                Ok(()) => self.autoconfig = None,
+                Err(e) => {
+                    if let Some(wz) = self.autoconfig.as_mut() {
+                        wz.error = Some(e);
                     }
-                    self.settings = None;
-                    self.refresh();
                 }
-                Err(e) => wz.error = Some(e),
             }
         } else if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !wz.ask_warning {
             self.autoconfig = None;

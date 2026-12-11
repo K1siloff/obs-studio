@@ -358,6 +358,9 @@ impl Layout {
     }
 }
 
+/// Hauteur de la barre de titre d'un bloc.
+pub(crate) const TITLE_HEIGHT: f32 = 26.0;
+
 /// Style des onglets : barre sombre des blocs, onglet actif clair, liseré
 /// turquoise comme la navigation.
 pub fn dock_style(ui: &egui::Ui) -> Style {
@@ -374,7 +377,7 @@ pub fn dock_style(ui: &egui::Ui) -> Style {
     s.separator.color_hovered = PARAGRAPH();
     s.separator.color_dragged = ACCENT();
     s.tab_bar.bg_fill = TITLE_BAR();
-    s.tab_bar.height = 26.0;
+    s.tab_bar.height = TITLE_HEIGHT;
     s.tab_bar.hline_color = BORDER();
     s.tab_bar.corner_radius = top;
     s.tab_bar.fill_tab_bar = false;
@@ -636,6 +639,9 @@ impl App {
     /// Le contenu d'un bloc, docké ou détaché.
     pub(crate) fn dock_ui(&mut self, ui: &mut egui::Ui, dock: Dock) {
         let margin = if matches!(dock, Dock::Preview | Dock::Browser(_)) { Margin::ZERO } else { Margin::same(4) };
+        if ui.ctx().viewport_id() == egui::ViewportId::ROOT {
+            self.dock_rects.insert(dock, ui.max_rect());
+        }
         egui::Frame::new().fill(SECTION()).inner_margin(margin).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             match dock {

@@ -8541,7 +8541,7 @@ fn chat_vide_avec_formulaire() {
     }
 }
 
-/// Page « Compte » : adresse du site, Se connecter, code à entrer sur le
+/// Page « Compte » : adresse du site, « Avec un code », code à entrer sur le
 /// site, puis le compte et ses chaînes liées (site d'essai local).
 #[test]
 fn compte_du_site_dans_l_interface() {
@@ -8554,7 +8554,7 @@ fn compte_du_site_dans_l_interface() {
     h.run_steps(1);
     h.get_by_label("Adresse du site").type_text(&site.url);
     h.run_steps(1);
-    h.get_by_label_contains("Se connecter").click();
+    h.get_by_label_contains("Avec un code").click();
     let start = std::time::Instant::now();
     while h.query_by_label("WDJB-MJHT").is_none() {
         assert!(start.elapsed().as_secs() < 10, "code jamais affiché");
@@ -11365,4 +11365,212 @@ fn filtre_freeze_reel() {
     for label in ["Durée maximale", "Intervalle de rafraîchissement", "Masque", "Activation"] {
         assert!(h.query_all_by_label_contains(label).next().is_some(), "{label}");
     }
+}
+
+/// Première ouverture sur un ordinateur neuf : toutes les pages, une vraie
+/// connexion à un site d'essai, les scènes, les réglages, puis la visite.
+/// `OBS_RS_TEST_SHOT` : dossier des captures.
+#[test]
+fn accueil_de_la_premiere_ouverture() {
+    use crate::account::State;
+    use crate::accueil::Step;
+    if crate::outputs::bin_dir().is_none() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("obs-rs-accueil-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let pc = crate::first_run::Machine { screen: (1920, 1080), desktop_audio: false, input_audio: false };
+    assert!(crate::first_run::prepare(&dir, || pc).unwrap());
+    let mut h = harness_dt(&dir, 0.05);
+    let ms = std::time::Duration::from_millis;
+    let shot = |h: &mut Harness<'static, App>, name: &str| {
+        if let Some(d) = std::env::var_os("OBS_RS_TEST_SHOT") {
+            std::thread::sleep(ms(400));
+            h.run_steps(3);
+            let p = std::path::Path::new(&d).join(format!("{name}.png"));
+            h.render().expect("rendu wgpu").save(p).unwrap();
+        }
+    };
+    let click = |h: &mut Harness<'static, App>, label: &str| {
+        h.get_by_label(label).click();
+        h.run_steps(3);
+    };
+    let step = |h: &Harness<'static, App>| h.state().accueil.as_ref().map(|a| a.step);
+    h.state_mut().autoconfig_durations = (ms(300), ms(300), ms(300));
+    let settings = h.state().alerts_ui.settings.clone();
+    h.state_mut().alerts_ui.server = Some(crate::overlay::Server::start(0, settings).unwrap());
+    h.state_mut().open_accueil(None);
+    h.run_steps(3);
+    // Rien du logiciel derrière : ni menus ni blocs.
+    assert!(h.query_by_label("Que voulez-vous faire ?").is_some());
+    assert!(h.query_by_label("Outils").is_none());
+    shot(&mut h, "1-bienvenue");
+    click(&mut h, "Enregistrer des vidéos");
+    assert!(h.query_by_label("Plateforme").is_none(), "pas de diffusion : pas de plateforme");
+    click(&mut h, "Diffuser en direct");
+    click(&mut h, "Continuer");
+    assert_eq!(step(&h), Some(Step::Account));
+
+    // Connexion : sans adresse du site, les boutons ne font rien.
+    click(&mut h, "Continuer avec Twitch");
+    assert_eq!(h.state().account.state, State::SignedOut);
+    let site = crate::account::tests::FakeSite::start();
+    h.state_mut().account.site_edit = site.url.clone();
+    h.run_steps(2);
+    shot(&mut h, "2-connexion");
+    click(&mut h, "Continuer avec Twitch");
+    let start = std::time::Instant::now();
+    let url = loop {
+        assert!(start.elapsed() < ms(10_000), "{:?}", h.state().account.state);
+        h.run_steps(2);
+        if let State::Browser { url } = &h.state().account.state {
+            break url.clone();
+        }
+        std::thread::sleep(ms(20));
+    };
+    h.run_steps(2);
+    shot(&mut h, "2-connexion-attente");
+    crate::account::tests::browser(&url, |state, want| format!("code=bon-{want}&state={state}"));
+    while h.state().account.profile().is_none() {
+        assert!(start.elapsed() < ms(20_000), "{:?}", h.state().account.state);
+        h.run_steps(2);
+        std::thread::sleep(ms(20));
+    }
+    h.run_steps(2);
+    assert!(h.query_by_label("Kisiloff").is_some());
+    shot(&mut h, "2-connexion-faite");
+    click(&mut h, "Continuer");
+    assert_eq!(step(&h), Some(Step::Stream));
+
+    // Plateforme : Kick demande une adresse, Twitch seulement une clé.
+    click(&mut h, "Kick");
+    assert!(h.query_by_role_and_label(egui::Role::TextInput, "Adresse du serveur").is_some());
+    click(&mut h, "Continuer");
+    assert_eq!(step(&h), Some(Step::Stream), "rien n'est rempli");
+    click(&mut h, "Twitch");
+    assert!(h.query_by_role_and_label(egui::Role::TextInput, "Adresse du serveur").is_none());
+    h.get_by_role_and_label(egui::Role::PasswordInput, "Clé de stream").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::Role::PasswordInput, "Clé de stream").type_text(" cle-essai ");
+    h.run_steps(2);
+    shot(&mut h, "3-plateforme");
+    click(&mut h, "Continuer");
+    assert_eq!(step(&h), Some(Step::Devices));
+    let prof = h.state().profile_ini().unwrap().parent().unwrap().to_owned();
+    let s = obs_data::Data::from_json_file(prof.join("service.json")).unwrap();
+    assert_eq!(s.get_string("type"), "rtmp_common");
+    let set = s.get_obj("settings").unwrap();
+    assert_eq!((set.get_string("service"), set.get_string("key")), ("Twitch", "cle-essai"));
+
+    // Micro et caméra (périphériques d'essai : rien ne s'ouvre).
+    let start = std::time::Instant::now();
+    while h.query_by_role_and_label(egui::Role::ComboBox, "Micro").is_none() {
+        assert!(start.elapsed() < ms(10_000));
+        h.run_steps(2);
+        std::thread::sleep(ms(20));
+    }
+    for (list, value) in [("Micro", "Micro d'essai"), ("Caméra", "Caméra d'essai")] {
+        h.get_by_role_and_label(egui::Role::ComboBox, list).click();
+        h.run_steps(3);
+        click(&mut h, value);
+    }
+    {
+        let l = h.state().loaded.as_ref().unwrap();
+        let mic = l.globals.iter().find(|(k, _)| k == "AuxAudioDevice1").expect("micro");
+        assert_eq!(mic.1.settings.get_string("device_id"), "essai-micro");
+        let cam = l.sources.iter().find(|s| s.id == "dshow_input").expect("caméra");
+        assert_eq!(cam.settings.get_string("video_device_id"), "Caméra d'essai:essai");
+    }
+    shot(&mut h, "4-micro-camera");
+    click(&mut h, "Continuer");
+    assert_eq!(step(&h), Some(Step::Scenes));
+
+    // Scènes : « Sobre » est proposé.
+    shot(&mut h, "5-scenes");
+    click(&mut h, "Continuer");
+    assert_eq!(step(&h), Some(Step::Optimize));
+    {
+        let l = h.state().loaded.as_ref().unwrap();
+        assert_eq!(l.order, ["Démarrage (Sobre)", "En direct (Sobre)", "Pause (Sobre)", "Fin (Sobre)"]);
+        assert_eq!(h.state().scene, "En direct (Sobre)");
+        let (_, live) = l.scenes.iter().find(|(s, _)| s.name == "En direct (Sobre)").unwrap();
+        let names: Vec<&str> = live.items.iter().take(3).map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["Jeu", "Caméra", "Habillage (Sobre)"]);
+        let cam = &live.items[1];
+        let canvas = live.canvas(l.base);
+        let pos = obs_scene::item::pos_to_absolute(cam.pos, canvas, true);
+        assert_eq!((pos.x, pos.y), (40.0, 690.0));
+        let b = cam.absolute_bounds(canvas);
+        assert_eq!((b.x.round(), b.y.round()), (560.0, 315.0));
+        assert!(cam.crop_to_bounds);
+    }
+
+    // Optimisation : sans l'essai de connexion (rien ne part vers Twitch).
+    h.state_mut().autoconfig.as_mut().unwrap().st.bandwidth = false;
+    h.run_steps(2);
+    shot(&mut h, "6-optimisation");
+    click(&mut h, "Lancer l'analyse");
+    let start = std::time::Instant::now();
+    while h.query_by_label("Appliquer et continuer").is_none() {
+        assert!(start.elapsed() < ms(60_000), "essais trop longs");
+        assert!(h.query_by_label("Recommencer").is_none(), "essais ratés");
+        h.run_steps(2);
+        std::thread::sleep(ms(40));
+    }
+    shot(&mut h, "6-optimisation-faite");
+    click(&mut h, "Appliquer et continuer");
+    assert_eq!(step(&h), Some(Step::Done));
+    let c = obs_config::Config::open(prof.join("basic.ini"), obs_config::OpenType::Existing).unwrap();
+    assert_eq!(c.get_string("Output", "Mode"), Some("Simple"));
+    assert!(c.get_int("SimpleOutput", "VBitrate") > 0);
+
+    // Le bilan, un retour sur une page, puis le logiciel et sa visite.
+    shot(&mut h, "7-pret");
+    click(&mut h, "Revenir à « Plateforme »");
+    assert_eq!(step(&h), Some(Step::Stream));
+    click(&mut h, "C'est prêt");
+    assert_eq!(step(&h), Some(Step::Done));
+    click(&mut h, "Ouvrir le logiciel");
+    h.run_steps(6);
+    assert!(h.state().accueil.is_none() && h.state().autoconfig.is_none());
+    assert!(h.query_by_label("Outils").is_some());
+    for (i, title) in ["Votre image", "Vos scènes", "Vos sources", "Votre son"].into_iter().enumerate() {
+        assert!(h.query_by_label(title).is_some(), "{title}");
+        shot(&mut h, &format!("8-visite-{i}"));
+        click(&mut h, "Suivant");
+    }
+    click(&mut h, "Terminer");
+    assert!(h.state().tour.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// L'accueil sur un ordinateur où OBS a déjà des scènes : elles restent, et
+/// « Passer l'accueil » ne change rien.
+#[test]
+fn accueil_avec_des_scenes_d_obs() {
+    let dir = autoconfig_fixture();
+    let mut h = harness_dt(&dir, 0.05);
+    let file = dir.join("basic/scenes/Essai.json");
+    let before = h.state().loaded.as_ref().unwrap().order.clone();
+    h.state_mut().open_accueil(None);
+    h.run_steps(3);
+    assert!(h.query_by_label("Vos scènes d'OBS sont déjà là").is_some());
+    h.get_by_label("Enregistrer des vidéos").click();
+    h.run_steps(3);
+    for _ in 0..2 {
+        h.get_by_label("Continuer").click();
+        h.run_steps(3);
+    }
+    assert!(h.query_by_label("Garder mes scènes").is_some());
+    h.get_by_label("Continuer").click();
+    h.run_steps(3);
+    assert_eq!(h.state().loaded.as_ref().unwrap().order, before);
+    h.get_by_label("Passer l'accueil").click();
+    h.run_steps(6);
+    assert!(h.state().accueil.is_none());
+    h.get_by_label("Passer la visite").click();
+    h.run_steps(3);
+    assert!(h.state().tour.is_none());
+    assert!(!dir.join("basic/profiles/Essai/service.json").exists());
+    assert!(file.exists());
 }

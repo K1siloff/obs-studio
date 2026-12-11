@@ -3,10 +3,12 @@
 //! et TikTok liés. Le contrat attendu du site est décrit dans
 //! `rust/docs/compte-site.md`.
 //!
-//! Connexion par code d'appareil (OAuth 2, RFC 8628) : le logiciel montre
-//! un code, la personne l'entre sur la page du site où elle est connectée,
-//! le logiciel reçoit ses jetons. Rien n'est demandé dans le logiciel (ni
-//! mot de passe ni clé). Les jetons sont rangés dans
+//! Connexion par le navigateur (OAuth 2 avec PKCE, RFC 7636 et 8252) : le
+//! logiciel ouvre la page du site, la personne s'y connecte, le site la
+//! renvoie vers le logiciel, qui écoute sur cette machine le temps de la
+//! connexion. Sans navigateur ici (autre appareil), un code suffit
+//! (RFC 8628). Rien n'est demandé dans le logiciel (ni mot de passe ni
+//! clé). Les jetons sont rangés dans
 //! `%APPDATA%\obs-rs-studio\compte.json`, chiffrés pour la session Windows
 //! (DPAPI) ; l'adresse du site y est en clair.
 
@@ -25,6 +27,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const CLIENT_ID: &str = "obs-rs-studio";
 /// Droits demandés au site.
 pub const SCOPE: &str = "profile platforms chat events stream";
+/// Adresse du site, donnée à la compilation (`OBS_RS_SITE`) ; sans elle, la
+/// personne la saisit.
+pub const DEFAULT_SITE: &str = match option_env!("OBS_RS_SITE") {
+    Some(s) => s,
+    None => "",
+};
+/// Temps laissé pour se connecter dans le navigateur.
+const BROWSER_WAIT: Duration = Duration::from_secs(600);
 
 /// Ce que `compte.json` garde.
 #[derive(Default, Serialize, Deserialize)]
@@ -71,6 +81,10 @@ pub enum State {
     SignedOut,
     /// Demande du code au site.
     Starting,
+    /// Page du site ouverte dans le navigateur.
+    Browser {
+        url: String,
+    },
     /// Code à entrer sur la page du site.
     Code {
         user_code: String,
@@ -85,6 +99,7 @@ pub enum State {
 }
 
 enum Msg {
+    Browser(String),
     Code {
         user_code: String,
         uri: String,
@@ -107,6 +122,8 @@ pub struct Account {
     tokens: Option<Tokens>,
     rx: Option<Receiver<Msg>>,
     cancel: Arc<AtomicBool>,
+    /// Connexion par le navigateur : la fenêtre revient devant à la fin.
+    from_browser: bool,
     /// `compte.json` ; `None` : rien n'est écrit (essais, captures).
     path: Option<PathBuf>,
 }
@@ -365,6 +382,161 @@ impl Api {
     }
 }
 
+/// Octets au hasard, en base64 pour une adresse.
+fn secret() -> Option<String> {
+    let mut b = [0u8; 32];
+    getrandom::fill(&mut b).ok()?;
+    Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b))
+}
+
+/// `code_challenge` d'un `code_verifier` (PKCE, méthode `S256`).
+fn challenge(verifier: &str) -> String {
+    use sha2::Digest as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(verifier.as_bytes()))
+}
+
+/// Valeur d'un paramètre de la page de retour.
+fn param(query: &str, key: &str) -> Option<String> {
+    let v = query.split('&').find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == key))?.1;
+    let b = v.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' => {
+                let hex = v.get(i + 1..i + 3)?;
+                out.push(u8::from_str_radix(hex, 16).ok()?);
+                i += 2;
+            }
+            b'+' => out.push(b' '),
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Page montrée dans le navigateur à la fin.
+fn browser_page(title: &str, text: &str) -> String {
+    format!(
+        "<!DOCTYPE html><html lang=\"fr\"><head><meta charset=\"utf-8\"><title>OBS Studio</title><style>\
+         body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#1b1d23;color:#fefefe;\
+         font:16px/1.5 'Segoe UI',system-ui,sans-serif}}main{{max-width:420px;padding:32px;text-align:center}}\
+         h1{{font-size:24px;font-weight:600;margin:0 0 8px}}p{{margin:0;color:#b9bdc9}}</style></head>\
+         <body><main><h1>{title}</h1><p>{text}</p></main></body></html>"
+    )
+}
+
+/// Connexion dans le navigateur (code d'autorisation et PKCE), jusqu'au
+/// profil. Le logiciel n'écoute que sur cette machine, le temps de la
+/// connexion, et n'accepte que la réponse à sa propre demande (`state`).
+fn browser_flow(site: &str, provider: Option<&str>, tx: &Sender<Msg>, cancel: &AtomicBool) {
+    use std::io::{Read as _, Write as _};
+    let send = |m| {
+        let _ = tx.send(m);
+    };
+    let (Some(verifier), Some(state)) = (secret(), secret()) else {
+        return send(Msg::Error("générateur de hasard indisponible".into()));
+    };
+    let listener = match std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| {
+        l.set_nonblocking(true)?;
+        Ok(l)
+    }) {
+        Ok(l) => l,
+        Err(e) => return send(Msg::Error(format!("retour du navigateur impossible : {e}"))),
+    };
+    let Ok(port) = listener.local_addr().map(|a| a.port()) else { return };
+    let redirect = format!("http://127.0.0.1:{port}/retour");
+    let enc = crate::overlay_themes::encode;
+    let mut url = format!(
+        "{site}/oauth/authorize?response_type=code&client_id={CLIENT_ID}&redirect_uri={}&scope={}&state={state}\
+         &code_challenge={}&code_challenge_method=S256",
+        enc(&redirect),
+        enc(SCOPE),
+        challenge(&verifier),
+    );
+    if let Some(p) = provider {
+        url.push_str(&format!("&provider={p}"));
+    }
+    send(Msg::Browser(url));
+    let deadline = Instant::now() + BROWSER_WAIT;
+    let code = loop {
+        if cancel.load(Ordering::Acquire) {
+            return;
+        }
+        if Instant::now() >= deadline {
+            return send(Msg::Error("la connexion a expiré : recommencez".into()));
+        }
+        let Ok((mut s, _)) = listener.accept() else {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        };
+        let _ = s.set_nonblocking(false);
+        let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+        // Les en-têtes, 8 Kio au plus.
+        let mut req = Vec::new();
+        let mut buf = [0u8; 1024];
+        while req.len() < 8192 && !req.windows(4).any(|w| w == b"\r\n\r\n") {
+            match s.read(&mut buf) {
+                Ok(n) if n > 0 => req.extend_from_slice(&buf[..n]),
+                _ => break,
+            }
+        }
+        let line = String::from_utf8_lossy(&req);
+        let target = line.strip_prefix("GET ").and_then(|l| l.split(' ').next()).unwrap_or("");
+        let answer = target
+            .strip_prefix("/retour?")
+            .filter(|q| param(q, "state").as_deref() == Some(state.as_str()))
+            .map(|q| match (param(q, "code"), param(q, "error")) {
+                (Some(c), _) if !c.is_empty() => Ok(c),
+                (_, Some(e)) if e == "access_denied" => Err("la connexion a été refusée sur le site".to_owned()),
+                (_, e) => Err(param(q, "error_description").or(e).unwrap_or_else(|| "réponse incomplète".into())),
+            });
+        let (status, page) = match &answer {
+            Some(Ok(_)) => {
+                ("200 OK", browser_page("Connexion réussie", "Vous pouvez fermer cette page et revenir au logiciel."))
+            }
+            Some(Err(_)) => ("200 OK", browser_page("Connexion interrompue", "Revenez au logiciel pour recommencer.")),
+            None => ("404 Not Found", browser_page("Page inconnue", "Cette adresse ne sert qu'à la connexion.")),
+        };
+        let _ = write!(
+            s,
+            "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\
+             Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{page}",
+            page.len()
+        );
+        match answer {
+            Some(Ok(c)) => break c,
+            Some(Err(e)) => return send(Msg::Error(format!("refus du site : {e}"))),
+            // Icône de la page, autre programme : on attend toujours.
+            None => {}
+        }
+    };
+    drop(listener);
+    let a = agent();
+    let r = json(a.post(format!("{site}/oauth/token")).send_form([
+        ("grant_type", "authorization_code"),
+        ("code", code.as_str()),
+        ("redirect_uri", redirect.as_str()),
+        ("client_id", CLIENT_ID),
+        ("code_verifier", verifier.as_str()),
+    ]));
+    match r {
+        Err(e) => send(Msg::Error(e)),
+        Ok((200, v)) => match tokens_from(&v) {
+            Some(t) => {
+                if cancel.load(Ordering::Acquire) {
+                    return;
+                }
+                send(Msg::Tokens(t.clone()));
+                load_profile(&a, site, t, tx);
+            }
+            None => send(Msg::Error("réponse du site incomplète (access_token)".into())),
+        },
+        Ok((status, v)) => send(Msg::Error(oauth_error(&v, status))),
+    }
+}
+
 /// Connexion par code d'appareil, jusqu'au profil.
 fn device_flow(site: &str, tx: &Sender<Msg>, cancel: &AtomicBool) {
     let a = agent();
@@ -465,8 +637,13 @@ impl Account {
             tokens,
             rx: None,
             cancel: Arc::new(AtomicBool::new(false)),
+            from_browser: false,
             path,
         };
+        if a.site.is_empty() {
+            DEFAULT_SITE.clone_into(&mut a.site);
+            DEFAULT_SITE.clone_into(&mut a.site_edit);
+        }
         if a.tokens.is_some() && !a.site.is_empty() {
             a.resume();
         }
@@ -505,21 +682,41 @@ impl Account {
         self.spawn(move |tx, _| load_profile(&agent(), &site, t, tx));
     }
 
-    /// Bouton « Se connecter » : l'adresse saisie est gardée, puis la
-    /// demande de code part.
-    pub fn sign_in(&mut self) {
-        let site = match validate_site(&self.site_edit) {
-            Ok(s) => s,
+    /// L'adresse saisie est gardée, si elle est bonne.
+    fn keep_site(&mut self) -> Option<String> {
+        match validate_site(&self.site_edit) {
+            Ok(s) => {
+                self.site_edit.clone_from(&s);
+                self.site.clone_from(&s);
+                self.save();
+                self.state = State::Starting;
+                Some(s)
+            }
             Err(e) => {
                 self.state = State::Error(e.to_owned());
-                return;
+                None
             }
-        };
-        self.site_edit.clone_from(&site);
-        self.site.clone_from(&site);
-        self.save();
-        self.state = State::Starting;
+        }
+    }
+
+    /// Le site est-il connu ?
+    pub fn has_site(&self) -> bool {
+        validate_site(&self.site_edit).is_ok()
+    }
+
+    /// Connexion par un code à recopier sur la page du site.
+    pub fn sign_in(&mut self) {
+        let Some(site) = self.keep_site() else { return };
+        self.from_browser = false;
         self.spawn(move |tx, cancel| device_flow(&site, tx, cancel));
+    }
+
+    /// Connexion dans le navigateur. `provider` : la plateforme choisie
+    /// (« Continuer avec Twitch »), que le site ouvre aussitôt.
+    pub fn sign_in_browser(&mut self, provider: Option<&'static str>) {
+        let Some(site) = self.keep_site() else { return };
+        self.from_browser = true;
+        self.spawn(move |tx, cancel| browser_flow(&site, provider, tx, cancel));
     }
 
     /// Abandon d'une connexion en cours.
@@ -577,6 +774,10 @@ impl Account {
         let msgs: Vec<Msg> = rx.try_iter().collect();
         for m in msgs {
             match m {
+                Msg::Browser(url) => {
+                    ctx.open_url(egui::OpenUrl::new_tab(&url));
+                    self.state = State::Browser { url };
+                }
                 Msg::Code { user_code, uri, uri_complete, expires_in } => {
                     self.state = State::Code {
                         user_code,
@@ -593,6 +794,9 @@ impl Account {
                 Msg::Profile(p) => {
                     self.state = State::SignedIn(p);
                     self.rx = None;
+                    if std::mem::take(&mut self.from_browser) {
+                        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+                    }
                 }
                 Msg::Revoked(why) => {
                     self.tokens = None;
@@ -623,7 +827,7 @@ impl Account {
             .color(PARAGRAPH()),
         );
         ui.add_space(16.0);
-        let busy = matches!(self.state, State::Starting | State::Code { .. } | State::Loading);
+        let busy = matches!(self.state, State::Starting | State::Browser { .. } | State::Code { .. } | State::Loading);
         let signed_in = matches!(self.state, State::SignedIn(_));
         egui::Frame::new().fill(SECTION()).corner_radius(6.0).inner_margin(16.0).show(ui, |ui| {
             ui.set_max_width(560.0);
@@ -644,9 +848,31 @@ impl Account {
                     let ok = validate_site(&self.site_edit).is_ok();
                     let b = egui::Button::new(RichText::new(format!("{}  Se connecter", icon::SIGN_IN)).color(TITLE()))
                         .fill(ACCENT());
-                    if ui.add_enabled(ok, b).clicked() {
-                        action = Some(0);
-                    }
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(ok, b).on_hover_text("S'ouvre dans votre navigateur").clicked() {
+                            action = Some(3);
+                        }
+                        let code = ui.add_enabled(ok, egui::Button::new("Avec un code"));
+                        if code.on_hover_text("Pour se connecter depuis un téléphone ou un autre ordinateur").clicked()
+                        {
+                            action = Some(0);
+                        }
+                    });
+                }
+                State::Browser { url } => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new("Terminez la connexion dans votre navigateur.").color(PARAGRAPH()));
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(format!("{}  Rouvrir la page", icon::ARROW_SQUARE_OUT)).clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                        }
+                        if ui.button("Annuler").clicked() {
+                            action = Some(1);
+                        }
+                    });
                 }
                 State::Starting | State::Loading => {
                     ui.horizontal(|ui| {
@@ -725,6 +951,7 @@ impl Account {
                 Some(0) => self.sign_in(),
                 Some(1) => self.cancel(),
                 Some(2) => self.sign_out(),
+                Some(3) => self.sign_in_browser(None),
                 _ => {}
             }
         });
@@ -812,6 +1039,26 @@ pub(crate) mod tests {
                             200,
                             r#"{"device_code":"dc1","user_code":"WDJB-MJHT","verification_uri":"https://site.test/activer","verification_uri_complete":"https://site.test/activer?code=WDJB-MJHT","expires_in":600,"interval":1}"#.to_owned(),
                         ),
+                        "/oauth/token" if body.contains("grant_type=authorization_code") => {
+                            // PKCE : le secret envoyé répond à l'empreinte
+                            // de la page d'autorisation.
+                            let form: HashMap<&str, String> = body
+                                .split('&')
+                                .filter_map(|kv| kv.split_once('='))
+                                .map(|(k, v)| (k, decode(v)))
+                                .collect();
+                            let ok = form.get("code").is_some_and(|c| {
+                                c.strip_prefix("bon-").is_some_and(|want| challenge(&form["code_verifier"]) == want)
+                            });
+                            if ok {
+                                (
+                                    200,
+                                    r#"{"access_token":"acces-secret","refresh_token":"rafraichir","token_type":"Bearer","expires_in":3600}"#.to_owned(),
+                                )
+                            } else {
+                                (400, r#"{"error":"invalid_grant"}"#.to_owned())
+                            }
+                        }
                         "/oauth/token" if body.contains("device_code=dc1") && pending > 0 => {
                             pending -= 1;
                             (400, r#"{"error":"authorization_pending"}"#.to_owned())
@@ -976,6 +1223,64 @@ pub(crate) mod tests {
         assert!(saved.tokens.is_none());
         assert!(Account::with_path(Some(path)).profile().is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Le navigateur : renvoie la personne vers le logiciel, comme le site.
+    pub(crate) fn browser(url: &str, answer: impl Fn(&str, &str) -> String) -> String {
+        let q = url.split_once('?').unwrap().1;
+        let redirect = param(q, "redirect_uri").unwrap();
+        let back = answer(&param(q, "state").unwrap(), &param(q, "code_challenge").unwrap());
+        let a: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+        let mut r = a.get(format!("{redirect}?{back}")).call().unwrap();
+        r.body_mut().read_to_string().unwrap()
+    }
+
+    /// « Continuer avec Twitch » : la page du site s'ouvre, une réponse qui
+    /// n'est pas la sienne est ignorée, la bonne connecte le compte.
+    #[test]
+    fn connexion_par_le_navigateur() {
+        let site = FakeSite::start();
+        let ctx = egui::Context::default();
+        let mut a = Account::with_path(None);
+        a.site_edit = site.url.clone();
+        a.sign_in_browser(Some("twitch"));
+        wait(&mut a, &ctx, |s| matches!(s, State::Browser { .. }));
+        let State::Browser { url } = a.state.clone() else { unreachable!() };
+        assert!(url.starts_with(&format!("{}/oauth/authorize?response_type=code&client_id=obs-rs-studio", site.url)));
+        assert!(url.contains("&code_challenge_method=S256") && url.ends_with("&provider=twitch"), "{url}");
+        assert!(url.contains("&redirect_uri=http%3A%2F%2F127.0.0.1%3A"), "{url}");
+        let page = browser(&url, |_, _| "code=vole&state=autre".into());
+        assert!(page.contains("Page inconnue"), "{page}");
+        a.poll(&ctx);
+        assert!(matches!(a.state, State::Browser { .. }));
+        let page = browser(&url, |state, want| format!("code=bon-{want}&state={state}"));
+        assert!(page.contains("Connexion réussie"), "{page}");
+        wait(&mut a, &ctx, |s| matches!(s, State::SignedIn(_)));
+        assert_eq!(a.profile().unwrap().name, "Kisiloff");
+    }
+
+    /// La personne refuse sur le site ; puis un code que le site ne connaît
+    /// pas ; puis l'abandon.
+    #[test]
+    fn navigateur_refuse() {
+        let site = FakeSite::start();
+        let ctx = egui::Context::default();
+        let mut a = Account::with_path(None);
+        a.site_edit = site.url.clone();
+        for (back, want) in [("error=access_denied", "refusée"), ("code=faux", "invalid_grant")] {
+            a.sign_in_browser(None);
+            wait(&mut a, &ctx, |s| matches!(s, State::Browser { .. }));
+            let State::Browser { url } = a.state.clone() else { unreachable!() };
+            assert!(!url.contains("provider="));
+            browser(&url, |state, _| format!("{back}&state={state}"));
+            wait(&mut a, &ctx, |s| matches!(s, State::Error(_)));
+            let State::Error(e) = &a.state else { unreachable!() };
+            assert!(e.contains(want), "{e}");
+        }
+        a.sign_in_browser(None);
+        wait(&mut a, &ctx, |s| matches!(s, State::Browser { .. }));
+        a.cancel();
+        assert_eq!(a.state, State::SignedOut);
     }
 
     /// Le site refuse : l'erreur est dite, rien n'est gardé.

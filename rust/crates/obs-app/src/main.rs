@@ -22,6 +22,7 @@
 
 mod a11y;
 mod account;
+mod accueil;
 mod alerts_ui;
 mod async_video;
 mod audio;
@@ -633,6 +634,11 @@ struct App {
     add_source: Option<source_select::SourceSelect>,
     /// Outils > Assistant de configuration automatique.
     autoconfig: Option<autoconfig::Wizard>,
+    /// Parcours de première ouverture, puis visite du logiciel.
+    accueil: Option<accueil::Accueil>,
+    tour: Option<usize>,
+    /// Place de chaque bloc dans la fenêtre principale, à cette image.
+    dock_rects: std::collections::HashMap<layout::Dock, egui::Rect>,
     /// Durées de ses essais : encodage, début ignoré et mesure de la bande
     /// passante (5 s, 2,5 s, 10 s comme OBS ; raccourcies par les tests).
     autoconfig_durations: (Duration, Duration, Duration),
@@ -702,12 +708,15 @@ impl App {
             app.alerts_ui = alerts_ui::AlertsUi::new(true);
             app.highlights = highlights::Highlights::new(true);
             app.collab = collab::CollabUi::new(true);
-            // Premier lancement : l'assistant de configuration, comme OBS.
+            // Première ouverture : le parcours d'accueil.
             if app.can_manage()
                 && let Some(d) = app.dir.clone()
-                && first_run::wants_wizard(&d)
             {
-                app.open_autoconfig();
+                // OBS ne montre pas non plus son propre assistant.
+                first_run::wants_wizard(&d);
+            }
+            if accueil::wanted() {
+                app.open_accueil(accueil::resume());
             }
         }
         app
@@ -955,6 +964,9 @@ impl App {
             remux: None,
             add_source: None,
             autoconfig: None,
+            accueil: None,
+            tour: None,
+            dock_rects: std::collections::HashMap::new(),
             autoconfig_durations: (Duration::from_secs(5), Duration::from_millis(2500), Duration::from_secs(10)),
             plugins: None,
             plugin_locations: None,
@@ -1684,6 +1696,106 @@ impl App {
     }
 }
 
+impl App {
+    /// Le logiciel : menus, barre latérale, page, barre d'état.
+    fn main_area(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        egui::Panel::top("menus")
+            .exact_size(26.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::symmetric(6, 0)))
+            .show(ui, |ui| self.menu_bar(ui));
+        if self.obs_open {
+            egui::Panel::top("obs-ouvert")
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(egui::Frame::new().fill(SECTION()).inner_margin(Margin::symmetric(10, 5)))
+                .show(ui, |ui| self.obs_banner(ui));
+        }
+        // Barre latérale repliable (50 px fermée, 200 px ouverte), avec son
+        // bouton de bascule sur toute la hauteur.
+        let open = ctx.animate_bool_with_time(egui::Id::unique("nav-ouverte"), self.nav_open, motion_time(0.3));
+        egui::Panel::left("navigation")
+            .exact_size(50.0 + 150.0 * open)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(SECTION()))
+            .show(ui, |ui| self.nav(ui, open));
+        egui::Panel::left("bascule")
+            .exact_size(12.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(SECTION()))
+            .show(ui, |ui| {
+                let rect = ui.max_rect();
+                let resp = ui.interact(rect, ui.scope_id().with("bascule"), Sense::click());
+                let p = ui.painter();
+                p.line_segment([rect.left_top(), rect.left_bottom()], Stroke::new(1.0, BORDER()));
+                p.line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(1.0, BORDER()));
+                let g = if self.nav_open { icon::CARET_LEFT } else { icon::CARET_RIGHT };
+                let c = if resp.hovered() { TITLE() } else { ICON() };
+                p.text(rect.center(), Align2::CENTER_CENTER, g, FontId::proportional(12.0), c);
+                let tip = if self.nav_open { "Replier le menu" } else { "Déplier le menu" };
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+                    self.nav_open = !self.nav_open;
+                }
+            });
+        if self.view.status_bar {
+            egui::Panel::bottom("pied")
+                .exact_size(26.0)
+                .resizable(false)
+                .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::symmetric(4, 0)))
+                .show(ui, |ui| self.footer(ui));
+        }
+
+        // Les paramètres s'ouvrent dans leur propre fenêtre, comme dans OBS.
+        if self.page == Page::Settings && fenetre::real(&ctx) {
+            self.page = if self.shown_page == Page::Settings { Page::Editor } else { self.shown_page };
+            self.open_settings();
+        }
+        // Changement de page : le contenu apparaît en fondu.
+        if self.page != self.shown_page {
+            self.shown_page = self.page;
+            self.page_at = Instant::now();
+        }
+        let appear = appear(self.page_at.elapsed().as_secs_f32());
+        ui.multiply_opacity(appear);
+        match self.page {
+            Page::Editor => {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(BACKGROUND()))
+                    .show(ui, |ui| self.dock_area(ui));
+            }
+            Page::Stats => {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::same(24)))
+                    .show(ui, |ui| self.stats_page(ui));
+            }
+            Page::Settings => {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::same(24)))
+                    .show(ui, |ui| self.settings_page(ui));
+            }
+            Page::Highlights => {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::same(24)))
+                    .show(ui, |ui| self.highlights_page(ui));
+            }
+            Page::Dashboard => {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::same(24)))
+                    .show(ui, |ui| self.dashboard_page(ui));
+            }
+            Page::Account => {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::same(24)))
+                    .show(ui, |ui| self.account.page(ui));
+            }
+        }
+    }
+}
+
 impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.scripts_exit();
@@ -1797,98 +1909,13 @@ impl eframe::App for App {
             self.capture_hotkey(&ctx);
         }
         self.shortcuts(&ctx);
-        egui::Panel::top("menus")
-            .exact_size(26.0)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::symmetric(6, 0)))
-            .show(ui, |ui| self.menu_bar(ui));
-        if self.obs_open {
-            egui::Panel::top("obs-ouvert")
-                .resizable(false)
-                .show_separator_line(false)
-                .frame(egui::Frame::new().fill(SECTION()).inner_margin(Margin::symmetric(10, 5)))
-                .show(ui, |ui| self.obs_banner(ui));
-        }
-        // Barre latérale repliable (50 px fermée, 200 px ouverte), avec son
-        // bouton de bascule sur toute la hauteur.
-        let open = ctx.animate_bool_with_time(egui::Id::unique("nav-ouverte"), self.nav_open, motion_time(0.3));
-        egui::Panel::left("navigation")
-            .exact_size(50.0 + 150.0 * open)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().fill(SECTION()))
-            .show(ui, |ui| self.nav(ui, open));
-        egui::Panel::left("bascule")
-            .exact_size(12.0)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().fill(SECTION()))
-            .show(ui, |ui| {
-                let rect = ui.max_rect();
-                let resp = ui.interact(rect, ui.scope_id().with("bascule"), Sense::click());
-                let p = ui.painter();
-                p.line_segment([rect.left_top(), rect.left_bottom()], Stroke::new(1.0, BORDER()));
-                p.line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(1.0, BORDER()));
-                let g = if self.nav_open { icon::CARET_LEFT } else { icon::CARET_RIGHT };
-                let c = if resp.hovered() { TITLE() } else { ICON() };
-                p.text(rect.center(), Align2::CENTER_CENTER, g, FontId::proportional(12.0), c);
-                let tip = if self.nav_open { "Replier le menu" } else { "Déplier le menu" };
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
-                    self.nav_open = !self.nav_open;
-                }
-            });
-        if self.view.status_bar {
-            egui::Panel::bottom("pied")
-                .exact_size(26.0)
-                .resizable(false)
-                .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::symmetric(4, 0)))
-                .show(ui, |ui| self.footer(ui));
-        }
-
-        // Les paramètres s'ouvrent dans leur propre fenêtre, comme dans OBS.
-        if self.page == Page::Settings && fenetre::real(&ctx) {
-            self.page = if self.shown_page == Page::Settings { Page::Editor } else { self.shown_page };
-            self.open_settings();
-        }
-        // Changement de page : le contenu apparaît en fondu.
-        if self.page != self.shown_page {
-            self.shown_page = self.page;
-            self.page_at = Instant::now();
-        }
-        let appear = appear(self.page_at.elapsed().as_secs_f32());
-        ui.multiply_opacity(appear);
-        match self.page {
-            Page::Editor => {
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(BACKGROUND()))
-                    .show(ui, |ui| self.dock_area(ui));
-            }
-            Page::Stats => {
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::same(24)))
-                    .show(ui, |ui| self.stats_page(ui));
-            }
-            Page::Settings => {
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::same(24)))
-                    .show(ui, |ui| self.settings_page(ui));
-            }
-            Page::Highlights => {
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::same(24)))
-                    .show(ui, |ui| self.highlights_page(ui));
-            }
-            Page::Dashboard => {
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::same(24)))
-                    .show(ui, |ui| self.dashboard_page(ui));
-            }
-            Page::Account => {
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::same(24)))
-                    .show(ui, |ui| self.account.page(ui));
-            }
+        if self.accueil.is_some() {
+            // Première ouverture : le parcours prend toute la fenêtre.
+            self.accueil_ui(ui);
+        } else {
+            self.dock_rects.clear();
+            self.main_area(ui);
+            self.tour_ui(&ctx);
         }
 
         self.chat.poll(&ctx);

@@ -13,16 +13,55 @@ Côté logiciel, tout ce qui suit est écrit dans `crates/obs-app/src/account.rs
 
 ## Adresse et transport
 
-- Adresse de base : `https://votre-site` (plus tard, une valeur par défaut dans le logiciel ; pour l'instant, saisie dans la page Compte).
+- Adresse de base : `https://votre-site` (saisie dans le logiciel, ou fixée à la compilation par la variable `OBS_RS_SITE` : le champ d'adresse disparaît alors).
 - `https` est obligatoire. `http` n'est accepté que vers la machine elle-même (`127.0.0.1`, `localhost`, `[::1]`), pour les essais.
 - Corps des requêtes `POST` : `application/x-www-form-urlencoded`. Réponses : JSON.
 
-## 1. Connexion par code d'appareil (OAuth 2, RFC 8628)
+## 1. Connexion dans le navigateur (OAuth 2, RFC 8252 et PKCE)
 
-Le logiciel est un client public :
+C'est la connexion proposée en premier, dès la première ouverture du logiciel. Le code d'appareil (section 1 bis) reste proposé à côté.
+
+Dans les deux cas, le logiciel est un client public :
 - `client_id=obs-rs-studio` ;
 - pas de secret ;
 - droits demandés : `scope=profile platforms chat events stream`.
+
+### Ouverture de la page
+
+Le logiciel ouvre dans le navigateur `GET /oauth/authorize` avec :
+
+| Paramètre | Valeur |
+|---|---|
+| `response_type` | `code` |
+| `client_id` | `obs-rs-studio` |
+| `redirect_uri` | `http://127.0.0.1:{port}/retour` |
+| `scope` | les droits ci-dessus |
+| `state` | valeur au hasard, à rendre telle quelle |
+| `code_challenge` | empreinte SHA-256 du secret, en base64url sans `=` |
+| `code_challenge_method` | `S256` |
+| `provider` | facultatif : `twitch`, `youtube`, `kick` ou `tiktok` |
+
+- Le **port change à chaque connexion**. Le site doit accepter n'importe quel port pour `127.0.0.1`, et rien d'autre que le chemin `/retour` (RFC 8252, section 7.3).
+- `provider` est présent quand la personne a cliqué « Continuer avec Twitch », par exemple. Le site la mène alors directement à cette plateforme. Sans `provider`, il montre sa page de connexion.
+- Le secret ne quitte pas le logiciel avant l'échange. Le site doit refuser une demande sans `code_challenge`.
+
+### Retour au logiciel
+
+Le site redirige vers `redirect_uri` :
+- accepté : `?code=…&state=…` ;
+- refusé : `?error=access_denied&state=…` (`error_description` est affiché pour les autres erreurs).
+
+Le logiciel ignore un retour dont le `state` n'est pas le sien. Il attend dix minutes au plus.
+
+### Échange du code
+
+`POST /oauth/token`, avec `grant_type=authorization_code`, `code`, `redirect_uri` (le même), `client_id` et `code_verifier`.
+
+Le code ne sert qu'une fois. La réponse 200 est celle de la section 1.2.
+
+## 1 bis. Connexion par code d'appareil (OAuth 2, RFC 8628)
+
+Pour se connecter depuis un téléphone ou un autre ordinateur.
 
 ### 1.1 Demande de code
 

@@ -1432,3 +1432,111 @@ Titre	Title
 Interface : {} images/s	Interface: {} fps
 {} i/s	{} fps
 {} images/s	{} fps
+générateur de hasard indisponible	random generator unavailable
+retour du navigateur impossible : {}	the browser could not come back: {}
+la connexion a expiré : recommencez	the sign-in expired: try again
+la connexion a été refusée sur le site	the sign-in was refused on the site
+réponse incomplète	incomplete answer
+Connexion réussie	You are signed in
+Vous pouvez fermer cette page et revenir au logiciel.	You can close this page and go back to the program.
+Revenez au logiciel pour recommencer.	Go back to the program to try again.
+Cette adresse ne sert qu'à la connexion.	This address is only used to sign in.
+réponse du site incomplète (access_token)	incomplete answer from the site (access_token)
+S'ouvre dans votre navigateur	Opens in your browser
+Avec un code	With a code
+Pour se connecter depuis un téléphone ou un autre ordinateur	To sign in from a phone or another computer
+Terminez la connexion dans votre navigateur.	Finish signing in in your browser.
+Rouvrir la page	Open the page again
+Micro et caméra	Mic and camera
+C'est prêt	Ready
+Connectez votre compte	Connect your account
+Où diffusez-vous ?	Where do you stream?
+Votre micro et votre caméra	Your mic and camera
+Vos scènes	Your scenes
+Les meilleurs réglages pour votre ordinateur	The best settings for your computer
+Tout est prêt	Everything is ready
+Quelques pages suffisent pour tout préparer. Chaque choix pourra être changé plus tard.	A few pages are enough to set everything up. Every choice can be changed later.
+Titre, catégorie, chat et modération de vos chaînes au même endroit. La connexion se fait dans votre navigateur : le logiciel ne voit jamais votre mot de passe.	Title, category, chat and moderation of your channels in one place. You sign in in your browser: the program never sees your password.
+La clé de stream relie le logiciel à votre chaîne. Elle reste sur cet ordinateur.	The stream key links the program to your channel. It stays on this computer.
+Essayez-les tout de suite : le son bouge et l'image s'affiche ici.	Try them right away: the sound moves and the picture shows up here.
+Un thème ajoute quatre scènes habillées : démarrage, en direct, pause et fin. Un seul « Annuler » retire tout.	A theme adds four styled scenes: starting, live, break and ending. A single Undo removes it all.
+Le logiciel essaie votre ordinateur et votre connexion, puis règle la qualité.	The program tests your computer and your connection, then sets the quality.
+Voici ce qui est réglé. Vous pouvez revenir sur une page avant d'ouvrir le logiciel.	Here is what is set up. You can go back to a page before opening the program.
+Dans votre tableau de bord Kick, ouvrez les paramètres du stream : copiez l'adresse du serveur et la clé.	In your Kick dashboard, open the stream settings: copy the server address and the key.
+TikTok donne une adresse et une clé aux comptes qui ont accès au direct depuis un ordinateur. Elles changent à chaque direct.	TikTok gives an address and a key to accounts allowed to go live from a computer. They change for every live.
+nom de votre chaîne Twitch	your Twitch channel name
+Ce nom de chaîne n'est pas valable pour cette plateforme.	This channel name is not valid for this platform.
+Les scènes n'ont pas pu être créées.	The scenes could not be created.
+Continuer sans compte	Continue without an account
+Analyse en cours…	Testing…
+Appliquer et continuer	Apply and continue
+Ouvrir le logiciel	Open the program
+OBS est ouvert : fermez-le pour que vos choix soient gardés.	OBS is open: close it so that your choices are kept.
+Diffuser en direct	Stream live
+Sur Twitch, YouTube, Kick, TikTok ou ailleurs.	On Twitch, YouTube, Kick, TikTok or elsewhere.
+Enregistrer des vidéos	Record videos
+Parties, tutoriels, réunions : sans diffuser.	Games, tutorials, meetings: without streaming.
+Vos scènes à la place de votre webcam dans Discord, Teams ou Zoom.	Your scenes instead of your webcam in Discord, Teams or Zoom.
+Vos scènes d'OBS sont déjà là	Your OBS scenes are already here
+Vous utilisez déjà un autre logiciel ?	Already using another program?
+Le logiciel reprend les scènes et les réglages d'OBS : rien n'est perdu, rien n'est copié.	The program uses the scenes and settings of OBS: nothing is lost, nothing is copied.
+Reprenez vos scènes de Streamlabs, XSplit ou d'un autre ordinateur.	Bring your scenes from Streamlabs, XSplit or another computer.
+Importer des scènes…	Import scenes…
+Adresse de votre site	Address of your site
+Continuer avec {}	Continue with {}
+Vos identifiants restent entre vous et la plateforme.	Your credentials stay between you and the platform.
+Utiliser un code	Use a code
+Terminez la connexion dans votre navigateur	Finish signing in in your browser
+Le logiciel reprend tout seul dès que c'est fait.	The program carries on by itself as soon as it is done.
+Lier sur le site	Link on the site
+Adresse du serveur	Server address
+Compte relié dans OBS, repris ici	Account connected in OBS, used here
+Récupérer ma clé	Get my key
+Votre chaîne (facultatif)	Your channel (optional)
+Son chat et ses alertes s'affichent dans le logiciel.	Its chat and alerts show up in the program.
+Recherche de vos périphériques…	Looking for your devices…
+Son de l'ordinateur	Computer sound
+Périphérique débranché	Unplugged device
+Sans micro, vos spectateurs ne vous entendront pas.	Without a mic, your viewers will not hear you.
+Le micro vous entend.	The mic hears you.
+Parlez : la barre doit bouger.	Speak: the bar should move.
+Le jeu, la musique et les notifications.	Game, music and notifications.
+Garder « {} »	Keep "{}"
+Aucune caméra	No camera
+En attente de l'image…	Waiting for the picture…
+Choisissez une caméra pour la voir ici	Choose a camera to see it here
+Les scènes sont créées.	The scenes are created.
+Les thèmes sont indisponibles : le serveur local des overlays n'a pas démarré.	Themes are unavailable: the local overlay server did not start.
+Garder mes scènes	Keep my scenes
+Rien n'est ajouté.	Nothing is added.
+Commencer à vide	Start empty
+Une seule scène, à remplir vous-même.	A single scene, for you to fill.
+À l'écran pendant le direct	On screen while live
+Mon jeu, trouvé tout seul	My game, found automatically
+Tout mon écran	My whole screen
+Je choisirai plus tard	I will choose later
+Je préfère	I prefer
+Une image fluide : 60 images par seconde si l'ordinateur suit	A smooth picture: 60 frames per second if the computer keeps up
+Une image nette : la plus haute résolution possible	A sharp picture: the highest possible resolution
+Épargner l'ordinateur : 30 images par seconde	Spare the computer: 30 frames per second
+Un signal d'essai sans son part vers votre plateforme pendant quelques secondes. Twitch et YouTube ne le montrent pas ; ailleurs, il peut apparaître sur votre chaîne.	A silent test signal goes to your platform for a few seconds. Twitch and YouTube do not show it; elsewhere, it may appear on your channel.
+Sans clé de stream, seul l'ordinateur est essayé.	Without a stream key, only the computer is tested.
+Voici les réglages conseillés	Here are the recommended settings
+Pas encore réglé	Not set yet
+Adresse personnalisée	Custom address
+Ajoutée à vos scènes	Added to your scenes
+Vos scènes d'OBS	Your OBS scenes
+Régler	Set up
+Revenir à « {} »	Go back to "{}"
+Une courte visite montre ensuite où sont vos scènes, vos sources, le son et le direct.	A short tour then shows where your scenes, sources, sound and live controls are.
+Le menu Outils le rouvre à tout moment.	The Tools menu opens it again at any time.
+Votre image	Your picture
+Ce que verront vos spectateurs. Déplacez et agrandissez chaque source à la souris.	What your viewers will see. Move and resize each source with the mouse.
+Un clic change de scène : démarrage, en direct, pause, fin.	One click switches scene: starting, live, break, ending.
+Vos sources	Your sources
+Ce que contient la scène : jeu, caméra, textes, images. Le bouton + en ajoute une.	What the scene contains: game, camera, texts, pictures. The + button adds one.
+Votre son	Your sound
+Le volume du micro et de l'ordinateur. Le vert bouge, le rouge sature.	The volume of the mic and the computer. Green moves, red clips.
+C'est ici que tout commence	This is where it all starts
+« Commencer le streaming » vous met en direct.	"Start Streaming" puts you live.
+Passer la visite	Skip the tour

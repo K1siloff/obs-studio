@@ -531,6 +531,24 @@ impl Chat {
         self.settings.channels.push(Channel { platform: Platform::Twitch, name: name.into() });
     }
 
+    /// Suit une chaîne, si ce n'est pas déjà fait ; faux si son nom ne va
+    /// pas ou si sa plateforme ne se lit pas.
+    pub(crate) fn follow(&mut self, platform: Platform, name: &str) -> bool {
+        let Ok(name) = normalize(platform, name) else { return false };
+        if available(platform).is_err() {
+            return false;
+        }
+        let c = Channel { platform, name };
+        if !self.settings.channels.contains(&c) {
+            if self.settings.channels.is_empty() {
+                self.fetch_third(None);
+            }
+            self.settings.channels.push(c);
+            self.connect();
+        }
+        true
+    }
+
     fn connect(&mut self) {
         let wanted: Vec<Channel> =
             self.settings.channels.iter().filter(|c| available(c.platform).is_ok()).cloned().collect();
@@ -1454,6 +1472,17 @@ fn platform_glyph(p: Platform) -> &'static str {
         Platform::TikTok => icon::TIKTOK_LOGO,
         Platform::Kick => "K",
         Platform::StreamElements | Platform::Streamlabs => icon::HAND_HEART,
+    }
+}
+
+/// Couleur d'une plateforme, par son identifiant (`twitch`…).
+pub(crate) fn color_of(id: &str) -> Color32 {
+    match id {
+        "twitch" => TWITCH,
+        "youtube" => YOUTUBE,
+        "kick" => KICK,
+        "tiktok" => TIKTOK,
+        _ => INFO(),
     }
 }
 

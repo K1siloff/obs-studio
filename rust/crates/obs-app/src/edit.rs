@@ -855,6 +855,10 @@ impl App {
                     || self.vcam_active()
                     || self.vertical_recording_active()
                     || self.vertical_streaming_active();
+                if ui.add_enabled(!active, egui::Button::new("Revoir l'accueil")).clicked() {
+                    self.open_accueil(None);
+                    ui.close();
+                }
                 if ui.add_enabled(!active, egui::Button::new("Assistant de configuration automatique")).clicked() {
                     self.open_autoconfig();
                     ui.close();

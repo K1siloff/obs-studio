@@ -732,7 +732,7 @@ impl App {
         }
     }
 
-    fn import(&mut self, kind: Kind) {
+    pub(crate) fn import(&mut self, kind: Kind) {
         let Some(dir) = self.dir.clone() else { return };
         match kind {
             Kind::Collection => {

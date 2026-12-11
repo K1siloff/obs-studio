@@ -25,7 +25,7 @@ use obs_properties::{
 use std::collections::{BTreeSet, HashMap};
 use std::sync::OnceLock;
 
-mod dshow;
+pub(crate) mod dshow;
 #[cfg(test)]
 pub use dshow::device_id as dshow_device_id;
 pub use dshow::{activation as dshow_activation, set_obs_fps};
@@ -823,7 +823,7 @@ fn cached_windows(mode: SearchMode) -> Vec<WindowInfo> {
     lists(|l| if mode == SearchMode::ExcludeMinimized { l.visible.clone() } else { l.all.clone() })
 }
 
-fn cached_monitors() -> Vec<MonitorInfo> {
+pub(crate) fn cached_monitors() -> Vec<MonitorInfo> {
     lists(|l| l.monitors.clone())
 }
 

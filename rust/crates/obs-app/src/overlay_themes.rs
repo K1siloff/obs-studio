@@ -22,11 +22,11 @@ pub struct Theme {
     pub c1: &'static str,
     pub c2: &'static str,
     pub text: &'static str,
-    /// `lueurs`, `etoiles` ou `braises`.
+    /// `lueurs`, `etoiles`, `braises` ou `aucun`.
     pub effect: &'static str,
 }
 
-pub const THEMES: [Theme; 3] = [
+pub const THEMES: [Theme; 4] = [
     Theme {
         id: "neon",
         name: "Néon",
@@ -56,6 +56,16 @@ pub const THEMES: [Theme; 3] = [
         c2: "#facc15",
         text: "#fff7ed",
         effect: "braises",
+    },
+    Theme {
+        id: "sobre",
+        name: "Sobre",
+        desc: "Gris anthracite, lignes nettes, aucun effet.",
+        bg: "#14161b",
+        c1: "#e5e7eb",
+        c2: "#9ca3af",
+        text: "#ffffff",
+        effect: "aucun",
     },
 ];
 
@@ -133,7 +143,20 @@ body.fin #titre { font-size: 64px; }
 #live i { width: 14px; height: 14px; border-radius: 50%; background: #ef4444; box-shadow: 0 0 12px #ef4444;
   animation: pouls 1.6s ease-in-out infinite; }
 @keyframes pouls { 50% { opacity: .35; transform: scale(.8); } }
-</style></head><body class="KIND">
+/* Sans effet : lignes nettes, ni lueur ni dégradé. */
+[data-effet=aucun] .lueur, [data-effet=aucun] #fx { display: none; }
+[data-effet=aucun] #titre { font-size: 88px; font-weight: 700; text-shadow: none; }
+[data-effet=aucun] #trait { height: 3px; width: 220px; border-radius: 0; background: var(--c1); }
+[data-effet=aucun] #sous { font-size: 36px; font-weight: 400; }
+[data-effet=aucun] #nom { letter-spacing: .12em; font-weight: 600; }
+[data-effet=aucun] #cadre, [data-effet=aucun] #cadre::before { border-radius: 4px; }
+[data-effet=aucun] #cadre::before { padding: 4px; background: var(--c1); }
+[data-effet=aucun] #cadre::after { display: none; }
+[data-effet=aucun] #plaque { left: 40px; border-radius: 0; padding: 8px 18px; font-weight: 600; letter-spacing: .04em;
+  background: var(--bg); border-left: 5px solid var(--c1); box-shadow: none; }
+[data-effet=aucun] #live { border-radius: 4px; font-size: 20px; background: var(--bg); }
+[data-effet=aucun] #live i { box-shadow: none; }
+</style></head><body class="KIND" data-effet="EFFECT">
 BODY
 <script>
 const q = new URLSearchParams(location.search), kind = 'KIND', effect = 'EFFECT';
@@ -157,7 +180,7 @@ lancer(); tic(); setInterval(tic, 250);
 window.addEventListener('obsSourceActiveChanged', e => { if (e.detail.active) { lancer(); tic(); } });
 // Effet de fond.
 const cv = document.getElementById('fx');
-if (cv && effect !== 'lueurs') {
+if (cv && effect !== 'lueurs' && effect !== 'aucun') {
   const g = cv.getContext('2d'); let W, H, parts = [];
   const c1 = getComputedStyle(document.documentElement).getPropertyValue('--c1').trim();
   const c2 = getComputedStyle(document.documentElement).getPropertyValue('--c2').trim();
@@ -227,7 +250,7 @@ pub fn html(path: &str) -> Option<String> {
     )
 }
 
-fn color(hex: &str) -> Color32 {
+pub(crate) fn color(hex: &str) -> Color32 {
     let v = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(0);
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
