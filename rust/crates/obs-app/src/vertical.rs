@@ -228,14 +228,16 @@ impl App {
         if let (Ok(l), Some(v)) = (&self.loaded, self.video.as_mut()) {
             if let Some((uuid, r)) = self.vertical.rec.as_mut() {
                 if let Some(pts) = r.frame_due() {
-                    let rb = v.canvas_frame(l, uuid, r.plan.size, r.plan.scale_type, Output::Recording);
+                    let rows = crate::outputs::nv12_rows(r.plan.spec.video.as_ref());
+                    let rb = v.canvas_frame(l, uuid, r.plan.size, r.plan.scale_type, Output::Recording, rows.as_ref());
                     r.push_frame(rb, pts);
                 }
                 r.flush(|rb, w| v.output_read(rb, w), false);
             }
             if let Some((uuid, s)) = self.vertical.stream.as_mut() {
                 if let Some(pts) = s.frame_due() {
-                    let rb = v.canvas_frame(l, uuid, s.plan.size, s.plan.scale_type, Output::Stream);
+                    let rows = crate::outputs::nv12_rows(s.plan.spec.video.as_ref());
+                    let rb = v.canvas_frame(l, uuid, s.plan.size, s.plan.scale_type, Output::Stream, rows.as_ref());
                     s.push_frame(rb, pts);
                 }
                 if !s.stopping {

@@ -870,6 +870,7 @@ mod imp {
     const AVIO_FLAG_WRITE: c_int = 2;
     const AV_OPT_SEARCH_CHILDREN: c_int = 1;
     const AV_PIX_FMT_YUV420P: c_int = 0;
+    const AV_PIX_FMT_NV12: c_int = 23;
     const AV_PIX_FMT_RGBA: c_int = 26;
     const AV_SAMPLE_FMT_S16: c_int = 1;
     const AV_SAMPLE_FMT_S32: c_int = 2;
@@ -965,6 +966,7 @@ mod imp {
         av_get_pix_fmt: avutil => fn(*const c_char) -> c_int;
         av_frame_free: avutil => fn(*mut Ptr);
         av_frame_get_buffer: avutil => fn(Ptr, c_int) -> c_int;
+        av_frame_make_writable: avutil => fn(Ptr) -> c_int;
         av_channel_layout_from_string: avutil => fn(Ptr, *const c_char) -> c_int;
         av_opt_get_int: avutil => fn(Ptr, *const c_char, c_int, *mut i64) -> c_int;
         av_opt_find: avutil => fn(Ptr, *const c_char, *const c_char, c_int, c_int) -> Ptr;
@@ -1089,7 +1091,12 @@ mod imp {
         video: Option<(Ptr, usize, Rational)>,
         pix_fmt: c_int,
         sws: Ptr,
+        /// Taille et format d'entrée du contexte de conversion.
         sws_size: (u32, u32),
+        sws_src: c_int,
+        /// Image envoyée à l'encodeur, reprise d'une image à l'autre
+        /// (`av_frame_make_writable` si l'encodeur la garde encore).
+        frame: Ptr,
         /// Image clé demandée.
         pub(super) force_key: bool,
         color: (ColorSpace, bool),
@@ -1168,6 +1175,9 @@ mod imp {
                 if !self.sws.is_null() {
                     (a.sws_freeContext)(self.sws);
                 }
+                if !self.frame.is_null() {
+                    (a.av_frame_free)(&mut self.frame);
+                }
                 if !self.pkt.is_null() {
                     (a.av_packet_free)(&mut self.pkt);
                 }
@@ -1183,6 +1193,19 @@ mod imp {
                 }
             }
         }
+    }
+
+    /// Encodeurs qui prennent le NV12 tel quel (`AV_PIX_FMT_NV12` dans
+    /// leurs formats) : le 4:2:0 8 bits leur est donné en NV12, comme le
+    /// fait OBS, sans séparer les plans de chroma (mêmes échantillons).
+    fn native_nv12(v: &VideoSpec) -> VideoSpec {
+        const NV12_IN: [&str; 7] =
+            ["h264_nvenc", "hevc_nvenc", "av1_nvenc", "h264_amf", "hevc_amf", "av1_amf", "libx264"];
+        let mut v = v.clone();
+        if v.pix_fmt == "yuv420p" && NV12_IN.contains(&v.codec.as_str()) {
+            v.pix_fmt = "nv12".into();
+        }
+        v
     }
 
     fn color_names(c: ColorSpace) -> (&'static str, &'static str, &'static str) {
@@ -1204,6 +1227,8 @@ mod imp {
                 pix_fmt: AV_PIX_FMT_YUV420P,
                 sws: std::ptr::null_mut(),
                 sws_size: (0, 0),
+                sws_src: AV_PIX_FMT_RGBA,
+                frame: std::ptr::null_mut(),
                 force_key: false,
                 color: (ColorSpace::Bt709, false),
                 out_size: (0, 0),
@@ -1235,7 +1260,7 @@ mod imp {
                 let ofmt = get::<Ptr>(me.fmt, FMT_OFORMAT);
                 let global = get::<c_int>(ofmt, OFMT_FLAGS) & AVFMT_GLOBALHEADER != 0;
                 me.pkt = (a.av_packet_alloc)();
-                if let Some(v) = &spec.video {
+                if let Some(v) = &spec.video.as_ref().map(native_nv12) {
                     let ctx = me.open_video(v, global)?;
                     let st = me.add_stream(ctx, "")?;
                     me.video = Some((ctx, st, Rational { num: v.fps.1 as c_int, den: v.fps.0 as c_int }));
@@ -1310,6 +1335,8 @@ mod imp {
                 pix_fmt: AV_PIX_FMT_YUV420P,
                 sws: std::ptr::null_mut(),
                 sws_size: (0, 0),
+                sws_src: AV_PIX_FMT_RGBA,
+                frame: std::ptr::null_mut(),
                 force_key: false,
                 color: (ColorSpace::Bt709, false),
                 out_size: (0, 0),
@@ -1323,7 +1350,7 @@ mod imp {
             // SAFETY : comme `open`.
             unsafe {
                 me.pkt = (me.api.av_packet_alloc)();
-                if let Some(v) = &spec.video {
+                if let Some(v) = &spec.video.as_ref().map(native_nv12) {
                     let ctx = me.open_video(v, global)?;
                     let tb = Rational { num: v.fps.1 as c_int, den: v.fps.0 as c_int };
                     let st = me.add_par(ctx, tb, "")?;
@@ -1651,79 +1678,126 @@ mod imp {
             }
         }
 
-        pub(super) fn video(&mut self, rgba: &[u8], w: u32, h: u32, pts: i64) -> Result<(), String> {
+        /// Une image : RGBA (`4 × w × h` octets) ou NV12 converti par le GPU
+        /// (`w × h × 3 / 2` octets, plan Y puis UV entrelacé). Le NV12 va
+        /// tel quel à un encodeur en NV12, ses plans séparés pour un
+        /// encodeur en YUV 4:2:0 ; le reste passe par swscale.
+        pub(super) fn video(&mut self, data: &[u8], w: u32, h: u32, pts: i64) -> Result<(), String> {
             let Some((ctx, stream, tb)) = self.video else { return Ok(()) };
-            if rgba.len() < (4 * w * h) as usize || w == 0 || h == 0 {
+            let (wu, hu) = (w as usize, h as usize);
+            let nv12 = w.is_multiple_of(2) && h.is_multiple_of(2) && data.len() == wu * hu * 3 / 2;
+            if w == 0 || h == 0 || !nv12 && data.len() < wu * hu * 4 {
                 return Err("image incomplète".into());
             }
             let a = &self.api;
-            // SAFETY : contexte de conversion recréé à la taille reçue ;
-            // image allouée par FFmpeg aux dimensions de l'encodeur.
+            // SAFETY : image allouée par FFmpeg aux dimensions et au format
+            // de l'encodeur, écrite dans ses plans (`linesize`) ; contexte de
+            // conversion recréé à la taille et au format reçus.
             unsafe {
-                if self.sws.is_null() || self.sws_size != (w, h) {
-                    if !self.sws.is_null() {
-                        (a.sws_freeContext)(self.sws);
+                if self.frame.is_null() {
+                    self.frame = (a.av_frame_alloc)();
+                    if self.frame.is_null() {
+                        return Err("image".into());
                     }
-                    let (ow, oh) = self.out_size;
-                    self.sws = (a.sws_getContext)(
-                        w as c_int,
-                        h as c_int,
-                        AV_PIX_FMT_RGBA,
-                        ow as c_int,
-                        oh as c_int,
-                        self.pix_fmt,
-                        SWS_BICUBIC | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INP,
-                        std::ptr::null_mut(),
-                        std::ptr::null_mut(),
-                        std::ptr::null_mut(),
-                    );
-                    if self.sws.is_null() {
-                        return Err("conversion des couleurs".into());
+                    set::<c_int>(self.frame, FR_WIDTH, self.out_size.0 as c_int);
+                    set::<c_int>(self.frame, FR_HEIGHT, self.out_size.1 as c_int);
+                    set::<c_int>(self.frame, FR_FORMAT, self.pix_fmt);
+                    let r = (a.av_frame_get_buffer)(self.frame, 0);
+                    if r < 0 {
+                        (a.av_frame_free)(&mut self.frame);
+                        return Err(a.err("image", r));
                     }
-                    let cs = if self.color.0 == ColorSpace::Bt601 { SWS_CS_ITU601 } else { SWS_CS_ITU709 };
-                    let table = (a.sws_getCoefficients)(cs);
-                    (a.sws_setColorspaceDetails)(
+                } else {
+                    let r = (a.av_frame_make_writable)(self.frame);
+                    if r < 0 {
+                        return Err(a.err("image", r));
+                    }
+                }
+                let frame = self.frame;
+                let dst = get::<[*mut u8; 8]>(frame, FR_DATA);
+                let line = get::<[c_int; 8]>(frame, FR_LINESIZE);
+                let same = self.out_size == (w, h);
+                let plane = |p: usize, rows: usize, bytes: usize, src: &[u8]| {
+                    for y in 0..rows {
+                        std::ptr::copy_nonoverlapping(
+                            src.as_ptr().add(y * bytes),
+                            dst[p].offset(y as isize * line[p] as isize),
+                            bytes,
+                        );
+                    }
+                };
+                if nv12 && same && self.pix_fmt == AV_PIX_FMT_NV12 {
+                    plane(0, hu, wu, data);
+                    plane(1, hu / 2, wu, &data[wu * hu..]);
+                } else if nv12 && same && self.pix_fmt == AV_PIX_FMT_YUV420P {
+                    plane(0, hu, wu, data);
+                    let uv = &data[wu * hu..];
+                    for y in 0..hu / 2 {
+                        let src = &uv[y * wu..][..wu];
+                        let u = std::slice::from_raw_parts_mut(dst[1].offset(y as isize * line[1] as isize), wu / 2);
+                        let v = std::slice::from_raw_parts_mut(dst[2].offset(y as isize * line[2] as isize), wu / 2);
+                        for (x, pair) in src.as_chunks::<2>().0.iter().enumerate() {
+                            u[x] = pair[0];
+                            v[x] = pair[1];
+                        }
+                    }
+                } else {
+                    let src_fmt = if nv12 { AV_PIX_FMT_NV12 } else { AV_PIX_FMT_RGBA };
+                    if self.sws.is_null() || self.sws_size != (w, h) || self.sws_src != src_fmt {
+                        if !self.sws.is_null() {
+                            (a.sws_freeContext)(self.sws);
+                        }
+                        let (ow, oh) = self.out_size;
+                        self.sws = (a.sws_getContext)(
+                            w as c_int,
+                            h as c_int,
+                            src_fmt,
+                            ow as c_int,
+                            oh as c_int,
+                            self.pix_fmt,
+                            SWS_BICUBIC | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INP,
+                            std::ptr::null_mut(),
+                            std::ptr::null_mut(),
+                            std::ptr::null_mut(),
+                        );
+                        if self.sws.is_null() {
+                            return Err("conversion des couleurs".into());
+                        }
+                        let cs = if self.color.0 == ColorSpace::Bt601 { SWS_CS_ITU601 } else { SWS_CS_ITU709 };
+                        let table = (a.sws_getCoefficients)(cs);
+                        // Le NV12 du GPU est déjà dans la plage de la sortie.
+                        let src_range = if nv12 { c_int::from(self.color.1) } else { 1 };
+                        (a.sws_setColorspaceDetails)(
+                            self.sws,
+                            table,
+                            src_range,
+                            table,
+                            c_int::from(self.color.1),
+                            0,
+                            1 << 16,
+                            1 << 16,
+                        );
+                        self.sws_size = (w, h);
+                        self.sws_src = src_fmt;
+                    }
+                    let (src, stride): ([*const u8; 2], [c_int; 2]) = if nv12 {
+                        ([data.as_ptr(), data.as_ptr().add(wu * hu)], [w as c_int, w as c_int])
+                    } else {
+                        ([data.as_ptr(), std::ptr::null()], [(4 * w) as c_int, 0])
+                    };
+                    (a.sws_scale)(
                         self.sws,
-                        table,
-                        1,
-                        table,
-                        c_int::from(self.color.1),
+                        src.as_ptr(),
+                        stride.as_ptr(),
                         0,
-                        1 << 16,
-                        1 << 16,
+                        h as c_int,
+                        field(frame, FR_DATA).cast(),
+                        field(frame, FR_LINESIZE).cast(),
                     );
-                    self.sws_size = (w, h);
                 }
-                let mut frame = (a.av_frame_alloc)();
-                if frame.is_null() {
-                    return Err("image".into());
-                }
-                set::<c_int>(frame, FR_WIDTH, self.out_size.0 as c_int);
-                set::<c_int>(frame, FR_HEIGHT, self.out_size.1 as c_int);
-                set::<c_int>(frame, FR_FORMAT, self.pix_fmt);
-                let r = (a.av_frame_get_buffer)(frame, 0);
-                if r < 0 {
-                    (a.av_frame_free)(&mut frame);
-                    return Err(a.err("image", r));
-                }
-                let src = [rgba.as_ptr()];
-                let stride = [(4 * w) as c_int];
-                (a.sws_scale)(
-                    self.sws,
-                    src.as_ptr(),
-                    stride.as_ptr(),
-                    0,
-                    h as c_int,
-                    field(frame, FR_DATA).cast(),
-                    field(frame, FR_LINESIZE).cast(),
-                );
                 set::<i64>(frame, FR_PTS, pts);
-                if std::mem::take(&mut self.force_key) {
-                    set::<c_int>(frame, FR_PICT_TYPE, 1);
-                }
-                let res = self.drain(ctx, stream, tb, frame);
-                (self.api.av_frame_free)(&mut frame);
-                res
+                set::<c_int>(frame, FR_PICT_TYPE, if std::mem::take(&mut self.force_key) { 1 } else { 0 });
+                self.drain(ctx, stream, tb, frame)
             }
         }
 

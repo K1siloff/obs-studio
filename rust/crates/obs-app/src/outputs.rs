@@ -304,6 +304,14 @@ pub struct Canvas {
     pub channels: u32,
 }
 
+/// Lignes de la conversion en NV12 par le GPU pour un flux dont
+/// l'encodeur est en 4:2:0 8 bits (`NV12`, `I420`) ; `None` : l'image est
+/// relue en RGBA et convertie par swscale (4:4:4, 10 bits, alpha).
+pub fn nv12_rows(v: Option<&VideoSpec>) -> Option<crate::video::Rows> {
+    let v = v?;
+    matches!(v.pix_fmt.as_str(), "yuv420p" | "nv12").then(|| crate::vcam::yuv_rows(v.color, v.full_range))
+}
+
 /// `enum obs_scale_type` d'un nom de `ScaleType`.
 pub fn scale_type(name: &str) -> i64 {
     match name {
@@ -1308,6 +1316,120 @@ mod tests {
             let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
             eprintln!("{codec} : {frames} images en {took:?}, {} ko", size / 1024);
             let _ = std::fs::remove_file(&file);
+        }
+    }
+
+    /// Temps processeur cumulé du programme (ms).
+    fn cpu_ms() -> u64 {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        let pid = Pid::from_u32(std::process::id());
+        let mut sys = System::new();
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing().with_cpu(),
+        );
+        sys.process(pid).map_or(0, |p| p.accumulated_cpu_time())
+    }
+
+    /// Banc d'essai (à lancer en `--release --ignored`) : 3 s d'images qui
+    /// bougent, rendues par le GPU, relues et encodées en NVENC H.264 à
+    /// 1080p60 puis 4K60 ; ancien chemin (RGBA relu, swscale) face au NV12
+    /// converti par le GPU. Temps par image et processeur consommé.
+    #[test]
+    #[ignore]
+    fn perf_sortie_rgba_contre_nv12() {
+        use obs_platform::encode::{ColorSpace, Spec, VideoSpec, Writer};
+        use obs_scene::Affine2;
+        use obs_video::{Blend, Node};
+        let (Some(bin), Some(mut e)) = (crate::encoder_props::obs_bin_dir(), obs_video::Engine::headless()) else {
+            return;
+        };
+        let rows = crate::vcam::yuv_rows(ColorSpace::Bt709, false);
+        let dir = std::env::temp_dir().join("obs-rs-perf");
+        let _ = std::fs::create_dir_all(&dir);
+        for (w, h) in [(1920u32, 1080u32), (3840, 2160)] {
+            let mut seed = 0x9e37_79b9_u32;
+            let noise: Vec<u8> = (0..w * h)
+                .flat_map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    [(seed & 0xff) as u8, (seed >> 8 & 0xff) as u8, (seed >> 16 & 0xff) as u8, 255]
+                })
+                .collect();
+            e.upload(7, w, h, &noise);
+            let target = e.create_target(w, h);
+            for nv12 in [false, true] {
+                let mut d = data(r#"{"rate_control": "CBR", "bitrate": 40000}"#);
+                crate::encoder_props::defaults("obs_nvenc_h264_tex", &NvCaps::default(), &mut d);
+                let (codec, options) = video_encoder("obs_nvenc_h264_tex", &d, (60, 1)).unwrap();
+                let file = dir.join(format!("perf-{w}-{nv12}.mp4"));
+                let spec = Spec {
+                    url: file.to_string_lossy().into_owned(),
+                    format: None,
+                    muxer: String::new(),
+                    video: Some(VideoSpec {
+                        codec,
+                        width: w,
+                        height: h,
+                        fps: (60, 1),
+                        options,
+                        color: ColorSpace::Bt709,
+                        full_range: false,
+                        pix_fmt: "yuv420p".into(),
+                    }),
+                    audio: Vec::new(),
+                };
+                let mut wr = Writer::open(&bin, &spec).expect("encodeur");
+                let frames = 180i64;
+                let (mut t_gpu, mut t_enc) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+                let (cpu0, t0) = (cpu_ms(), std::time::Instant::now());
+                for f in 0..frames {
+                    let s = std::time::Instant::now();
+                    let shift = (f * 13) as f32;
+                    let nodes = vec![
+                        Node::Texture {
+                            xf: Affine2 { tx: -shift, ..Affine2::IDENTITY },
+                            width: w as f32 * 2.0,
+                            height: h as f32,
+                            tex: 7,
+                            blend: Blend::Premultiplied,
+                            srgb: true,
+                            point: false,
+                        },
+                        Node::Solid {
+                            xf: Affine2 { tx: shift * 3.0 % w as f32, ..Affine2::IDENTITY },
+                            width: 200.0,
+                            height: h as f32,
+                            color: [1.0, 1.0, 1.0, 1.0],
+                            blend: Blend::Straight,
+                            srgb: true,
+                        },
+                    ];
+                    e.render(&target, &nodes);
+                    let rb =
+                        if nv12 { e.read_start_nv12(&target, &rows).expect("NV12") } else { e.read_start(&target) };
+                    let img = e.read_finish(&rb, true).expect("relu");
+                    let m = std::time::Instant::now();
+                    t_gpu += m - s;
+                    wr.video(&img, w, h, f).expect("image");
+                    t_enc += m.elapsed();
+                }
+                wr.finish().unwrap();
+                let (total, cpu) = (t0.elapsed(), cpu_ms() - cpu0);
+                let n = frames as f64;
+                eprintln!(
+                    "{w}×{h} {} : {:.2} ms/image (rendu + relecture {:.2}, encodeur {:.2}), {:.0} images/s, processeur {:.2} ms/image",
+                    if nv12 { "NV12 GPU " } else { "RGBA+sws" },
+                    total.as_secs_f64() * 1000.0 / n,
+                    t_gpu.as_secs_f64() * 1000.0 / n,
+                    t_enc.as_secs_f64() * 1000.0 / n,
+                    n / total.as_secs_f64(),
+                    cpu as f64 / n,
+                );
+                let _ = std::fs::remove_file(&file);
+            }
         }
     }
 

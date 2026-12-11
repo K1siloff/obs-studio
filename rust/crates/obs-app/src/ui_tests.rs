@@ -9263,8 +9263,8 @@ fn enregistrement_selectif() {
         let base = (l.base.width, l.base.height);
         let v = app.video.as_mut().unwrap();
         let rb = match kind {
-            Some(k) => v.output_frame(l, base, 0, k),
-            None => v.vcam_frame(l, &crate::video::ViewSrc::Program, base, 0),
+            Some(k) => v.output_frame(l, base, 0, k, None),
+            None => v.vcam_frame(l, &crate::video::ViewSrc::Program, base, 0, None),
         };
         let img = v.output_read(&rb, true).expect("image relue");
         let px = |x: usize, y: usize| {
@@ -9433,13 +9433,13 @@ fn canevas_vertical_reel() {
         let app = h.state_mut();
         let l = app.loaded.as_ref().unwrap();
         let v = app.video.as_mut().unwrap();
-        let rb = v.canvas_frame(l, &uuid, (720, 1280), 0, crate::selective::Output::Recording);
+        let rb = v.canvas_frame(l, &uuid, (720, 1280), 0, crate::selective::Output::Recording, None);
         let img = v.output_read(&rb, true).expect("image verticale");
         assert_eq!(img.len(), 720 * 1280 * 4);
         let px = |x: usize, y: usize| [img[(y * 720 + x) * 4], img[(y * 720 + x) * 4 + 1], img[(y * 720 + x) * 4 + 2]];
         assert_eq!(px(150, 150), [0, 0, 255], "le bleu dans le vertical");
         assert_ne!(px(50, 50), [0, 0, 255]);
-        let rb = v.output_frame(l, (320, 180), 0, crate::selective::Output::Recording);
+        let rb = v.output_frame(l, (320, 180), 0, crate::selective::Output::Recording, None);
         let img = v.output_read(&rb, true).expect("programme");
         assert_eq!(&img[(50 * 320 + 50) * 4..][..3], [255, 0, 0], "le rouge au programme");
     }

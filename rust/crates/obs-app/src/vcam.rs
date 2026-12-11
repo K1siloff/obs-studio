@@ -219,6 +219,8 @@ pub struct VirtualCam {
     pub size: (u32, u32),
     pub fps: (u32, u32),
     pub scale_type: i64,
+    /// Conversion en NV12 faite par le GPU (`color_vec0..2`).
+    pub rows: crate::video::Rows,
     tx: Option<SyncSender<(Arc<Vec<u8>>, i64)>>,
     thread: Option<JoinHandle<()>>,
     pump: FramePump,
@@ -259,11 +261,18 @@ impl VirtualCam {
             .spawn(move || {
                 let ns = 1_000_000_000u64 * u64::from(d) / u64::from(n.max(1));
                 for (img, pts) in rx {
-                    if img.len() < (w * h * 4) as usize {
+                    let (wu, hu) = (w as usize, h as usize);
+                    // NV12 du GPU, sinon RGBA converti ici (taille impaire).
+                    let converted;
+                    let nv12: &[u8] = if img.len() == wu * hu * 3 / 2 {
+                        &img
+                    } else if img.len() >= wu * hu * 4 {
+                        converted = rgba_to_nv12(&img, w, h, &rows);
+                        &converted
+                    } else {
                         continue;
-                    }
-                    let nv12 = rgba_to_nv12(&img, w, h, &rows);
-                    let (y, uv) = nv12.split_at((w * h) as usize);
+                    };
+                    let (y, uv) = nv12.split_at(wu * hu);
                     queue.write(w, y, uv, pts.max(0) as u64 * ns);
                     st.frames.fetch_add(1, Ordering::Relaxed);
                 }
@@ -276,6 +285,7 @@ impl VirtualCam {
             size: (w, h),
             fps: canvas.fps,
             scale_type: canvas.scale_type,
+            rows,
             tx: Some(tx),
             thread: Some(thread),
             pump: FramePump::default(),
@@ -369,6 +379,78 @@ mod tests {
         // Plage pleine : blanc 255, noir 0.
         let rows = yuv_rows(ColorSpace::Bt709, true);
         assert_eq!(rgba_to_nv12(&[255u8; 16], 2, 2, &rows)[..1], [255]);
+    }
+
+    /// Image d'essai : bruit, dégradés et bords nets (graine fixe).
+    fn mire(w: u32, h: u32) -> Vec<u8> {
+        let mut x = 0x2545_f491_u32;
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for c in 0..w {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                let px = match (c * 4 / w, y * 2 / h) {
+                    (0, _) => [(x & 0xff) as u8, (x >> 8 & 0xff) as u8, (x >> 16 & 0xff) as u8],
+                    (1, _) => [(c % 256) as u8, (y % 256) as u8, ((c + y) % 256) as u8],
+                    (2, 0) => {
+                        if (c / 3 + y / 3) % 2 == 0 {
+                            [255, 0, 0]
+                        } else {
+                            [0, 0, 255]
+                        }
+                    }
+                    _ => [40, 200, 90],
+                };
+                out.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+        }
+        out
+    }
+
+    /// NV12 rendu par le GPU (`read_start_nv12`) face à la conversion
+    /// d'OBS refaite sur le processeur : mêmes octets à 1 près (le GPU
+    /// arrondit autrement à la limite du demi : produit scalaire fusionné,
+    /// échantillons bilinéaires), dans les trois espaces.
+    #[test]
+    fn nv12_gpu_comme_obs() {
+        let Some(mut e) = obs_video::Engine::headless() else {
+            eprintln!("pas de GPU : passé");
+            return;
+        };
+        for (w, h) in [(64u32, 36u32), (1920, 1080), (1366, 768)] {
+            let img = mire(w, h);
+            let t = e.create_target(w, h);
+            e.queue().write_texture(
+                eframe::wgpu::TexelCopyTextureInfo {
+                    texture: &t.texture,
+                    mip_level: 0,
+                    origin: eframe::wgpu::Origin3d::ZERO,
+                    aspect: eframe::wgpu::TextureAspect::All,
+                },
+                &img,
+                eframe::wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * w), rows_per_image: Some(h) },
+                eframe::wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            for (cs, full) in [(ColorSpace::Bt709, false), (ColorSpace::Bt601, false), (ColorSpace::Bt709, true)] {
+                let rows = yuv_rows(cs, full);
+                let r = e.read_start_nv12(&t, &rows).expect("NV12");
+                let gpu = e.read_finish(&r, true).expect("relu");
+                assert!(e.read_finish(&r, true).is_none(), "une seule lecture");
+                let cpu = rgba_to_nv12(&img, w, h, &rows);
+                assert_eq!(gpu.len(), cpu.len());
+                let diff: Vec<usize> = (0..cpu.len()).filter(|&i| gpu[i] != cpu[i]).collect();
+                let worst = diff.iter().map(|&i| gpu[i].abs_diff(cpu[i])).max().unwrap_or(0);
+                eprintln!(
+                    "{w}×{h} {cs:?} {full} : {} octets différents sur {}, écart max {worst}",
+                    diff.len(),
+                    cpu.len()
+                );
+                assert!(worst <= 1, "{w}×{h} {cs:?} : écart {worst}");
+                // Arrondis à la limite du demi : moins de 2 % des octets.
+                assert!(diff.len() * 50 < cpu.len(), "{w}×{h} : {} octets différents", diff.len());
+            }
+        }
     }
 
     #[test]

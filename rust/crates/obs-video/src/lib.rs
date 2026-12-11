@@ -12,6 +12,7 @@
 
 pub mod effect;
 pub mod fx;
+mod nv12;
 
 pub use fx::{EffectNode, FxTex};
 
@@ -691,6 +692,11 @@ pub struct Engine {
     pool: Vec<Texture>,
     blank: Texture,
     fx: fx::FxCache,
+    /// Conversion des sorties en NV12 (créée au premier usage).
+    nv12: Option<nv12::Converter>,
+    /// Tampons de relecture rendus par [`Engine::read_finish`], repris
+    /// par les relectures suivantes de même taille.
+    read_pool: std::sync::Mutex<Vec<wgpu::Buffer>>,
 }
 
 impl Engine {
@@ -804,6 +810,8 @@ impl Engine {
             pool: Vec::new(),
             blank,
             fx: Default::default(),
+            nv12: None,
+            read_pool: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -818,7 +826,13 @@ impl Engine {
     /// Périphérique à part (rendu OpenGL de l'interface, tests).
     pub fn headless() -> Option<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+        // La carte la plus puissante (comme la fenêtre, egui-wgpu), pas la
+        // puce intégrée d'un portable ou d'un processeur à graphique.
+        let opts = wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance),
+            ..Default::default()
+        };
+        let adapter = pollster::block_on(instance.request_adapter(&opts)).ok()?;
         let desc = wgpu::DeviceDescriptor { required_features: Self::wanted_features(&adapter), ..Default::default() };
         let (device, queue) = pollster::block_on(adapter.request_device(&desc)).ok()?;
         Some(Self::new(device, queue))
@@ -826,6 +840,10 @@ impl Engine {
 
     pub fn device(&self) -> &wgpu::Device {
         &self.device
+    }
+
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
     }
 
     fn uniform_buffer(device: &wgpu::Device, count: u64) -> wgpu::Buffer {
@@ -1313,12 +1331,7 @@ impl Engine {
     /// [`Engine::read_finish`] rend l'image une fois la copie faite.
     pub fn read_start(&self, t: &Texture) -> Readback {
         let row = (4 * t.width).div_ceil(256) * 256;
-        let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("obs-video relecture"),
-            size: (row * t.height) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+        let buf = self.read_buffer(u64::from(row * t.height));
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
@@ -1338,6 +1351,42 @@ impl Engine {
             wgpu::Extent3d { width: t.width, height: t.height, depth_or_array_layers: 1 },
         );
         self.queue.submit([encoder.finish()]);
+        Self::map_readback(buf, t.width, t.height, row, false)
+    }
+
+    /// Comme [`Engine::read_start`], l'image convertie en NV12 sur le GPU
+    /// (`NV12_Y`, `NV12_UV`) avec les lignes `rows` (`color_vec0..2`) :
+    /// [`Engine::read_finish`] rend le plan Y puis le plan UV entrelacé,
+    /// `largeur × hauteur × 3 / 2` octets. `None` pour une cible qui n'est
+    /// pas en 8 bits ou de taille impaire (relecture RGBA à la place).
+    pub fn read_start_nv12(&mut self, t: &Texture, rows: &[[f32; 4]; 3]) -> Option<Readback> {
+        if t.depth != Depth::Unorm8 || !t.width.is_multiple_of(2) || !t.height.is_multiple_of(2) {
+            return None;
+        }
+        let row = nv12::aligned(t.width);
+        let buf = self.read_buffer(u64::from(row * t.height + row * t.height / 2));
+        let conv = self.nv12.get_or_insert_with(|| nv12::Converter::new(&self.device));
+        conv.retain_sizes(|k| k == (t.width, t.height));
+        conv.convert(&self.device, &self.queue, t, rows, &buf);
+        Some(Self::map_readback(buf, t.width, t.height, row, true))
+    }
+
+    /// Un tampon de relecture de `size` octets : repris du pool, sinon créé.
+    fn read_buffer(&self, size: u64) -> wgpu::Buffer {
+        let mut pool = self.read_pool.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = pool.iter().position(|b| b.size() == size) {
+            return pool.swap_remove(i);
+        }
+        drop(pool);
+        self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("obs-video relecture"),
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        })
+    }
+
+    fn map_readback(buf: wgpu::Buffer, width: u32, height: u32, row: u32, nv12: bool) -> Readback {
         let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = done.clone();
         buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
@@ -1345,24 +1394,42 @@ impl Engine {
                 flag.store(true, std::sync::atomic::Ordering::Release);
             }
         });
-        Readback { buf, width: t.width, height: t.height, row, done }
+        Readback { buf, width, height, row, nv12, done }
     }
 
     /// L'image d'une relecture lancée, si le GPU l'a copiée (sans
-    /// attendre) ; `wait` attend la fin de la copie.
+    /// attendre) ; `wait` attend la fin de la copie. RGBA, ou NV12 pour
+    /// [`Engine::read_start_nv12`]. Une relecture ne rend son image
+    /// qu'une fois : son tampon retourne au pool.
     pub fn read_finish(&self, r: &Readback, wait: bool) -> Option<Vec<u8>> {
         let poll = if wait { wgpu::PollType::wait_indefinitely() } else { wgpu::PollType::Poll };
         let _ = self.device.poll(poll);
-        if !r.done.load(std::sync::atomic::Ordering::Acquire) {
+        if !r.done.swap(false, std::sync::atomic::Ordering::AcqRel) {
             return None;
         }
         let mapped = r.buf.slice(..).get_mapped_range().ok()?;
-        let mut out = Vec::with_capacity((4 * r.width * r.height) as usize);
-        for y in 0..r.height as usize {
-            out.extend_from_slice(&mapped[y * r.row as usize..][..4 * r.width as usize]);
+        let (w, h, row) = (r.width as usize, r.height as usize, r.row as usize);
+        // Rangées : (largeur utile, nombre) de chaque plan.
+        let planes: &[(usize, usize)] = if r.nv12 { &[(w, h), (w, h / 2)] } else { &[(4 * w, h)] };
+        let total = planes.iter().map(|(b, n)| b * n).sum();
+        let mut out = Vec::with_capacity(total);
+        let mut at = 0;
+        for &(bytes, rows) in planes {
+            if bytes == row {
+                out.extend_from_slice(&mapped[at..at + bytes * rows]);
+            } else {
+                for y in 0..rows {
+                    out.extend_from_slice(&mapped[at + y * row..][..bytes]);
+                }
+            }
+            at += row * rows;
         }
         drop(mapped);
         r.buf.unmap();
+        let mut pool = self.read_pool.lock().unwrap_or_else(|e| e.into_inner());
+        if pool.len() < 16 {
+            pool.push(r.buf.clone());
+        }
         Some(out)
     }
 
@@ -1414,6 +1481,8 @@ pub struct Readback {
     pub width: u32,
     pub height: u32,
     row: u32,
+    /// Plans NV12 ([`Engine::read_start_nv12`]) plutôt que RGBA.
+    pub nv12: bool,
     done: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 

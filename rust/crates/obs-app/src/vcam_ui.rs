@@ -162,7 +162,7 @@ impl App {
         let view = self.vcam_view(&config);
         if let (Ok(l), Some(v), Some(cam)) = (&self.loaded, self.video.as_mut(), self.vcam_ui.cam.as_mut()) {
             if let Some(pts) = cam.frame_due() {
-                let r = v.vcam_frame(l, &view, cam.size, cam.scale_type);
+                let r = v.vcam_frame(l, &view, cam.size, cam.scale_type, Some(&cam.rows));
                 cam.push_frame(r, pts);
             }
             cam.flush(|r, w| v.output_read(r, w), false);

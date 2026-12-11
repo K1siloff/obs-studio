@@ -362,11 +362,18 @@ impl App {
             if let Some(pts) = s.frame_due() {
                 match s.track_wants(pts) {
                     Some(wants) => {
-                        let frames = v.track_frames(l, &s.track_canvases(), &wants);
+                        let frames = v.track_frames(l, &s.track_canvases(), &wants, &s.track_rows());
                         s.push_tracks(frames, pts);
                     }
                     None => {
-                        let rb = v.output_frame(l, s.plan.size, s.plan.scale_type, crate::selective::Output::Stream);
+                        let rows = crate::outputs::nv12_rows(s.plan.spec.video.as_ref());
+                        let rb = v.output_frame(
+                            l,
+                            s.plan.size,
+                            s.plan.scale_type,
+                            crate::selective::Output::Stream,
+                            rows.as_ref(),
+                        );
                         s.push_frame(rb, pts);
                     }
                 }

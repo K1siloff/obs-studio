@@ -1350,6 +1350,16 @@ impl Streaming {
         )
     }
 
+    /// Conversion en NV12 de chaque qualité (`None` : relue en RGBA).
+    pub fn track_rows(&self) -> Vec<Option<crate::video::Rows>> {
+        self.plan
+            .multitrack
+            .iter()
+            .flat_map(|m| &m.renditions)
+            .map(|r| crate::outputs::nv12_rows(Some(&r.spec)))
+            .collect()
+    }
+
     /// Canevas de la vidéo multipiste (`None` : le principal).
     pub fn track_canvases(&self) -> Vec<Option<String>> {
         self.plan.multitrack.iter().flat_map(|m| &m.canvases).map(|c| c.uuid.clone()).collect()

@@ -380,6 +380,9 @@ const TRACK_BASE: obs_video::TexId = u64::MAX - 0x100;
 /// Qualité due de la vidéo multipiste : canevas, taille, mise à l'échelle.
 pub type TrackWant = Option<(usize, (u32, u32), i64)>;
 
+/// Lignes Y, U, V de la conversion en NV12 d'une sortie (`color_vec0..2`).
+pub type Rows = [[f32; 4]; 3];
+
 /// Image de `base` mise à la taille d'une sortie.
 fn scaled(nodes: Vec<Node>, base: (u32, u32), out: (u32, u32), scale_type: i64) -> Vec<Node> {
     if out == base {
@@ -2220,13 +2223,14 @@ impl Video {
         out: (u32, u32),
         scale_type: i64,
         kind: crate::selective::Output,
+        yuv: Option<&Rows>,
     ) -> obs_video::Readback {
         self.render_for = Some(kind);
         let (size, mut nodes) =
             self.canvas_nodes(l, canvas).unwrap_or((obs_scene::Canvas::new(out.0, out.1), Vec::new()));
         nodes.extend(self.canvas_keyer_nodes(l, canvas, size));
         self.render_for = None;
-        self.output_nodes_at(size, nodes, out, scale_type, OutTarget::Canvas)
+        self.output_nodes_at(size, nodes, out, scale_type, OutTarget::Canvas, yuv)
     }
 
     /// Dessins d'une scène par uuid, au canevas de base.
@@ -2305,11 +2309,12 @@ impl Video {
         out: (u32, u32),
         scale_type: i64,
         kind: crate::selective::Output,
+        yuv: Option<&Rows>,
     ) -> obs_video::Readback {
         self.render_for = Some(kind);
         let nodes = self.main_nodes(l);
         self.render_for = None;
-        self.output_nodes(l, nodes, out, scale_type, false)
+        self.output_nodes(l, nodes, out, scale_type, false, yuv)
     }
 
     /// Images de la vidéo multipiste : chaque canevas est rendu une fois,
@@ -2321,6 +2326,7 @@ impl Video {
         l: &Loaded,
         canvases: &[Option<String>],
         wants: &[TrackWant],
+        rows: &[Option<Rows>],
     ) -> Vec<Option<obs_video::Readback>> {
         let used: Vec<usize> = (0..canvases.len()).filter(|c| wants.iter().flatten().any(|w| w.0 == *c)).collect();
         let mut bases = vec![(0, 0); canvases.len()];
@@ -2380,7 +2386,10 @@ impl Video {
                 }
                 let t = slot.as_ref().expect("cible d'une qualité");
                 self.engine.render(t, &nodes);
-                Some(self.engine.read_start(t))
+                match rows.get(i).copied().flatten().and_then(|r| self.engine.read_start_nv12(t, &r)) {
+                    Some(r) => Some(r),
+                    None => Some(self.engine.read_start(t)),
+                }
             })
             .collect()
     }
@@ -2389,7 +2398,14 @@ impl Video {
     /// une scène, ou une source seule placée au centre du canevas dans
     /// la scène privée « vcam_source » (cadre « ajuster à l'intérieur »
     /// à la taille du canevas) ; rien (noir) si elle n'existe plus.
-    pub fn vcam_frame(&mut self, l: &Loaded, what: &ViewSrc, out: (u32, u32), scale_type: i64) -> obs_video::Readback {
+    pub fn vcam_frame(
+        &mut self,
+        l: &Loaded,
+        what: &ViewSrc,
+        out: (u32, u32),
+        scale_type: i64,
+        yuv: Option<&Rows>,
+    ) -> obs_video::Readback {
         let base = (l.base.width, l.base.height);
         let nodes = match what {
             ViewSrc::Program => self.main_nodes(l),
@@ -2407,7 +2423,7 @@ impl Video {
             },
             ViewSrc::Empty => Vec::new(),
         };
-        self.output_nodes(l, nodes, out, scale_type, true)
+        self.output_nodes(l, nodes, out, scale_type, true, yuv)
     }
 
     /// Taille d'une source rendue avec ses filtres.
@@ -2473,8 +2489,10 @@ impl Video {
         out: (u32, u32),
         scale_type: i64,
         vcam: bool,
+        yuv: Option<&Rows>,
     ) -> obs_video::Readback {
-        self.output_nodes_at(l.base, nodes, out, scale_type, if vcam { OutTarget::Vcam } else { OutTarget::Outputs })
+        let which = if vcam { OutTarget::Vcam } else { OutTarget::Outputs };
+        self.output_nodes_at(l.base, nodes, out, scale_type, which, yuv)
     }
 
     fn output_nodes_at(
@@ -2484,6 +2502,7 @@ impl Video {
         out: (u32, u32),
         scale_type: i64,
         which: OutTarget,
+        yuv: Option<&Rows>,
     ) -> obs_video::Readback {
         let nodes = scaled(nodes, (canvas.width, canvas.height), out, scale_type);
         let (w, h) = (out.0.max(1), out.1.max(1));
@@ -2497,7 +2516,12 @@ impl Video {
         }
         let t = slot.as_ref().expect("cible des sorties");
         self.engine.render(t, &nodes);
-        self.engine.read_start(t)
+        // NV12 converti par le GPU pour un encodeur en 4:2:0 8 bits
+        // (`render_convert_texture`), sinon RGBA.
+        match yuv.and_then(|r| self.engine.read_start_nv12(t, r)) {
+            Some(r) => r,
+            None => self.engine.read_start(t),
+        }
     }
 
     /// Relecture des sorties terminée ? (`wait` : attendre le GPU).

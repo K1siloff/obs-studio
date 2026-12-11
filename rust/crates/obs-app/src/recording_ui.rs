@@ -292,7 +292,14 @@ impl App {
         }
         if let (Ok(l), Some(v), Some(r)) = (&self.loaded, self.video.as_mut(), self.rec_ui.rec.as_mut()) {
             if let Some(pts) = r.frame_due() {
-                let rb = v.output_frame(l, r.plan.size, r.plan.scale_type, crate::selective::Output::Recording);
+                let rows = crate::outputs::nv12_rows(r.plan.spec.video.as_ref());
+                let rb = v.output_frame(
+                    l,
+                    r.plan.size,
+                    r.plan.scale_type,
+                    crate::selective::Output::Recording,
+                    rows.as_ref(),
+                );
                 r.push_frame(rb, pts);
             }
             r.flush(|rb, w| v.output_read(rb, w), false);
