@@ -507,7 +507,7 @@ impl App {
         let mut export = false;
         let mut import = false;
         let size = self.ttable.stored.size;
-        let mut win = egui::Window::new("Table des transitions")
+        let mut win = crate::fenetre::Window::new("Table des transitions")
             .id(egui::Id::unique("transition-table"))
             .open(&mut open)
             .collapsible(false)
@@ -663,7 +663,7 @@ impl App {
         }
         if import
             && let Some(path) = rfd::FileDialog::new()
-                .set_title("Charger la table des transitions")
+                .set_title(crate::langue::tr("Charger la table des transitions"))
                 .add_filter("JSON File", &["json"])
                 .pick_file()
             && let Some(data) = std::fs::read_to_string(&path).ok().and_then(|t| Data::from_json(&t).ok())
@@ -683,7 +683,7 @@ impl App {
     fn export_transition_table(&self, canvas: &str, checked: &[(String, String)]) {
         let Some(c) = self.ttable.stored.table.get(canvas) else { return };
         let Some(path) = rfd::FileDialog::new()
-            .set_title("Enregistrer la table des transitions")
+            .set_title(crate::langue::tr("Enregistrer la table des transitions"))
             .add_filter("JSON File", &["json"])
             .save_file()
         else {
@@ -779,9 +779,10 @@ fn matrix_window(ctx: &egui::Context, t: &Table, canvas: &str) -> bool {
     let (scenes, cells) = matrix(t, canvas);
     let mut open = true;
     let mut close = false;
-    egui::Window::new("Matrice des transitions").id(egui::Id::unique("transition-matrix")).open(&mut open).show(
-        ctx,
-        |ui| {
+    crate::fenetre::Window::new("Matrice des transitions")
+        .id(egui::Id::unique("transition-matrix"))
+        .open(&mut open)
+        .show(ctx, |ui| {
             egui::ScrollArea::both().show(ui, |ui| {
                 egui::Grid::new("tt-matrice").striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
                     ui.label("");
@@ -804,8 +805,7 @@ fn matrix_window(ctx: &egui::Context, t: &Table, canvas: &str) -> bool {
                     close = true;
                 }
             });
-        },
-    );
+        });
     open && !close
 }
 

@@ -530,7 +530,7 @@ impl App {
         let mut change: Option<(SceneItem, &'static str)> = None;
         let mut reset = false;
         let mut close = false;
-        egui::Window::new(title)
+        crate::fenetre::Window::new(title)
             .id(egui::Id::unique("fenetre-transformer"))
             .open(&mut open)
             .collapsible(false)

@@ -1,0 +1,1434 @@
+# Anglais des textes propres à ce logiciel : français<TAB>anglais.
+# Ceux d'OBS viennent de ses fichiers de langue (voir rust/outils/langues.py).
+Sélectionner : {}	Select: {}
+Réduire les animations	Reduce animations
+Fondus, glissés et transitions de l'interface deviennent instantanés. Réglage propre à ce logiciel, OBS ne l'a pas.	Fades, slides and transitions of the interface become instant. This setting is specific to this program, OBS does not have it.
+le site doit être en https:// (http:// seulement vers cette machine)	the site must use https:// (http:// only to this computer)
+l'adresse commence par https://	the address starts with https://
+réponse illisible : {}	unreadable response: {}
+réponse {} du site	response {} from the site
+refus du site : {}	refused by the site: {}
+réponse {} du site pour le profil	response {} from the site for the profile
+la connexion au site a expiré	the connection to the site has expired
+le site refuse la connexion	the site refuses the connection
+la connexion au site a expiré : reconnectez le compte	the connection to the site has expired: reconnect the account
+refus du site :	refused by the site:
+réponse du site incomplète (device_code, user_code, verification_uri)	incomplete response from the site (device_code, user_code, verification_uri)
+le code a expiré : recommencez	the code has expired: start again
+connexion refusée sur le site	connection refused on the site
+Connectez le logiciel à votre compte du site : c'est là que vos chaînes Twitch, YouTube, Kick et TikTok sont liées. Le logiciel n'a jamais vos mots de passe.	Connect the program to your account on the site: that is where your Twitch, YouTube, Kick and TikTok channels are linked. The program never has your passwords.
+Adresse du site	Site address
+Connexion au site…	Connecting to the site…
+Entrez ce code sur la page du site :	Enter this code on the site's page:
+Ouvrir la page	Open the page
+Copier le code	Copy the code
+Chaînes liées sur le site	Channels linked on the site
+Aucune pour l'instant : liez vos chaînes sur le site.	None yet: link your channels on the site.
+Gérer sur le site	Manage on the site
+Se déconnecter	Sign out
+Alertes et widgets	Alerts and widgets
+Serveur des overlays actif · {}	Overlay server running · {}
+Serveur arrêté : {}	Server stopped: {}
+Port des overlays	Overlay port
+Relancer le serveur	Restart the server
+Taille du texte	Text size
+Couleur du texte	Text color
+Mise en valeur	Highlight
+Thèmes	Themes
+Onglet Thèmes	Themes tab
+Ajouter « {} » à « {} »	Add “{}” to “{}”
+Ajouter à la scène : {}	Add to scene: {}
+Cette alerte est coupée : cochez « Afficher cette alerte » pour l'essayer.	This alert is off: check “Show this alert” to try it.
+Thème {} : {} scènes ajoutées à la collection.	Theme {}: {} scenes added to the collection.
+Taille du texte du chat	Chat text size
+Messages affichés	Messages shown
+Disparition des messages	Message fade-out
+0 : les messages restent	0: messages stay
+Événements affichés	Events shown
+Titre de l'objectif	Goal title
+But de l'objectif	Goal target
+Remettre à zéro	Reset
+Remettre l'objectif à zéro	Reset the goal
+Titre du compteur	Counter title
+Valeur du compteur	Counter value
+Compteur moins un	Counter minus one
+Compteur plus un	Counter plus one
+Zéro	Zero
+Compteur à zéro	Reset the counter
+Commande du chat	Chat command
+Commande du compteur	Counter command
+ajoute 1 quand le streamer ou un modérateur la tape ; vide : aucune	adds 1 when the streamer or a moderator types it; empty: none
+Titre du générique	Credits title
+Vitesse du générique	Credits speed
+Le générique compte les événements depuis le début du direct.	The credits count events since the start of the stream.
+Le générique compte les événements depuis le lancement du logiciel, puis depuis le début de chaque direct.	The credits count events since the program was started, then since the start of each stream.
+Repartir de maintenant	Restart from now
+Cases (une par ligne)	Segments (one per line)
+Cases de la roue	Wheel segments
+Lancer la roue	Spin the wheel
+Taille des emotes	Emote size
+Emotes par message	Emotes per message
+Durée de la montée	Rise duration
+Pièces minimum (cadeaux TikTok)	Minimum coins (TikTok gifts)
+Pièces minimum	Minimum coins
+Afficher cette alerte	Show this alert
+Dans les messages : {}, {}, {}, {}, {}, {}, {}, {}, {}.	In messages: {}, {}, {}, {}, {}, {}, {}, {}, {}.
+pas encore porté	not ported yet
+périphérique à {} Hz : RNNoise demande 48 kHz, et le rééchantillonneur d'OBS est introuvable	device at {} Hz: RNNoise requires 48 kHz, and the OBS resampler cannot be found
+source clonée	cloned source
+périphérique de capture	capture device
+lecture de médias	media playback
+capture vidéo	video capture
+périphérique absent	device missing
+échantillons {} : seul le flottant est lu pour l'instant	{} samples: only float is read for now
+encodeur arrêté	encoder stopped
+service.json non écrit : {}	service.json not written: {}
+basic.ini non écrit : {}	basic.ini not written: {}
+Aucun profil d'OBS chargé.	No OBS profile loaded.
+Profil non pris en charge : {}	Unsupported profile: {}
+Pour lier un compte, utilisez « Lier un compte (recommandé) » dans OBS : le compte lié est ensuite repris ici.	To link an account, use “Connect Account (recommended)” in OBS: the linked account is then used here.
+OBS est ouvert : il réécrirait le profil en se fermant. Fermez-le pour appliquer.	OBS is open: it would rewrite the profile when closing. Close it to apply.
+Tout le monde	Everyone
+Abonnés	Subscribers
+Modérateurs	Moderators
+durée	duration
+Personne n'a encore de points.	Nobody has points yet.
+{} reçoit {} {}	{} receives {} {}
+{} n'a pas encore écrit dans le chat	{} has not written in chat yet
+!commande nom réponse (sans réponse : la supprime)	!commande name reply (without reply: deletes it)
+{} supprimée	{} deleted
+{} modifiée	{} changed
+{} n'existe pas	{} does not exist
+{} ajoutée	{} added
+{} suivi de l'adresse d'une vidéo YouTube	{} followed by the address of a YouTube video
+Bot de chat	Chat bot
+Activer le bot	Enable the bot
+Il répond dans le chat, avec votre compte.	It replies in chat, with your account.
+Sans compte lié (page Compte), il répond à l'écran : bloc Chat et widget « Chat à l'écran ».	Without a linked account (Account page), it replies on screen: Chat dock and “On-screen chat” widget.
+Nom à l'écran	On-screen name
+Nom du bot	Bot name
+Nom de la commande {}	Name of command {}
+toutes les	every
+Supprimer la commande	Delete the command
+Réponse	Reply
+Réponse de la commande {}	Reply of command {}
+Ajouter une commande	Add a command
+Dans les réponses : {}, {}, {}, {} (usages), {}, {}, {durée} (du direct), {}, {}, {}, {}.\nDéjà là : !commandes, et pour les modérateurs « !commande nom réponse ».	In replies: {}, {}, {}, {} (uses), {}, {}, {durée} (of the stream), {}, {}, {}, {}.\nAlready there: !commandes, and for moderators “!commande name reply”.
+Seulement pendant le direct	Only while streaming
+Toutes les	Every
+après au moins	after at least
+Supprimer le minuteur	Delete the timer
+Message du minuteur {}	Message of timer {}
+Ajouter un minuteur	Add a timer
+Points de fidélité	Loyalty points
+Nom des points	Points name
+par minute où la personne écrit	per minute in which the person writes
+% de chances de doubler	% chance to double
+Dans le chat : !points, !top, et pour les modérateurs « !donner pseudo nombre ».	In chat: !points, !top, and for moderators “!donner username amount”.
+Rechercher un pseudo	Search for a username
+Personne pour l'instant.	Nobody yet.
+user.ini non écrit : {}	user.ini not written: {}
+Nom du dock {}	Name of dock {}
+Nom du nouveau dock	Name of the new dock
+URL du nouveau dock	URL of the new dock
+lu par le navigateur intégré de Windows	read by the built-in Windows browser
+service de dons : pas de chat	donation service: no chat
+Kick a remplacé son ancien accès temps réel : la connexion est à refaire, elle n'est pas proposée tant qu'elle ne marche pas	Kick has replaced its former real-time access: the connection has to be redone, it is not offered until it works
+un pseudo TikTok (@nom) ou l'adresse du profil	a TikTok username (@name) or the profile address
+un nom de chaîne n'a que des lettres, des chiffres et _ (25 au plus)	a channel name only has letters, digits and _ (25 at most)
+cette chaîne est déjà suivie	this channel is already followed
+Aucune chaîne suivie	No channel followed
+Suivez une chaîne : son chat s'affiche ici en direct, sans compte.	Follow a channel: its chat shows here live, without an account.
+Rechercher un pseudo ou un message	Search for a username or a message
+En attente de messages…	Waiting for messages…
+Aucun message ne correspond.	No message matches.
+aucune chaîne	no channel
+{} chaîne{}	{} channel{}
+{} sur {} en ligne	{} of {} online
+Chaînes  {}	Channels  {}
+Où envoyer le message	Where to send the message
+Écrire dans le chat	Write in chat
+Copier le message	Copy message
+Copier le pseudo	Copy username
+Modérer : seulement sur vos chaînes liées	Moderate: only on your linked channels
+Supprimer le message	Delete message
+Lever la sanction	Lift the sanction
+Modération	Moderation
+Abonnés seulement	Subscribers only
+Vider le chat pour tout le monde	Clear chat for everyone
+Chaînes suivies	Followed channels
+Ne plus suivre	Stop following
+Ouvrir la page lue par le Chat	Open the page read by the Chat
+Follows et dons…	Follows and donations…
+Follows et dons	Follows and donations
+Reliez le service que vous utilisez déjà : vos follows et vos dons arrivent dans l'Activité, les alertes et les widgets. Le jeton est chiffré pour votre session Windows.	Connect the service you already use: your follows and donations arrive in the Activity, the alerts and the widgets. The token is encrypted for your Windows session.
+Sur cette page, « Show secrets » affiche le « JWT Token » de votre chaîne.	On this page, “Show secrets” displays your channel's “JWT Token”.
+Sur cette page, onglet « API Tokens », « Your Socket API Token ».	On this page, “API Tokens” tab, “Your Socket API Token”.
+Déconnecter	Disconnect
+Ouvrir cette page	Open this page
+Suivre une chaîne	Follow a channel
+@zerator ou l'adresse du direct	@zerator or the stream address
+Chaîne (nom ou adresse)	Channel (name or address)
+Suivre cette chaîne	Follow this channel
+Lecture sans compte : messages, abonnements, Super Chats, cadeaux, raids et bits. Les follows Twitch et les dons viennent de StreamElements ou de Streamlabs.	Read without an account: messages, subscriptions, Super Chats, gifts, raids and bits. Twitch follows and donations come from StreamElements or Streamlabs.
+Heure des messages	Message time
+Plateforme et chaîne	Platform and channel
+Emotes en images	Emotes as images
+Spectateurs et follows Twitch	Twitch viewers and follows
+Lus chaque minute sur decapi.me, un service public : seul le nom de la chaîne y est envoyé	Read every minute from decapi.me, a public service: only the channel name is sent to it
+Vider le chat	Clear chat
+Aucun événement pour l'instant	No event yet
+Follows, abonnements, dons, cadeaux, bits et raids des chaînes suivies dans le bloc Chat arrivent ici en direct et restent d'une session à l'autre.	Follows, subscriptions, donations, gifts, bits and raids of the channels followed in the Chat dock arrive here live and stay from one session to the next.
+Aucun événement ne correspond	No event matches
+Les filtres ou la recherche masquent tout.	The filters or the search hide everything.
+{} événement{}	{} event{}
+{} sur {} événements	{} of {} events
+connecté, lu en direct	connected, read live
+coupé ({}), nouvelle tentative bientôt	lost ({}), retrying soon
+pas en direct : la page est revue chaque minute	not live: the page is checked every minute
+arrêté	stopped
+connectée	connected
+coupée	lost
+à vérifier	to check
+arrêtée	stopped
+Modérateur	Moderator
+Abonné	Subscriber
+Équipe de la plateforme	Platform staff
+<message supprimé>	<message deleted>
+avec Prime	with Prime
+se réabonne{} : {} mois	resubscribes{}: {} months
+offre {} à la communauté{}	gifts {} to the community{}
+offre un abonnement à {}{}	gifts a subscription to {}{}
+lance un raid avec {}	raids with {}
+fait une annonce	makes an announcement
+suit la chaîne	follows the channel
+offre {} × {} ({})	sends {} × {} ({})
+pièce	coin
+pièces	coins
+partage le direct	shares the stream
+adhésion offerte	gifted membership
+adhésions offertes	gifted memberships
+Réabonnement	Resubscription
+Abonnement offert à {}	Subscription gifted to {}
+Direct partagé	Stream shared
+Message non envoyé	Message not sent
+Message non supprimé	Message not deleted
+Sourdine refusée	Timeout refused
+Bannissement refusé	Ban refused
+Sanction non levée	Sanction not lifted
+Mode du chat non changé	Chat mode not changed
+Chat non vidé	Chat not cleared
+connexion coupée	connection lost
+TikTok demande une vérification : ouvrez la page pour la faire	TikTok asks for a verification: open the page to do it
+YouTube demande votre choix sur ses cookies : ouvrez la page	YouTube asks for your cookie choice: open the page
+navigateur intégré indisponible : {}	built-in browser unavailable: {}
+{} de {}	{} of {}
+La page publique lue par le Chat. Répondez à ce qu'elle demande (cookies, vérification), puis fermez cette fenêtre.	The public page read by the Chat. Answer what it asks (cookies, verification), then close this window.
+dossier de données introuvable	data folder not found
+Invité : {}	Guest: {}
+Nouveau lien de {}	New link for {}
+Changer le serveur des invités	Change the guest server
+Invitez jusqu'à 10 personnes. Chacune ouvre son lien dans son navigateur, sur ordinateur ou téléphone, choisit sa caméra et son micro, et arrive dans vos scènes comme une source : sa vidéo, et son son dans le mélangeur. La vidéo passe en direct de navigateur à navigateur (WebRTC), par le service libre VDO.Ninja.	Invite up to 10 people. Each one opens their link in their browser, on a computer or a phone, picks their camera and microphone, and arrives in your scenes as a source: their video, and their sound in the mixer. The video goes directly from browser to browser (WebRTC), through the free VDO.Ninja service.
+VDO.Ninja, ou votre propre serveur VDO.Ninja	VDO.Ninja, or your own VDO.Ninja server
+Nom de l'invité	Guest name
+10 invités au plus	10 guests at most
+Aucun invité pour l'instant.	No guest yet.
+Dans aucune source	In no source
+Dans 1 source	In 1 source
+Dans {} sources	In {} sources
+Lien à envoyer à l'invité	Link to send to the guest
+Copié	Copied
+Copier le lien	Copy the link
+Copier le lien d'invitation	Copy the invitation link
+Copier le lien de {}	Copy the link of {}
+Ajouter à la scène	Add to scene
+Ajouter une source à « {} »	Add a source to “{}”
+Ajouter {} à la scène	Add {} to the scene
+L'ancien lien ne marche plus ; les sources de l'invité suivent	The old link no longer works; the guest's sources follow
+Nouveau lien pour {}	New link for {}
+Retire l'invité de la liste (ses sources restent)	Removes the guest from the list (their sources stay)
+Rayon du flou	Blur radius
+Taille des pixels	Pixel size
+Paramètres du masque source	Source mask parameters
+Paramètres du masque image	Image mask parameters
+Algorithme de flou	Blur algorithm
+Boîte	Box
+Type de flou	Blur type
+Type de pixellisation	Pixelation type
+Voronoï/Worley	Voronoi/Worley
+Rhomboïde	Rhomboid
+Source de la carte vectorielle	Vector map source
+Type de gradient	Gradient type
+Lissage du masque	Mask smoothing
+Propriétés du flou vectoriel	Vector blur properties
+Centre du zoom	Zoom center
+Épaisseur	Thickness
+Mise au point du tilt-shift	Tilt-shift focus
+Source d'arrière-plan pour la composition	Background source for compositing
+Masque de l'effet	Effect mask
+Inverser le masque ?	Invert mask?
+Paramètres du masque circulaire	Circle mask parameters
+Rayon des coins (%)	Corner radius (%)
+Paramètres du masque rectangulaire	Rectangle mask parameters
+Masquer avec	Mask with
+Niveau de gris	Grayscale
+Paramètres du masque de rognage	Crop mask parameters
+Arrière	Back
+Éditer la transformation (Ctrl+E)	Edit transform (Ctrl+E)
+Texte de la source	Source text
+Tableau de bord	Dashboard
+Le direct d'un coup d'œil : état, santé, bilan, activité et chat.	The stream at a glance: status, health, summary, activity and chat.
+En direct	Live
+Durée du direct en cours	Duration of the current stream
+En pause · {}	Paused · {}
+Arrêté	Stopped
+Durée de l'enregistrement en cours	Duration of the current recording
+Débit envoyé	Bitrate sent
+Débit envoyé aux plateformes	Bitrate sent to the platforms
+Images abandonnées faute de réseau	Frames dropped because of the network
+Coupe tous les aperçus pour soulager la carte graphique ; les sorties continuent	Turns off all previews to relieve the graphics card; outputs continue
+Ce direct	This stream
+Cette session	This session
+Follows de la chaîne	Channel followers
+Nouveaux abonnés	New subscribers
+Réabonnements	Resubscriptions
+Dons et Super Chats	Donations and Super Chats
+Pièces TikTok	TikTok coins
+{} {} sur {}	{} {} of {}
+Activité	Activity
+Aucun événement : suivez vos chaînes dans le bloc Chat.	No event: follow your channels in the Chat dock.
+copie de sauvegarde impossible : {}	backup copy impossible: {}
+Changer la transition	Change the transition
+Déplacer la scène	Move the scene
+le nom ne peut pas être vide	the name cannot be empty
+ce nom est déjà pris	this name is already taken
+Déverrouiller	Unlock
+Copier le filtre de « {} » vers « {} »	Copy filter from “{}” to “{}”
+Copier les filtres de « {} » vers « {} »	Copy filters from “{}” to “{}”
+Ajouter « {} »	Add “{}”
+Supprimer « {} »	Delete “{}”
+Renommer « {} »	Rename “{}”
+Afficher « {} » dans « {} »	Show “{}” in “{}”
+Masquer « {} » dans « {} »	Hide “{}” in “{}”
+Monter « {} » d'un cran dans « {} »	Move “{}” up in “{}”
+Descendre « {} » d'un cran dans « {} »	Move “{}” down in “{}”
+les modifications du filtre pour « {} »	filter changes for “{}”
+Coller les sources dans « {} »	Paste sources into “{}”
+Coller les références de sources dans « {} »	Paste source references into “{}”
+Scène verticale	Vertical scene
+Créer le canevas vertical	Create the vertical canvas
+Taille du canevas vertical	Vertical canvas size
+Supprimer le canevas vertical	Delete the vertical canvas
+Collections de scènes	Scene collections
+scène	scene
+scènes	scenes
+Scènes : canevas {}	Scenes: canvas {}
+Scène au programme	Scene on program
+Double-clic : transition vers le programme	Double-click: transition to program
+élément	item
+éléments	items
+Cette scène est vide : + ajoute une source.	This scene is empty: + adds a source.
+Cette scène est vide.	This scene is empty.
+Aucune source audio dans cette scène.	No audio source in this scene.
+{} mesurée{}	{} measured{}
+Propriétés audio avancées…	Advanced audio properties…
+Fondu du mixeur de « {} »	Mixer fade of “{}”
+Durée de la transition	Transition duration
+Durée du fondu quand la scène passe au programme	Fade duration when the scene goes to program
+Durée du fondu	Fade duration
+Passer à la disposition horizontale	Switch to horizontal layout
+Passer à la disposition verticale	Switch to vertical layout
+A des filtres	Has filters
+Verrouillé (cliquer pour déverrouiller)	Locked (click to unlock)
+Visible (cliquer pour masquer)	Visible (click to hide)
+Masqué (cliquer pour afficher)	Hidden (click to show)
+Mesuré en direct : {} kHz, {} canal{}	Measured live: {} kHz, {} channel{}
+Pas encore de moteur pour : {}	No engine yet for: {}
+Aucun son reçu ({})	No sound received ({})
+Périphérique : {}	Device: {}
+{}\nPériphérique global : présent dans toutes les scènes	{}\nGlobal device: present in all scenes
+Filtres appliqués avant le vumètre : {}	Filters applied before the meter: {}
+Filtres ignorés : {}	Filters ignored: {}
+Volume : {} (molette pour ajuster)	Volume: {} (scroll to adjust)
+Lié au mixeur de « {} » : son volume y est retenu (cliquer pour délier)	Linked to the mixer of “{}”: its volume is kept there (click to unlink)
+Lier au mixeur de « {} » : la scène retiendra ce volume et y reviendra en fondu	Link to the mixer of “{}”: the scene will keep this volume and fade back to it
+Rétablir le son	Unmute
+Couper le son	Mute
+Ouvre le bloc Statistiques	Opens the Stats dock
+Source de sortie	Output source
+Afficher sur	Show on
+Masquer sur	Hide on
+Activer le lien de	Enable tie of
+Désactiver le lien de	Disable tie of
+Couleur de secours	Fallback color
+Réglages du keyer	Keyer settings
+Exclure des scènes	Exclude scenes
+Masquer après	Hide after
+Nom du Downstream Keyer ?	Downstream Keyer name?
+coupure de la table	table cut
+« {} » copiée.	“{}” copied.
+La dernière scène ne peut pas être supprimée.	The last scene cannot be deleted.
+Rien à coller ici (source supprimée, ou groupe déjà présent dans la scène).	Nothing to paste here (source deleted, or group already in the scene).
+Une scène ne peut pas se contenir elle-même.	A scene cannot contain itself.
+Renommage refusé : {}.	Rename refused: {}.
+Supprimer la scène « {} » ?	Delete scene “{}”?
+Supprimer la source	Delete source
+Supprimer « {} » de la scène ?	Remove “{}” from the scene?
+Ctrl+Z annule la suppression.	Ctrl+Z undoes the deletion.
+Afficher les enregistrements	Show recordings
+Ouvrir dans OBS	Open in OBS
+OBS est déjà ouvert.	OBS is already open.
+OBS n'est pas installé sur cet ordinateur.	OBS is not installed on this computer.
+Afficher le fichier de la collection	Show the collection file
+Édition	Edit
+Annuler « {} »	Undo “{}”
+Rétablir « {} »	Redo “{}”
+Renommer la source	Rename source
+Assistant de configuration automatique	Auto-Configuration Wizard
+Table des transitions	Transition table
+Le fichier de la collection n'a pas pu être écrit	The collection file could not be written
+OBS est ouvert	OBS is open
+OBS réécrit la collection en se fermant : il effacerait les changements faits ici. Fermez OBS avant de modifier.	OBS rewrites the collection when closing: it would erase the changes made here. Close OBS before editing.
+Enregistrée	Saved
+Collection enregistrée au format d'OBS (copie de l'ancienne version en .bak, et une sauvegarde de l'original dans %APPDATA%\obs-rs-studio\sauvegardes)	Collection saved in the OBS format (copy of the previous version as .bak, and a backup of the original in %APPDATA%\obs-rs-studio\sauvegardes)
+Tout en haut	To the top
+Tout en bas	To the bottom
+Ajouter une {}	Add a {}
+Supprimer la {}	Delete the {}
+Propriétés de la source	Source properties
+Monter la {}	Move the {} up
+Descendre la {}	Move the {} down
+Dossier de configuration d'OBS introuvable (%APPDATA%\obs-studio).	OBS configuration folder not found (%APPDATA%\obs-studio).
+Sans image pour l'instant : {}	No picture yet: {}
+Les aperçus sont coupés pour soulager la carte graphique ; le direct et l'enregistrement continuent.	Previews are off to relieve the graphics card; streaming and recording continue.
+Quitter le mode performance	Leave performance mode
+Ce filtre ne s'applique pas à cette source (ou il n'existe plus).	This filter does not apply to this source (or it no longer exists).
+Filtres pour « {} »	Filters for “{}”
+Aperçu sans les filtres vidéo : le moteur vidéo n'a pas démarré	Preview without video filters: the video engine did not start
+Aperçu disponible avec le moteur vidéo	Preview available with the video engine
+Désactivé : le son passe sans ce filtre	Disabled: sound passes without this filter
+Ignoré : {}	Ignored: {}
+Enregistré ; appliqué dès que le périphérique est mesuré	Saved; applied as soon as the device is measured
+Appliqué avant le vumètre, au bit près comme OBS	Applied before the meter, bit-exact like OBS
+œil	eye
+Aucun filtre pour cette source	No filter for this source
+Aucun filtre. Ajoutez-en un avec le bouton + sous une liste.	No filter. Add one with the + button under a list.
+Choisissez un filtre pour voir ses propriétés.	Choose a filter to see its properties.
+Masqué : la source s'affiche sans ce filtre	Hidden: the source shows without this filter
+Enregistré dans la collection ; l'image passera par ce filtre avec le moteur de rendu	Saved in the collection; the picture will go through this filter with the rendering engine
+Enregistré dans la collection	Saved in the collection
+Ce filtre n'a pas de propriété.	This filter has no property.
+Les propriétés de ce type de filtre arrivent avec son portage ; ses réglages enregistrés sont gardés tels quels.	The properties of this filter type will come with its port; its saved settings are kept as they are.
+Êtes-vous sûr de vouloir supprimer « {} » ?	Are you sure you want to remove “{}”?
+propriétés audio avancées	advanced audio properties
+Propriétés audio avancées — OBS Studio (moteur Rust)	Advanced Audio Properties — OBS Studio (Rust engine)
+Chaque réglage est enregistré dans la collection et s'annule avec Ctrl+Z. Balance et mono s'appliquent au son capté ; décalage, écoute et pistes attendent les sorties du moteur.	Each setting is saved in the collection and can be undone with Ctrl+Z. Balance and mono apply to the captured sound; offset, monitoring and tracks wait for the engine outputs.
+Décalage	Offset
+Écoute	Monitoring
+Mesurée	Measured
+Sans moteur	No engine
+En attente	Waiting
+Pistes audio où OBS envoie la source	Audio tracks OBS sends the source to
+{} % à gauche	{} % left
+{} % à droite	{} % right
+Activer le gel	Enable freeze
+Désactiver le gel	Disable freeze
+Durée maximale (0 : sans limite)	Maximum duration (0: no limit)
+Intervalle de rafraîchissement (0 : jamais)	Refresh interval (0: never)
+Délai avant le gel (0 : aucun)	Delay before freezing (0: none)
+Délai avant la fin du gel (0 : aucun)	Delay before unfreezing (0: none)
+Noter l'activation dans le journal d'OBS	Write activation to the OBS log
+Désactivation	Deactivation
+Personnalisé ({})	Custom ({})
+Destinations non enregistrées : {}	Destinations not saved: {}
+Diffuser sur {}	Stream to {}
+Titre et catégorie : connectez le compte du site (page Compte) pour les changer d'ici, sur chaque chaîne liée.	Title and category: connect the site account (Account page) to change them from here, on each linked channel.
+Ouvrir la page Compte	Open the Account page
+Lecture des infos des chaînes…	Reading channel info…
+Infos des chaînes illisibles : {}	Unreadable channel info: {}
+Chercher une catégorie	Search for a category
+Catégorie {}	Category {}
+Montrer cette fenêtre avant chaque direct	Show this window before each stream
+Mise à jour des chaînes…	Updating channels…
+Passer en direct quand même	Go live anyway
+Veuillez lire la	Please read the
+politique de confidentialité	privacy policy
+et sa section concernant les téléversements de fichiers avant de procéder à tout téléversement.	and its section about file uploads before uploading any files.
+Envoyer le rapport de plantage précédent	Upload previous crash report
+Réécriture en Rust {} (64 bit)	Rewritten in Rust {} (64 bit)
+aucun morceau à assembler	no clip to assemble
+aucune image dans les clips	no picture in the clips
+assemblage arrêté	assembly stopped
+rééchantillonnage impossible	resampling impossible
+aucun clip gardé, ou fichier de sortie vide	no clip kept, or empty output file
+Les clips du tampon de relecture, à trier et raccourcir, assemblés en une seule vidéo.	The replay buffer clips, to sort and trim, assembled into a single video.
+Ajouter des clips…	Add clips…
+Vidéos	Videos
+{} clip{} gardé{} · {}	{} clip{} kept{} · {}
+Vidéo assemblée	Video assembled
+Assembler la vidéo	Assemble the video
+Vidéo écrite : {}	Video written: {}
+Ouvrir le dossier	Open the folder
+Aucun clip pour l'instant : lancez le tampon de relecture et sauvegardez les moments à garder (bouton ou raccourci), ils arrivent ici.	No clip yet: start the replay buffer and save the moments to keep (button or hotkey), they arrive here.
+Début de {}	Start of {}
+Fin de {}	End of {}
+gardé : {}	kept: {}
+Plus tôt	Earlier
+Plus tard	Later
+Retirer de la liste	Remove from the list
+Le fichier reste sur le disque	The file stays on the disk
+erreur de conversion	conversion error
+Code de la couleur	Color code
+Saturation et luminosité	Saturation and brightness
+Durée de la {}	Duration of {}
+Changement de propriété sur « {} »	Property change on “{}”
+Propriétés pour « {} »	Properties for “{}”
+Transitions de scène	Scene Transitions
+Streamlabs : aperçu, trois blocs, chat à droite	Streamlabs: preview, three docks, chat on the right
+OBS classique : cinq docks sous l'aperçu, chat à droite	Classic OBS: five docks under the preview, chat on the right
+Grand mixeur à droite	Large mixer on the right
+Détacher dans une fenêtre	Detach in a window
+Masquer la barre de titre	Hide the title bar
+Afficher la barre de titre	Show the title bar
+Ce bloc ne peut pas être fermé.	This dock cannot be closed.
+Fermer le bloc	Close the dock
+Clic droit pour fermer ce bloc.	Right-click to close this dock.
+Maintenir Maj pour fermer ce bloc.	Hold Shift to close this dock.
+Maintenir Maj ou clic droit pour fermer ce bloc.	Hold Shift or right-click to close this dock.
+Clic droit pour réduire.	Right-click to minimize.
+Maintenir Maj pour réduire.	Hold Shift to minimize.
+Maintenir Maj ou clic droit pour réduire.	Hold Shift or right-click to minimize.
+Ajouter un onglet	Add a tab
+Déplier	Expand
+Déplier la fenêtre	Expand the window
+détaché	detached
+Verrouiller les blocs	Lock docks
+Glisser la barre de titre d'un bloc pour le déplacer ; la lâcher hors des blocs, double-cliquer dessus, clic droit « Détacher » ou l'icône ci-dessus ouvre le bloc dans sa propre fenêtre. Fermer cette fenêtre le remet en place.	Drag a dock's title bar to move it; drop it outside the docks, double-click it, right-click “Detach” or the icon above opens the dock in its own window. Closing that window puts it back.
+OBS Studio — moteur Rust (MODE SANS ECHEC)	OBS Studio — Rust engine (SAFE MODE)
+Éditeur	Editor
+Mode studio : aperçu et programme côte à côte	Studio mode: preview and program side by side
+Disposition : blocs affichés, dispositions prêtes, verrou	Layout: docks shown, ready-made layouts, lock
+Code source du moteur Rust (GitHub)	Source code of the Rust engine (GitHub)
+Ouvrir le dossier de configuration d'OBS	Open the OBS configuration folder
+Réglages	Settings
+Réglages du profil	Profile settings
+Compte : connexion au site et chaînes liées	Account: connection to the site and linked channels
+« {} » lue en {} ms	“{}” read in {} ms
+Collection lue par le moteur Rust	Collection read by the Rust engine
+Profil « {} » : canevas {}×{}, sortie {}×{}	Profile “{}”: canvas {}×{}, output {}×{}
+Passes de l'interface par seconde (chaque fenêtre ouverte en ajoute)	Interface passes per second (each open window adds some)
+Mémoire utilisée par ce programme	Memory used by this program
+Processeur utilisé par ce programme (tous les cœurs)	CPU used by this program (all cores)
+Replier le menu	Collapse the menu
+Déplier le menu	Expand the menu
+OBS n'a pas pu être relancé : {}	OBS could not be restarted: {}
+Propriétés avancées	Advanced properties
+aucune source à exporter	no source to export
+OBS peut automatiquement trouver des collections de scènes importables à partir de programmes tiers pris en charge. Voulez-vous que OBS trouve automatiquement ces collections pour vous?	OBS can automatically find scene collections to import from supported third-party programs. Would you like OBS to automatically find collections for you?
+Vous pourrez modifier cela plus tard dans Paramètres > Général > Importation.	You can change this later in Settings > General > Importers.
+basic.ini manquant dans ce dossier	basic.ini missing in this folder
+OBS est ouvert : il réécrirait ces fichiers en se fermant.	OBS is open: it would rewrite these files when closing.
+Indisponible pendant une capture de vérification.	Unavailable during a verification capture.
+Opération impossible : {}	Operation impossible: {}
+{} collection(s) importée(s)	{} collection(s) imported
+Sélectionner un fichier : {}	Select a file: {}
+MP4 fragmenté	Fragmented MP4
+MOV fragmenté	Fragmented MOV
+Résolution de sortie	Output resolution
+Format des couleurs	Color format
+Plage de couleurs	Color range
+Limitée	Limited
+Décroissance des vumètres	Meter decay
+Type de crête	Peak type
+Crête vraie (suréchantillonnée)	True peak (oversampled)
+Crête échantillon	Sample peak
+Encodeur de diffusion	Streaming encoder
+le même que la diffusion	same as streaming
+non réglé	not set
+Entrée audio	Audio input
+Liste de lecture VLC	VLC playlist
+périphérique d'écoute absent	monitoring device missing
+échantillons {} : seul le flottant est écrit	{} samples: only float is written
+Sans accélération	No easing
+Accélérer	Ease in
+Accélérer puis ralentir	Ease in and out
+Sinusoïdale	Sine
+Élastique	Elastic
+Aucun : arrêt seulement à la fin du mouvement ou quand ce filtre est désactivé	None: stop only at the end of the move or when this filter is disabled
+Aucun : pas de départ automatique, utiliser un raccourci ou le mouvement suivant	None: no automatic start, use a hotkey or the next move
+Activation : quand ce filtre devient visible dans le rendu final	Activate: when this filter becomes visible in the final render
+Désactivation : quand ce filtre cesse d'être visible dans le rendu final	Deactivate: when this filter stops being visible in the final render
+Affichage : quand ce filtre est affiché n'importe où	Show: when this filter is shown anywhere
+Masquage : quand ce filtre n'est plus affiché nulle part	Hide: when this filter is no longer shown anywhere
+Activer : quand l'œil devant ce filtre est activé	Enable: when the eye in front of this filter is turned on
+Activation de la source : quand la source devient visible dans le rendu final	Source activate: when the source becomes visible in the final render
+Désactivation de la source : quand la source cesse d'être visible dans le rendu final	Source deactivate: when the source stops being visible in the final render
+Affichage de la source : quand la source est affichée n'importe où	Source show: when the source is shown anywhere
+Masquage de la source : quand la source n'est plus affichée nulle part	Source hide: when the source is no longer shown anywhere
+Média démarré : quand le média de la source commence	Media started: when the source's media starts
+Média terminé : quand la lecture du média de la source se termine	Media ended: when the source's media playback ends
+Chargement : quand ce filtre est chargé ou modifié	Load: when this filter is loaded or changed
+Move apparié : la source est dans les deux scènes d'une transition Move	Move matched: the source is in both scenes of a Move transition
+Move entrant : la source n'est que dans la nouvelle scène d'une transition Move	Move in: the source is only in the new scene of a Move transition
+Move sortant : la source n'est que dans l'ancienne scène d'une transition Move	Move out: the source is only in the old scene of a Move transition
+UDP : quand un paquet UDP arrive sur le port indiqué	UDP: when a UDP packet arrives on the given port
+Arrêt	Stop
+Pause à	Pause at
+Ce filtre ne marche que sur les scènes et les groupes	This filter only works on scenes and groups
+Délai de départ	Start delay
+Durée personnalisée	Custom duration
+Délai de fin	End delay
+Accélération	Easing
+Fonction d'accélération	Easing function
+Lire la transformation	Get transform
+Sans changement	No change
+Afficher au début du mouvement	Show at start
+Afficher à la fin du mouvement	Show at end
+Afficher pendant le mouvement	Show during the move
+Masquer au début du mouvement	Hide at start
+Masquer à la fin du mouvement	Hide at end
+Masquer pendant le mouvement	Hide during the move
+Basculer au début du mouvement	Toggle at start
+Basculer à la fin du mouvement	Toggle at end
+Afficher à mi-mouvement	Show at mid-move
+Masquer à mi-mouvement	Hide at mid-move
+Basculer à mi-mouvement	Toggle at mid-move
+Au début, absolu	At start, absolute
+À mi-mouvement, absolu	At mid-move, absolute
+À la fin, absolu	At end, absolute
+Au début, relatif	At start, relative
+À mi-mouvement, relatif	At mid-move, relative
+À la fin, relatif	At end, relative
+Écart / position	Offset / position
+Visibilité et ordre	Visibility and order
+Action au début	Action at start
+Action à la fin	Action at end
+Couper au début	Mute at start
+Couper à mi-mouvement	Mute at mid-move
+Couper à la fin	Mute at end
+Rétablir au début	Unmute at start
+Rétablir à mi-mouvement	Unmute at mid-move
+Rétablir à la fin	Unmute at end
+Couper pendant : coupé au début, rétabli à la fin	Mute during: muted at start, unmuted at end
+Rétablir pendant : rétabli au début, coupé à la fin	Unmute during: unmuted at start, muted at end
+Filtre activé seulement pendant le mouvement	Filter enabled only during the move
+Déclencheur de départ	Start trigger
+Déclencheur d'arrêt	Stop trigger
+Mouvement simultané	Simultaneous move
+Mouvement suivant lancé	Next move started
+À la fin du mouvement	At the end of the move
+Par le raccourci	By the hotkey
+Action de l'interface	Frontend action
+Visibilité d'une source	Source visibility
+Raccourci de l'interface	Frontend hotkey
+Requête WebSocket	WebSocket request
+Événement WebSocket	WebSocket event
+Hôte UDP	UDP host
+Données WebSocket	WebSocket data
+Démarrer le streaming	Start Streaming
+Mettre l'enregistrement en pause	Pause recording
+Enregistrer le tampon de relecture	Save replay buffer
+Faire une capture d'écran	Take a screenshot
+Action au départ	Action at start
+Durée infinie	Infinite duration
+filtre absent : la source	missing filter: the source
+pas utilisée par la visibilité	not used by visibility
+pas utilisée par la sourdine	not used by mute
+Type de mesure	Measure type
+Crête (échantillon)	Peak (sample)
+Crête réelle	True peak
+Crête d'entrée (échantillon)	Input peak (sample)
+Crête d'entrée réelle	Input true peak
+Visibilité de la source	Source visibility
+Activation du filtre	Filter enabled
+Échelle	Scale
+Échelle X	Scale X
+Échelle Y	Scale Y
+Valeur de base	Base value
+Action au seuil	Threshold action
+Activer au-dessus	Enable above
+Activer en dessous	Enable below
+Désactiver au-dessus	Disable above
+Désactiver en dessous	Disable below
+Activer au-dessus, désactiver en dessous	Enable above, disable below
+Activer en dessous, désactiver au-dessus	Enable below, disable above
+désactivé	disabled
+Caché	Hidden
+Mise au point	Focus
+Propriété {}	Property {}
+Couleur activée	Color enabled
+Balance des blancs	White balance
+Compensation du contre-jour	Backlight compensation
+Contrôle de la caméra	Camera control
+Propriétés vidéo	Video properties
+Type de mouvement	Move type
+Un réglage	One setting
+Plusieurs réglages	Several settings
+Lire la valeur	Get value
+la rotation ne se lit pas	rotation cannot be read
+Contrôle de la caméra Panoramique	Camera control Pan
+Contrôle de la caméra Rotation	Camera control Rotation
+Contrôle de la caméra Zoom	Camera control Zoom
+Propriétés vidéo Contraste	Video properties Contrast
+Propriétés vidéo Gain	Video properties Gain
+Pas d'échange	No swap
+Échanger au début	Swap at start
+Échanger à la fin	Swap at end
+Échanger à mi-mouvement	Swap at mid-move
+Fondu du volume	Volume fade
+Échange	Swap
+Volume de la source	Source volume
+Balance de la source	Source balance
+Type de format	Format type
+Nombre de décimales	Number of decimals
+Format de nombre (printf)	Number format (printf)
+Décimales	Decimals
+Lire les valeurs	Get values
+Loin du centre	Away from center
+En haut au centre	Top center
+Au centre à droite	Center right
+En bas au centre	Bottom center
+Au centre à gauche	Center left
+Maximum seulement : garder les proportions, sans dépasser la taille de chaque source	Maximum only: keep proportions, without exceeding the size of each source
+Proportions : toujours redimensionner, en gardant les proportions	Proportions: always resize, keeping proportions
+Étirer : redimensionner et étirer à la taille de la transition	Stretch: resize and stretch to the size of the transition
+contient le nom de l'autre source	contains the name of the other source
+sans les chiffres de la fin, est le nom de l'autre source	without the trailing digits, is the name of the other source
+sans le dernier mot, est le nom de l'autre source	without the last word, is the name of the other source
+Apparier si le nom de la source	Match if the source name
+Apparier les scènes imbriquées	Match nested scenes
+Garder les transitions en cache	Keep transitions cached
+Point de bascule	Switch point
+Mise à l'échelle de la transition	Transition scale
+Éléments appariés	Matched items
+Éléments qui apparaissent	Appearing items
+Éléments qui disparaissent	Disappearing items
+Ne pas remplacer	Do not override
+Apparier avec la source	Match with source
+Délai de départ (vers)	Start delay (to)
+Délai de fin (vers)	End delay (to)
+Délai de départ (depuis)	Start delay (from)
+Délai de fin (depuis)	End delay (from)
+Remplacer la courbe	Override the curve
+Lancer le mouvement (depuis)	Start the move (from)
+Lancer le mouvement (vers)	Start the move (to)
+Lancer le mouvement	Start the move
+chiffrement de la clé impossible	key encryption impossible
+WHIP n'accepte qu'une seule connexion : choisissez une autre adresse	WHIP accepts a single connection only: choose another address
+YouTube ne répond pas	YouTube is not responding
+Sans titre	Untitled
+cette vidéo ne peut pas être lue hors de YouTube	this video cannot be played outside YouTube
+cette vidéo n'existe pas	this video does not exist
+il faut l'adresse d'une vidéo YouTube	the address of a YouTube video is required
+{} a déjà {} demande(s) en attente	{} already has {} request(s) waiting
+la file est pleine	the queue is full
+cette vidéo est déjà dans la file	this video is already in the queue
+{} : ajoutée à la file	{}: added to the queue
+{} : trop longue, passée	{}: too long, skipped
+{} : YouTube refuse de la lire ici, passée	{}: YouTube refuses to play it here, skipped
+Demandes de musique du chat	Chat music requests
+La musique est jouée par la page « Musique » des overlays : ajoutez-la à une scène.	Music is played by the “Music” overlay page: add it to a scene.
+Ajouter la source	Add the source
+Commande de musique	Music command
+Durée au plus	Maximum duration
+0 : sans limite	0: no limit
+Par personne	Per person
+en attente	waiting
+au plus	at most
+Mettre en pause	Pause
+Rien en cours	Nothing playing
+Adresse YouTube à ajouter	YouTube address to add
+Ajouter à la file	Add to queue
+Recherche du titre…	Looking up the title…
+Retirer de la file	Remove from queue
+Vider la file	Clear the queue
+demandée par {}	requested by {}
+{}:{} · demandée par {}	{}:{} · requested by {}
+Heures de diffusion	Streaming hours
+Minutes de diffusion	Streaming minutes
+Secondes de diffusion	Streaming seconds
+Intel Quick Sync n'est pas dans le FFmpeg livré avec OBS : choisissez un autre encodeur	Intel Quick Sync is not in the FFmpeg shipped with OBS: choose another encoder
+encodeur « {} » pas encore pris en charge	encoder “{}” not supported yet
+encodeur audio « {} » pas encore pris en charge	audio encoder “{}” not supported yet
+format des couleurs {} pas encore pris en charge	color format {} not supported yet
+espace colorimétrique {} (HDR) pas encore pris en charge	color space {} (HDR) not supported yet
+sortie FFmpeg vers une adresse : passez par la diffusion	FFmpeg output to an address: use streaming
+aucun encodeur choisi pour la sortie FFmpeg	no encoder chosen for the FFmpeg output
+Don ou Super Chat	Donation or Super Chat
+{} vient de s'abonner !	{} just subscribed!
+{} se réabonne : {} mois !	{} resubscribes: {} months!
+{} arrive en raid avec {} spectateurs !	{} raids with {} viewers!
+{} suit la chaîne !	{} follows the channel!
+{} offre {} × {} !	{} sends {} × {}!
+Néon	Neon
+Violet et cyan, lueurs qui dérivent, titres lumineux.	Purple and cyan, drifting glows, luminous titles.
+Bleu nuit, ciel étoilé qui scintille, touches roses.	Midnight blue, twinkling starry sky, pink touches.
+Orange et or sur fond sombre, étincelles qui montent.	Orange and gold on dark, rising sparks.
+Démarrage	Starting
+Un thème ajoute quatre scènes habillées à la collection : Démarrage (compte à rebours et chat), En direct (cadre de la caméra, plaque du pseudo, alertes et objectif), Pause (et chat), Fin (générique). Mettez ensuite votre caméra dans le cadre et votre jeu sous l'habillage. Un seul « Annuler » retire tout.	A theme adds four dressed scenes to the collection: Starting (countdown and chat), Live (camera frame, name plate, alerts and goal), Break (and chat), End (credits). Then put your camera in the frame and your game under the overlay. A single “Undo” removes everything.
+Pseudo affiché	Displayed name
+votre pseudo	your name
+Compte à rebours	Countdown
+0 : pas de compte à rebours	0: no countdown
+Donner les couleurs du thème aux alertes et aux widgets	Give the theme's colors to the alerts and widgets
+Bientôt	Soon
+Appliquer ce thème	Apply this theme
+Appliquer le thème {}	Apply the {} theme
+Boîte d'alertes	Alert box
+Follows, abonnements, dons, cadeaux, raids et bits des chaînes suivies dans le Chat, l'un après l'autre, avec image, son et texte.	Follows, subscriptions, donations, gifts, raids and bits of the channels followed in the Chat, one after another, with picture, sound and text.
+Chat à l'écran	On-screen chat
+Les messages des chaînes suivies dans le Chat, avec les couleurs des pseudos et les emotes (Twitch, YouTube, TikTok, 7TV, BTTV, FFZ). Les messages supprimés par la modération disparaissent.	Messages of the channels followed in the Chat, with username colors and emotes (Twitch, YouTube, TikTok, 7TV, BTTV, FFZ). Messages deleted by moderation disappear.
+Liste d'événements	Event list
+Les derniers événements de l'Activité : follows, abonnements, dons, cadeaux, raids et bits.	The latest events of the Activity: follows, subscriptions, donations, gifts, raids and bits.
+Une barre qui avance avec les abonnements, les follows, les dons, les bits ou les cadeaux reçus.	A bar that moves forward with the subscriptions, follows, donations, bits or gifts received.
+Un compteur affiché (morts, victoires…), changé ici ou par une commande du chat tapée par le streamer ou un modérateur.	An on-screen counter (deaths, wins…), changed here or by a chat command typed by the streamer or a moderator.
+Générique de fin	End credits
+Le générique qui défile : follows, abonnés, dons, cadeaux, raids et bits depuis le début du direct (ou de la session s'il n'y a pas de direct).	The scrolling credits: follows, subscribers, donations, gifts, raids and bits since the start of the stream (or of the session if there is no stream).
+Une roue de choix : le tirage est fait au hasard par le logiciel, la roue tourne jusqu'à lui.	A wheel of choices: the program draws at random, the wheel spins to the result.
+Les emotes envoyées dans le chat montent à l'écran.	Emotes sent in chat rise up the screen.
+Les vidéos YouTube demandées par le chat (Outils > Bot de chat > Musique), jouées l'une après l'autre par le lecteur de YouTube.	The YouTube videos requested by chat (Tools > Chat bot > Music), played one after another by the YouTube player.
+Dons et Super Chats (montant)	Donations and Super Chats (amount)
+Pièces des cadeaux TikTok	TikTok gift coins
+Merci d'avoir regardé !	Thanks for watching!
+Défi	Challenge
+Réabonnés	Resubscribers
+Mesures en direct de ce programme et de ses sorties.	Live measurements of this program and its outputs.
+Part du processeur utilisée par ce programme, tous cœurs	Share of the processor used by this program, all cores
+Mémoire	Memory
+Mémoire vive utilisée par ce programme	RAM used by this program
+Temps moyen pour construire une image de l'interface (moyenne sur une seconde)	Average time to build one frame of the interface (averaged over one second)
+{} sur {}	{} of {}
+non réglé dans le profil	not set in the profile
+« {} », lue en {}	“{}”, read in {}
+{} et 1 groupe	{} and 1 group
+{} et {} groupes	{} and {} groups
+En pause	Paused
+Aucune source audio dans la scène affichée.	No audio source in the displayed scene.
+Crête d'entrée	Input peak
+Mesuré en direct	Measured live
+Pas encore de moteur ({})	No engine yet ({})
+coupé	muted
+Appliqués avant le vumètre, au bit près comme OBS	Applied before the meter, bit-exact like OBS
+Ignorés : {}	Ignored: {}
+Pas encore portés, ou pas avec ces réglages	Not ported yet, or not with these settings
+Aucun profil d'OBS trouvé.	No OBS profile found.
+Profil « {} ». Les réglages s'enregistrent comme dans OBS (basic.ini, service.json, user.ini) ; la clé de stream reste masquée tant qu'on ne demande pas à la voir, et les jetons de compte ne sont jamais lus.	Profile “{}”. Settings are saved as in OBS (basic.ini, service.json, user.ini); the stream key stays hidden until you ask to see it, and account tokens are never read.
+Dossier de configuration	Configuration folder
+Ouvrir le dossier du profil	Open the profile folder
+Plugins enregistrés : ils seront appliqués au prochain lancement d'OBS.	Plugins saved: they will apply the next time OBS starts.
+Impossible d'écrire la liste des plugins : {}	Could not write the plugin list: {}
+Gérez vos plugins actuellement installés.	Manage your currently installed plugins.
+Ces plugins n'ont pas pu être chargés. Vérifiez qu'ils sont à jour et compatibles avec cette version d'OBS Studio.	These plugins could not be loaded. Check that they are up to date and compatible with this version of OBS Studio.
+Ces plugins étaient installés mais sont introuvables.	These plugins were installed but cannot be found.
+Aucun plugin trouvé.	No plugin found.
+Ce plugin est installé à un emplacement qui cessera de fonctionner à l'avenir.	This plugin is installed in a location that will stop working in the future.
+Activer le plugin {}	Enable plugin {}
+Projecteur - Scène : {}	Projector - Scene: {}
+Projecteur - Aperçu	Projector - Preview
+Chercher une police	Search for a font
+Souligné	Underline
+Barré	Strikeout
+Éditer l'entrée de « {} »	Edit entry from “{}”
+Ajouter une entrée à « {} »	Add entry to “{}”
+Les propriétés de ce type de source arrivent avec son portage.	The properties of this source type will come with its port.
+aucun profil chargé	no profile loaded
+OBS Studio introuvable : ses DLL FFmpeg servent à encoder	OBS Studio not found: its FFmpeg DLLs are used for encoding
+Une erreur non spécifiée s'est produite lors de l'enregistrement.\n\n{}	An unspecified error occurred while recording.\n\n{}
+Conversion terminée : « {} »	Conversion finished: “{}”
+La conversion de l'enregistrement en « {} » a échoué	Converting the recording to “{}” failed
+(en pause)	(paused)
+{} · {} Mo écrits	{} · {} MB written
+Terminé	Finished
+En cours	In progress
+Il semble que vous n'ayez pas ajouté de source vidéo pour le moment, vous aurez donc un écran noir. Êtes-vous sûr de vouloir continuer ?\n\nVous pouvez à tout moment ajouter des sources en cliquant sur l'icone + en bas du cadre Sources de la fenêtre principale.	It looks like you haven't added any video sources yet, so you will only be outputting a black screen. Are you sure you want to do this?\n\nYou can add sources by clicking the + icon under the Sources box in the main window at any time.
+Écriture de la relecture en cours	Writing the replay
+Capture d'écran du filtre de gel	Freeze filter screenshot
+Désactiver {}	Disable {}
+Délier du mixeur de la scène	Unlink from the scene mixer
+Lier au mixeur de la scène	Link to the scene mixer
+Durée du fondu du mixeur	Mixer fade duration
+Titre de la fenêtre	Window title
+Expression régulière invalide : l'expression régulière que vous avez saisie est invalide.	Invalid regular expression: the regular expression you entered is invalid.
+Intervalle de vérification	Check interval
+Durée de la transition forcée	Override transition duration
+Afficher dans la multivue	Show in multiview
+image incomplète	incomplete picture
+Chemin de fichier invalide : le dossier des enregistrements n'existe pas.	Invalid file path: the recordings folder does not exist.
+{}: OBS n'est pas disponible ici	{}: OBS is not available here
+Fichiers de script ({})	Script files ({})
+Ouvrir ce lien dans votre navigateur par défaut ?\n\nURL : {}	Open this link in your default browser?\n\nURL: {}
+Ouvrir ce lien dans votre navigateur web par défaut ?\n\nURL : {}	Open this link in your default web browser?\n\nURL: {}
+Stream et enregistrement	Stream and recording
+Visible dans	Visible in
+Visible dans : {} pour "{}"	Visible in: {} for "{}"
+Stream seulement : absente de l'enregistrement	Stream only: not in the recording
+Enregistrement seulement : absente du stream	Recording only: not in the stream
+réglages de l'encodeur non écrits : {}	encoder settings not written: {}
+global.ini non écrit : {}	global.ini not written: {}
+interface.json non écrit : {}	interface.json not written: {}
+Résumé du profil	Profile summary
+Convertir automatiquement en mp4 (enregistrer en MKV)	Automatically remux to mp4 (record as mkv)
+Convertir automatiquement en mp4	Automatically remux to mp4
+Lier à	Link to
+(Désactivé) {}	(Disabled) {}
+Appuyez sur une touche…	Press a key…
+Touches de « {} » ({})	Keys of “{}” ({})
+Touches de « {} »	Keys of “{}”
+ultrafast (faible utilisation du processeur, qualité la plus basse)	ultrafast (low CPU usage, lowest quality)
+veryfast (par défaut) (utilisation moyenne du processeur, qualité standard)	veryfast (default) (medium CPU usage, standard quality)
+fast (utilisation élevée du processeur, haute qualité)	fast (high CPU usage, high quality)
+{} (Vidéo)	{} (Video)
+(Encodeur par défaut)	(Default encoder)
+Le MP4 fragmenté {}	Fragmented MP4 {}
+Le MOV fragmenté {}	Fragmented MOV {}
+Aucun journal d'OBS ne donne la liste des encodeurs chargés : seuls les encodeurs logiciels sont proposés. Lancez OBS une fois pour la compléter.	No OBS log gives the list of loaded encoders: only software encoders are offered. Start OBS once to complete it.
+Encodeur vidéo de l'enregistrement	Recording video encoder
+Encodeur audio de l'enregistrement	Recording audio encoder
+Piste audio de l'enregistrement	Recording audio track
+Résolution de mise à l'échelle	Rescale resolution
+Nouvel encodeur : il repartira de ses réglages par défaut.	New encoder: it will start from its default settings.
+Débit : {} Kbps · Contrôle du débit : {} ({})	Bitrate: {} Kbps · Rate control: {} ({})
+Réglages lus dans {}.	Settings read from {}.
+Piste audio du stream	Stream audio track
+Type de fractionnement	Split type
+Bibliothèque FFmpeg d'OBS introuvable : le format et les encodeurs enregistrés sont gardés tels quels.	OBS FFmpeg library not found: the saved format and encoders are kept as they are.
+Encodeur vidéo FFmpeg	FFmpeg video encoder
+Débit audio de la piste {}	Audio bitrate of track {}
+Nom de la piste {}	Name of track {}
+Le streaming en simultané vous permet d'encoder et d'envoyer plusieurs qualités vidéo.	Simulcasting lets you encode and send several video qualities.
+Résolution maximale : {}x{}	Maximum resolution: {}x{}
+Diffusez en même temps sur d'autres plateformes. L'image est encodée une seule fois avec les réglages du service principal, puis envoyée à chacune : prévoyez le débit montant pour toutes. Une destination « Verticale » reçoit le canevas vertical de la collection (dock Vertical), encodée à part à sa taille.	Stream to other platforms at the same time. The picture is encoded once with the main service's settings, then sent to each one: plan your upload bitrate for all of them. A “Vertical” destination receives the collection's vertical canvas (Vertical dock), encoded separately at its own size.
+Activer la destination {}	Enable destination {}
+Retirer la destination {}	Remove destination {}
+Nom de la destination {}	Name of destination {}
+Service de la destination {}	Service of destination {}
+Serveur de la destination {}	Server of destination {}
+Clé de la destination {}	Key of destination {}
+Image {} de la destination {}	Picture {} of destination {}
+Ajouter une destination	Add a destination
+Type de clone	Clone type
+Scène actuelle	Current scene
+Scène précédente	Previous scene
+Tampon vidéo	Video buffer
+Moitié	Half
+Sans filtres	No filters
+Mêmes clones	Same clones
+repli sur toutes les sources	fallback to all sources
+image : « Sans filtres » proposé	picture: “No filters” offered
+Résolution : {}x{}	Resolution: {}x{}
+Nimo TV : la liste des serveurs n'a pas pu être obtenue	Nimo TV: the server list could not be obtained
+SHOWROOM : la clé n'a pas pu être vérifiée	SHOWROOM: the key could not be checked
+Dacast : la clé n'a pas pu être vérifiée	Dacast: the key could not be checked
+Une erreur d'encodeur s'est produite durant le streaming :\n\n{}	An encoder error occurred while streaming:\n\n{}
+Échec de la connexion au serveur\n\n{}	Failed to connect to server\n\n{}
+Le démarrage de la sortie a échoué. Veuillez consulter le journal pour plus de détails.	Starting the output failed. Please check the log for details.
+Multistream : « {} » ne diffuse pas ({})	Multistream: “{}” is not streaming ({})
+Qualité de la connexion	Connection quality
+échec : {}	failed: {}
+en direct	live
+Taille de la marge	Padding amount
+Trait extérieur	Outer stroke
+Trait intérieur	Inner stroke
+Lignes extérieures	Outer lines
+Lignes intérieures	Inner lines
+Ignorer le bord de la source	Ignore the source edge
+Remplir l'intérieur du trait	Fill inside the stroke
+Seuil du masque	Mask threshold
+Épaisseur du trait	Stroke thickness
+Espacement des lignes	Line spacing
+Puissance de l'espacement	Spacing power
+Cycle des lignes	Line cycle
+Début de l'atténuation	Falloff start
+Fin de l'atténuation	Falloff end
+Lueur extérieure	Outer glow
+Lueur intérieure	Inner glow
+Ombre extérieure	Outer shadow
+Ombre intérieure	Inner shadow
+Remplir l'intérieur	Fill inside
+Intensité	Intensity
+Angle de la lumière	Light angle
+Distance de l'ombre	Shadow distance
+L'aperçu passe au programme	The preview goes to program
+Lors de l'édition d'une même scène, permet la modification des transitions et de la visibilité des sources sans modifier la sortie.	When editing the same scene, allows editing transforms and source visibility without changing the output.
+Lors de l'édition d'une même scène, permet la modification des propriétés des sources sans modifier la sortie. Ne peut être utilisé que si « Dupliquer la scène » est activé.	When editing the same scene, allows editing source properties without changing the output. Can only be used if “Duplicate scene” is enabled.
+Options des transitions du mode studio	Studio mode transition options
+Ajouter une transition rapide	Add a quick transition
+Barre en T : transition manuelle	T-bar: manual transition
+Barre en T	T-bar
+OBS est ouvert : il réécrira la collection et le profil en se fermant. Fermez-le pour reprendre ici sans rien perdre.	OBS is open: it will rewrite the collection and the profile when closing. Close it to continue here without losing anything.
+Fermer OBS et continuer ici	Close OBS and continue here
+La fenêtre d'OBS n'a pas été trouvée : fermez-le à la main.	The OBS window was not found: close it by hand.
+OBS est fermé : collection et profil repris ici.	OBS is closed: collection and profile loaded here.
+OBS n'a pas pu démarrer : {}	OBS could not start: {}
+Activer la table des transitions	Enable the transition table
+Désactiver la table des transitions	Disable the transition table
+Définir	Set
+Matrice des transitions	Transition matrix
+départ d'abord	from first
+Aperçu indisponible : pas de GPU	Preview unavailable: no GPU
+Ajouter une transition	Add a transition
+Supprimer la transition	Remove the transition
+Durée de la transition, comme dans OBS (50 ms à 20 s)	Transition duration, as in OBS (50 ms to 20 s)
+réponse inattendue	unexpected response
+Le fichier téléchargé ne correspond pas à l'empreinte publiée.	The downloaded file does not match the published checksum.
+Cette version ne contient pas de programme à installer.	This version contains no program to install.
+Aucun fichier endommagé : le programme est intact.	No damaged file: the program is intact.
+Mise à jour installée	Update installed
+Le nouveau programme est en place.	The new program is in place.
+La recherche a échoué :\n\n{}	The check failed:\n\n{}
+La vérification de l'intégrité des fichiers n'est possible que pour la dernière version disponible. Utilisez Aide → Rechercher des mises à jour pour vérifier et mettre à jour votre installation.	File integrity can only be checked for the latest available version. Use Help → Check For Updates to check and update your installation.
+Aucune version publiée ne correspond à ce programme ({}) : son intégrité ne peut pas être vérifiée.	No published version matches this program ({}): its integrity cannot be checked.
+Mise à jour	Update
+Téléchargement et vérification du programme…	Downloading and verifying the program…
+Une nouvelle mise à jour est disponible : {} (version actuelle : {})	A new update is available: {} (current version: {})
+Voir la page de la version	View the release page
+La vérification d'intégrité va comparer ce programme à la version publiée et retélécharger le programme s'il est cassé ou modifié. Cela peut prendre un moment.\n\nVoulez-vous continuer ?	The integrity check will compare this program with the published version and download it again if it is broken or modified. This may take a moment.\n\nDo you want to continue?
+Aucune nouveauté n'a été publiée pour la version {}.	No news was published for version {}.
+(pas de notes)	(no notes)
+caméra virtuelle	virtual camera
+Impossible de démarrer l'enregistrement vertical : {}	Could not start the vertical recording: {}
+la sortie d'enregistrement n'a pas d'encodeur vidéo	the recording output has no video encoder
+Erreur de l'enregistrement vertical : {}	Vertical recording error: {}
+Enregistrement vertical sauvegardé dans '{}'	Vertical recording saved to '{}'
+Stream vertical : la collection n'a pas de canevas vertical (dock Vertical > Créer le canevas vertical)	Vertical stream: the collection has no vertical canvas (Vertical dock > Create the vertical canvas)
+Stream vertical : « {} » ne diffuse pas ({})	Vertical stream: “{}” is not streaming ({})
+Options du canevas vertical	Vertical canvas options
+Taille du canevas	Canvas size
+Éditer	Edit
+Éditer le canevas vertical dans l'aperçu	Edit the vertical canvas in the preview
+Scène du canevas vertical	Vertical canvas scene
+Mode performance : aperçu coupé	Performance mode: preview off
+Moteur vidéo indisponible	Video engine unavailable
+Double-clic : éditer le canevas vertical dans l'aperçu	Double-click: edit the vertical canvas in the preview
+Sortie du canevas vertical	Vertical canvas output
+Arrêter  {}	Stop  {}
+Enregistrer en vertical	Record vertically
+Arrêter l'enregistrement vertical	Stop the vertical recording
+En direct vers {}	Live to {}
+Connexion à {}…	Connecting to {}…
+Stream : les destinations « Verticale » du Multistream (Paramètres > Stream) partent avec le stream	Stream: the “Vertical” Multistream destinations (Settings > Stream) start with the stream
+Pas de canevas vertical	No vertical canvas
+Un deuxième canevas, en 1080×1920, avec ses propres scènes : pour TikTok, les Shorts et les Reels en même temps que le stream horizontal.	A second canvas, 1080×1920, with its own scenes: for TikTok, Shorts and Reels at the same time as the horizontal stream.
+Barre d'état	Status bar
+plug-in non chargé : {}	plug-in not loaded: {}
+Non identifié	Not identified
+Réinitialisation de la transformation	Reset transform
+Ajuster à l'écran	Fit to screen
+Étirer à l'écran	Stretch to screen
+Centrer sur l'écran	Center to screen
+Centrer verticalement à l'écran	Center vertically
+Centrer horizontalement à l'écran	Center horizontally
+Transformer la source	Transform source
+{} dans « {} »	{} in “{}”
+Éditer la transformation…	Edit transform…
+Adapter à l'écran	Fit to screen
+« {} » est verrouillé : déverrouille-le pour le transformer.	“{}” is locked: unlock it to transform it.
+Taille de « {} » inconnue tant que le moteur vidéo n'est pas porté : utilise un cadre (Ctrl+E).	Size of “{}” unknown until the video engine is ported: use a bounding box (Ctrl+E).
+« {} » n'a pas de taille : rien à centrer.	“{}” has no size: nothing to center.
+Transformation de « {} » copiée.	Transform of “{}” copied.
+Déplacement	Move
+Transformation de « {} »	Transform of “{}”
+Modification de la transformation	Transform change
+Élément verrouillé	Locked item
+inconnue sans moteur vidéo	unknown without the video engine
+Il faut la taille de la source (moteur vidéo) ou un cadre.	The source size (video engine) or a bounding box is required.
+Type de cadre	Bounding box type
+Alignement des limites	Alignment in bounding box
+Taille du cadre	Bounding box size
+Rogner selon le cadre	Crop to bounding box
+Transformer la source dans « {} »	Transform source in “{}”
+APPDATA introuvable	APPDATA not found
+Compte	Account
+Se connecter	Sign in
+Valable encore {} min {} s	Valid for another {} min {} s
+Onglet {}	{} tab
+Copier l'adresse {}	Copy the {} address
+Message d'essai	Test message
+Disparition	Fade-out
+Titre	Title
+But	Target
+Atteint	Reached
+Objectif atteint	Goal reached
+Valeur	Value
+Dernier tirage : {}	Last draw: {}
+Bits minimum	Minimum bits
+Afficher l'alerte {}	Show the {} alert
+Message {}	{} message
+Son	Sound
+Choisir…	Choose…
+Images	Pictures
+Sons	Sounds
+Retirer	Remove
+Tester	Test
+Tester {}	Test {}
+Aucune commande.	No command.
+Minuteurs	Timers
+Commandes	Controls
+Musique	Music
+Commande {} active	Command {} enabled
+Minuteur {} actif	Timer {} enabled
+Mises	Bets
+Classement	Ranking
+WebView2 indisponible : {}	WebView2 unavailable: {}
+Spectateurs, toutes plateformes · {}	Viewers, all platforms · {}
+Partout	Everywhere
+Envoyer	Send
+Sourdine {}	Timeout {}
+Bannir	Ban
+Mode lent	Slow mode
+Follows seulement	Followers only
+Emotes seulement	Emotes only
+Jeton	Token
+Jeton {}	{} token
+Connecter	Connect
+Effacer l'historique	Clear history
+Filtres  {}	Filters  {}
+Filtres ({})  {}	Filters ({})  {}
+Fondateur	Founder
+Partenaire	Partner
+Nouveau membre	New member
+Membre	Member
+Abonnement	Subscription
+Annonce	Announcement
+Nouveau follow	New follow
+Don	Donation
+Inviter	Invite
+Nouveau lien	New link
+Retirer {}	Remove {}
+Directionnel	Directional
+Mouvement	Motion
+Vectoriel	Vector
+Gaussien	Gaussian
+Pixellisation	Pixelate
+Temporel	Temporal
+Cercle	Circle
+Canal rouge	Red channel
+Canal vert	Green channel
+Canal bleu	Blue channel
+Canal alpha	Alpha channel
+Limite centrale	Central difference
+Avant	Forward
+Seuil d'effacement	Clear threshold
+Lissage	Smoothing
+Origine x	Origin x
+Origine y	Origin y
+Animer	Animate
+Temps actuel	Current time
+Vitesse d'animation	Animation speed
+Rayon inactif	Inactive radius
+Rognage	Crop
+Centre X (%)	Center X (%)
+Centre Y (%)	Center Y (%)
+Rayon (%)	Radius (%)
+Adoucissement (%)	Feathering (%)
+Largeur (%)	Width (%)
+Hauteur (%)	Height (%)
+Curseurs RVBA manuels	Manual RGBA sliders
+Multiplicateur	Multiplier
+Haut (%)	Top (%)
+Bas (%)	Bottom (%)
+Gauche (%)	Left (%)
+Droite (%)	Right (%)
+Hors ligne	Offline
+Direct	Stream
+Images perdues	Dropped frames
+Mode performance	Performance mode
+Spectateurs	Viewers
+Nouveaux follows	New follows
+Abonnements offerts	Gifted subscriptions
+Verrouiller	Lock
+Changer l'ordre	Change order
+Lier {}	Link {}
+Vue	View
+Aucune collection ouverte	No collection open
+Principal	Main
+Transition d'affichage	Show transition
+Monter	Move up
+Descendre	Move down
+Lier	Tie
+Bandeau	Banner
+Absente	Missing
+Habillage	Overlay
+Quitter	Exit
+Suppr	Del
+Ordre	Order
+Aide	Help
+Sourdine	Mute
+Enregistrement…	Saving…
+Collection illisible : {}	Unreadable collection: {}
+Visible : {}	Visible: {}
+Erreur	Error
+Piste {}	Track {}
+Centre	Center
+Masque	Mask
+Activation	Activate
+Masquage	Hide
+Titre {}	Title {}
+Fichiers journaux	Log files
+FFmpeg d'OBS introuvable	OBS FFmpeg not found
+Moments forts	Highlights
+Changer…	Change…
+Garder {}	Keep {}
+Jaune	Yellow
+Gris	Gray
+Blanc	White
+Teinte	Hue
+Mixeur audio	Audio Mixer
+Fermer l'onglet	Close tab
+Replier	Collapse
+Dispositions	Layouts
+Blocs	Docks
+Disposition	Layout
+OBS Studio — moteur Rust	OBS Studio — Rust engine
+Code source	Source code
+Dossier d'OBS	OBS folder
+Compte : {}	Account: {}
+Interface : {} passes/s	Interface: {} passes/s
+Processeur : {}	CPU: {}
+Fichiers JSON	JSON files
+Export impossible : {}	Export impossible: {}
+Suppression impossible : {}	Deletion impossible: {}
+Importer : {}	Import: {}
+Non reconnu	Not recognized
+Retirer : {}	Remove: {}
+Import impossible : {}	Import impossible: {}
+Effacer : {}	Clear: {}
+MP4 hybride	Hybrid MP4
+MOV hybride	Hybrid MOV
+Moyenne (type I PPM)	Medium (Type I PPM)
+Lente (type II PPM)	Slow (Type II PPM)
+Dossier d'enregistrement	Recording folder
+Navigateur	Browser
+Sortie audio (bureau)	Audio output (desktop)
+Audio d'une application	Application audio
+Ralentir	Ease out
+Quadratique	Quadratic
+Cubique	Cubic
+Quartique	Quartic
+Quintique	Quintic
+Circulaire	Circular
+Exponentielle	Exponential
+Rebond	Bounce
+Recul	Back
+Lire depuis	Play from
+Transformation	Transform
+Transformation relative	Relative transform
+Courbe	Curve
+Basculer	Toggle
+Port UDP	UDP port
+Paquet UDP	UDP packet
+Mouvement suivant	Next move
+Sourdine d'une source	Source mute
+Piste audio d'une source	Source audio track
+Raccourci d'une source	Source hotkey
+Activation d'un filtre	Filter enable
+Canevas	Canvas
+Toutes	All
+Raccourci	Hotkey
+Moyenne (magnitude)	Average (magnitude)
+Cadre X	Bounds X
+Cadre Y	Bounds Y
+Rognage gauche	Crop left
+Rognage haut	Crop top
+Rognage droite	Crop right
+Rognage bas	Crop bottom
+Rognage horizontal	Horizontal crop
+Rognage vertical	Vertical crop
+Facteur	Factor
+Dedans	Inside
+Panoramique	Pan
+Inclinaison	Tilt
+Valeur minimale	Minimum value
+Valeur maximale	Maximum value
+Saisie	Typing
+Format d'heure (strftime)	Time format (strftime)
+Commande	Command
+Pour	For
+File	Queue
+Reprendre	Resume
+Passer	Skip
+Vous	You
+Jouer ensuite	Play next
+Heures d'enregistrement	Recording hours
+Minutes d'enregistrement	Recording minutes
+Secondes d'enregistrement	Recording seconds
+Cadeau TikTok	TikTok gift
+Spectateur	Viewer
+Minuit	Midnight
+Braise	Ember
+Fond	Background
+Alertes	Alerts
+Objectif	Goal
+Compteur	Counter
+Roue	Wheel
+Mur d'emotes	Emote wall
+Abonnements (offerts compris)	Subscriptions (including gifted)
+Abonnements	Subscriptions
+Objectif d'abonnements	Subscription goal
+Morts	Deaths
+Pompes	Push-ups
+Chanson	Song
+Dons	Donations
+Cadeaux	Gifts
+Annonces	Announcements
+Cadeaux TikTok	TikTok gifts
+Partages	Shares
+Processeur	CPU
+Construction d'une image	Frame build
+Disque d'enregistrement	Recording disk
+Dossier	Folder
+Disque	Disk
+Espace libre	Free space
+Moteur Rust	Rust engine
+Sorties	Outputs
+Fichiers	Files
+Erreurs	Errors
+Manquants	Missing
+Ancien	Legacy
+Moniteur {}	Monitor {}
+Projecteur - Source : {}	Projector - Source: {}
+Projecteur - Programme	Projector - Program
+Projecteur - Vue Multiple	Projector - Multiview
+Gras	Bold
+Italique	Italic
+Enregistrement OBS {}	OBS recording {}
+Fichier cible {}	Target file {}
+Nouvel enregistrement	New recording
+Chemin introuvable	Path not found
+Stream seulement	Stream only
+Enregistrement seulement	Recording only
+Format d'image {}:{}	Aspect ratio {}:{}
+Parcourir : {}	Browse: {}
+Piste audio FFmpeg	FFmpeg audio track
+Encodeur audio FFmpeg	FFmpeg audio encoder
+Horizontale (programme)	Horizontal (program)
+Verticale	Vertical
+Complet	Full
+Tiers	Third
+Quart	Quarter
+Clone actif	Active clone
+Autre clone	Other clone
+Diffusion vers {} ({})	Streaming to {} ({})
+Multistream vers {}{} : {}	Multistream to {}{}: {}
+Lueur	Glow
+Ombre	Shadow
+Manuelle	Manual
+Marge	Padding
+Remplissage	Fill
+Triangulaire	Triangular
+Fermeture d'OBS…	Closing OBS…
+N'importe laquelle	Any
+De	From
+Vers	To
+Matrice	Matrix
+Stream vertical : {}	Vertical stream: {}
+Reconnexion ({}) : {}	Reconnecting ({}): {}
+Retournement horizontal	Flip horizontal
+Retournement vertical	Flip vertical
+Aucun cadre	No bounds
+Centrer verticalement	Center vertically
+Centrer horizontalement	Center horizontally
+Redimensionnement	Resize
+connexion…	connecting…
+hors direct	offline
+aucun	none
+aucune page ouverte	no page open
+1 page ouverte	1 page open
+{} pages ouvertes	{} pages open
+spectateur	viewer
+spectateurs	viewers
+événement	event
+événements	events
+abonnement	subscription
+abonnements	subscriptions
+abonnement offert	gifted subscription
+abonnements offerts	gifted subscriptions
+{} spectateur	{} viewer
+{} spectateurs	{} viewers
+{} abonnement offert	{} gifted subscription
+{} abonnements offerts	{} gifted subscriptions
+{} pièce	{} coin
+{} pièces	{} coins
+niveau {}	tier {}
+{} mois	{} months
+(niveau {})	(tier {})
+{} secondes	{} seconds
+{} min	{} min
+1 heure	1 hour
+jamais	never
+oui	yes
+non	no
+Aucune source sélectionnée	No source selected
+Durée	Duration
+Aucune	None
+{} scènes	{} scenes
+{} scène	{} scene
+{} éléments	{} items
+{} élément	{} item
+Adresse	Address
+Fondu	Fade
+Coupure	Cut
+Enregistrer	Save
+Ce logiciel change de langue aussitôt. Ses propres textes existent en français et en anglais.	The language changes at once. This program's own texts exist in French and English.
+Accessibility	Accessibility
+adresse vide	empty address
+adresse invalide	invalid address
+site injoignable : {}	site unreachable: {}
+profil illisible : {}	unreadable profile: {}
+audio d'une application	audio of an application
+format inconnu : {}	unknown format: {}
+lecture impossible : {}	cannot read: {}
+ouverture impossible : {}	cannot open: {}
+basic.ini illisible : {}	unreadable basic.ini: {}
+nom vide	empty name
+@pseudo	@name
+!donner pseudo nombre	!donner name amount
+{} fois	{} times
+Dock Internet	Web dock
+j'aime	likes
+s'abonne{}	subscribes{}
+envoie {}	sends {}
+donne {}	donates {}
+{} mois · {}	{} months · {}
+{} ({} spectateurs)	{} ({} viewers)
+enregistrement impossible : {}	cannot save: {}
+source introuvable	source not found
+Images, couleurs, textes, scènes imbriquées et groupes sont rendus par le moteur vidéo	Images, colors, texts, nested scenes and groups are drawn by the video engine
+service principal	main service
+envoi interrompu	upload interrupted
+Moments forts {}.mp4	Highlights {}.mp4
+fichier introuvable	file not found
+fichier non reconnu	file not recognized
+fichier illisible	unreadable file
+{} — OBS Studio (moteur Rust)	{} — OBS Studio (Rust engine)
+aucune collection	no collection
+{} Mo	{} MB
+{} Go	{} GB
+{} Ko	{} KB
+dossier invalide	invalid folder
+profil invalide	invalid profile
+aucune collection ouverte	no collection open
+aucun profil ouvert	no profile open
+x264 (logiciel)	x264 (software)
+canevas choisi ensuite	canvas chosen next
+Couleurs	Colors
+{} offre {} abonnement(s) !	{} gifts {} subscription(s)!
+{} envoie {} bits !	{} sends {} bits!
+{} donne {} !	{} donates {}!
+port {} indisponible : {}	port {} unavailable: {}
+illisible : {}	unreadable: {}
+Tous les fichiers	All files
+{}: fonction inconnue	{}: unknown function
+aucun profil	no profile
+aucun dossier	no folder
+reconnexion (tentative n° {})	reconnecting (attempt {})
+dossier d'OBS invalide	invalid OBS folder
+Charger la table des transitions	Load the transition table
+Enregistrer la table des transitions	Save the transition table
+aucune destination verticale	no vertical destination
+aucun plug-in choisi	no plug-in chosen
+Chaînes	Channels
+Titre	Title
+Interface : {} images/s	Interface: {} fps
+{} i/s	{} fps
+{} images/s	{} fps

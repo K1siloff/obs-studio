@@ -1314,7 +1314,8 @@ fn path_row(ui: &mut egui::Ui, name: &str, v: &mut String) {
         let b = ui.button(format!("{}  Parcourir", egui_phosphor::regular::FOLDER_OPEN));
         b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Parcourir : {name}")));
         if b.clicked() {
-            let mut d = rfd::FileDialog::new().set_title("Sélectionnez le répertoire d'enregistrement");
+            let mut d =
+                rfd::FileDialog::new().set_title(crate::langue::tr("Sélectionnez le répertoire d'enregistrement"));
             if std::path::Path::new(v.as_str()).is_dir() {
                 d = d.set_directory(v.as_str());
             }
@@ -1456,9 +1457,9 @@ fn lossless_modal(ctx: &egui::Context, f: &mut OutputForm) {
         return;
     }
     let mut answer = None;
-    egui::Modal::new(egui::Id::unique("sortie-sans-perte")).show(ctx, |ui| {
+    crate::fenetre::Modal::new(egui::Id::unique("sortie-sans-perte")).show(ctx, |ui| {
         ui.set_max_width(520.0);
-        ui.label(RichText::new("Avertissement de qualité sans perte").font(medium(15.0)).color(TITLE()));
+        crate::fenetre::heading(ui, "Avertissement de qualité sans perte", 15.0);
         ui.add_space(8.0);
         ui.add(egui::Label::new(RichText::new(W_LOSSLESS).color(PARAGRAPH())).wrap());
         ui.add_space(6.0);
@@ -1468,7 +1469,7 @@ fn lossless_modal(ctx: &egui::Context, f: &mut OutputForm) {
             if ui.add(egui::Button::new(RichText::new("Oui").color(TITLE())).fill(ACCENT())).clicked() {
                 answer = Some(true);
             }
-            if ui.button("Non").clicked() {
+            if crate::fenetre::cancel(ui, "Non") {
                 answer = Some(false);
             }
         });

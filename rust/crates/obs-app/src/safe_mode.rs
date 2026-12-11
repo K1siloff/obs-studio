@@ -119,7 +119,7 @@ fn ask_unclean(new_crash: bool) -> (bool, bool) {
     const NORMAL_BTN: &str = "Démarrer en mode normal";
     let r = rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Warning)
-        .set_title("Détection d'un crash d'OBS Studio")
+        .set_title(crate::langue::tr("Détection d'un crash d'OBS Studio"))
         .set_description(
             "OBS Studio ne s'est pas arrêté correctement. \n\nExécuter en mode sans échec (plugins tiers, scripts et WebSockets désactivés)?",
         )
@@ -134,7 +134,7 @@ fn ask_unclean(new_crash: bool) -> (bool, bool) {
     let send = new_crash
         && rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Info)
-            .set_title("Détection d'un crash d'OBS Studio")
+            .set_title(crate::langue::tr("Détection d'un crash d'OBS Studio"))
             .set_description(
                 "Vous pouvez également téléverser automatiquement le rapport de crash le plus récent vers OBSProject.\n\nVeuillez lire la Politique de Confidentialité (https://obsproject.com/privacy-policy) et porter une attention particulière aux sections concernant le téléversement avant de téléverser des fichiers.\n\nJ'ai lu la politique de confidentialité et j'accepte le téléversement.",
             )

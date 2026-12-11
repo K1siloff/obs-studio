@@ -50,18 +50,7 @@ fn locale(obs_config: Option<&Path>) -> String {
     let user =
         obs_config.and_then(|d| obs_config::Config::open(d.join("user.ini"), obs_config::OpenType::Existing).ok());
     let user = user.unwrap_or_default();
-    match crate::settings_general::obs_data_dir() {
-        Some(data) => {
-            let names = crate::settings_general::locale_names(&data);
-            crate::settings_general::current_locale(
-                &user,
-                &names,
-                &obs_platform::system::preferred_ui_languages(),
-                &data,
-            )
-        }
-        None => user.get_string("General", "Language").unwrap_or("en-US").to_owned(),
-    }
+    crate::langue::chosen(&user)
 }
 
 /// Ce que l'interface montre aux pages, comparé d'une image à l'autre

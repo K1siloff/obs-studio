@@ -99,7 +99,8 @@ pub fn row_ex(
         }
         x -= 22.0;
     }
-    let galley = p.layout_no_wrap(text.to_owned(), text_font(13.0), text_color);
+    // Le nom d'une scène ou d'une source, jamais traduit.
+    let galley = egui::translate::untranslated(|| p.layout_no_wrap(text.to_owned(), text_font(13.0), text_color));
     let start = if glyph.is_empty() { left } else { left + 24.0 };
     let clip = Rect::from_min_max(Pos2::new(start, rect.top()), Pos2::new(x - 4.0, rect.bottom()));
     p.with_clip_rect(clip).galley(Pos2::new(start, rect.center().y - galley.size().y / 2.0), galley, text_color);
@@ -144,7 +145,7 @@ pub fn tile(ui: &mut egui::Ui, size: Vec2, selected: bool, text: &str, live: boo
         p.circle_filled(c, 3.5, WARNING());
         right -= 12.0;
     }
-    let galley = p.layout_no_wrap(text.to_owned(), text_font(13.0), color);
+    let galley = egui::translate::untranslated(|| p.layout_no_wrap(text.to_owned(), text_font(13.0), color));
     let w = galley.size().x;
     let clip = Rect::from_min_max(Pos2::new(rect.left() + 6.0, rect.top()), Pos2::new(right, rect.bottom()));
     let x = (rect.center().x - w / 2.0).max(clip.left());

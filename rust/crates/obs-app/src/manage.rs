@@ -434,9 +434,9 @@ pub fn import_file(dir: &Path, file: &Path, name: &str, taken: &[String], base: 
 /// Question de la recherche automatique (`Importer.AutomaticCollectionPrompt`).
 fn auto_search_question(ctx: &egui::Context) -> Option<bool> {
     let mut answer = None;
-    egui::Modal::new(egui::Id::unique("import-recherche-auto")).show(ctx, |ui| {
+    crate::fenetre::Modal::new(egui::Id::unique("import-recherche-auto")).show(ctx, |ui| {
         ui.set_width(460.0);
-        ui.label(RichText::new("Recherche automatique de collections de scènes").font(medium(15.0)).color(TITLE()));
+        crate::fenetre::heading(ui, "Recherche automatique de collections de scènes", 15.0);
         ui.add_space(8.0);
         ui.label(
             "OBS peut automatiquement trouver des collections de scènes importables à partir de programmes \
@@ -446,7 +446,7 @@ fn auto_search_question(ctx: &egui::Context) -> Option<bool> {
         ui.label("Vous pourrez modifier cela plus tard dans Paramètres > Général > Importation.");
         ui.add_space(12.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button("Non").clicked() {
+            if crate::fenetre::cancel(ui, "Non") {
                 answer = Some(false);
             }
             if ui.add(egui::Button::new(RichText::new("Oui").color(TITLE())).fill(PRIMARY())).clicked() {
@@ -744,7 +744,10 @@ impl App {
                 self.manage_at = Instant::now();
             }
             Kind::Profile => {
-                let Some(src) = rfd::FileDialog::new().set_title("Importer un profil").pick_folder() else { return };
+                let Some(src) = rfd::FileDialog::new().set_title(crate::langue::tr("Importer un profil")).pick_folder()
+                else {
+                    return;
+                };
                 match import_profile(&dir, &src, &self.profiles) {
                     Ok(_) => self.reload_lists(),
                     Err(e) => self.notify(e),
@@ -801,7 +804,7 @@ impl App {
                 let Some(cur) = self.collection.clone() else { return };
                 let file = cur.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
                 let mut dlg = rfd::FileDialog::new()
-                    .set_title("Exporter une collection de scènes")
+                    .set_title(crate::langue::tr("Exporter une collection de scènes"))
                     .add_filter("Fichiers JSON", &["json"])
                     .set_file_name(file);
                 if let Some(home) = std::env::var_os("USERPROFILE") {
@@ -815,7 +818,11 @@ impl App {
             }
             Kind::Profile => {
                 let (Some(dir), Some(p)) = (self.dir.clone(), self.profile_dir.clone()) else { return };
-                let Some(dest) = rfd::FileDialog::new().set_title("Exporter un profil").pick_folder() else { return };
+                let Some(dest) =
+                    rfd::FileDialog::new().set_title(crate::langue::tr("Exporter un profil")).pick_folder()
+                else {
+                    return;
+                };
                 if let Err(e) = export_profile(&dir.join("basic/profiles").join(p), &dest) {
                     self.notify(format!("Export impossible : {e}"));
                 }
@@ -900,7 +907,7 @@ impl App {
         let mut remove: Option<(Kind, String)> = None;
         let mut import: Option<Vec<(PathBuf, String)>> = None;
         let mut ask_answer: Option<bool> = None;
-        egui::Modal::new(egui::Id::unique("gestion-collections-profils")).show(ctx, |ui| {
+        crate::fenetre::Modal::new(egui::Id::unique("gestion-collections-profils")).show(ctx, |ui| {
             ui.multiply_opacity(t);
             ui.set_width(380.0);
             match dialog {
@@ -915,7 +922,7 @@ impl App {
                         Kind::Collection => "Veuillez entrer le nom de la collection de scènes",
                         Kind::Profile => "Veuillez entrer le nom du profil",
                     };
-                    ui.label(RichText::new(title).font(medium(15.0)).color(TITLE()));
+                    crate::fenetre::heading(ui, title, 15.0);
                     ui.add_space(8.0);
                     ui.label(prompt);
                     let r = ui.add(egui::TextEdit::singleline(text).char_limit(MAX_NAME).desired_width(f32::INFINITY));
@@ -936,18 +943,18 @@ impl App {
                             let name = text.trim_matches([' ', '\t']).to_owned();
                             submit = Some((*kind, *action, name));
                         }
-                        if ui.button("Annuler").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        if crate::fenetre::cancel(ui, "Annuler") || ui.input(|i| i.key_pressed(Key::Escape)) {
                             done = true;
                         }
                     });
                 }
                 Dialog::Remove { kind, name } => {
-                    ui.label(RichText::new("Confirmer la suppression").font(medium(15.0)).color(TITLE()));
+                    crate::fenetre::heading(ui, "Confirmer la suppression", 15.0);
                     ui.add_space(8.0);
                     ui.label(format!("Êtes-vous sûr de vouloir supprimer '{name}' ?"));
                     ui.add_space(12.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Non").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        if crate::fenetre::cancel(ui, "Non") || ui.input(|i| i.key_pressed(Key::Escape)) {
                             done = true;
                         }
                         let yes = egui::Button::new(RichText::new("Oui").color(TITLE())).fill(PRIMARY());
@@ -958,7 +965,7 @@ impl App {
                 }
                 Dialog::Import { rows, ask } => {
                     ui.set_width(760.0);
-                    ui.label(RichText::new("Importateur de Collections de Scènes").font(medium(15.0)).color(TITLE()));
+                    crate::fenetre::heading(ui, "Importateur de Collections de Scènes", 15.0);
                     ui.add_space(4.0);
                     ui.label(
                         "Ajoutez des fichiers à cette fenêtre pour importer des collections de scènes provenant \
@@ -1053,7 +1060,7 @@ impl App {
                             browse = ui.button(format!("{}  Parcourir...", icon::FOLDER_OPEN)).clicked();
                         },
                         |ui| {
-                            if ui.button("Annuler").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                            if crate::fenetre::cancel(ui, "Annuler") || ui.input(|i| i.key_pressed(Key::Escape)) {
                                 done = true;
                             }
                             let any = rows.iter().any(|r| r.selected && r.prog.is_some());
@@ -1070,7 +1077,7 @@ impl App {
                     );
                     if browse
                         && let Some(files) = rfd::FileDialog::new()
-                            .set_title("Choisissez une Collection de Scènes")
+                            .set_title(crate::langue::tr("Choisissez une Collection de Scènes"))
                             .add_filter("Collection de Scènes", &["json", "bpres", "xml", "xconfig"])
                             .pick_files()
                     {

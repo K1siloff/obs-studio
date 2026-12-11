@@ -473,13 +473,13 @@ impl App {
     pub(crate) fn streaming_dialogs(&mut self, ctx: &egui::Context) {
         if let Some((title, msg)) = self.stream_ui.error.clone() {
             let mut close = false;
-            egui::Modal::new(egui::Id::unique("diffusion-erreur")).show(ctx, |ui| {
+            crate::fenetre::Modal::new(egui::Id::unique("diffusion-erreur")).show(ctx, |ui| {
                 ui.set_max_width(440.0);
-                ui.heading(title);
+                crate::fenetre::heading(ui, title.clone(), 18.0);
                 ui.add_space(8.0);
-                ui.label(msg);
+                ui.label(msg.clone());
                 ui.add_space(12.0);
-                if ui.button("OK").clicked() {
+                if crate::fenetre::cancel(ui, "OK") {
                     close = true;
                 }
             });
@@ -511,9 +511,9 @@ impl App {
             Ask::Stop => ("Arrêter le stream ?", "Êtes-vous sûr de vouloir arrêter le stream ?", "Oui", "Non"),
         };
         let mut answer = None;
-        egui::Modal::new(egui::Id::unique("diffusion-question")).show(ctx, |ui| {
+        crate::fenetre::Modal::new(egui::Id::unique("diffusion-question")).show(ctx, |ui| {
             ui.set_max_width(440.0);
-            ui.heading(title);
+            crate::fenetre::heading(ui, title, 18.0);
             ui.add_space(8.0);
             ui.label(text);
             ui.add_space(12.0);
@@ -521,7 +521,7 @@ impl App {
                 if ui.button(yes).clicked() {
                     answer = Some(true);
                 }
-                if ui.button(no).clicked() {
+                if crate::fenetre::cancel(ui, no) {
                     answer = Some(false);
                 }
             });

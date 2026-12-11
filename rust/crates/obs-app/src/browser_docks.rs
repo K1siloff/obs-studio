@@ -404,7 +404,7 @@ impl App {
         let mut open = true;
         let mut apply = false;
         let mut close = false;
-        egui::Window::new("Docks Internet personnalisés")
+        crate::fenetre::Window::new("Docks Internet personnalisés")
             .open(&mut open)
             .collapsible(false)
             .default_width(620.0)

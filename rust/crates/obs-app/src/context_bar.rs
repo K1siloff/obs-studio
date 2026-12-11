@@ -366,14 +366,15 @@ impl App {
                 let eff = props::effective(&src.versioned_id, &src.settings, base);
                 let mut close = false;
                 let mut edit = None;
-                egui::Modal::new(egui::Id::unique("barre-sources-police")).show(ctx, |ui| {
+                crate::fenetre::Modal::new(egui::Id::unique("barre-sources-police")).show(ctx, |ui| {
                     ui.set_width(420.0);
-                    ui.label(RichText::new("Choisir une police").font(medium(15.0)).color(TITLE()));
+                    crate::fenetre::heading(ui, "Choisir une police", 15.0);
                     ui.add_space(8.0);
                     edit = props::font_chooser(ui, "font", &eff, filter);
                     ui.add_space(8.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(egui::Button::new(RichText::new("OK").color(TITLE())).fill(PRIMARY())).clicked() {
+                        let ok = egui::Button::new(RichText::new("OK").color(TITLE())).fill(PRIMARY());
+                        if ui.add(ok).clicked() || crate::fenetre::closing() {
                             close = true;
                         }
                     });

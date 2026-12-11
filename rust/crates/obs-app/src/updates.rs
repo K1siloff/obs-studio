@@ -525,9 +525,9 @@ impl Updater {
         }
         if let Some(Job::Install { progress, .. }) = &self.job {
             let f = progress.fraction();
-            egui::Modal::new(egui::Id::unique("maj-telechargement")).show(ctx, |ui| {
+            crate::fenetre::Modal::new(egui::Id::unique("maj-telechargement")).show(ctx, |ui| {
                 ui.set_width(420.0);
-                ui.label(RichText::new("Mise à jour").font(medium(15.0)).color(TITLE()));
+                crate::fenetre::heading(ui, "Mise à jour", 15.0);
                 ui.add_space(8.0);
                 ui.label("Téléchargement et vérification du programme…");
                 ui.add(egui::ProgressBar::new(f).show_percentage());
@@ -537,11 +537,11 @@ impl Updater {
         let Some(shown) = self.shown.clone() else { return };
         let mut close = false;
         let mut act: Option<Action> = None;
-        egui::Modal::new(egui::Id::unique("maj")).show(ctx, |ui| {
+        crate::fenetre::Modal::new(egui::Id::unique("maj")).show(ctx, |ui| {
             ui.set_width(560.0);
             match &shown {
                 Shown::Available { release, manual } => {
-                    ui.label(RichText::new("Nouvelle mise à jour disponible").font(medium(15.0)).color(TITLE()));
+                    crate::fenetre::heading(ui, "Nouvelle mise à jour disponible", 15.0);
                     ui.add_space(8.0);
                     ui.label(format!(
                         "Une nouvelle mise à jour est disponible : {} (version actuelle : {})",
@@ -557,7 +557,8 @@ impl Updater {
                             act = Some(Box::new(move |u: &mut Self| u.install(&r, false)));
                             close = true;
                         }
-                        if ui.button(if *manual { "Annuler" } else { "Me le rappeler ultérieurement" }).clicked() {
+                        if crate::fenetre::cancel(ui, if *manual { "Annuler" } else { "Me le rappeler ultérieurement" })
+                        {
                             if !manual {
                                 act = Some(Box::new(|u: &mut Self| {
                                     u.state.last_check = now();
@@ -580,7 +581,7 @@ impl Updater {
                     });
                 }
                 Shown::RepairConfirm { release } => {
-                    ui.label(RichText::new("Confirmer la vérification d'intégrité").font(medium(15.0)).color(TITLE()));
+                    crate::fenetre::heading(ui, "Confirmer la vérification d'intégrité", 15.0);
                     ui.add_space(8.0);
                     ui.label(
                         "La vérification d'intégrité va comparer ce programme à la version publiée et \
@@ -594,13 +595,13 @@ impl Updater {
                             act = Some(Box::new(move |u: &mut Self| u.install(&r, true)));
                             close = true;
                         }
-                        if ui.button("Non").clicked() {
+                        if crate::fenetre::cancel(ui, "Non") {
                             close = true;
                         }
                     });
                 }
                 Shown::News(rel) => {
-                    ui.label(RichText::new("Nouveautés").font(medium(15.0)).color(TITLE()));
+                    crate::fenetre::heading(ui, "Nouveautés", 15.0);
                     ui.add_space(8.0);
                     match rel {
                         Some(r) => {
@@ -615,12 +616,12 @@ impl Updater {
                         }
                     }
                     ui.add_space(8.0);
-                    if ui.button("Fermer").clicked() {
+                    if crate::fenetre::cancel(ui, "Fermer") {
                         close = true;
                     }
                 }
                 Shown::Message { title, text } => {
-                    ui.label(RichText::new(title).font(medium(15.0)).color(TITLE()));
+                    crate::fenetre::heading(ui, title, 15.0);
                     ui.add_space(8.0);
                     ui.label(text);
                     ui.add_space(8.0);

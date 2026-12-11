@@ -241,109 +241,114 @@ impl App {
             .map(|g| self.sources_showing(&g.view(&self.collab.settings.server)).len())
             .collect();
         let c = &mut self.collab;
-        egui::Window::new("Collab Cam").open(&mut open).default_width(620.0).collapsible(false).show(ctx, |ui| {
-            ui.label(
-                RichText::new(
-                    "Invitez jusqu'à 10 personnes. Chacune ouvre son lien dans son navigateur, sur ordinateur ou \
+        crate::fenetre::Window::new("Collab Cam").open(&mut open).default_width(620.0).collapsible(false).show(
+            ctx,
+            |ui| {
+                ui.label(
+                    RichText::new(
+                        "Invitez jusqu'à 10 personnes. Chacune ouvre son lien dans son navigateur, sur ordinateur ou \
                      téléphone, choisit sa caméra et son micro, et arrive dans vos scènes comme une source : sa \
                      vidéo, et son son dans le mélangeur. La vidéo passe en direct de navigateur à navigateur \
                      (WebRTC), par le service libre VDO.Ninja.",
-                )
-                .color(PARAGRAPH()),
-            );
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label("Serveur");
-                ui.add(egui::TextEdit::singleline(&mut c.settings.server).desired_width(320.0))
-                    .on_hover_text("VDO.Ninja, ou votre propre serveur VDO.Ninja");
-                if c.settings.server != DEFAULT_SERVER && ui.button("Par défaut").clicked() {
-                    c.settings.server = DEFAULT_SERVER.into();
-                }
-            });
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let full = c.settings.guests.len() >= MAX_GUESTS;
-                let r = ui.add_enabled(
-                    !full,
-                    egui::TextEdit::singleline(&mut c.new_name).hint_text("Nom de l'invité").desired_width(240.0),
-                );
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let ok = !full && !c.new_name.trim().is_empty();
-                let b = ui.add_enabled(ok, egui::Button::new(format!("{}  Inviter", icon::USER_PLUS)));
-                if ok && (b.clicked() || enter) {
-                    ask = Some(Ask::Invite);
-                }
-                if full {
-                    ui.label(RichText::new("10 invités au plus").color(ICON()));
-                }
-            });
-            ui.add_space(6.0);
-            if c.settings.guests.is_empty() {
-                ui.label(RichText::new("Aucun invité pour l'instant.").color(ICON()));
-            }
-            for (i, g) in c.settings.guests.iter().enumerate() {
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(icon::VIDEO_CAMERA).color(ICON()));
-                        ui.label(RichText::new(&g.name).strong().color(TITLE()));
-                        let n = counts.get(i).copied().unwrap_or(0);
-                        let text = match n {
-                            0 => "Dans aucune source".to_owned(),
-                            1 => "Dans 1 source".to_owned(),
-                            n => format!("Dans {n} sources"),
-                        };
-                        ui.label(RichText::new(text).small().color(ICON()));
-                    });
-                    let mut link = g.invite(&c.settings.server);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut link)
-                            .desired_width(f32::INFINITY)
-                            .font(egui::TextStyle::Monospace)
-                            .interactive(true),
                     )
-                    .on_hover_text("Lien à envoyer à l'invité");
-                    ui.horizontal(|ui| {
-                        let copied = c.copied.as_deref() == Some(g.id.as_str());
-                        let label = if copied {
-                            format!("{}  Copié", icon::CHECK)
-                        } else {
-                            format!("{}  Copier le lien", icon::COPY)
-                        };
-                        let r = ui.button(label);
-                        let r = r.on_hover_text("Copier le lien d'invitation");
-                        let a11y = format!("Copier le lien de {}", g.name);
-                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &a11y));
-                        if r.clicked() {
-                            ask = Some(Ask::Copy(i));
-                        }
-                        let r =
-                            ui.add_enabled(editable, egui::Button::new(format!("{}  Ajouter à la scène", icon::PLUS)));
-                        let r = r.on_hover_text(format!("Ajouter une source à « {scene} »"));
-                        let a11y = format!("Ajouter {} à la scène", g.name);
-                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, editable, &a11y));
-                        if r.clicked() {
-                            ask = Some(Ask::Add(i));
-                        }
-                        let r = ui.button(format!("{}  Nouveau lien", icon::ARROWS_CLOCKWISE));
-                        let r = r.on_hover_text("L'ancien lien ne marche plus ; les sources de l'invité suivent");
-                        let a11y = format!("Nouveau lien pour {}", g.name);
-                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &a11y));
-                        if r.clicked() {
-                            ask = Some(Ask::Renew(i));
-                        }
-                        let r = ui.button(format!("{}  Retirer", icon::X));
-                        let r = r.on_hover_text("Retire l'invité de la liste (ses sources restent)");
-                        let a11y = format!("Retirer {}", g.name);
-                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &a11y));
-                        if r.clicked() {
-                            ask = Some(Ask::Remove(i));
-                        }
-                    });
+                    .color(PARAGRAPH()),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label("Serveur");
+                    ui.add(egui::TextEdit::singleline(&mut c.settings.server).desired_width(320.0))
+                        .on_hover_text("VDO.Ninja, ou votre propre serveur VDO.Ninja");
+                    if c.settings.server != DEFAULT_SERVER && ui.button("Par défaut").clicked() {
+                        c.settings.server = DEFAULT_SERVER.into();
+                    }
                 });
-                ui.add_space(4.0);
-            }
-        });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let full = c.settings.guests.len() >= MAX_GUESTS;
+                    let r = ui.add_enabled(
+                        !full,
+                        egui::TextEdit::singleline(&mut c.new_name).hint_text("Nom de l'invité").desired_width(240.0),
+                    );
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let ok = !full && !c.new_name.trim().is_empty();
+                    let b = ui.add_enabled(ok, egui::Button::new(format!("{}  Inviter", icon::USER_PLUS)));
+                    if ok && (b.clicked() || enter) {
+                        ask = Some(Ask::Invite);
+                    }
+                    if full {
+                        ui.label(RichText::new("10 invités au plus").color(ICON()));
+                    }
+                });
+                ui.add_space(6.0);
+                if c.settings.guests.is_empty() {
+                    ui.label(RichText::new("Aucun invité pour l'instant.").color(ICON()));
+                }
+                for (i, g) in c.settings.guests.iter().enumerate() {
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(icon::VIDEO_CAMERA).color(ICON()));
+                            ui.label(RichText::new(&g.name).strong().color(TITLE()));
+                            let n = counts.get(i).copied().unwrap_or(0);
+                            let text = match n {
+                                0 => "Dans aucune source".to_owned(),
+                                1 => "Dans 1 source".to_owned(),
+                                n => format!("Dans {n} sources"),
+                            };
+                            ui.label(RichText::new(text).small().color(ICON()));
+                        });
+                        let mut link = g.invite(&c.settings.server);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut link)
+                                .desired_width(f32::INFINITY)
+                                .font(egui::TextStyle::Monospace)
+                                .interactive(true),
+                        )
+                        .on_hover_text("Lien à envoyer à l'invité");
+                        ui.horizontal(|ui| {
+                            let copied = c.copied.as_deref() == Some(g.id.as_str());
+                            let label = if copied {
+                                format!("{}  Copié", icon::CHECK)
+                            } else {
+                                format!("{}  Copier le lien", icon::COPY)
+                            };
+                            let r = ui.button(label);
+                            let r = r.on_hover_text("Copier le lien d'invitation");
+                            let a11y = format!("Copier le lien de {}", g.name);
+                            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &a11y));
+                            if r.clicked() {
+                                ask = Some(Ask::Copy(i));
+                            }
+                            let r = ui.add_enabled(
+                                editable,
+                                egui::Button::new(format!("{}  Ajouter à la scène", icon::PLUS)),
+                            );
+                            let r = r.on_hover_text(format!("Ajouter une source à « {scene} »"));
+                            let a11y = format!("Ajouter {} à la scène", g.name);
+                            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, editable, &a11y));
+                            if r.clicked() {
+                                ask = Some(Ask::Add(i));
+                            }
+                            let r = ui.button(format!("{}  Nouveau lien", icon::ARROWS_CLOCKWISE));
+                            let r = r.on_hover_text("L'ancien lien ne marche plus ; les sources de l'invité suivent");
+                            let a11y = format!("Nouveau lien pour {}", g.name);
+                            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &a11y));
+                            if r.clicked() {
+                                ask = Some(Ask::Renew(i));
+                            }
+                            let r = ui.button(format!("{}  Retirer", icon::X));
+                            let r = r.on_hover_text("Retire l'invité de la liste (ses sources restent)");
+                            let a11y = format!("Retirer {}", g.name);
+                            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &a11y));
+                            if r.clicked() {
+                                ask = Some(Ask::Remove(i));
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                }
+            },
+        );
         if !open {
             self.collab.open = false;
         }

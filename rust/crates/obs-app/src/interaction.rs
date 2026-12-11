@@ -173,8 +173,7 @@ impl App {
             return;
         };
         let size = self.interaction.as_ref().map_or(egui::vec2(664.0, 562.0), |w| w.size);
-        let b = egui::ViewportBuilder::default()
-            .with_title(format!("Intéragir avec '{}'", src.name))
+        let b = crate::fenetre::builder(crate::langue::tr(&format!("Intéragir avec '{}'", src.name)))
             .with_inner_size(size)
             .with_min_inner_size([200.0, 150.0]);
         let close = ctx.show_viewport_immediate(viewport(), b, |ui, _| {

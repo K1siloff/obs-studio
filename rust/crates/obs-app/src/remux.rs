@@ -353,15 +353,18 @@ impl RemuxDialog {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         // `dragEnterEvent` : fichiers acceptés hors conversion.
-        let dropped: Vec<PathBuf> = ctx.input(|i| {
+        let files = |i: &egui::InputState| -> Vec<PathBuf> {
             i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect()
-        });
+        };
+        let mut dropped = ctx.input(files);
+        let own = crate::fenetre::viewport(egui::Id::unique("convertir-enregistrements"));
+        dropped.extend(ctx.input_for(own, files));
         if !dropped.is_empty() && !self.working() && self.ask.is_none() {
             self.drop_paths(&dropped);
         }
         let mut open = true;
         let mut close = false;
-        egui::Window::new("Convertir des enregistrements")
+        crate::fenetre::Window::new("Convertir des enregistrements")
             .id(egui::Id::unique("convertir-enregistrements"))
             .open(&mut open)
             .collapsible(false)
@@ -541,7 +544,7 @@ impl RemuxDialog {
         }
         if output {
             let d = d
-                .set_title("Choisir le fichier de Destination ...")
+                .set_title(crate::langue::tr("Choisir le fichier de Destination ..."))
                 .add_filter("(*.mp4 *.flv *.mov *.mkv *.ts *.m3u8)", &EXTENSIONS);
             let d = match p.file_name() {
                 Some(n) if !p.is_dir() => d.set_file_name(n.to_string_lossy()),
@@ -552,7 +555,7 @@ impl RemuxDialog {
             }
         } else {
             let d = d
-                .set_title("Choisir l'enregistrement d'OBS ...")
+                .set_title(crate::langue::tr("Choisir l'enregistrement d'OBS ..."))
                 .add_filter("Enregistrement OBS (*.mp4 *.flv *.mov *.mkv *.ts *.m3u8)", &EXTENSIONS);
             if let Some(files) = d.pick_files() {
                 self.set_paths(row, files.iter().map(|f| native(&f.to_string_lossy())).collect());
@@ -594,21 +597,21 @@ impl RemuxDialog {
             self.set_paused(true);
         }
         let mut answer = None;
-        egui::Modal::new(egui::Id::unique(("remux-question", title))).show(ctx, |ui| {
+        crate::fenetre::Modal::new(egui::Id::unique(("remux-question", title))).show(ctx, |ui| {
             ui.set_max_width(520.0);
-            ui.label(RichText::new(title).font(medium(15.0)).color(TITLE()));
+            crate::fenetre::heading(ui, title, 15.0);
             ui.add_space(8.0);
-            ui.label(msg);
+            ui.label(msg.clone());
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if yes_no {
                     if ui.button("Oui").clicked() {
                         answer = Some(true);
                     }
-                    if ui.button("Non").clicked() {
+                    if crate::fenetre::cancel(ui, "Non") {
                         answer = Some(false);
                     }
-                } else if ui.button("OK").clicked() {
+                } else if crate::fenetre::cancel(ui, "OK") {
                     answer = Some(true);
                 }
             });

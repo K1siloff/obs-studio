@@ -852,9 +852,9 @@ pub(crate) fn stream_page(ui: &mut egui::Ui, f: &mut StreamForm) {
 
     if f.ask_disconnect {
         let mut answer = None;
-        egui::Modal::new(egui::Id::unique("deconnecter-compte")).show(ui.ctx(), |ui| {
+        crate::fenetre::Modal::new(egui::Id::unique("deconnecter-compte")).show(ui.ctx(), |ui| {
             ui.set_max_width(460.0);
-            ui.label(RichText::new("Déconnecter le compte ?").font(medium(15.0)).color(TITLE()));
+            crate::fenetre::heading(ui, "Déconnecter le compte ?", 15.0);
             ui.add_space(8.0);
             ui.label(
                 "Cette modification s'appliquera immédiatement. Êtes-vous sûr de vouloir déconnecter votre compte ?",
@@ -864,7 +864,7 @@ pub(crate) fn stream_page(ui: &mut egui::Ui, f: &mut StreamForm) {
                 if ui.button("Oui").clicked() {
                     answer = Some(true);
                 }
-                if ui.button("Non").clicked() {
+                if crate::fenetre::cancel(ui, "Non") {
                     answer = Some(false);
                 }
             });
@@ -881,9 +881,9 @@ pub(crate) fn stream_page(ui: &mut egui::Ui, f: &mut StreamForm) {
 
     if f.ask_ignore {
         let mut answer = None;
-        egui::Modal::new(egui::Id::unique("ignorer-recommandations")).show(ui.ctx(), |ui| {
+        crate::fenetre::Modal::new(egui::Id::unique("ignorer-recommandations")).show(ui.ctx(), |ui| {
             ui.set_max_width(460.0);
-            ui.label(RichText::new("Remplacer les paramètres recommandés").font(medium(15.0)).color(TITLE()));
+            crate::fenetre::heading(ui, "Remplacer les paramètres recommandés", 15.0);
             ui.add_space(8.0);
             ui.label(
                 "Attention : ignorer les limitations du service de diffusion peut entraîner une dégradation de la \
@@ -894,7 +894,7 @@ pub(crate) fn stream_page(ui: &mut egui::Ui, f: &mut StreamForm) {
                 if ui.button("Oui").clicked() {
                     answer = Some(true);
                 }
-                if ui.button("Non").clicked() {
+                if crate::fenetre::cancel(ui, "Non") {
                     answer = Some(false);
                 }
             });

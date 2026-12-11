@@ -177,11 +177,11 @@ impl Pick {
     pub fn modal(&mut self, ctx: &egui::Context, id: &str) -> Option<bool> {
         let mut answer = None;
         let t = appear(self.at.elapsed().as_secs_f32());
-        egui::Modal::new(egui::Id::unique(id)).show(ctx, |ui| {
+        crate::fenetre::Modal::new(egui::Id::unique(id)).show(ctx, |ui| {
             ui.multiply_opacity(t);
             ui.set_width(260.0);
             ui.add_space(6.0 * (1.0 - t));
-            ui.label(RichText::new(&self.title).font(medium(15.0)).color(TITLE()));
+            crate::fenetre::heading(ui, &self.title, 15.0);
             ui.add_space(8.0);
             if picker(ui, &mut self.hsva, self.alpha) {
                 self.rgba = self.hsva.to_srgba_unmultiplied();
@@ -220,7 +220,7 @@ impl Pick {
                 if ui.add(ok).clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
                     answer = Some(true);
                 }
-                if ui.button("Annuler").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                if crate::fenetre::cancel(ui, "Annuler") || ui.input(|i| i.key_pressed(Key::Escape)) {
                     answer = Some(false);
                 }
             });

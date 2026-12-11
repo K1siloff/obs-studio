@@ -380,14 +380,14 @@ impl App {
         let Some(w) = self.plugins.as_mut() else { return };
         if w.ask_restart {
             let mut answer = None;
-            egui::Modal::new(egui::Id::unique("redemarrer-obs")).show(ctx, |ui| {
+            crate::fenetre::Modal::new(egui::Id::unique("redemarrer-obs")).show(ctx, |ui| {
                 ui.set_width(380.0);
-                ui.label(RichText::new("Redémarrage").font(medium(15.0)).color(TITLE()));
+                crate::fenetre::heading(ui, "Redémarrage", 15.0);
                 ui.add_space(8.0);
                 ui.label("OBS Studio doit être redémarré. Voulez-vous le redémarrer maintenant ?");
                 ui.add_space(12.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Non").clicked() {
+                    if crate::fenetre::cancel(ui, "Non") {
                         answer = Some(false);
                     }
                     if ui.add(egui::Button::new(RichText::new("Oui").color(TITLE())).fill(PRIMARY())).clicked() {
@@ -407,11 +407,11 @@ impl App {
         let mut close = false;
         let mut save = false;
         let restart_needed = changed(&w.entries);
-        egui::Modal::new(egui::Id::unique("gestionnaire-de-plugins")).show(ctx, |ui| {
+        crate::fenetre::Modal::new(egui::Id::unique("gestionnaire-de-plugins")).show(ctx, |ui| {
             ui.set_width(800.0);
             ui.set_height(520.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Gestionnaire de plugins").font(medium(15.0)).color(TITLE()));
+                crate::fenetre::heading(ui, "Gestionnaire de plugins", 15.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if crate::widgets::icon_button(ui, icon::X, ICON(), "Fermer").clicked() {
                         close = true;
@@ -470,7 +470,7 @@ impl App {
                 if ui.add(egui::Button::new(RichText::new("Enregistrer").color(TITLE())).fill(PRIMARY())).clicked() {
                     save = true;
                 }
-                if ui.button("Ignorer les modifications").clicked() {
+                if crate::fenetre::cancel(ui, "Ignorer les modifications") {
                     close = true;
                 }
             });

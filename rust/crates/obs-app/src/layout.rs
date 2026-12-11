@@ -706,8 +706,7 @@ impl App {
         let mut back = Vec::new();
         for mut d in list {
             let id = viewport_id(d.dock);
-            let mut b = egui::ViewportBuilder::default()
-                .with_title(detached_title(&self.dock_title(d.dock)))
+            let mut b = crate::fenetre::builder(detached_title(&crate::langue::tr(&self.dock_title(d.dock))))
                 .with_min_inner_size([260.0, 180.0]);
             // Position et taille seulement à l'ouverture : ensuite la
             // fenêtre appartient au système.

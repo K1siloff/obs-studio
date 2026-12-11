@@ -1714,7 +1714,7 @@ impl App {
     fn dsk_ask_window(&mut self, ctx: &egui::Context, vi: usize, ki: usize) {
         let Some((rename, mut name)) = self.dsk.ask.take() else { return };
         let mut done: Option<bool> = None;
-        egui::Window::new("Nom du Downstream Keyer ?")
+        crate::fenetre::Window::new("Nom du Downstream Keyer ?")
             .id(egui::Id::unique("dsk-nom"))
             .collapsible(false)
             .resizable(false)

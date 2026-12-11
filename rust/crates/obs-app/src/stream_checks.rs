@@ -10,8 +10,7 @@
 use crate::settings::{FPS_COMMON, VideoForm};
 use crate::settings_output::OutputForm;
 use crate::settings_stream::{Kind, StreamForm};
-use crate::theme::*;
-use eframe::egui::{self, RichText};
+use eframe::egui;
 
 type Sel = (Kind, String);
 type Codecs = (Vec<&'static str>, Vec<&'static str>);
@@ -230,9 +229,9 @@ impl StreamChecks {
 /// `OBSMessageBox::question` : Oui / Non.
 pub(crate) fn question(ctx: &egui::Context, title: &str, msg: &str) -> Option<bool> {
     let mut answer = None;
-    egui::Modal::new(egui::Id::unique(("question-service", title))).show(ctx, |ui| {
+    crate::fenetre::Modal::new(egui::Id::unique(("question-service", title))).show(ctx, |ui| {
         ui.set_max_width(480.0);
-        ui.label(RichText::new(title).font(medium(15.0)).color(TITLE()));
+        crate::fenetre::heading(ui, title, 15.0);
         ui.add_space(8.0);
         ui.label(msg);
         ui.add_space(10.0);
@@ -240,7 +239,7 @@ pub(crate) fn question(ctx: &egui::Context, title: &str, msg: &str) -> Option<bo
             if ui.button("Oui").clicked() {
                 answer = Some(true);
             }
-            if ui.button("Non").clicked() {
+            if crate::fenetre::cancel(ui, "Non") {
                 answer = Some(false);
             }
         });

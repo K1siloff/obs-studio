@@ -68,8 +68,7 @@ impl App {
         if !self.advanced_open {
             return;
         }
-        let b = egui::ViewportBuilder::default()
-            .with_title("Propriétés audio avancées — OBS Studio (moteur Rust)")
+        let b = crate::fenetre::builder(crate::langue::tr("Propriétés audio avancées — OBS Studio (moteur Rust)"))
             .with_inner_size([980.0, 360.0])
             .with_min_inner_size([760.0, 220.0]);
         let close = ctx.show_viewport_immediate(advanced_viewport(), b, |ui, _| {

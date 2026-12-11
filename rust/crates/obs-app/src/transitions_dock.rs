@@ -240,7 +240,10 @@ impl App {
                         .response
                         .labeled("Propriétés de la transition");
                     });
-                    ui.add_space(8.0);
+                });
+                ui.add_space(4.0);
+                // Sur sa ligne, comme dans OBS : le bloc est souvent étroit.
+                ui.horizontal(|ui| {
                     ui.label(RichText::new("Durée").color(PARAGRAPH()));
                     let cut = name == "Coupure";
                     ui.add_enabled(!cut, egui::DragValue::new(&mut ms).range(50..=20000).speed(10.0).suffix(" ms"))
@@ -297,9 +300,9 @@ impl App {
         let mut remove: Option<String> = None;
         match ask {
             TrAsk::Name { add: kind, rename: old, text, warn, focus } => {
-                egui::Modal::new(egui::Id::unique("transition-nom")).show(ctx, |ui| {
+                crate::fenetre::Modal::new(egui::Id::unique("transition-nom")).show(ctx, |ui| {
                     ui.set_width(380.0);
-                    ui.label(RichText::new("Nom de la transition").font(medium(16.0)).color(TITLE()));
+                    crate::fenetre::heading(ui, "Nom de la transition", 16.0);
                     ui.add_space(6.0);
                     ui.label("Veuillez entrer le nom de la transition");
                     let r = ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
@@ -325,7 +328,7 @@ impl App {
                         ui,
                         |_| {},
                         |ui| {
-                            if ui.button("Annuler").clicked() {
+                            if crate::fenetre::cancel(ui, "Annuler") {
                                 done = true;
                             }
                             if ui.add(egui::Button::new(RichText::new("OK").color(TITLE())).fill(PRIMARY())).clicked() {
@@ -347,8 +350,8 @@ impl App {
                             *warn = Some(Warn::Exists);
                             *focus = true;
                         } else {
-                            match (kind, old) {
-                                (Some(id), _) => add = Some((id, name)),
+                            match (&*kind, &*old) {
+                                (Some(id), _) => add = Some((*id, name)),
                                 (None, Some(old)) => rename = Some((old.clone(), name)),
                                 _ => {}
                             }
@@ -358,9 +361,9 @@ impl App {
                 });
             }
             TrAsk::Remove(name) => {
-                egui::Modal::new(egui::Id::unique("transition-supprimer")).show(ctx, |ui| {
+                crate::fenetre::Modal::new(egui::Id::unique("transition-supprimer")).show(ctx, |ui| {
                     ui.set_width(360.0);
-                    ui.label(RichText::new("Confirmer la suppression").font(medium(16.0)).color(TITLE()));
+                    crate::fenetre::heading(ui, "Confirmer la suppression", 16.0);
                     ui.add_space(6.0);
                     ui.label(format!("Êtes-vous sûr de vouloir supprimer '{name}' ?"));
                     ui.add_space(10.0);
@@ -368,7 +371,7 @@ impl App {
                         ui,
                         |_| {},
                         |ui| {
-                            if ui.button("Non").clicked() {
+                            if crate::fenetre::cancel(ui, "Non") {
                                 done = true;
                             }
                             if ui.add(egui::Button::new(RichText::new("Oui").color(TITLE())).fill(PRIMARY())).clicked()
@@ -430,7 +433,7 @@ impl App {
         let video = &mut self.video;
         let w = self.tr_props.as_mut().expect("fenêtre ouverte");
         let title = format!("Propriétés pour « {} »", w.name);
-        egui::Window::new(title)
+        crate::fenetre::Window::new(title)
             .id(egui::Id::unique("proprietes-transition"))
             .open(&mut open)
             .collapsible(false)

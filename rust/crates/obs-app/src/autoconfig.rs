@@ -1421,10 +1421,10 @@ impl App {
         let mut apply = false;
         let mut next = false;
         let mut back = false;
-        egui::Modal::new(egui::Id::unique("assistant-configuration")).show(ctx, |ui| {
+        crate::fenetre::Modal::new(egui::Id::unique("assistant-configuration")).show(ctx, |ui| {
             ui.set_width(700.0);
             ui.set_min_height(500.0);
-            ui.label(RichText::new(TITLE_TEXT).color(ICON()));
+            crate::fenetre::heading(ui, TITLE_TEXT, 15.0);
             ui.add_space(6.0);
             let body_h = 420.0;
             ui.allocate_ui_with_layout(Vec2::new(700.0, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -1438,7 +1438,7 @@ impl App {
             });
             ui.separator();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Annuler").clicked() {
+                if crate::fenetre::cancel(ui, "Annuler") {
                     close = true;
                 }
                 if wz.page == Page::Test {
@@ -1469,9 +1469,9 @@ impl App {
         // Avertissement de diffusion (`StreamWarning`) avant les essais.
         if wz.ask_warning {
             let mut answer = None;
-            egui::Modal::new(egui::Id::unique("assistant-avertissement")).show(ctx, |ui| {
+            crate::fenetre::Modal::new(egui::Id::unique("assistant-avertissement")).show(ctx, |ui| {
                 ui.set_max_width(480.0);
-                ui.label(RichText::new("Avertissement de diffusion").font(medium(15.0)).color(TITLE()));
+                crate::fenetre::heading(ui, "Avertissement de diffusion", 15.0);
                 ui.add_space(8.0);
                 ui.label(
                     "Le test de bande passante va diffuser un signal vidéo aléatoire sans son sur votre chaîne. \
@@ -1484,7 +1484,7 @@ impl App {
                     if ui.button("Oui").clicked() {
                         answer = Some(true);
                     }
-                    if ui.button("Non").clicked() {
+                    if crate::fenetre::cancel(ui, "Non") {
                         answer = Some(false);
                     }
                 });
@@ -1498,9 +1498,9 @@ impl App {
         }
         if wz.st.ask_disconnect {
             let mut answer = None;
-            egui::Modal::new(egui::Id::unique("assistant-deconnecter")).show(ctx, |ui| {
+            crate::fenetre::Modal::new(egui::Id::unique("assistant-deconnecter")).show(ctx, |ui| {
                 ui.set_max_width(460.0);
-                ui.label(RichText::new("Déconnecter le compte ?").font(medium(15.0)).color(TITLE()));
+                crate::fenetre::heading(ui, "Déconnecter le compte ?", 15.0);
                 ui.add_space(8.0);
                 ui.label(
                     "Cette modification s'appliquera immédiatement. Êtes-vous sûr de vouloir déconnecter votre compte ?",
@@ -1510,7 +1510,7 @@ impl App {
                     if ui.button("Oui").clicked() {
                         answer = Some(true);
                     }
-                    if ui.button("Non").clicked() {
+                    if crate::fenetre::cancel(ui, "Non") {
                         answer = Some(false);
                     }
                 });

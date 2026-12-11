@@ -383,8 +383,7 @@ impl App {
                 }
                 _ => String::new(),
             };
-            let mut b = egui::ViewportBuilder::default()
-                .with_title(title(&p.kind, &name))
+            let mut b = crate::fenetre::builder(crate::langue::tr(&title(&p.kind, &name)))
                 .with_min_inner_size([160.0, 90.0])
                 .with_window_level(crate::view::window_level(p.on_top));
             if !p.opened {

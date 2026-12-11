@@ -2142,6 +2142,237 @@ fn bot_de_chat() {
     assert_eq!(h.state().bot.settings.commands.len(), 2);
 }
 
+/// De vraies fenêtres Windows : ouvertes au-dessus de la principale, une
+/// boîte de dialogue bloque les autres, la croix les referme.
+/// `OBS_RS_TEST_SHOT` : dossier des captures.
+#[cfg(windows)]
+#[test]
+#[ignore = "ouvre de vraies fenêtres à l'écran"]
+fn fenetres_reelles() {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    #[derive(Default)]
+    struct Seen {
+        windows: Vec<(String, isize)>,
+        blocked: Vec<String>,
+        after: Vec<String>,
+        bot_closed: bool,
+        modal_closed: bool,
+        settings: bool,
+        asked: bool,
+        kept: bool,
+        refused: bool,
+    }
+    struct Essai {
+        app: App,
+        start: Instant,
+        step: u32,
+        seen: Arc<Mutex<Seen>>,
+    }
+    fn disabled() -> Vec<String> {
+        obs_platform::system::own_windows()
+            .into_iter()
+            .filter(|h| !obs_platform::system::window_enabled(*h))
+            .map(obs_platform::system::window_text)
+            .collect()
+    }
+    fn named(start: &str) -> Option<isize> {
+        obs_platform::system::own_windows()
+            .into_iter()
+            .find(|h| obs_platform::system::window_text(*h).starts_with(start))
+    }
+    /// Fenêtres ouvertes, pour les captures.
+    fn list(windows: &[(String, isize)]) {
+        if let Some(dir) = std::env::var_os("OBS_RS_TEST_SHOT") {
+            let list: Vec<String> = windows.iter().map(|(t, h)| format!("{h}\t{t}")).collect();
+            std::fs::write(std::path::Path::new(&dir).join("fenetres.txt"), list.join("\n")).unwrap();
+        }
+    }
+    impl eframe::App for Essai {
+        fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+            let t = self.start.elapsed().as_secs_f32();
+            let mut seen = self.seen.lock().unwrap();
+            let app = &mut self.app;
+            match self.step {
+                0 if t > 1.5 => {
+                    app.bot.open = true;
+                    app.about = Some(crate::help::AboutTab::Authors);
+                    app.open_properties("00000000-0000-4000-8000-0000000000c1");
+                    self.step = 1;
+                }
+                1 if t > 4.5 => {
+                    seen.windows = obs_platform::system::own_windows()
+                        .into_iter()
+                        .map(|h| (obs_platform::system::window_text(h), h))
+                        .collect();
+                    list(&seen.windows);
+                    self.step = 2;
+                }
+                2 if t > 9.0 => {
+                    app.rec_ui.error =
+                        Some(("Essai de question".into(), "Une boîte de dialogue, comme celles d'OBS.".into()));
+                    self.step = 3;
+                }
+                3 if t > 12.0 => {
+                    seen.blocked = disabled();
+                    let modal = obs_platform::system::own_windows()
+                        .into_iter()
+                        .find(|h| obs_platform::system::window_text(*h).starts_with("Essai de question"));
+                    if let Some(h) = modal {
+                        seen.windows.push((obs_platform::system::window_text(h), h));
+                        list(&seen.windows);
+                    }
+                    self.step = 4;
+                }
+                4 if t > 16.0 => {
+                    let find = |p: &str| {
+                        seen.windows.iter().filter(|(t, _)| t.starts_with(p)).map(|(_, h)| *h).collect::<Vec<_>>()
+                    };
+                    obs_platform::close_windows(&find("Essai de question"));
+                    self.step = 5;
+                }
+                5 if t > 17.5 => {
+                    seen.modal_closed = app.rec_ui.error.is_none();
+                    seen.after = disabled();
+                    let bot: Vec<isize> =
+                        seen.windows.iter().filter(|(t, _)| t == "Bot de chat").map(|(_, h)| *h).collect();
+                    obs_platform::close_windows(&bot);
+                    self.step = 6;
+                }
+                6 if t > 19.0 => {
+                    seen.bot_closed = !app.bot.open;
+                    // « Paramètres » : sa propre fenêtre, page de retour gardée.
+                    app.page = crate::Page::Settings;
+                    self.step = 7;
+                }
+                7 if t > 23.0 => {
+                    seen.settings = app.settings_open && app.page == crate::Page::Editor;
+                    if let Some(h) = named("Paramètres") {
+                        seen.windows.push(("Paramètres".into(), h));
+                        list(&seen.windows);
+                    }
+                    self.step = 8;
+                }
+                8 if t > 27.0 => {
+                    // Une valeur changée, puis la croix : la question d'OBS.
+                    if let Some(s) = app.settings.as_mut() {
+                        s.general.now.snapping = !s.general.now.snapping;
+                    }
+                    obs_platform::close_windows(&named("Paramètres").into_iter().collect::<Vec<_>>());
+                    self.step = 9;
+                }
+                9 if t > 30.0 => {
+                    seen.asked = app.settings_ask;
+                    if let Some(h) = named("Valider les modifications") {
+                        seen.windows.push(("Valider les modifications".into(), h));
+                        list(&seen.windows);
+                        seen.kept = !obs_platform::system::window_enabled(named("Paramètres").unwrap_or(0));
+                        obs_platform::close_windows(&[h]);
+                    }
+                    self.step = 10;
+                }
+                10 if t > 33.0 => {
+                    // « Annuler » : la fenêtre reste, les réglages aussi.
+                    seen.refused = app.settings_open && !app.settings_ask;
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    self.step = 11;
+                }
+                _ => {}
+            }
+            drop(seen);
+            app.ui(ui, frame);
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
+        }
+    }
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(prof.join("basic.ini"), "[General]\nName=Essai\n").unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n",
+    )
+    .unwrap();
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let s2 = seen.clone();
+    let options = eframe::NativeOptions {
+        viewport: crate::fenetre::builder("Essai des fenêtres").with_inner_size([1300.0, 820.0]),
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options: crate::wgpu_options(),
+        event_loop_builder: Some(Box::new(|b| {
+            b.with_any_thread(true);
+        })),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "obs-rs-essai",
+        options,
+        Box::new(move |cc| {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let RawWindowHandle::Win32(w) = cc.window_handle().unwrap().as_raw() {
+                crate::fenetre::set_main(w.hwnd.get());
+            }
+            let mut app = App::build(&cc.egui_ctx, Some(dir), true);
+            app.video = crate::video::Video::new(cc.wgpu_render_state.clone());
+            Ok(Box::new(Essai { app, start: Instant::now(), step: 0, seen: s2 }))
+        }),
+    )
+    .unwrap();
+    let s = seen.lock().unwrap();
+    let titles: Vec<&str> = s.windows.iter().map(|(t, _)| t.as_str()).collect();
+    println!("fenêtres : {titles:?}\nbloquées : {:?}\naprès : {:?}", s.blocked, s.after);
+    for t in ["Essai des fenêtres", "Bot de chat", "À propos", "Propriétés pour « Fond »"] {
+        assert!(titles.contains(&t), "{t}");
+        assert!(s.blocked.iter().any(|b| b == t), "{t} bloquée par la question");
+    }
+    assert!(titles.iter().any(|t| t.starts_with("Essai de question")));
+    assert!(s.modal_closed && s.bot_closed, "la croix referme");
+    assert!(s.after.is_empty(), "tout est débloqué : {:?}", s.after);
+    assert!(s.settings, "« Paramètres » a sa fenêtre");
+    assert!(s.asked && s.kept, "la croix demande avant de perdre des réglages");
+    assert!(s.refused, "« Annuler » garde la fenêtre");
+}
+
+/// L'interface dans d'autres langues : seul dans son processus, la langue
+/// vaut pour tout le programme. `OBS_RS_TEST_SHOT` : dossier des captures.
+#[test]
+#[ignore = "change la langue de tout le programme : à lancer seul"]
+fn langues() {
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(prof.join("basic.ini"), "[General]\nName=Essai\n").unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n",
+    )
+    .unwrap();
+    for tag in ["en-US", "de-DE", "ja-JP", "ar-SA", "he-IL"] {
+        crate::langue::set(tag);
+        let mut h = harness(&dir);
+        if tag == "en-US" {
+            assert!(h.query_all_by_label("Scenes").next().is_some());
+            assert!(h.query_all_by_label("Scènes").next().is_none());
+        }
+        let shot = |h: &mut Harness<'static, App>, what: &str| {
+            if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+                let p = std::path::PathBuf::from(p).join(format!("{tag}_{what}.png"));
+                h.render().expect("rendu wgpu").save(p).unwrap();
+            }
+        };
+        shot(&mut h, "fenetre");
+        h.state_mut().page = crate::Page::Settings;
+        h.run_steps(16);
+        shot(&mut h, "parametres");
+        h.state_mut().page = crate::Page::Editor;
+        h.state_mut().bot.open = true;
+        h.run_steps(6);
+        shot(&mut h, "bot");
+    }
+    crate::langue::set("fr-FR");
+}
+
 /// Une vraie vidéo YouTube (Internet, volume à zéro) jouée par la page
 /// « Musique » dans une source Navigateur : la page annonce sa durée, la
 /// pause arrête l'image, « Passer » vide la page.

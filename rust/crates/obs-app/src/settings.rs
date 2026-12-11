@@ -10,6 +10,7 @@ use crate::settings_audio::*;
 use crate::settings_hotkeys::{HotkeysForm, hotkeys_page};
 use crate::theme::*;
 use eframe::egui::{self, Margin, RichText, Stroke};
+use egui_phosphor::regular as icon;
 use obs_config::{Config, OpenType};
 use std::path::{Path, PathBuf};
 
@@ -512,6 +513,29 @@ pub(crate) enum Tab {
     Summary,
 }
 
+/// Les pages, leur nom et leur icône.
+const TABS: [(Tab, &str, &str); 10] = [
+    (Tab::General, "Général", icon::GEAR_SIX),
+    (Tab::Appearance, "Apparence", icon::PALETTE),
+    (Tab::Stream, "Stream (flux)", icon::BROADCAST),
+    (Tab::Output, "Sortie", icon::EXPORT),
+    (Tab::Audio, "Audio", icon::SPEAKER_HIGH),
+    (Tab::Video, "Vidéo", icon::MONITOR),
+    (Tab::Hotkeys, "Raccourcis clavier", icon::KEYBOARD),
+    (Tab::Accessibility, "Accessibilité", icon::WHEELCHAIR),
+    (Tab::Advanced, "Avancé", icon::SLIDERS_HORIZONTAL),
+    (Tab::Summary, "Résumé du profil", icon::INFO),
+];
+
+/// Bouton choisi dans la fenêtre « Paramètres ».
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Choice {
+    None,
+    Ok,
+    Cancel,
+    Apply,
+}
+
 /// État de la fenêtre de paramètres : formulaires chargés depuis le profil.
 pub(crate) struct SettingsState {
     pub tab: Tab,
@@ -932,17 +956,18 @@ fn audio_modal(ctx: &egui::Context, a: &mut AudioForm) {
         ),
     };
     let mut answer = None;
-    egui::Modal::new(egui::Id::unique("audio-ask")).show(ctx, |ui| {
+    crate::fenetre::Modal::new(egui::Id::unique("audio-ask")).show(ctx, |ui| {
         ui.set_max_width(520.0);
-        ui.label(RichText::new(title).font(medium(16.0)).color(TITLE()));
+        crate::fenetre::heading(ui, title, 16.0);
         ui.add_space(8.0);
-        ui.add(egui::Label::new(RichText::new(text).color(PARAGRAPH())).wrap());
+        ui.add(egui::Label::new(RichText::new(text.clone()).color(PARAGRAPH())).wrap());
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             if ui.add(egui::Button::new(RichText::new("Oui").color(TITLE())).fill(ACCENT())).clicked() {
                 answer = Some(true);
             }
-            if ui.add(egui::Button::new(RichText::new("Non").color(TITLE())).fill(BORDER())).clicked() {
+            let no = egui::Button::new(RichText::new("Non").color(TITLE())).fill(BORDER());
+            if ui.add(no).clicked() || crate::fenetre::closing() {
                 answer = Some(false);
             }
         });
@@ -1123,6 +1148,9 @@ impl App {
                 s.error = Some(format!("user.ini non écrit : {e}"));
                 return;
             }
+            if !cfg!(test) && s.general.extra.language != s.general.extra_original.language {
+                crate::langue::set(&s.general.extra.language);
+            }
             if s.general.app_changed()
                 && let Err(e) = write(&s.app_path, &mut |a| s.general.save_app(a))
             {
@@ -1225,28 +1253,208 @@ impl App {
         self.settings = self.load_settings(tab).ok();
     }
 
+    /// Saisie d'un raccourci : les touches vont au champ et à rien d'autre.
+    pub(crate) fn capture_hotkey(&mut self, ctx: &egui::Context) {
+        let Some(s) = self.settings.as_mut().filter(|s| s.hotkeys.listening.is_some()) else { return };
+        s.hotkeys.capture(ctx);
+        ctx.input_mut(|i| {
+            i.events.retain(|e| {
+                !matches!(
+                    e,
+                    egui::Event::Key { .. }
+                        | egui::Event::Text(_)
+                        | egui::Event::Copy
+                        | egui::Event::Cut
+                        | egui::Event::Paste(_)
+                )
+            })
+        });
+    }
+
+    /// Ouvre la fenêtre « Paramètres », relue depuis le profil.
+    pub(crate) fn open_settings(&mut self) {
+        if !self.settings_open {
+            self.settings = self.load_settings(Tab::General).ok();
+        }
+        self.settings_open = true;
+    }
+
+    /// Fenêtre « Paramètres » (`OBSBasicSettings`) : les pages à gauche, OK,
+    /// Annuler et Appliquer en bas ; elle bloque les autres fenêtres.
+    pub(crate) fn settings_window(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            return;
+        }
+        let mut open = true;
+        let mut choice = Choice::None;
+        let listening = self.settings.as_ref().is_some_and(|s| s.hotkeys.listening.is_some());
+        crate::fenetre::Window::new("Paramètres")
+            .id(egui::Id::unique("parametres"))
+            .open(&mut open)
+            .modal(true)
+            // Échap peut être le raccourci qu'on saisit.
+            .escape(!listening)
+            .default_size([1100.0, 760.0])
+            .min_size([820.0, 480.0])
+            .show(ctx, |ui| {
+                let ctx = ui.ctx().clone();
+                self.capture_hotkey(&ctx);
+                egui::Panel::bottom("parametres-boutons")
+                    .resizable(false)
+                    .show_separator_line(false)
+                    .frame(egui::Frame::new().inner_margin(Margin { top: 10, ..Margin::ZERO }))
+                    .show(ui, |ui| choice = self.settings_buttons(ui));
+                egui::Panel::left("parametres-pages")
+                    .exact_size(190.0)
+                    .resizable(false)
+                    .show_separator_line(false)
+                    .frame(egui::Frame::new().fill(SECTION()).corner_radius(6).inner_margin(6))
+                    .show(ui, |ui| self.settings_list(ui));
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().inner_margin(Margin { left: 12, ..Margin::ZERO }))
+                    .show(ui, |ui| {
+                        let tab = self.settings.as_ref().map(|s| s.tab);
+                        egui::ScrollArea::vertical()
+                            .id_salt(("parametres", tab.map(|t| t as u8)))
+                            .auto_shrink(false)
+                            .show(ui, |ui| {
+                                self.settings_content(ui);
+                                if tab == Some(Tab::Summary) {
+                                    self.settings_summary(ui);
+                                }
+                            });
+                    });
+                // Question avant de fermer (`QueryChanges`).
+                if self.settings_ask {
+                    match ask_save(&ctx) {
+                        Some(Some(true)) => choice = Choice::Ok,
+                        Some(Some(false)) => choice = Choice::Cancel,
+                        Some(None) => self.settings_ask = false,
+                        None => {}
+                    }
+                }
+            });
+        if !open && choice == Choice::None && !self.settings_ask {
+            if self.settings.as_ref().is_some_and(SettingsState::dirty) {
+                self.settings_ask = true;
+            } else {
+                choice = Choice::Cancel;
+            }
+        }
+        match choice {
+            Choice::None => {}
+            Choice::Apply => self.apply_settings(),
+            Choice::Ok => {
+                self.settings_ask = false;
+                // Rien d'enregistrable (OBS ouvert, valeur à corriger) : la
+                // fenêtre reste ouverte et dit pourquoi.
+                if self.settings_blocked().is_none() {
+                    if self.settings.as_ref().is_some_and(SettingsState::dirty) {
+                        self.apply_settings();
+                    }
+                    if self.settings.as_ref().is_none_or(|s| s.error.is_none()) {
+                        self.close_settings();
+                    }
+                }
+            }
+            Choice::Cancel => {
+                self.restore_theme(ctx);
+                self.close_settings();
+            }
+        }
+    }
+
+    fn close_settings(&mut self) {
+        self.settings_open = false;
+        self.settings_ask = false;
+        self.settings = None;
+    }
+
+    /// Thème en aperçu : retour à celui enregistré (`savedTheme`).
+    fn restore_theme(&mut self, ctx: &egui::Context) {
+        if let Some(s) = &self.settings
+            && s.appearance.now.theme != s.appearance.original.theme
+        {
+            crate::themes::activate(ctx, &s.appearance.themes, &s.appearance.original);
+        }
+    }
+
+    /// Ce qui empêche d'enregistrer des réglages modifiés.
+    fn settings_blocked(&self) -> Option<String> {
+        let s = self.settings.as_ref()?;
+        if !s.dirty() {
+            return None;
+        }
+        if !self.can_manage() {
+            return Some(
+                "OBS est ouvert : il réécrirait le profil en se fermant. Fermez-le pour appliquer.".to_owned(),
+            );
+        }
+        if !s.video.msg.is_empty() {
+            return Some(s.video.msg.to_string());
+        }
+        if s.output.any() { s.output.blocker(&s.stream).map(|b| b.to_string()) } else { None }
+    }
+
+    /// Boutons de la fenêtre : OK, Annuler, Appliquer (`buttonBox`).
+    fn settings_buttons(&mut self, ui: &mut egui::Ui) -> Choice {
+        let mut choice = Choice::None;
+        let dirty = self.settings.as_ref().is_some_and(SettingsState::dirty);
+        let blocked = self.settings_blocked();
+        ui.horizontal(|ui| {
+            let error = self.settings.as_ref().and_then(|s| s.error.clone()).or_else(|| blocked.clone());
+            if let Some(e) = error {
+                let w = (ui.available_width() - 330.0).max(120.0);
+                ui.allocate_ui(egui::vec2(w, 0.0), |ui| {
+                    ui.add(egui::Label::new(RichText::new(e).color(WARNING())).wrap());
+                });
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let size = egui::vec2(96.0, 30.0);
+                let ok = blocked.is_none();
+                if ui.add_enabled(dirty && ok, egui::Button::new("Appliquer").min_size(size)).clicked() {
+                    choice = Choice::Apply;
+                }
+                if ui.add(egui::Button::new("Annuler").min_size(size)).clicked() {
+                    choice = Choice::Cancel;
+                }
+                let b = egui::Button::new(RichText::new("OK").color(TITLE())).fill(PRIMARY()).min_size(size);
+                if ui.add_enabled(ok, b).clicked() {
+                    choice = Choice::Ok;
+                }
+            });
+        });
+        choice
+    }
+
+    /// Pages de la fenêtre (`listWidget`).
+    fn settings_list(&mut self, ui: &mut egui::Ui) {
+        let Some(s) = self.settings_state() else { return };
+        for (t, name, glyph) in TABS {
+            let on = s.tab == t;
+            let color = if on { TITLE() } else { PARAGRAPH() };
+            let text = RichText::new(format!("{glyph}   {name}")).color(color);
+            let b = egui::Button::new(text)
+                .fill(if on { PRIMARY() } else { egui::Color32::TRANSPARENT })
+                .stroke(Stroke::NONE)
+                .right_text("")
+                .min_size(egui::vec2(ui.available_width(), 34.0));
+            if ui.add(b).clicked() {
+                s.tab = t;
+            }
+        }
+    }
+
     pub(crate) fn settings_editor(&mut self, ui: &mut egui::Ui) {
         let can_write = self.can_manage();
         let obs_open = self.obs_open;
         let ctx = ui.ctx().clone();
-        let hk = self.hotkeys.clone();
         let Some(s) = self.settings_state() else {
             ui.label(RichText::new("Aucun profil d'OBS trouvé.").color(ICON()));
             return;
         };
         ui.horizontal(|ui| {
-            for (t, name) in [
-                (Tab::General, "Général"),
-                (Tab::Appearance, "Apparence"),
-                (Tab::Stream, "Stream (flux)"),
-                (Tab::Output, "Sortie"),
-                (Tab::Audio, "Audio"),
-                (Tab::Video, "Vidéo"),
-                (Tab::Hotkeys, "Raccourcis clavier"),
-                (Tab::Accessibility, "Accessibilité"),
-                (Tab::Advanced, "Avancé"),
-                (Tab::Summary, "Résumé du profil"),
-            ] {
+            for (t, name, _) in TABS {
                 let on = s.tab == t;
                 let b = egui::Button::new(RichText::new(name).color(if on { TITLE() } else { ICON() }))
                     .fill(if on { BORDER() } else { SECTION() })
@@ -1257,50 +1465,8 @@ impl App {
             }
         });
         ui.add_space(12.0);
-        // Questions d'OBS quand le service change (encodeur, résolution).
-        s.checks.step(&ctx, &mut s.stream, &mut s.output, &mut s.video);
-        // Compte déconnecté : appliqué tout de suite, comme `Auth::Save`
-        // sans compte.
-        if std::mem::take(&mut s.stream.disconnected)
-            && can_write
-            && let Ok(mut c) = Config::open(&s.path, OpenType::Existing)
-            && c.remove_value("Auth", "Type")
-            && let Err(e) = c.save_safe("tmp", None)
-        {
-            s.error = Some(format!("{e:?}"));
-        }
-        match s.tab {
-            Tab::Summary => return,
-            Tab::General => {
-                let rb = s.output.replay_buffer_on();
-                crate::settings_general::general_page(ui, &mut s.general, rb);
-            }
-            Tab::Stream => crate::settings_stream::stream_page(ui, &mut s.stream),
-            Tab::Output => crate::settings_output::output_page(ui, &mut s.output, &s.stream),
-            Tab::Appearance => {
-                crate::settings_appearance::appearance_page(ui, &mut s.appearance);
-                // Thème choisi : l'interface le prend aussitôt, avec la
-                // taille et la densité enregistrées (`SetTheme`).
-                if std::mem::take(&mut s.appearance.preview) {
-                    let a = crate::themes::Appearance {
-                        theme: s.appearance.now.theme.clone(),
-                        ..s.appearance.original.clone()
-                    };
-                    crate::themes::activate(&ctx, &s.appearance.themes, &a);
-                }
-            }
-            Tab::Video => video_page(ui, &mut s.video),
-            Tab::Advanced => {
-                let (protocol, kbps, mkv) = (s.stream.protocol(), s.output.delay_kbps(), s.output.remux_mkv());
-                crate::settings_advanced::advanced_page(ui, &mut s.advanced, &protocol, kbps, mkv);
-            }
-            Tab::Audio => {
-                audio_page(ui, &mut s.audio, &mut s.advanced);
-                audio_modal(&ctx, &mut s.audio);
-            }
-            Tab::Hotkeys => group(ui, "", |ui| hotkeys_page(ui, &mut s.hotkeys, &hk)),
-            Tab::Accessibility => crate::a11y::a11y_page(ui, &mut s.a11y),
-        }
+        self.settings_content(ui);
+        let Some(s) = self.settings.as_mut().filter(|s| s.tab != Tab::Summary) else { return };
         let dirty = s.dirty();
         if let Some(e) = &s.error {
             ui.label(RichText::new(e).color(WARNING()));
@@ -1333,16 +1499,93 @@ impl App {
         });
         if cancel {
             let tab = s.tab;
-            // Thème en aperçu : retour à celui enregistré (`savedTheme`).
-            if s.appearance.now.theme != s.appearance.original.theme {
-                crate::themes::activate(&ctx, &s.appearance.themes, &s.appearance.original);
-            }
+            self.restore_theme(&ctx);
             self.settings = self.load_settings(tab).ok();
         }
         if apply {
             self.apply_settings();
         }
     }
+
+    /// Contenu de la page choisie.
+    fn settings_content(&mut self, ui: &mut egui::Ui) {
+        let can_write = self.can_manage();
+        let ctx = ui.ctx().clone();
+        let hk = self.hotkeys.clone();
+        let Some(s) = self.settings_state() else {
+            ui.label(RichText::new("Aucun profil d'OBS trouvé.").color(ICON()));
+            return;
+        };
+        // Questions d'OBS quand le service change (encodeur, résolution).
+        s.checks.step(&ctx, &mut s.stream, &mut s.output, &mut s.video);
+        // Compte déconnecté : appliqué tout de suite, comme `Auth::Save`
+        // sans compte.
+        if std::mem::take(&mut s.stream.disconnected)
+            && can_write
+            && let Ok(mut c) = Config::open(&s.path, OpenType::Existing)
+            && c.remove_value("Auth", "Type")
+            && let Err(e) = c.save_safe("tmp", None)
+        {
+            s.error = Some(format!("{e:?}"));
+        }
+        match s.tab {
+            Tab::Summary => {}
+            Tab::General => {
+                let rb = s.output.replay_buffer_on();
+                crate::settings_general::general_page(ui, &mut s.general, rb);
+            }
+            Tab::Stream => crate::settings_stream::stream_page(ui, &mut s.stream),
+            Tab::Output => crate::settings_output::output_page(ui, &mut s.output, &s.stream),
+            Tab::Appearance => {
+                crate::settings_appearance::appearance_page(ui, &mut s.appearance);
+                // Thème choisi : l'interface le prend aussitôt, avec la
+                // taille et la densité enregistrées (`SetTheme`).
+                if std::mem::take(&mut s.appearance.preview) {
+                    let a = crate::themes::Appearance {
+                        theme: s.appearance.now.theme.clone(),
+                        ..s.appearance.original.clone()
+                    };
+                    crate::themes::activate(&ctx, &s.appearance.themes, &a);
+                }
+            }
+            Tab::Video => video_page(ui, &mut s.video),
+            Tab::Advanced => {
+                let (protocol, kbps, mkv) = (s.stream.protocol(), s.output.delay_kbps(), s.output.remux_mkv());
+                crate::settings_advanced::advanced_page(ui, &mut s.advanced, &protocol, kbps, mkv);
+            }
+            Tab::Audio => {
+                audio_page(ui, &mut s.audio, &mut s.advanced);
+                audio_modal(&ctx, &mut s.audio);
+            }
+            Tab::Hotkeys => group(ui, "", |ui| hotkeys_page(ui, &mut s.hotkeys, &hk)),
+            Tab::Accessibility => crate::a11y::a11y_page(ui, &mut s.a11y),
+        }
+    }
+}
+
+/// « Valider les modifications » (`QueryChanges`) : `Some(None)` pour rester.
+fn ask_save(ctx: &egui::Context) -> Option<Option<bool>> {
+    let mut answer = None;
+    crate::fenetre::Modal::new(egui::Id::unique("parametres-question")).show(ctx, |ui| {
+        ui.set_width(400.0);
+        crate::fenetre::heading(ui, "Valider les modifications", 15.0);
+        ui.add_space(6.0);
+        ui.label("Vous avez des modifications non enregistrées. Voulez-vous les enregistrer ?");
+        ui.add_space(14.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if crate::fenetre::cancel(ui, "Annuler") {
+                answer = Some(None);
+            }
+            if ui.button("Non").clicked() {
+                answer = Some(Some(false));
+            }
+            let yes = egui::Button::new(RichText::new("Oui").color(TITLE())).fill(PRIMARY());
+            if ui.add(yes).clicked() {
+                answer = Some(Some(true));
+            }
+        });
+    });
+    answer
 }
 
 #[cfg(test)]

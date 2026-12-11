@@ -388,6 +388,14 @@ impl App {
             if self.settings.as_ref().is_some_and(|s| s.tab != crate::settings::Tab::Summary) {
                 return;
             }
+            self.settings_summary(ui);
+        });
+    }
+
+    /// Résumé du profil (dernière page).
+    pub(crate) fn settings_summary(&mut self, ui: &mut egui::Ui) {
+        let Some(p) = self.profile.clone() else { return };
+        {
             ui.columns(3, |cols| {
                 for (col, (group, glyph)) in cols.iter_mut().zip([
                     ("Vidéo", icon::MONITOR),
@@ -429,7 +437,7 @@ impl App {
                     }
                 }
             });
-        });
+        }
     }
 }
 

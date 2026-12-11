@@ -47,6 +47,7 @@ mod edit;
 mod editor;
 mod encoder_props;
 mod encoders;
+mod fenetre;
 mod filters_dialog;
 mod filters_ui;
 mod first_run;
@@ -60,6 +61,7 @@ mod item_color;
 mod item_render;
 mod item_transition;
 mod journal;
+mod langue;
 mod layout;
 mod list_motion;
 mod manage;
@@ -188,6 +190,7 @@ fn main() -> eframe::Result {
     {
         journal::install_crash_handlers();
     }
+    langue::startup();
     // Mode sans échec : ligne de commande, ou question après une fermeture
     // anormale (`checkForUncleanShutdown`).
     safe_mode::startup(journal::data_dir().as_deref());
@@ -201,14 +204,13 @@ fn main() -> eframe::Result {
         .and_then(|d| obs_config::Config::open(d.join("global.ini"), obs_config::OpenType::Existing).ok())
         .is_some_and(|c| c.get_string("Video", "Renderer") == Some("OpenGL"));
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(if safe_mode::enabled() {
-                "OBS Studio — moteur Rust (MODE SANS ECHEC)"
-            } else {
-                "OBS Studio — moteur Rust"
-            })
-            .with_inner_size([1500.0, 920.0])
-            .with_min_inner_size([1100.0, 700.0]),
+        viewport: fenetre::builder(langue::tr(if safe_mode::enabled() {
+            "OBS Studio — moteur Rust (MODE SANS ECHEC)"
+        } else {
+            "OBS Studio — moteur Rust"
+        }))
+        .with_inner_size([1500.0, 920.0])
+        .with_min_inner_size([1100.0, 700.0]),
         renderer: if opengl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
         wgpu_options: wgpu_options(),
         ..Default::default()
@@ -447,6 +449,9 @@ struct App {
     /// Page affichée à l'image précédente, et moment du changement (fondu).
     shown_page: Page,
     page_at: Instant,
+    /// Fenêtre « Paramètres » ouverte, et sa question avant de fermer.
+    settings_open: bool,
+    settings_ask: bool,
     /// Message bref de la barre d'état.
     notice: Option<(String, Instant)>,
     /// OBS est ouvert (vérifié toutes les trois secondes).
@@ -682,6 +687,7 @@ impl App {
                 && let RawWindowHandle::Win32(w) = h.as_raw()
             {
                 app.main_hwnd = w.hwnd.get();
+                fenetre::set_main(w.hwnd.get());
                 app.tray = tray::Tray::create(&cc.egui_ctx, w.hwnd.get());
             }
         }
@@ -849,6 +855,8 @@ impl App {
             confirm_at: Instant::now(),
             shown_page: page,
             page_at: Instant::now(),
+            settings_open: false,
+            settings_ask: false,
             notice: None,
             obs_open: false,
             ws: None,
@@ -1569,8 +1577,15 @@ impl App {
             {
                 let _ = std::process::Command::new("explorer").arg(&dir).spawn();
             }
-            if nav_item(ui, open, icon::GEAR_SIX, "Réglages", self.page == Page::Settings, "Réglages du profil")
-                .clicked()
+            if nav_item(
+                ui,
+                open,
+                icon::GEAR_SIX,
+                "Réglages",
+                self.settings_open || self.page == Page::Settings,
+                "Réglages du profil",
+            )
+            .clicked()
             {
                 self.page = Page::Settings;
             }
@@ -1778,22 +1793,8 @@ impl eframe::App for App {
         self.view_shortcuts(&ctx);
         // Saisie d'un raccourci (Paramètres > Raccourcis) : les touches vont
         // au champ et à rien d'autre (Ctrl+Z ne doit pas annuler).
-        if let Some(s) = self.settings.as_mut()
-            && s.hotkeys.listening.is_some()
-        {
-            s.hotkeys.capture(&ctx);
-            ctx.input_mut(|i| {
-                i.events.retain(|e| {
-                    !matches!(
-                        e,
-                        egui::Event::Key { .. }
-                            | egui::Event::Text(_)
-                            | egui::Event::Copy
-                            | egui::Event::Cut
-                            | egui::Event::Paste(_)
-                    )
-                })
-            });
+        if !self.settings_open {
+            self.capture_hotkey(&ctx);
         }
         self.shortcuts(&ctx);
         egui::Panel::top("menus")
@@ -1845,6 +1846,11 @@ impl eframe::App for App {
                 .show(ui, |ui| self.footer(ui));
         }
 
+        // Les paramètres s'ouvrent dans leur propre fenêtre, comme dans OBS.
+        if self.page == Page::Settings && fenetre::real(&ctx) {
+            self.page = if self.shown_page == Page::Settings { Page::Editor } else { self.shown_page };
+            self.open_settings();
+        }
         // Changement de page : le contenu apparaît en fondu.
         if self.page != self.shown_page {
             self.shown_page = self.page;
@@ -1892,6 +1898,7 @@ impl eframe::App for App {
         self.confirm_modal(&ctx);
         self.color_modal(&ctx);
         self.manage_window(&ctx);
+        self.settings_window(&ctx);
         self.transform_window(&ctx);
         if let Some(name) = self.open_filters_for.clone()
             && let Some(uuid) = self.loaded.as_ref().ok().and_then(|l| {
@@ -2021,6 +2028,7 @@ impl eframe::App for App {
 
         // Menus, listes et fenêtres qui viennent de s'ouvrir glissent en place.
         motion::slide_in_layers(&ctx);
+        fenetre::end_frame();
         let ui_ms = started.elapsed().as_secs_f32() * 1000.0;
         let rec = self.profile.as_ref().and_then(|p| p.rec_path.clone());
         self.metrics.frame(ui_ms, rec.as_deref());

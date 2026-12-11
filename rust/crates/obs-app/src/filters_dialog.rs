@@ -390,11 +390,12 @@ impl App {
         let id = egui::Id::unique(("fenetre-filtres", &d.uuid));
         if std::mem::take(&mut d.raise) {
             ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, id));
+            ctx.send_viewport_cmd_to(crate::fenetre::viewport(id), egui::ViewportCommand::Focus);
         }
         let Ok(l) = self.loaded.as_ref() else { return acts };
         let textures = &mut self.textures;
         let video = &mut self.video;
-        egui::Window::new(format!("Filtres pour « {} »", src.name))
+        crate::fenetre::Window::new(format!("Filtres pour « {} »", src.name))
             .id(id)
             .open(&mut open)
             .collapsible(false)
@@ -487,7 +488,7 @@ impl App {
                     d,
                     selected.as_ref(),
                     built.as_ref(),
-                    audio_state,
+                    audio_state.clone(),
                     src.filters.is_empty(),
                     &mut acts,
                 );
@@ -850,9 +851,9 @@ fn ask_modals(ctx: &egui::Context, d: &mut Dialog, src: &Source, acts: &mut Vec<
     let mut done = false;
     match ask {
         Ask::Name { add, dup, text, warn, focus } => {
-            egui::Modal::new(egui::Id::unique(("filtre-nom", &d.uuid))).show(ctx, |ui| {
+            crate::fenetre::Modal::new(egui::Id::unique(("filtre-nom", &d.uuid))).show(ctx, |ui| {
                 ui.set_width(380.0);
-                ui.label(RichText::new("Nom du filtre").font(medium(16.0)).color(TITLE()));
+                crate::fenetre::heading(ui, "Nom du filtre", 16.0);
                 ui.add_space(6.0);
                 ui.label("Veuillez préciser le nom du filtre");
                 let r = ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
@@ -879,7 +880,7 @@ fn ask_modals(ctx: &egui::Context, d: &mut Dialog, src: &Source, acts: &mut Vec<
                     ui,
                     |_| {},
                     |ui| {
-                        if ui.button("Annuler").clicked() {
+                        if crate::fenetre::cancel(ui, "Annuler") {
                             done = true;
                         }
                         if ui.add(egui::Button::new(RichText::new("OK").color(TITLE())).fill(PRIMARY())).clicked() {
@@ -899,7 +900,7 @@ fn ask_modals(ctx: &egui::Context, d: &mut Dialog, src: &Source, acts: &mut Vec<
                         *warn = Some(Warn::Exists);
                         *focus = true;
                     } else {
-                        match (add, dup) {
+                        match (&*add, &*dup) {
                             (Some(t), _) => acts.push(Act::Add(t, name)),
                             (None, Some(from)) => acts.push(Act::Duplicate(from.clone(), name)),
                             _ => {}
@@ -910,9 +911,9 @@ fn ask_modals(ctx: &egui::Context, d: &mut Dialog, src: &Source, acts: &mut Vec<
             });
         }
         Ask::Remove { filter, name } => {
-            egui::Modal::new(egui::Id::unique(("filtre-supprimer", &d.uuid))).show(ctx, |ui| {
+            crate::fenetre::Modal::new(egui::Id::unique(("filtre-supprimer", &d.uuid))).show(ctx, |ui| {
                 ui.set_width(360.0);
-                ui.label(RichText::new("Confirmer la suppression").font(medium(16.0)).color(TITLE()));
+                crate::fenetre::heading(ui, "Confirmer la suppression", 16.0);
                 ui.add_space(6.0);
                 ui.label(format!("Êtes-vous sûr de vouloir supprimer « {name} » ?"));
                 ui.add_space(10.0);
@@ -920,7 +921,7 @@ fn ask_modals(ctx: &egui::Context, d: &mut Dialog, src: &Source, acts: &mut Vec<
                     ui,
                     |_| {},
                     |ui| {
-                        if ui.button("Non").clicked() {
+                        if crate::fenetre::cancel(ui, "Non") {
                             done = true;
                         }
                         if ui.add(egui::Button::new(RichText::new("Oui").color(TITLE())).fill(PRIMARY())).clicked() {
@@ -932,9 +933,9 @@ fn ask_modals(ctx: &egui::Context, d: &mut Dialog, src: &Source, acts: &mut Vec<
             });
         }
         Ask::Reset { filter } => {
-            egui::Modal::new(egui::Id::unique(("filtre-defaut", &d.uuid))).show(ctx, |ui| {
+            crate::fenetre::Modal::new(egui::Id::unique(("filtre-defaut", &d.uuid))).show(ctx, |ui| {
                 ui.set_width(380.0);
-                ui.label(RichText::new("Réinitialiser les propriétés").font(medium(16.0)).color(TITLE()));
+                crate::fenetre::heading(ui, "Réinitialiser les propriétés", 16.0);
                 ui.add_space(6.0);
                 ui.label(
                     "Êtes-vous sûr de vouloir réinitialiser les propriétés actuelles à leurs valeurs par défaut ?",
@@ -944,7 +945,7 @@ fn ask_modals(ctx: &egui::Context, d: &mut Dialog, src: &Source, acts: &mut Vec<
                     ui,
                     |_| {},
                     |ui| {
-                        if ui.button("Non").clicked() {
+                        if crate::fenetre::cancel(ui, "Non") {
                             done = true;
                         }
                         if ui.add(egui::Button::new(RichText::new("Oui").color(TITLE())).fill(PRIMARY())).clicked() {
@@ -957,9 +958,9 @@ fn ask_modals(ctx: &egui::Context, d: &mut Dialog, src: &Source, acts: &mut Vec<
         }
         Ask::Info(w) => {
             let (t, x) = w.texts();
-            egui::Modal::new(egui::Id::unique(("filtre-info", &d.uuid))).show(ctx, |ui| {
+            crate::fenetre::Modal::new(egui::Id::unique(("filtre-info", &d.uuid))).show(ctx, |ui| {
                 ui.set_width(340.0);
-                ui.label(RichText::new(t).font(medium(16.0)).color(TITLE()));
+                crate::fenetre::heading(ui, t, 16.0);
                 ui.add_space(6.0);
                 ui.label(x);
                 ui.add_space(10.0);
@@ -967,7 +968,8 @@ fn ask_modals(ctx: &egui::Context, d: &mut Dialog, src: &Source, acts: &mut Vec<
                     ui,
                     |_| {},
                     |ui| {
-                        if ui.add(egui::Button::new(RichText::new("OK").color(TITLE())).fill(PRIMARY())).clicked() {
+                        let ok = egui::Button::new(RichText::new("OK").color(TITLE())).fill(PRIMARY());
+                        if ui.add(ok).clicked() || crate::fenetre::closing() {
                             done = true;
                         }
                     },

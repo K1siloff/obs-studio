@@ -361,14 +361,15 @@ impl App {
         let Some(d) = self.missing.as_mut() else { return };
         if d.none {
             let mut close = false;
-            egui::Modal::new(egui::Id::unique("aucun-fichier-manquant")).show(ctx, |ui| {
+            crate::fenetre::Modal::new(egui::Id::unique("aucun-fichier-manquant")).show(ctx, |ui| {
                 ui.set_width(380.0);
-                ui.label(RichText::new("Vérification des fichiers manquants").font(medium(15.0)).color(TITLE()));
+                crate::fenetre::heading(ui, "Vérification des fichiers manquants", 15.0);
                 ui.add_space(8.0);
                 ui.label("Aucun fichier ne semble manquer.");
                 ui.add_space(10.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(egui::Button::new(RichText::new("OK").color(TITLE())).fill(PRIMARY())).clicked() {
+                    let ok = egui::Button::new(RichText::new("OK").color(TITLE())).fill(PRIMARY());
+                    if ui.add(ok).clicked() || crate::fenetre::closing() {
                         close = true;
                     }
                 });
@@ -383,12 +384,12 @@ impl App {
         let mut browse_dir = false;
         let total = d.rows.len();
         let found = d.found();
-        egui::Modal::new(egui::Id::unique("fichiers-manquants")).show(ctx, |ui| {
-            ui.set_width(ctx.content_rect().width().min(980.0) - 80.0);
+        crate::fenetre::Modal::new(egui::Id::unique("fichiers-manquants")).show(ctx, |ui| {
+            ui.set_width(900.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(icon::WARNING).size(30.0).color(INFO()));
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Fichiers manquants").font(medium(16.0)).color(TITLE()));
+                    crate::fenetre::heading(ui, "Fichiers manquants", 16.0);
                     ui.label("Certains fichiers sont manquants depuis votre dernière utilisation d'OBS.");
                 });
             });
@@ -448,7 +449,7 @@ impl App {
                     ui.label(format!("{found} sur {total} trouvé(s)"));
                 },
                 |ui| {
-                    if ui.button("Annuler").clicked() {
+                    if crate::fenetre::cancel(ui, "Annuler") {
                         done = Some(false);
                     }
                     if ui.add(egui::Button::new(RichText::new("Appliquer").color(TITLE())).fill(PRIMARY())).clicked() {
@@ -462,13 +463,9 @@ impl App {
         });
         if d.ask.is_some() {
             let mut answer = None;
-            egui::Modal::new(egui::Id::unique("fichiers-manquants-plus")).show(ctx, |ui| {
+            crate::fenetre::Modal::new(egui::Id::unique("fichiers-manquants-plus")).show(ctx, |ui| {
                 ui.set_width(420.0);
-                ui.label(
-                    RichText::new("Des correspondances de fichier supplémentaires ont été trouvées")
-                        .font(medium(15.0))
-                        .color(TITLE()),
-                );
+                crate::fenetre::heading(ui, "Des correspondances de fichier supplémentaires ont été trouvées", 15.0);
                 ui.add_space(6.0);
                 ui.label(
                     "OBS a trouvé des correspondances supplémentaires pour les fichiers manquants dans ce dossier. \
@@ -476,7 +473,7 @@ impl App {
                 );
                 ui.add_space(10.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Non").clicked() {
+                    if crate::fenetre::cancel(ui, "Non") {
                         answer = Some(false);
                     }
                     if ui.add(egui::Button::new(RichText::new("Oui").color(TITLE())).fill(PRIMARY())).clicked() {
@@ -490,7 +487,7 @@ impl App {
         }
         if let Some(i) = browse_row {
             let start = d.rows[i].file.path.rsplit_once('/').map(|(dir, _)| dir.to_owned());
-            let mut dlg = rfd::FileDialog::new().set_title("Sélectionner un fichier...");
+            let mut dlg = rfd::FileDialog::new().set_title(crate::langue::tr("Sélectionner un fichier..."));
             if let Some(s) = start.filter(|s| Path::new(s).is_dir()) {
                 dlg = dlg.set_directory(s);
             }
@@ -499,8 +496,9 @@ impl App {
             }
         }
         if browse_dir
-            && let Some(p) =
-                rfd::FileDialog::new().set_title("Sélectionner le dossier dans lequel rechercher").pick_folder()
+            && let Some(p) = rfd::FileDialog::new()
+                .set_title(crate::langue::tr("Sélectionner le dossier dans lequel rechercher"))
+                .pick_folder()
         {
             d.search_dir(&p.to_string_lossy());
         }

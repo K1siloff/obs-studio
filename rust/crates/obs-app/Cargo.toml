@@ -36,6 +36,7 @@ obs-properties.workspace = true
 obs-platform.workspace = true
 obs-hotkey.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+flate2 = "1"
 # glow : rendu OpenGL (Paramètres > Avancé > Rendu).
 eframe = { version = "0.38", features = ["glow"] }
 egui-phosphor = "0.15"
@@ -72,3 +73,5 @@ winresource = "0.1"
 egui_kittest = { version = "0.38", features = ["eframe", "wgpu"] }
 # Polices du système en repli, comme eframe dans l'application (CJK…).
 egui_system_font_provider = { version = "0.38", default-features = false }
+# Vraies fenêtres ouvertes depuis un test.
+winit = "0.30"

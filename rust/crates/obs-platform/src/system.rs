@@ -175,6 +175,80 @@ pub fn top_window_titles() -> Vec<String> {
     }
 }
 
+/// Fenêtres visibles de premier niveau de ce programme.
+pub fn own_windows() -> Vec<isize> {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible};
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> windows_sys::core::BOOL {
+        // SAFETY : `lparam` est la liste passée à `EnumWindows`, vivante
+        // pendant tout l'appel.
+        let list = unsafe { &mut *(lparam as *mut Vec<isize>) };
+        let mut pid = 0u32;
+        // SAFETY : `hwnd` vient de l'énumération.
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        // SAFETY : lecture d'état d'une fenêtre énumérée.
+        if pid == std::process::id() && unsafe { IsWindowVisible(hwnd) } != 0 {
+            list.push(hwnd as isize);
+        }
+        1
+    }
+    let mut list: Vec<isize> = Vec::new();
+    // SAFETY : rappel valide, `list` vit jusqu'au retour.
+    unsafe { EnumWindows(Some(each), &mut list as *mut Vec<isize> as LPARAM) };
+    list
+}
+
+/// Fenêtre de ce programme portant ce titre et sans propriétaire, confiée à
+/// `owner` : elle reste au-dessus d'elle, et se réduit avec elle, comme une
+/// `QDialog`. Windows la détruit aussi avec elle : `owner` doit lui survivre.
+/// 0 si Windows ne l'a pas encore montrée.
+pub fn adopt_window(title: &str, owner: isize) -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GW_OWNER, GWLP_HWNDPARENT, GetWindow, SetWindowLongPtrW};
+    let list = own_windows();
+    let found = list.iter().copied().find(|h| {
+        // SAFETY : fenêtre énumérée à l'instant.
+        let now = unsafe { GetWindow(*h as _, GW_OWNER) };
+        *h != owner && now.is_null() && window_text(*h) == title
+    });
+    let Some(h) = found else { return 0 };
+    if list.contains(&owner) {
+        // SAFETY : deux fenêtres de ce programme ; `GWLP_HWNDPARENT` change
+        // le propriétaire d'une fenêtre de premier niveau.
+        unsafe { SetWindowLongPtrW(h as _, GWLP_HWNDPARENT, owner) };
+    }
+    h
+}
+
+/// Titre d'une fenêtre.
+pub fn window_text(hwnd: isize) -> String {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+    let mut buf = [0u16; 512];
+    // SAFETY : tampon de 512 caractères, taille donnée.
+    let n = unsafe { GetWindowTextW(hwnd as _, buf.as_mut_ptr(), buf.len() as i32) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+/// La fenêtre reçoit la souris et le clavier ([`enable_window`]).
+pub fn window_enabled(hwnd: isize) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    // SAFETY : lecture d'état.
+    unsafe { IsWindowEnabled(hwnd as _) != 0 }
+}
+
+/// `EnableWindow` : une fenêtre désactivée ne reçoit plus ni souris ni
+/// clavier (boîte de dialogue ouverte). Vrai si son état a changé.
+pub fn enable_window(hwnd: isize, on: bool) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
+    // SAFETY : une fenêtre disparue est simplement refusée.
+    unsafe {
+        if (IsWindowEnabled(hwnd as _) != 0) == on {
+            return false;
+        }
+        EnableWindow(hwnd as _, i32::from(on));
+    }
+    true
+}
+
 /// Langues d'affichage préférées de l'utilisateur, dans l'ordre
 /// (`GetUserPreferredUILanguages`, noms comme « fr-FR »).
 pub fn preferred_ui_languages() -> Vec<String> {

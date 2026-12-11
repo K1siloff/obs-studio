@@ -360,7 +360,9 @@ impl Painter<'_> {
                     self.painter
                         .line_segment([p - egui::vec2(0.0, 9.0), p + egui::vec2(0.0, 9.0)], Stroke::new(1.0, c));
                     let text = format!("{icon_for}  {}", item.name);
-                    let galley = self.painter.layout_no_wrap(text, FontId::proportional(12.0), c);
+                    let galley = egui::translate::untranslated(|| {
+                        self.painter.layout_no_wrap(text, FontId::proportional(12.0), c)
+                    });
                     let mut r = Rect::from_min_size(p + egui::vec2(12.0, 6.0), galley.size() + egui::vec2(10.0, 4.0));
                     while self.labels.iter().any(|l| l.intersects(r)) {
                         r = r.translate(egui::vec2(0.0, r.height() + 2.0));
@@ -385,11 +387,13 @@ impl Painter<'_> {
         if r.width() < 40.0 || r.height() < 24.0 {
             return;
         }
-        let galley = self.painter.layout_no_wrap(
-            format!("{glyph}  {name}"),
-            FontId::proportional(13.0),
-            Color32::from_rgb(189, 194, 196),
-        );
+        let galley = egui::translate::untranslated(|| {
+            self.painter.layout_no_wrap(
+                format!("{glyph}  {name}"),
+                FontId::proportional(13.0),
+                Color32::from_rgb(189, 194, 196),
+            )
+        });
         let mut lr = Rect::from_center_size(r.center(), galley.size() + egui::vec2(12.0, 6.0));
         while self.labels.iter().any(|l| l.intersects(lr)) {
             lr = lr.translate(egui::vec2(0.0, lr.height() + 2.0));

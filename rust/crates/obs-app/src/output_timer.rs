@@ -359,59 +359,65 @@ impl App {
         let mut open = true;
         let mut close = false;
         let (mut stream_click, mut record_click) = (false, false);
-        egui::Window::new("Minuteur de sortie").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-            let spin = |ui: &mut egui::Ui, v: &mut i64, max: i64, label: &str, name: &str| {
-                let r = ui.add(egui::DragValue::new(v).range(0..=max));
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, name));
-                ui.label(label);
-            };
-            egui::Grid::new("minuteur-de-sortie").num_columns(8).spacing([6.0, 6.0]).show(ui, |ui| {
-                ui.label("Arrêter le streaming après :");
-                spin(ui, &mut s.stream[0], 24, "Heures", "Heures de diffusion");
-                spin(ui, &mut s.stream[1], 59, "Minutes", "Minutes de diffusion");
-                spin(ui, &mut s.stream[2], 59, "Secondes", "Secondes de diffusion");
-                if ui
-                    .add(egui::Button::new(if stream_on { "Arrêter" } else { "Démarrer" }).selected(stream_on))
-                    .clicked()
-                {
-                    stream_click = true;
-                }
-                ui.end_row();
-                ui.checkbox(&mut s.auto_stream, "Activer le minuteur de streaming à chaque fois");
-                ui.end_row();
-                ui.label("Arrêt du streaming dans :");
-                ui.label(&stream_text);
-                ui.end_row();
-                ui.label("Arrêter l'enregistrement après :");
-                spin(ui, &mut s.record[0], 24, "Heures", "Heures d'enregistrement");
-                spin(ui, &mut s.record[1], 59, "Minutes", "Minutes d'enregistrement");
-                spin(ui, &mut s.record[2], 59, "Secondes", "Secondes d'enregistrement");
-                if ui
-                    .add(egui::Button::new(if record_on { "Arrêter" } else { "Démarrer" }).selected(record_on))
-                    .clicked()
-                {
-                    record_click = true;
-                }
-                ui.end_row();
-                ui.checkbox(&mut s.auto_record, "Activer la minuterie d'enregistrement à chaque fois");
-                ui.end_row();
-                ui.checkbox(&mut s.pause_record, "Mettre la minuterie en pause lorsque l'enregistrement est en pause");
-                ui.end_row();
-                ui.label("Arrêt de l'enregistrement dans :");
-                ui.label(&record_text);
-                ui.end_row();
-            });
-            ui.add_space(6.0);
-            ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), 24.0),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    if ui.button("Fermer").clicked() {
-                        close = true;
+        crate::fenetre::Window::new("Minuteur de sortie").open(&mut open).collapsible(false).resizable(false).show(
+            ctx,
+            |ui| {
+                let spin = |ui: &mut egui::Ui, v: &mut i64, max: i64, label: &str, name: &str| {
+                    let r = ui.add(egui::DragValue::new(v).range(0..=max));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, name));
+                    ui.label(label);
+                };
+                egui::Grid::new("minuteur-de-sortie").num_columns(8).spacing([6.0, 6.0]).show(ui, |ui| {
+                    ui.label("Arrêter le streaming après :");
+                    spin(ui, &mut s.stream[0], 24, "Heures", "Heures de diffusion");
+                    spin(ui, &mut s.stream[1], 59, "Minutes", "Minutes de diffusion");
+                    spin(ui, &mut s.stream[2], 59, "Secondes", "Secondes de diffusion");
+                    if ui
+                        .add(egui::Button::new(if stream_on { "Arrêter" } else { "Démarrer" }).selected(stream_on))
+                        .clicked()
+                    {
+                        stream_click = true;
                     }
-                },
-            );
-        });
+                    ui.end_row();
+                    ui.checkbox(&mut s.auto_stream, "Activer le minuteur de streaming à chaque fois");
+                    ui.end_row();
+                    ui.label("Arrêt du streaming dans :");
+                    ui.label(&stream_text);
+                    ui.end_row();
+                    ui.label("Arrêter l'enregistrement après :");
+                    spin(ui, &mut s.record[0], 24, "Heures", "Heures d'enregistrement");
+                    spin(ui, &mut s.record[1], 59, "Minutes", "Minutes d'enregistrement");
+                    spin(ui, &mut s.record[2], 59, "Secondes", "Secondes d'enregistrement");
+                    if ui
+                        .add(egui::Button::new(if record_on { "Arrêter" } else { "Démarrer" }).selected(record_on))
+                        .clicked()
+                    {
+                        record_click = true;
+                    }
+                    ui.end_row();
+                    ui.checkbox(&mut s.auto_record, "Activer la minuterie d'enregistrement à chaque fois");
+                    ui.end_row();
+                    ui.checkbox(
+                        &mut s.pause_record,
+                        "Mettre la minuterie en pause lorsque l'enregistrement est en pause",
+                    );
+                    ui.end_row();
+                    ui.label("Arrêt de l'enregistrement dans :");
+                    ui.label(&record_text);
+                    ui.end_row();
+                });
+                ui.add_space(6.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 24.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        if ui.button("Fermer").clicked() {
+                            close = true;
+                        }
+                    },
+                );
+            },
+        );
         if s != self.output_timer.settings {
             self.output_timer.settings = s;
         }

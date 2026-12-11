@@ -370,11 +370,14 @@ impl App {
         let now = Instant::now();
         // Dépôt d'une source glissée hors du dialogue : ajoutée à la scène
         // (`sourceDropped`), le dialogue reste ouvert.
+        // Le glisser part de la fenêtre du dialogue, qui garde la souris.
+        let own = crate::fenetre::viewport(egui::Id::unique("ajouter-une-source"));
+        let own = if ctx.embed_viewports() { egui::ViewportId::ROOT } else { own };
         if let Some(dlg) = &self.add_source
-            && ctx.input(|i| i.pointer.any_released())
+            && ctx.input_for(own, |i| i.pointer.any_released())
             && let Some(drag) = egui::DragAndDrop::payload::<SourceDrag>(ctx)
         {
-            let pos = ctx.input(|i| i.pointer.interact_pos());
+            let pos = ctx.input_for(own, |i| i.pointer.latest_pos());
             let inside = matches!((dlg.rect, pos), (Some(r), Some(p)) if r.contains(p));
             egui::DragAndDrop::clear_payload(ctx);
             if !inside && pos.is_some() {
@@ -399,7 +402,7 @@ impl App {
         let mut visible_views: Vec<String> = Vec::new();
         let video = &mut self.video;
         let thumbs = &mut self.thumbs;
-        let resp = egui::Window::new("Ajouter une Source")
+        let resp = crate::fenetre::Window::new("Ajouter une Source")
             .id(egui::Id::unique("ajouter-une-source"))
             .open(&mut open)
             .collapsible(false)

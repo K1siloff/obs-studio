@@ -201,7 +201,13 @@ fn preferred_locales(windows: &[String], obs: &[(String, String)]) -> Vec<String
 
 /// `OBSApp::InitLocale` : langue choisie, sinon la première langue de
 /// Windows qu'OBS sait afficher, sinon l'anglais.
-pub(crate) fn current_locale(user: &Config, obs: &[(String, String)], windows: &[String], data: &Path) -> String {
+/// `data` : dossier d'OBS installé, `None` pour les langues livrées ici.
+pub(crate) fn current_locale(
+    user: &Config,
+    obs: &[(String, String)],
+    windows: &[String],
+    data: Option<&Path>,
+) -> String {
     const DEFAULT: &str = "en-US";
     if user.has_user_value("General", "Language")
         && let Some(l) = user.get_string("General", "Language")
@@ -213,7 +219,7 @@ pub(crate) fn current_locale(user: &Config, obs: &[(String, String)], windows: &
         if l == DEFAULT {
             break;
         }
-        if data.join("locale").join(format!("{l}.ini")).is_file() {
+        if data.is_none_or(|d| d.join("locale").join(format!("{l}.ini")).is_file()) {
             return l;
         }
     }
@@ -361,10 +367,15 @@ impl GeneralForm {
         } else {
             (obs_data_dir(), obs_platform::system::preferred_ui_languages())
         };
-        let mut languages = data.as_deref().map(locale_names).unwrap_or_default();
+        let mut languages = match &data {
+            Some(d) => locale_names(d),
+            None if cfg!(test) => Vec::new(),
+            // Sans OBS installé : les langues livrées ici.
+            None => crate::langue::names(),
+        };
         let language = match &data {
-            Some(d) => current_locale(u, &languages, &windows, d),
-            None => u.get_string("General", "Language").unwrap_or("en-US").to_owned(),
+            _ if !languages.is_empty() => current_locale(u, &languages, &windows, data.as_deref()),
+            _ => u.get_string("General", "Language").unwrap_or("en-US").to_owned(),
         };
         // `SetCurrentIndex` sans correspondance : le premier élément ajouté.
         let language = if languages.is_empty() || languages.iter().any(|(t, _)| *t == language) {
@@ -503,7 +514,13 @@ pub(crate) fn general_page(ui: &mut egui::Ui, f: &mut GeneralForm, rb_on: bool) 
             }
             ui.end_row();
         });
-        ui.label(RichText::new("Langue d'OBS ; ce logiciel reste en français.").small().color(ICON()));
+        ui.label(
+            RichText::new(
+                "Ce logiciel change de langue aussitôt. Ses propres textes existent en français et en anglais.",
+            )
+            .small()
+            .color(ICON()),
+        );
         check(ui, &mut x.open_stats, xo.open_stats, "Ouvrir la boîte de dialogue des statistiques au démarrage");
         check(ui, &mut n.hide_capture, o.hide_capture, "Masquer les fenêtre d'OBS sur la capture d'écran")
             .on_hover_text(HIDE_TIP);
@@ -702,10 +719,10 @@ mod tests {
         std::fs::create_dir_all(dir.join("locale")).unwrap();
         std::fs::write(dir.join("locale/fr-FR.ini"), "").unwrap();
         let empty = Config::parse("");
-        assert_eq!(current_locale(&empty, &obs, &win, &dir), "fr-FR");
-        assert_eq!(current_locale(&empty, &obs, &["de-DE".to_owned()], &dir), "en-US");
+        assert_eq!(current_locale(&empty, &obs, &win, Some(&dir)), "fr-FR");
+        assert_eq!(current_locale(&empty, &obs, &["de-DE".to_owned()], Some(&dir)), "en-US");
         let chosen = Config::parse("[General]\nLanguage=en-GB\n");
-        assert_eq!(current_locale(&chosen, &obs, &win, &dir), "en-GB");
+        assert_eq!(current_locale(&chosen, &obs, &win, Some(&dir)), "en-GB");
         std::fs::create_dir_all(dir.join("updates")).unwrap();
         std::fs::write(
             dir.join("updates/branches.json"),
@@ -761,7 +778,7 @@ mod tests {
         let names = locale_names(&data);
         let win = obs_platform::system::preferred_ui_languages();
         let user = Config::parse("");
-        let l = current_locale(&user, &names, &win, &data);
+        let l = current_locale(&user, &names, &win, Some(&data));
         println!("{} langues, Windows {:?} => {l}", names.len(), win);
         assert!(names.iter().any(|(t, _)| *t == l));
     }

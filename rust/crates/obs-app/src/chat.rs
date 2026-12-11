@@ -444,7 +444,7 @@ impl Chat {
             let wanted: Vec<Channel> = self.settings.channels.clone();
             let tx = self.hub.sender();
             self.pages.tick(ctx, &wanted, hwnd, &tx);
-            self.pages.window(ctx, hwnd, &tx);
+            self.pages.window(ctx, &tx);
         }
         #[cfg(not(windows))]
         let _ = hwnd;
@@ -801,7 +801,8 @@ impl Chat {
                         let extra = Extra { room: third_rooms.get(&l.msg.channel), global: third_global };
                         let (offset, opacity) = crate::motion::arrival(l.at.map(|t| t.elapsed().as_secs_f32()));
                         let (_, rect) = crate::motion::shifted_rect(ui, offset, opacity, |ui| {
-                            message_row(ui, l, settings, emotes, &extra, many)
+                            // Ce que les gens écrivent n'est jamais traduit.
+                            egui::translate::untranslated(|| message_row(ui, l, settings, emotes, &extra, many))
                         });
                         if let Some(p) = click
                             && rect.y_range().contains(p.y)
@@ -1107,7 +1108,7 @@ impl Chat {
             return;
         }
         let mut open = true;
-        egui::Window::new("Follows et dons")
+        crate::fenetre::Window::new("Follows et dons")
             .open(&mut open)
             .collapsible(false)
             .default_width(460.0)
@@ -1190,7 +1191,7 @@ impl Chat {
 
     fn add_form(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Suivre une chaîne").small().color(ICON()));
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for p in Platform::ALL {
                 let ok = available(p);
                 let r = ui.add_enabled(
@@ -1775,7 +1776,9 @@ pub(crate) fn event_row(ui: &mut egui::Ui, e: &Event, age: Option<f32>) {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.horizontal(|ui| {
-                ui.label(RichText::new(&e.user).font(chat_bold(13.0)).color(CHAT_TEXT()));
+                egui::translate::untranslated(|| {
+                    ui.label(RichText::new(&e.user).font(chat_bold(13.0)).color(CHAT_TEXT()));
+                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(6.0);
                     ui.label(RichText::new(&when).font(chat_font(11.0)).color(CHAT_MUTED())).on_hover_text(format!(
@@ -1793,7 +1796,9 @@ pub(crate) fn event_row(ui: &mut egui::Ui, e: &Event, age: Option<f32>) {
             }
             ui.add(egui::Label::new(RichText::new(line).font(chat_font(12.0)).color(CHAT_MUTED())).wrap());
             if !e.message.is_empty() {
-                ui.add(egui::Label::new(RichText::new(&e.message).font(chat_font(12.0)).color(CHAT_TEXT())).wrap());
+                egui::translate::untranslated(|| {
+                    ui.add(egui::Label::new(RichText::new(&e.message).font(chat_font(12.0)).color(CHAT_TEXT())).wrap());
+                });
             }
         });
     });

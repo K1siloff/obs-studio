@@ -190,13 +190,13 @@ impl App {
     pub(crate) fn replay_dialogs(&mut self, ctx: &egui::Context) {
         if let Some((title, msg)) = self.replay_ui.error.clone() {
             let mut close = false;
-            egui::Modal::new(egui::Id::unique("relecture-erreur")).show(ctx, |ui| {
+            crate::fenetre::Modal::new(egui::Id::unique("relecture-erreur")).show(ctx, |ui| {
                 ui.set_max_width(440.0);
-                ui.heading(title);
+                crate::fenetre::heading(ui, title.clone(), 18.0);
                 ui.add_space(8.0);
-                ui.label(msg);
+                ui.label(msg.clone());
                 ui.add_space(12.0);
-                if ui.button("OK").clicked() {
+                if crate::fenetre::cancel(ui, "OK") {
                     close = true;
                 }
             });
@@ -209,9 +209,9 @@ impl App {
             return;
         }
         let mut answer = None;
-        egui::Modal::new(egui::Id::unique("relecture-sources")).show(ctx, |ui| {
+        crate::fenetre::Modal::new(egui::Id::unique("relecture-sources")).show(ctx, |ui| {
             ui.set_max_width(440.0);
-            ui.heading("Aucune source");
+            crate::fenetre::heading(ui, "Aucune source", 18.0);
             ui.add_space(8.0);
             ui.label(
                 "Il semble que vous n'ayez pas ajouté de source vidéo pour le moment, vous aurez donc un écran noir. \
@@ -223,7 +223,7 @@ impl App {
                 if ui.button("Oui").clicked() {
                     answer = Some(true);
                 }
-                if ui.button("Non").clicked() {
+                if crate::fenetre::cancel(ui, "Non") {
                     answer = Some(false);
                 }
             });

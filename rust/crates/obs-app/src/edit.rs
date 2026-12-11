@@ -588,13 +588,13 @@ impl App {
         };
         let mut answer = None;
         let t = appear(self.confirm_at.elapsed().as_secs_f32());
-        egui::Modal::new(egui::Id::unique("confirmation")).show(ctx, |ui| {
+        crate::fenetre::Modal::new(egui::Id::unique("confirmation")).show(ctx, |ui| {
             ui.multiply_opacity(t);
             ui.set_width(360.0);
             ui.add_space(6.0 * (1.0 - t));
-            ui.label(RichText::new(title).font(medium(15.0)).color(TITLE()));
+            crate::fenetre::heading(ui, title, 15.0);
             ui.add_space(8.0);
-            ui.label(text);
+            ui.label(text.as_str());
             ui.label(RichText::new("Ctrl+Z annule la suppression.").small().color(ICON()));
             ui.add_space(12.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -602,7 +602,7 @@ impl App {
                 if ui.add(yes).clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
                     answer = Some(true);
                 }
-                if ui.button("Annuler").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                if crate::fenetre::cancel(ui, "Annuler") || ui.input(|i| i.key_pressed(Key::Escape)) {
                     answer = Some(false);
                 }
             });

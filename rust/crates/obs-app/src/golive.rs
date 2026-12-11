@@ -245,9 +245,9 @@ impl App {
         // le reste.
         let id = egui::Id::unique("passer-en-direct");
         let area = egui::Modal::default_area(id).anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 90.0));
-        egui::Modal::new(id).area(area).show(ctx, |ui| {
+        crate::fenetre::Modal::new(id).area(area).show(ctx, |ui| {
             ui.set_width(560.0);
-            ui.label(RichText::new("Passer en direct").font(medium(18.0)).color(TITLE()));
+            crate::fenetre::heading(ui, "Passer en direct", 18.0);
             ui.add_space(10.0);
             ui.label(RichText::new("Destinations").font(medium(14.0)).color(TITLE()));
             ui.add_space(4.0);
@@ -364,7 +364,7 @@ impl App {
                 let b = ui.add_enabled(!busy, egui::Button::new(RichText::new(text).color(TITLE())));
                 b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !busy, text));
                 go = b.clicked();
-                if ui.button("Annuler").clicked() {
+                if crate::fenetre::cancel(ui, "Annuler") {
                     cancel = true;
                 }
             });

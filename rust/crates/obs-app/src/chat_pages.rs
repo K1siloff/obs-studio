@@ -187,6 +187,8 @@ mod views {
         /// Chaîne dont la page est montrée.
         pub open: Option<Channel>,
         shown: Option<Channel>,
+        /// Fenêtre qui porte la page montrée.
+        parent: isize,
     }
 
     /// Place dans la fenêtre cachée. (Posée hors du cadre de la fenêtre
@@ -274,7 +276,7 @@ mod views {
         }
 
         /// Fenêtre « Ouvrir la page » : la page posée à sa place.
-        pub fn window(&mut self, ctx: &egui::Context, hwnd: isize, tx: &Sender<Item>) {
+        pub fn window(&mut self, ctx: &egui::Context, tx: &Sender<Item>) {
             if self.open != self.shown {
                 // Refermée (ou une autre page demandée) : hors de vue, puis
                 // rechargée pour reprendre la lecture.
@@ -285,9 +287,7 @@ mod views {
                     let _ = tx.send(p.feed.loading(Instant::now()));
                 }
                 self.shown = self.open.clone();
-                if let Some(p) = self.shown.as_ref().and_then(|c| self.pages.get(c)) {
-                    let _ = p.web.reparent(hwnd);
-                }
+                self.parent = 0;
             }
             let Some(c) = self.open.clone() else { return };
             let Some(p) = self.pages.get(&c) else {
@@ -295,7 +295,7 @@ mod views {
                 return;
             };
             let mut open = true;
-            egui::Window::new(format!("{} de {}", c.platform.label(), c.name))
+            crate::fenetre::Window::new(format!("{} de {}", c.platform.label(), c.name))
                 .open(&mut open)
                 .collapsible(false)
                 .default_size([900.0, 660.0])
@@ -309,8 +309,18 @@ mod views {
                         .color(ICON()),
                     );
                     ui.add_space(4.0);
+                    // La page se pose sur la fenêtre du dialogue.
+                    if let Some(h) = crate::fenetre::current_hwnd()
+                        && self.parent != h
+                    {
+                        self.parent = h;
+                        let _ = p.web.reparent(h);
+                    }
                     let rect = ui.available_rect_before_wrap();
                     ui.allocate_rect(rect, egui::Sense::hover());
+                    if self.parent == 0 {
+                        return;
+                    }
                     let ppp = ui.ctx().pixels_per_point();
                     let _ = p.web.set_bounds(Rect {
                         position: PhysicalPosition::new(

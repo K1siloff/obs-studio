@@ -52,7 +52,7 @@ Disposition, Code source, Dossier d'OBS, Réglages).
 | Mode sans échec, réparation | Fait | réparation faite (« Vérifier l'intégrité du fichier ») ; mode sans échec comme OBS : `--safe-mode`, ou question « Détection d'un crash d'OBS Studio » au lancement qui suit une fermeture anormale (fichier témoin `run_<UUID>` par lancement, effacé à la fermeture normale ; envoi du rapport de plantage proposé s'il n'est pas encore parti), titre « (MODE SANS ECHEC) », scripts ni chargés ni réécrits (données gardées dans la collection, outil Scripts absent), serveur WebSocket non démarré avec l'avis d'obs-websocket et la case décochée jusqu'à « OK », Aide > « Redémarrer en mode sans échec » / « Redémarrer normalement » qui relance le programme ; `--only-bundled-plugins` journalisé. Écarts : les témoins sont dans le dossier de ce programme (pas celui d'OBS, pour que l'un ne prenne pas l'autre pour un plantage) ; la question du démarrage passe par deux boîtes natives (mode, puis envoi) ; le gestionnaire de plugins gère ceux d'OBS, que ce programme n'exécute pas, et n'est donc pas touché |
 | Barre d'état : enregistrement, diffusion, images perdues, débit, processeur | Fait | processeur, mémoire, passes, format ; enregistrement : « REC hh:mm:ss », « (en pause) », point rouge, chemin et Mo écrits au survol ; diffusion (`OBSBasicStatusBar`) : durée, icône en direct, débit « kbps » toutes les deux secondes, « Paquets perdus (réseau) : x (y%) », carré de congestion aux seuils d'OBS (moyenne sur quatre secondes, gris pendant la coupure), « Déconnecté, reconnexion dans N seconde(s) (tentative n° X) », « Tentative de reconnexion... », « Reconnexion réussie », « Retard (N s) », « Retard (commence / s'arrête dans N s) » ; vérifié sur capture pendant une vraie diffusion |
 | Icône dans la zone de notification | Fait | `tray.rs` : icône et info-bulle d'OBS, clic pour afficher ou cacher, menu Restaurer / Réduire et « Quitter OBS » ; réglages d'OBS appliqués (`SysTrayEnabled`, `SysTrayWhenStarted`, `SysTrayMinimizeToTray` par les messages de la fenêtre) ; vérifié sur le vrai programme. Sous-menus des projecteurs de l'aperçu et du programme (écrans, « Nouvelle fenêtre »). Entrées des sorties (diffusion, enregistrement, tampon de relecture, caméra virtuelle) actives : texte et état suivis comme `sysTrayStream` et suivants (y compris les clés « Basic.Main.PreparingStream » / « Basic.Main.Connecting » qu'OBS affiche sans les traduire), tampon grisé sans tampon dans le profil, caméra grisée sans le filtre DirectShow ; un clic agit comme le bouton du dock |
-| Traductions (choix de la langue) | Absent | interface en français seulement |
+| Traductions (choix de la langue) | Fait | `langue.rs`, `outils/langues.py` : 56 langues, textes d'OBS repris de ses fichiers `.ini`, textes propres au logiciel en français et en anglais (l'anglais sert de repli ailleurs) ; changement immédiat, écriture de droite à gauche (arabe, hébreu) ; la disposition n'est pas inversée dans ces langues |
 | Thèmes (Yami, Classique, Acri, Rachni, Grey, Light, Dark) | Fait | fichiers .obt/.ovt d'OBS lus (`ParseThemeMeta`, `ParseThemeVariables`, alias résolus, dépendances `FindThemes`), thèmes de l'utilisateur (`obs-studio/themes`), ancienne clé `CurrentTheme3` migrée ; Yami et ses six styles (Default, Acri, Classic, Grey, Light, Rachni) donnent la palette et le rayon des coins de l'interface ; System caché comme dans OBS ; les règles QSS propres à Qt ne s'appliquent pas à egui |
 | Accessibilité : couleurs, densité, taille de police | Fait | couleurs (Paramètres > Accessibilité) ; densité (`getPaddingForDensityId` : marges, espacements, hauteur des contrôles) et taille de police (textes de l'interface) dans Paramètres > Apparence |
 
@@ -312,7 +312,7 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 
 | Domaine | Fait | Partiel | Absent | Total |
 |---|---|---|---|---|
-| 1. Fenêtre principale et menus | 30 | 0 | 1 | 31 |
+| 1. Fenêtre principale et menus | 31 | 0 | 0 | 31 |
 | 2. Bloc Scènes | 10 | 0 | 0 | 10 |
 | 3. Bloc Sources | 17 | 0 | 0 | 17 |
 | 4. Aperçu et éditeur | 16 | 0 | 0 | 16 |
@@ -326,9 +326,9 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 12. StreamElements (SE.Live) et multi-chat | 13 | 2 | 1 | 16 |
 | 13. Fond (fiabilité, distribution) | 9 | 1 | 1 | 11 |
 | 14. Motion design | 18 | 0 | 0 | 18 |
-| **Ensemble** | **195** | **6** | **6** | **207** |
+| **Ensemble** | **196** | **6** | **5** | **207** |
 
-Sur 207 fonctions : 195 faites (94 %), 6 partielles (3 %), 6 absentes (3 %).
+Sur 207 fonctions : 196 faites (95 %), 6 partielles (3 %), 5 absentes (2 %).
 
 ## Ordre de travail
 

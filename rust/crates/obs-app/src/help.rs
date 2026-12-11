@@ -166,9 +166,9 @@ impl UploadDialog {
         }
         let mut keep = true;
         let mut retry = false;
-        egui::Modal::new(egui::Id::unique("envoi-journal")).show(ctx, |ui| {
+        crate::fenetre::Modal::new(egui::Id::unique("envoi-journal")).show(ctx, |ui| {
             ui.set_width(520.0);
-            ui.label(RichText::new("Téléversement du fichier journal d'OBS Studio").font(medium(15.0)).color(TITLE()));
+            crate::fenetre::heading(ui, "Téléversement du fichier journal d'OBS Studio", 15.0);
             ui.add_space(10.0);
             match self.page.clone() {
                 Page::Start => {
@@ -192,7 +192,7 @@ impl UploadDialog {
                             );
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Annuler").clicked() {
+                            if crate::fenetre::cancel(ui, "Annuler") {
                                 keep = false;
                             }
                             if ui.add_enabled(!self.busy(), egui::Button::new("Téléverser")).clicked() {
@@ -222,7 +222,7 @@ impl UploadDialog {
                     });
                     ui.add_space(10.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Fermer").clicked() {
+                        if crate::fenetre::cancel(ui, "Fermer") {
                             keep = false;
                         }
                     });
@@ -231,7 +231,7 @@ impl UploadDialog {
                     ui.label(format!("Une erreur est survenue lors de la tentative de téléversement du fichier :\n\n{e}"));
                     ui.add_space(10.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Fermer").clicked() {
+                        if crate::fenetre::cancel(ui, "Fermer") {
                             keep = false;
                         }
                         if ui.add_enabled(!self.busy(), egui::Button::new("Réessayer")).clicked() {
@@ -410,7 +410,7 @@ impl App {
         }
         if let Some(tab) = self.about.as_mut() {
             let mut open = true;
-            egui::Window::new("À propos")
+            crate::fenetre::Window::new("À propos")
                 .id(egui::Id::unique("a-propos"))
                 .open(&mut open)
                 .collapsible(false)
@@ -457,7 +457,7 @@ impl App {
             let mut open = true;
             let mut close = false;
             let name = v.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            egui::Window::new("Voir les logs")
+            crate::fenetre::Window::new("Voir les logs")
                 .id(egui::Id::unique("voir-les-logs"))
                 .open(&mut open)
                 .collapsible(false)

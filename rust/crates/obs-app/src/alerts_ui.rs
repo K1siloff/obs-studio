@@ -272,7 +272,7 @@ impl App {
         let last_spin = self.alerts_ui.last_spin.clone();
         let mut asks = Asks::default();
         let mut theme = std::mem::take(&mut self.alerts_ui.theme);
-        egui::Window::new("Alertes et widgets")
+        crate::fenetre::Window::new("Alertes et widgets")
             .open(&mut open)
             .collapsible(false)
             .default_width(660.0)

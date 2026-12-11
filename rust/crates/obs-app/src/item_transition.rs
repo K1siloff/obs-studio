@@ -229,7 +229,7 @@ impl App {
         let mut close = None;
         let mut open = true;
         let w = self.trans_props.as_mut().expect("fenêtre ouverte");
-        egui::Window::new(w.title.clone())
+        crate::fenetre::Window::new(w.title.clone())
             .id(egui::Id::unique("proprietes-transition-element"))
             .open(&mut open)
             .collapsible(false)

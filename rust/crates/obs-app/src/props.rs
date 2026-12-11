@@ -1996,7 +1996,7 @@ impl App {
         let textures = &mut self.textures;
         let video = &mut self.video;
         let w = self.props_win.as_mut().expect("fenêtre ouverte");
-        egui::Window::new(title)
+        crate::fenetre::Window::new(title)
             .id(egui::Id::unique("fenetre-proprietes"))
             .open(&mut open)
             .collapsible(false)
@@ -2056,7 +2056,8 @@ impl App {
                 egui::ScrollArea::vertical()
                     .id_salt("proprietes-liste")
                     .max_height(list_h)
-                    .auto_shrink([false, true])
+                    // Vraie fenêtre : les boutons restent en bas.
+                    .auto_shrink([false, !crate::fenetre::in_window()])
                     .show(ui, |ui| match &built {
                         Some((props, eff)) => view(ui, props, eff, &mut w.view, &mut edits),
                         None => {

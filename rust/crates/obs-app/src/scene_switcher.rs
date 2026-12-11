@@ -233,7 +233,7 @@ impl App {
         let mut open = true;
         let mut close = false;
         let mut s = self.switcher.settings.clone();
-        egui::Window::new("Commutateur de scène automatique")
+        crate::fenetre::Window::new("Commutateur de scène automatique")
             .open(&mut open)
             .collapsible(false)
             .default_width(560.0)

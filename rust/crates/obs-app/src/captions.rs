@@ -8,8 +8,7 @@
 //! reprend au chargement si elle était active.
 
 use crate::App;
-use crate::theme::*;
-use eframe::egui::{self, Align, Layout, RichText};
+use eframe::egui::{self, Align, Layout};
 use egui_phosphor::regular as icon;
 use obs_data::Data;
 use obs_platform::speech::{self, Recognizer};
@@ -264,14 +263,14 @@ impl App {
     pub(crate) fn captions_window(&mut self, ctx: &egui::Context) {
         if let Some(msg) = self.captions_error.clone() {
             let mut ok = false;
-            egui::Modal::new(egui::Id::unique("sous-titres-erreur")).show(ctx, |ui| {
+            crate::fenetre::Modal::new(egui::Id::unique("sous-titres-erreur")).show(ctx, |ui| {
                 ui.set_width(360.0);
-                ui.label(RichText::new(GENERIC_FAIL).font(medium(15.0)).color(TITLE()));
+                crate::fenetre::heading(ui, GENERIC_FAIL, 15.0);
                 ui.add_space(8.0);
                 ui.label(format!("{}  {msg}", icon::WARNING));
                 ui.add_space(12.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ok = ui.button("OK").clicked();
+                    ok = crate::fenetre::cancel(ui, "OK");
                 });
             });
             if ok {
@@ -286,7 +285,7 @@ impl App {
         let mut lang = self.captions.lang_id;
         let mut provider = self.captions.handler_id.clone();
         let usable = !dlg.locales.is_empty();
-        egui::Window::new("Sous-titres (expérimental)")
+        crate::fenetre::Window::new("Sous-titres (expérimental)")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)

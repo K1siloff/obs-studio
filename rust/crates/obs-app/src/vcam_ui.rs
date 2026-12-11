@@ -237,13 +237,13 @@ impl App {
     pub(crate) fn vcam_dialogs(&mut self, ctx: &egui::Context) {
         if let Some((title, msg)) = self.vcam_ui.error.clone() {
             let mut close = false;
-            egui::Modal::new(egui::Id::unique("vcam-erreur")).show(ctx, |ui| {
+            crate::fenetre::Modal::new(egui::Id::unique("vcam-erreur")).show(ctx, |ui| {
                 ui.set_max_width(440.0);
-                ui.heading(title);
+                crate::fenetre::heading(ui, title.clone(), 18.0);
                 ui.add_space(8.0);
-                ui.label(msg);
+                ui.label(msg.clone());
                 ui.add_space(12.0);
-                if ui.button("OK").clicked() {
+                if crate::fenetre::cancel(ui, "OK") {
                     close = true;
                 }
             });
@@ -254,9 +254,9 @@ impl App {
         }
         if self.vcam_ui.ask_sources {
             let mut answer = None;
-            egui::Modal::new(egui::Id::unique("vcam-sources")).show(ctx, |ui| {
+            crate::fenetre::Modal::new(egui::Id::unique("vcam-sources")).show(ctx, |ui| {
                 ui.set_max_width(440.0);
-                ui.heading("Aucune source");
+                crate::fenetre::heading(ui, "Aucune source", 18.0);
                 ui.add_space(8.0);
                 ui.label(
                     "Il semble que vous n'ayez pas ajouté de source vidéo pour le moment, vous aurez donc un écran \
@@ -268,7 +268,7 @@ impl App {
                     if ui.button("Oui").clicked() {
                         answer = Some(true);
                     }
-                    if ui.button("Non").clicked() {
+                    if crate::fenetre::cancel(ui, "Non") {
                         answer = Some(false);
                     }
                 });
@@ -286,9 +286,9 @@ impl App {
         let sources = self.vcam_source_names();
         let mut done = None;
         let mut changed_type = None;
-        egui::Modal::new(egui::Id::unique("vcam-reglages")).show(ctx, |ui| {
+        crate::fenetre::Modal::new(egui::Id::unique("vcam-reglages")).show(ctx, |ui| {
             ui.set_min_width(380.0);
-            ui.heading("Caméra virtuelle");
+            crate::fenetre::heading(ui, "Caméra virtuelle", 18.0);
             ui.add_space(8.0);
             egui::Grid::new("vcam-grille").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                 ui.label("Type de sortie");
@@ -344,7 +344,7 @@ impl App {
             }
             ui.add_space(12.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Annuler").clicked() {
+                if crate::fenetre::cancel(ui, "Annuler") {
                     done = Some(false);
                 }
                 if ui.button("OK").clicked() {

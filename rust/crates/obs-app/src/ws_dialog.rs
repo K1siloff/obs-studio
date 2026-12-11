@@ -145,7 +145,7 @@ impl App {
         let (port_locked, pass_locked) = (self.ws_cfg.port_overridden, self.ws_cfg.password_overridden);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs());
         let mut save: Option<bool> = None;
-        egui::Window::new("Paramètres du serveur WebSocket")
+        crate::fenetre::Window::new("Paramètres du serveur WebSocket")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -259,22 +259,22 @@ impl App {
     fn ws_ask(&mut self, ctx: &egui::Context, d: &mut Dialog, close: &mut bool) {
         let Some(ask) = d.ask.take() else { return };
         let mut keep = true;
-        egui::Modal::new(egui::Id::unique("ws-question")).show(ctx, |ui| {
+        crate::fenetre::Modal::new(egui::Id::unique("ws-question")).show(ctx, |ui| {
             ui.set_width(420.0);
             match ask {
                 Ask::TooShort => {
-                    ui.label(RichText::new("Erreur : Configuration invalide").font(medium(15.0)).color(TITLE()));
+                    crate::fenetre::heading(ui, "Erreur : Configuration invalide", 15.0);
                     ui.add_space(6.0);
                     ui.label("Vous devez utiliser un mot de passe de 6 caractères ou plus.");
                     ui.add_space(10.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("OK").clicked() {
+                        if crate::fenetre::cancel(ui, "OK") {
                             keep = false;
                         }
                     });
                 }
                 Ask::OwnPassword { close: then_close } => {
-                    ui.label(RichText::new("Avertissement : Problème potentiel de sécurité").font(medium(15.0)).color(TITLE()));
+                    crate::fenetre::heading(ui, "Avertissement : Problème potentiel de sécurité", 15.0);
                     ui.add_space(6.0);
                     ui.label(
                         "obs-websocket enregistre le mot de passe du serveur en texte brut. L'utilisation d'un mot de passe généré par obs-websocket est fortement recommandée.",
@@ -282,7 +282,7 @@ impl App {
                     ui.label("Êtes-vous sûr(e) de vouloir utiliser votre propre mot de passe ?");
                     ui.add_space(10.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Non").clicked() {
+                        if crate::fenetre::cancel(ui, "Non") {
                             // Le mot de passe enregistré revient.
                             d.password = self.ws_cfg.server_password.clone();
                             keep = false;
@@ -312,7 +312,7 @@ impl App {
         let password = c.auth_required.then(|| percent_encode(&c.server_password));
         let qr = connect_string(&ip, c.server_port, c.auth_required.then_some(c.server_password.as_str()));
         let mut open = true;
-        egui::Window::new("Informations de connexion WebSocket")
+        crate::fenetre::Window::new("Informations de connexion WebSocket")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)

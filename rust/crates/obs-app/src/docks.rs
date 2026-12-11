@@ -767,7 +767,7 @@ fn name_button(ui: &mut egui::Ui, rect: Rect, strip: &Strip, action: &mut Option
     let caret = Rect::from_min_max(Pos2::new(rect.right() - 14.0, rect.top()), rect.right_bottom());
     p.text(caret.center(), Align2::CENTER_CENTER, icon::CARET_DOWN, FontId::proportional(10.0), PARAGRAPH());
     let clip = Rect::from_min_max(rect.min + egui::vec2(4.0, 0.0), Pos2::new(caret.left(), rect.bottom()));
-    let g = p.layout_no_wrap(strip.name.clone(), text_font(11.0), color);
+    let g = egui::translate::untranslated(|| p.layout_no_wrap(strip.name.clone(), text_font(11.0), color));
     p.with_clip_rect(clip).galley(Pos2::new(clip.left(), rect.center().y - g.size().y / 2.0), g, color);
     let resp = resp.on_hover_text(format!("{}\n{tip}", strip.name)).on_hover_cursor(egui::CursorIcon::PointingHand);
     crate::filters_ui::strip_menu(&resp, &strip.uuid, action);

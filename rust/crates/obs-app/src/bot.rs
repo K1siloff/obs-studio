@@ -532,7 +532,7 @@ impl Bot {
             return;
         }
         let mut open = true;
-        egui::Window::new("Bot de chat")
+        crate::fenetre::Window::new("Bot de chat")
             .open(&mut open)
             .collapsible(false)
             .default_size([680.0, 560.0])

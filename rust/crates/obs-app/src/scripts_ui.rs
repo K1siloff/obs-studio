@@ -450,7 +450,7 @@ impl App {
     /// `on_addScripts_clicked`
     fn scripts_add_clicked(&mut self) {
         let ext: Vec<&str> = crate::scripting::FORMATS.to_vec();
-        let mut dlg = rfd::FileDialog::new().set_title("Ajouter des scripts").add_filter(
+        let mut dlg = rfd::FileDialog::new().set_title(crate::langue::tr("Ajouter des scripts")).add_filter(
             format!("Fichiers de script ({})", ext.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(" ")),
             &ext,
         );
@@ -556,7 +556,7 @@ impl App {
         let mut link: Option<String> = None;
         let mut close = false;
         let d = self.scripts_dialog.as_mut().expect("fenêtre ouverte");
-        egui::Window::new("Scripts")
+        crate::fenetre::Window::new("Scripts")
             .id(egui::Id::unique("fenetre-scripts"))
             .open(&mut open)
             .collapsible(false)
@@ -751,9 +751,9 @@ impl App {
             });
         if let Some((title, text, url)) = d.confirm.clone() {
             let mut answer = None;
-            egui::Modal::new(egui::Id::unique("scripts-lien")).show(ctx, |ui| {
+            crate::fenetre::Modal::new(egui::Id::unique("scripts-lien")).show(ctx, |ui| {
                 ui.set_max_width(420.0);
-                ui.label(RichText::new(&title).color(TITLE()).strong());
+                crate::fenetre::heading(ui, &title, 14.0);
                 ui.add_space(6.0);
                 ui.label(&text);
                 ui.add_space(10.0);
@@ -761,7 +761,7 @@ impl App {
                     if ui.button(&title).clicked() {
                         answer = Some(true);
                     }
-                    if ui.button("Annuler").clicked() {
+                    if crate::fenetre::cancel(ui, "Annuler") {
                         answer = Some(false);
                     }
                 });
@@ -775,13 +775,13 @@ impl App {
         }
         if let Some(msg) = d.python_notice.clone() {
             let mut done = false;
-            egui::Modal::new(egui::Id::unique("scripts-python-charge")).show(ctx, |ui| {
+            crate::fenetre::Modal::new(egui::Id::unique("scripts-python-charge")).show(ctx, |ui| {
                 ui.set_max_width(420.0);
-                ui.label(RichText::new("Python est déjà chargé").color(TITLE()).strong());
+                crate::fenetre::heading(ui, "Python est déjà chargé", 14.0);
                 ui.add_space(6.0);
                 ui.label(&msg);
                 ui.add_space(10.0);
-                if ui.button("OK").clicked() {
+                if crate::fenetre::cancel(ui, "OK") {
                     done = true;
                 }
             });
@@ -860,7 +860,7 @@ impl App {
         let mut open = true;
         let mut clear = false;
         let mut close = false;
-        egui::Window::new("Journal du script")
+        crate::fenetre::Window::new("Journal du script")
             .id(egui::Id::unique("journal-des-scripts"))
             .open(&mut open)
             .collapsible(false)
