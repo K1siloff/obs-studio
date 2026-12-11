@@ -287,7 +287,7 @@ pub struct Video {
     /// d'interface, taille, mise à l'échelle, conversion, relecture), reprise
     /// par les autres sorties de la même image (stream et enregistrement
     /// rendus une fois, comme `render_output_texture` d'OBS).
-    out_share: Option<(u64, (u32, u32), i64, Option<Rows>, obs_video::Readback)>,
+    out_share: Option<OutShare>,
     /// Images de luma chargées, par nom de fichier.
     lumas: HashMap<String, TexId>,
     /// Ce que montre le programme (`transition_sources[0]`) ; `None` tant
@@ -387,6 +387,10 @@ const TRACK_BASE: obs_video::TexId = u64::MAX - 0x100;
 
 /// Qualité due de la vidéo multipiste : canevas, taille, mise à l'échelle.
 pub type TrackWant = Option<(usize, (u32, u32), i64)>;
+
+/// Relecture du programme partagée : image d'interface, taille, mise à
+/// l'échelle, conversion, relecture.
+type OutShare = (u64, (u32, u32), i64, Option<Rows>, obs_video::Readback);
 
 /// Lignes Y, U, V de la conversion en NV12 d'une sortie (`color_vec0..2`).
 pub type Rows = [[f32; 4]; 3];

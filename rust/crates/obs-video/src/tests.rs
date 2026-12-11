@@ -821,7 +821,7 @@ fn relecture_sans_attente() {
         std::thread::yield_now();
     };
     assert_eq!((r.width, r.height), (300, 7));
-    assert_eq!(img, e.read(&t));
+    assert_eq!(*img, e.read(&t));
     assert_eq!(px(&img, 300, 120, 3), [0, 255, 0, 255]);
     assert_eq!(px(&img, 300, 99, 3), [0, 0, 0, 0]);
 }
