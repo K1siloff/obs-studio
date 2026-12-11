@@ -242,6 +242,14 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Repères et chapitres d'enregistrement | Fait | `markers.rs` : bouton repère pendant l'enregistrement, cinq raccourcis (un libre, quatre nommés) et requête `CreateRecordChapter` ; chapitres écrits dans le MP4 hybride et le MKV, gardés à la conversion ; liste de la page Enregistrements, copie des chapitres YouTube et export EDL pour DaVinci Resolve. Streamlabs n'a que les marqueurs texte |
 | Collab Cam | Fait | Outils > « Collab Cam » (`collab.rs`) : jusqu'à 10 invités, chacun avec son lien (identifiant et mot de passe tirés au hasard). L'invité ouvre le lien dans son navigateur, ordinateur ou téléphone, choisit sa caméra et son micro ; « Ajouter à la scène » crée sa source Navigateur (720p, son passé par le mélangeur). La vidéo va de navigateur à navigateur en WebRTC par VDO.Ninja (libre, serveur réglable pour l'héberger soi-même ; les sources suivent un changement de serveur). « Nouveau lien » coupe l'ancien et met à jour ses sources ; invités gardés dans `collab.json`. Essayé de bout en bout : Chrome sans fenêtre joue l'invité avec la fausse caméra de Chromium, et le vrai CEF d'OBS reçoit sa vidéo animée en 3 s (essai `collab_cam_reelle`, lancé à la main car il passe par Internet) |
 | Mixeur par scène (demandé) | Fait | bouton « lier » sur chaque tranche : la scène au programme retient le volume de la source (rangé dans « private_settings » de la scène, qu'OBS garde sans le lire) ; quand une autre scène passe au programme (clic, raccourci, transition du mode studio), ses sources liées glissent vers leur volume en fondu (courbe du curseur, accélère puis ralentit), sans étape d'annulation ; durée du fondu par scène dans Options du mixeur (par défaut celle de la transition) ; toucher le curseur pendant un fondu l'arrête, et une source liée garde le nouveau volume |
+| Contrôle des alertes (rejouer, pause, passer, son) | Fait | bouton « Rejouer l'alerte » au survol d'une ligne de l'Activité et du tableau de bord ; pause, alerte passée et son coupé dans la barre de l'Activité, la fenêtre Alertes et la télécommande ; la boîte d'alertes relit cet état en s'ouvrant. Vérifié dans la vraie page (CEF) |
+| Lecture des dons à voix haute (TTS) | Fait | synthèse vocale de Windows (`obs-platform/src/tts.rs`, SAPI et voix OneCore) : voix, vitesse, volume, don minimum, lettres lues au plus, message seul ou phrase de l'alerte ; adresses jamais lues, lettres répétées raccourcies ; la voix est servie par `/voix/<n>` et l'alerte l'attend. Coupée par défaut |
+| Widgets boss, bandeau, sponsors, sondage, concours | Fait | cinq pages de plus (`overlay_widgets.rs`) : boss à barre de vie (dégâts par sorte d'événement, le tueur prend la place), bandeau qui défile (phrases et derniers événements), images de sponsors en fondu, sondage et concours en direct. Vérifiés pixel par pixel dans CEF |
+| Jeux du bot : sondage, concours, citations, file d'attente | Fait | `bot_jeux.rs` : sondage voté par numéro sur toutes les plateformes (une voix par personne et par plateforme, chronométré ou non), concours par mot-clé avec tirage et nouveau tirage, `!citation`, file `!rejoindre` / `!suivant` |
+| Étiquettes (stream labels) | Fait | `etiquettes.rs` : quinze fichiers texte (dernier follow, abonné, don, bits, cadeau, raid, meilleur don, totaux du direct, spectateurs, durée, objectif, compteur) écrits quand ils changent ; « Ajouter à la scène » crée la source Texte qui lit le fichier |
+| Affichage en jeu (game overlay) | Fait | `jeu_overlay.rs` : fenêtre au-dessus des autres, translucide, traversée par les clics et absente des captures (`float_window`), avec l'état du direct, le chat et l'activité ; placement à la souris, raccourci. Comme celui de Streamlabs, pas sur le plein écran exclusif |
+| Télécommande sur téléphone | Fait | `telecommande.rs` : page web pour téléphone servie sur le réseau local (QR code), clé de 128 bits dans la partie de l'adresse jamais envoyée, nouvelle clé à la demande ; scènes, sons et volume, sources, direct, enregistrement, pause, repère, relecture, transition du mode studio, alertes. Liste fermée d'actions faites par les requêtes d'obs-websocket. Coupée par défaut |
+| Dispositions nommées | Fait | Docks > « Mes dispositions » : la disposition actuelle gardée sous un nom (`dispositions.json`), reprise ou supprimée |
 
 ## 12. StreamElements (SE.Live) et multi-chat
 
@@ -324,13 +332,13 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 8. Paramètres | 10 | 0 | 0 | 10 |
 | 9. Fenêtres et dialogues d'OBS | 17 | 0 | 0 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 15 | 0 | 1 | 16 |
-| 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 17 | 0 | 0 | 17 |
+| 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 25 | 0 | 0 | 25 |
 | 12. StreamElements (SE.Live) et multi-chat | 13 | 2 | 1 | 16 |
 | 13. Fond (fiabilité, distribution) | 9 | 1 | 1 | 11 |
 | 14. Motion design | 18 | 0 | 0 | 18 |
-| **Ensemble** | **202** | **6** | **3** | **211** |
+| **Ensemble** | **210** | **6** | **3** | **219** |
 
-Sur 211 fonctions : 202 faites (96 %), 6 partielles (3 %), 3 absentes (1 %).
+Sur 219 fonctions : 210 faites (96 %), 6 partielles (3 %), 3 absentes (1 %).
 
 ## Suivi
 

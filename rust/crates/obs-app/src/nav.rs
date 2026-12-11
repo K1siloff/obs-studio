@@ -30,6 +30,8 @@ pub(crate) enum Key {
     Arrange,
     Folder,
     Source,
+    Remote,
+    GameOverlay,
 }
 
 use Key::*;
@@ -39,7 +41,7 @@ const GROUPS: &[(&str, &[Key])] = &[
     ("Direct", &[Editor, Studio, Dashboard]),
     ("Création", &[Overlays, Alerts, Bot, Collab]),
     ("Vidéos", &[Recordings, Highlights]),
-    ("Outils", &[Stats, Plugins, Arrange]),
+    ("Outils", &[Stats, Remote, GameOverlay, Plugins, Arrange]),
 ];
 
 /// Les entrées du bas qu'on peut cacher.
@@ -78,6 +80,18 @@ impl Key {
                 (icon::FOLDER_OPEN, fill::FOLDER_OPEN, "Dossier d'OBS", "Ouvrir le dossier de configuration d'OBS")
             }
             Source => (icon::GITHUB_LOGO, fill::GITHUB_LOGO, "Code source", "Code source du moteur Rust (GitHub)"),
+            Remote => (
+                icon::DEVICE_MOBILE,
+                fill::DEVICE_MOBILE,
+                "Télécommande",
+                "Télécommande : le direct depuis votre téléphone",
+            ),
+            GameOverlay => (
+                icon::GAME_CONTROLLER,
+                fill::GAME_CONTROLLER,
+                "Affichage en jeu",
+                "Affichage en jeu : chat et activité par-dessus le jeu",
+            ),
         }
     }
 
@@ -124,6 +138,8 @@ impl App {
             Alerts => self.alerts_ui.open && !self.alerts_ui.on_themes(),
             Bot => self.bot.open,
             Collab => self.collab.open,
+            Remote => self.remote.open,
+            GameOverlay => self.game_overlay.open || self.game_overlay.settings.on,
             Plugins | Arrange | Folder | Source => false,
         }
     }
@@ -151,6 +167,8 @@ impl App {
             Alerts => self.alerts_ui.open_widgets(),
             Bot => self.bot.open = true,
             Collab => self.collab.open = true,
+            Remote => self.remote.open = true,
+            GameOverlay => self.game_overlay.open = true,
             Plugins => self.open_plugin_manager(),
             Arrange => {}
             Folder => {
@@ -177,7 +195,9 @@ impl App {
         let (idle, full, name, tip) = k.look();
         let resp = nav_item(ui, open, (idle, full), name, active, tip);
         if k == Arrange {
-            egui::Popup::menu(&resp).show(|ui| self.layout_menu(ui));
+            egui::Popup::menu(&resp)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| self.layout_menu(ui));
         } else if resp.clicked() {
             self.nav_pick(ui, k);
         }
@@ -317,6 +337,6 @@ mod tests {
         let all: Vec<u32> = GROUPS.iter().flat_map(|(_, l)| l.iter()).chain(BOTTOM).map(|k| *k as u32).collect();
         let mut sorted = all.clone();
         sorted.sort_unstable();
-        assert_eq!(sorted, (0..=Source as u32).collect::<Vec<_>>());
+        assert_eq!(sorted, (0..=GameOverlay as u32).collect::<Vec<_>>());
     }
 }

@@ -59,7 +59,7 @@ pub fn connect_string(ip: &str, port: u16, password: Option<&str>) -> String {
 
 /// `DrawQr` : modules noirs sur fond blanc de 236 px, une marge d'un
 /// module.
-fn draw_qr(ui: &mut egui::Ui, text: &str) {
+pub(crate) fn draw_qr(ui: &mut egui::Ui, text: &str) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(236.0, 236.0), egui::Sense::hover());
     let p = ui.painter();
     p.rect_filled(rect, 0.0, egui::Color32::WHITE);

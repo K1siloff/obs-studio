@@ -650,6 +650,7 @@ ProfileDir=Essai
             "Ajouter le repère 2",
             "Ajouter le repère 3",
             "Ajouter le repère 4",
+            "Afficher ou cacher l'affichage en jeu",
             "Démarrer le tampon de relecture",
             "Arrêter le tampon de relecture",
             "Sauvegarder la relecture",
@@ -688,6 +689,8 @@ ProfileDir=Essai
             .iter()
             .any(|r| r.full_name == "Couper l'Audio" && !r.original.is_empty())
     );
+    h.get_by_label("Touches de « Appuyer-pour-parler » (Musique)").scroll_to_me();
+    h.run_steps(4);
     h.get_by_label("Touches de « Appuyer-pour-parler » (Musique)").click();
     h.run_steps(2);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
@@ -695,6 +698,8 @@ ProfileDir=Essai
     assert_eq!(h.state().doc.as_ref().unwrap().undo_label(), None);
     h.key_press(egui::Key::V);
     h.run_steps(2);
+    h.get_by_label("Touches de « Transition »").scroll_to_me();
+    h.run_steps(4);
     h.get_by_label("Touches de « Transition »").click();
     h.run_steps(2);
     h.key_press(egui::Key::F9);
@@ -9815,6 +9820,30 @@ fn boite_alertes_reelle() {
         image::RgbaImage::from_raw(f.width, f.height, px.to_vec()).unwrap().save(p).unwrap();
     }
     assert_eq!(count(&h, [255, 0, 0]), 0, "l'abonnement est parti");
+    // Depuis l'Activité : passer, mettre en pause, rejouer, reprendre.
+    use crate::chat::AlertAsk;
+    h.get_by_role_and_label(Role::Button, "Passer l'alerte en cours").click();
+    let start = std::time::Instant::now();
+    while count(&h, [0, 0, 255]) > 0 {
+        h.run_steps(1);
+        assert!(start.elapsed().as_secs() < 3, "alerte passée");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.state_mut().alerts_ui.open = false;
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Mettre les alertes en pause").click();
+    h.run_steps(2);
+    assert!(h.state().alerts_ui.paused);
+    let e = h.state().chat.events().next().unwrap().clone();
+    h.state_mut().chat.alert_ask = Some(AlertAsk::Replay(e));
+    let start = std::time::Instant::now();
+    while start.elapsed().as_millis() < 1500 {
+        h.run_steps(1);
+        assert_eq!(count(&h, [0, 0, 255]), 0, "en pause");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.get_by_role_and_label(Role::Button, "Reprendre les alertes").click();
+    wait(&mut h, [0, 0, 255], "raid rejoué");
 }
 
 /// Widgets réels : la fenêtre « Alertes et widgets » ajoute chaque page en
@@ -9844,6 +9873,9 @@ fn widgets_reels() {
     st.sub.image = red.to_string_lossy().into_owned();
     st.widgets.credits_speed = 600;
     st.widgets.wheel = vec!["Pile".into(), "Face".into()];
+    st.widgets.ticker_speed = 1000;
+    st.widgets.ticker_events = true;
+    st.widgets.sponsors = vec![red.to_string_lossy().into_owned()];
     let srv = crate::overlay::Server::start(0, st.clone()).unwrap();
     let emote_url = srv.url("fichier/sub/image");
     let mut h = harness(&dir);
@@ -9955,6 +9987,59 @@ fn widgets_reels() {
     });
     wait(&mut h, "liste d'événements", &|h| count(h, "evenements", &red) >= 200);
     wait(&mut h, "générique", &|h| count(h, "credits", &red) >= 50);
+    // Cinq abonnements à 500 : le boss est à la moitié de sa vie.
+    assert_eq!(h.state().alerts_ui.settings.widgets.boss_hp, 2500);
+    wait(&mut h, "boss à moitié", &|h| {
+        let Some((w, _, px)) = frame(h, "boss") else { return false };
+        let row: Vec<usize> = (0..w).filter(|&x| red(x, 80, &px[(80 * w + x) * 4..][..4])).collect();
+        row.last().is_some_and(|&x| (265..=295).contains(&x))
+    });
+    wait(&mut h, "sponsor", &|h| count(h, "sponsors", &red) >= 10_000);
+    wait(&mut h, "bandeau", &|h| count(h, "bandeau", &red) >= 300);
+    // Sondage : deux voix sur trois pour la première réponse.
+    assert!(h.state_mut().bot.games.start_poll(
+        "On joue ?",
+        &["Oui".into(), "Non".into()],
+        0,
+        std::time::Instant::now()
+    ));
+    for (id, text) in [("a", "1"), ("b", "1"), ("c", "2")] {
+        h.state_mut().chat.apply(msg(id, id, [0, 0, 0], &[], text));
+    }
+    wait(&mut h, "sondage", &|h| {
+        let Some((w, hh, px)) = frame(h, "sondage") else { return false };
+        let reddish = |x: usize, y: usize| {
+            let p = &px[(y * w + x) * 4..][..4];
+            p[0] > 160 && p[1] < 60 && p[2] < 60
+        };
+        // La barre de « Oui » est deux fois plus longue que celle de « Non ».
+        let len: Vec<usize> = (60..hh).map(|y| (0..w).filter(|&x| reddish(x, y)).count()).collect();
+        let long = len.iter().filter(|n| (250..=330).contains(*n)).count();
+        let short = len.iter().filter(|n| (110..=170).contains(*n)).count();
+        long > 5 && short > 5
+    });
+    // Concours : deux inscrits, un tirage, son nom à l'écran.
+    assert!(h.state_mut().bot.games.start_raffle("!go", "Une clé"));
+    for id in ["a", "b"] {
+        h.state_mut().chat.apply(msg(id, id, [0, 0, 0], &[], "!go"));
+    }
+    h.run_steps(2);
+    assert_eq!(h.state().bot.games.raffle.as_ref().unwrap().entries.len(), 2);
+    assert!(h.state_mut().bot.games.draw().is_some());
+    wait(&mut h, "concours", &|h| count(h, "concours", &red) >= 200);
+    if let Ok(d) = std::env::var("OBS_RS_TEST_SHOT") {
+        for p in ["boss", "bandeau", "sondage", "concours", "sponsors"] {
+            let (w, hh, px) = frame(&h, p).unwrap();
+            let _ = image::RgbaImage::from_raw(w as u32, hh as u32, px).unwrap().save(format!("{d}-{p}.png"));
+        }
+        h.get_by_role_and_label(Role::Tab, "Onglet Alertes").click();
+        h.run_steps(3);
+        h.state_mut().alerts_ui.settings.voice.enabled = true;
+        h.run_steps(5);
+        h.render().unwrap().save(format!("{d}-alertes.png")).unwrap();
+        h.state_mut().alerts_ui.settings.voice.enabled = false;
+        h.run_steps(2);
+    }
     // Le message supprimé par la modération quitte le chat à l'écran.
     h.state_mut().chat.apply(Item::Deleted {
         platform: Platform::Twitch,
@@ -12535,4 +12620,197 @@ fn requetes_websocket_suite() {
     let p = json!({"sourceName": "A", "imageFormat": "psd"});
     assert_eq!(ask(&mut h, "GetSourceScreenshot", p).0, status::INVALID_REQUEST_FIELD);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Télécommande : la page du téléphone lit l'état, change de scène, coupe
+/// un son, cache une source et pose la pause des alertes ; sans la clé,
+/// rien. Dans les essais, le serveur n'écoute que 127.0.0.1.
+#[test]
+fn telecommande() {
+    use egui::accesskit::Role;
+    use std::io::{Read, Write};
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let ask = |port: u16, method: &str, path: &str, key: &str, body: &str| -> (u16, String) {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            s,
+            "{method} {path} HTTP/1.1\r\nHost: x\r\nX-Cle: {key}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut t = String::new();
+        s.read_to_string(&mut t).unwrap();
+        (t.split_whitespace().nth(1).unwrap().parse().unwrap(), t.split_once("\r\n\r\n").unwrap().1.to_owned())
+    };
+    h.state_mut().remote.open = true;
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, "Activer la télécommande").click();
+    h.run_steps(3);
+    let (port, key) = {
+        let r = &h.state().remote;
+        (r.server.as_ref().expect("serveur lancé").port, r.settings.key.clone())
+    };
+    assert_eq!(key.len(), 32);
+    assert!(h.query_by_label_contains(&key).is_none(), "la clé n'est pas montrée d'office");
+    assert_eq!(ask(port, "GET", "/etat", "mauvaise", "").0, 403);
+    // L'état n'est fait que pour un téléphone qui le demande.
+    ask(port, "GET", "/etat", &key, "");
+    h.run_steps(3);
+    let state: serde_json::Value = serde_json::from_str(&ask(port, "GET", "/etat", &key, "").1).unwrap();
+    assert_eq!(state["scene"], "A");
+    assert_eq!(state["scenes"], serde_json::json!(["A", "B", "C"]));
+    assert!(h.query_by_label_contains("1 téléphone connecté").is_some());
+    if let Some(a) = state["audio"].as_array().and_then(|l| l.first()) {
+        let name = a["name"].as_str().unwrap().to_owned();
+        let before = h.state().strips.iter().find(|s| s.name == name).unwrap().muted;
+        ask(port, "POST", "/faire", &key, &serde_json::json!({"a": "mute", "v": name}).to_string());
+        h.run_steps(3);
+        assert_ne!(h.state().strips.iter().find(|s| s.name == name).unwrap().muted, before);
+    }
+    if let Some(s) = state["sources"].as_array().and_then(|l| l.first()) {
+        assert_eq!(state["sources"].as_array().unwrap().len(), 2);
+        let v = serde_json::json!({"a": "source", "id": s["id"], "on": false});
+        ask(port, "POST", "/faire", &key, &v.to_string());
+        h.run_steps(3);
+        let st: serde_json::Value = serde_json::from_str(&ask(port, "GET", "/etat", &key, "").1).unwrap();
+        assert_eq!(st["sources"][0]["on"], false);
+    }
+    assert_eq!(ask(port, "POST", "/faire", &key, r#"{"a":"scene","v":"B"}"#).0, 204);
+    assert_eq!(ask(port, "POST", "/faire", &key, r#"{"a":"inconnue"}"#).0, 204);
+    h.run_steps(3);
+    assert_eq!(h.state().scene, "B");
+    let st: serde_json::Value = serde_json::from_str(&ask(port, "GET", "/etat", &key, "").1).unwrap();
+    assert_eq!(st["scene"], "B");
+    h.get_by_label_contains("Montrer le code à scanner").click();
+    h.run_steps(3);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().unwrap().save(p).unwrap();
+    }
+    h.get_by_role_and_label(Role::Button, "Nouvelle clé").click();
+    h.run_steps(2);
+    assert_eq!(ask(port, "GET", "/etat", &key, "").0, 403, "ancienne clé refusée");
+    h.get_by_role_and_label(Role::CheckBox, "Activer la télécommande").click();
+    h.run_steps(2);
+    assert!(h.state().remote.server.is_none());
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "serveur arrêté");
+}
+
+/// Étiquettes : l'onglet montre leurs valeurs ; « Ajouter à la scène » écrit
+/// le fichier et ajoute une source Texte qui le lit.
+#[test]
+fn etiquettes_dans_la_scene() {
+    use egui::accesskit::Role;
+    use obs_chat::{Event, EventKind, Item, Platform};
+    let dir = fixture();
+    let labels = dir.join("etiquettes");
+    let mut h = harness(&dir);
+    {
+        let app = h.state_mut();
+        app.labels.dir = Some(labels.clone());
+        app.alerts_ui.server = Some(crate::overlay::Server::start(0, Default::default()).unwrap());
+        app.alerts_ui.open = true;
+        app.chat.follow_offline("chaine");
+        app.chat.apply(Item::Event(Event {
+            platform: Platform::Twitch,
+            channel: "chaine".into(),
+            user: "Léa".into(),
+            kind: EventKind::Follow,
+            message: String::new(),
+            time: std::time::SystemTime::now(),
+        }));
+    }
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Tab, "Onglet Étiquettes").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Léa").is_some());
+    assert!(!labels.join("dernier_follow.txt").exists(), "rien d'écrit avant");
+    h.get_by_role_and_label(Role::Button, "Ajouter l'étiquette Dernier follow").click();
+    h.run_steps(3);
+    assert!(h.state().alerts_ui.settings.labels);
+    assert_eq!(std::fs::read_to_string(labels.join("dernier_follow.txt")).unwrap(), "Léa");
+    let doc = h.state().doc.as_ref().unwrap();
+    let s = doc.coll.sources().into_iter().find(|s| s.name == "Dernier follow").expect("source ajoutée");
+    assert!(s.settings.get_bool("read_from_file"));
+    assert!(s.settings.get_string("file").ends_with("etiquettes/dernier_follow.txt"));
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().unwrap().save(p).unwrap();
+    }
+}
+
+/// Affichage en jeu : chat, activité et état dans leur fenêtre, montrée et
+/// cachée par son raccourci.
+#[test]
+fn affichage_en_jeu() {
+    use egui::accesskit::Role;
+    use obs_chat::{Event, EventKind, Item, Message, Part, Platform};
+    let dir = fixture();
+    let mut h = harness(&dir);
+    {
+        let app = h.state_mut();
+        app.chat.follow_offline("chaine");
+        app.chat.apply(Item::Message(Message {
+            platform: Platform::Twitch,
+            channel: "chaine".into(),
+            id: "1".into(),
+            user_id: "1".into(),
+            user: "Zoé".into(),
+            color: None,
+            badges: Vec::new(),
+            parts: vec![Part::Text("bien joué !".into())],
+            bits: 0,
+            time: std::time::SystemTime::now(),
+        }));
+        app.chat.apply(Item::Event(Event {
+            platform: Platform::Twitch,
+            channel: "chaine".into(),
+            user: "Max".into(),
+            kind: EventKind::Sub { tier: 1 },
+            message: String::new(),
+            time: std::time::SystemTime::now(),
+        }));
+    }
+    h.get_by_role_and_label(Role::Button, "Affichage en jeu").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, "Afficher par-dessus le jeu").click();
+    h.run_steps(4);
+    assert!(h.state().game_overlay.settings.on);
+    assert_eq!(h.query_all_by_label("bien joué !").count(), 2, "chat et affichage en jeu");
+    assert!(h.query_all_by_label_contains("Hors ligne").count() >= 2);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().unwrap().save(p).unwrap();
+    }
+    // Le raccourci la cache.
+    crate::scene_hotkeys::push(&h.state().hk_queue, crate::scene_hotkeys::Action::GameOverlay);
+    h.run_steps(2);
+    assert!(!h.state().game_overlay.settings.on);
+    assert_eq!(h.query_all_by_label("bien joué !").count(), 1);
+}
+
+/// Dispositions nommées : la disposition actuelle gardée sous un nom,
+/// reprise après en avoir changé.
+#[test]
+fn dispositions_nommees() {
+    let dir = fixture();
+    let mut h = harness(&dir);
+    let tabs = |h: &Harness<'static, App>| -> usize { h.state().layout.dock.as_ref().unwrap().iter_all_tabs().count() };
+    let before = tabs(&h);
+    {
+        let app = h.state_mut();
+        let (v, n) = (app.mixer_vertical, app.nav_open);
+        assert!(!app.layout.save_named("  ", v, n));
+        assert!(app.layout.save_named("Jeu", v, n));
+        app.layout.apply(crate::layout::Preset::BigMixer);
+    }
+    h.run_steps(2);
+    assert_ne!(tabs(&h), before);
+    h.get_by_label("Docks").click();
+    h.run_steps(3);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().unwrap().save(p).unwrap();
+    }
+    h.get_by_label(&format!("{}  Jeu", egui_phosphor::regular::LAYOUT)).click();
+    h.run_steps(3);
+    assert_eq!(tabs(&h), before);
+    assert_eq!(h.state().layout.named.len(), 1);
 }

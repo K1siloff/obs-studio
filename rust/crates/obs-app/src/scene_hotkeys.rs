@@ -55,6 +55,8 @@ pub(crate) enum Action {
     SplitFile,
     /// `obs_frontend_recording_add_chapter`, ou le repère nommé de ce rang.
     Marker(Option<usize>),
+    /// Affichage en jeu montré ou caché.
+    GameOverlay,
     /// `StartReplayBuffer` / `StopReplayBuffer`.
     Replay(bool),
     /// `ReplayBufferSave`.
@@ -858,6 +860,8 @@ const MARKERS: [(&str, &str); 4] = [
     ("ObsRs.Marker3", "Ajouter le repère 3"),
     ("ObsRs.Marker4", "Ajouter le repère 4"),
 ];
+/// Affichage en jeu.
+const GAME: (&str, &str) = ("ObsRs.GameOverlay", "Afficher ou cacher l'affichage en jeu");
 const REPLAY: [&str; 2] = ["OBSBasic.StartReplayBuffer", "OBSBasic.StopReplayBuffer"];
 const SAVE_REPLAY: &str = "OBSBasic.SaveReplayBuffer";
 const VCAM: [&str; 2] = ["OBSBasic.StartVirtualCam", "OBSBasic.StopVirtualCam"];
@@ -891,8 +895,9 @@ pub(crate) struct FrontendHotkeys {
     record: PairId,
     pause: PairId,
     split: HotkeyId,
-    /// « Ajouter un marqueur de chapitre », puis les quatre repères nommés.
-    markers: [HotkeyId; 5],
+    /// « Ajouter un marqueur de chapitre », les quatre repères nommés, puis
+    /// l'affichage en jeu.
+    markers: [HotkeyId; 6],
     replay: PairId,
     save_replay: HotkeyId,
     /// Tampon de relecture actif, vu par le fil des raccourcis.
@@ -986,12 +991,15 @@ impl FrontendHotkeys {
             hk.load(split, &a);
         }
         let markers = std::array::from_fn(|i| {
-            let (name, text) =
-                if i == 0 { (CHAPTER, "Ajouter un marqueur de chapitre à l'enregistrement") } else { MARKERS[i - 1] };
+            let (name, text) = match i {
+                0 => (CHAPTER, "Ajouter un marqueur de chapitre à l'enregistrement"),
+                5 => GAME,
+                _ => MARKERS[i - 1],
+            };
             let q = queue.clone();
             let id = hk.register_frontend(name, text, move |_, _, pressed| {
                 if pressed {
-                    push(&q, Action::Marker(i.checked_sub(1)));
+                    push(&q, if i == 5 { Action::GameOverlay } else { Action::Marker(i.checked_sub(1)) });
                 }
             });
             if let Some(a) = ini_bindings(ini, name) {
@@ -1341,6 +1349,7 @@ OBSBasic.Transition={\"bindings\":[{\"key\":\"OBS_KEY_F6\"}]}
                 "Ajouter le repère 2",
                 "Ajouter le repère 3",
                 "Ajouter le repère 4",
+                "Afficher ou cacher l'affichage en jeu",
                 "Démarrer le tampon de relecture",
                 "Arrêter le tampon de relecture",
                 "Sauvegarder la relecture",
@@ -1374,12 +1383,12 @@ OBSBasic.Transition={\"bindings\":[{\"key\":\"OBS_KEY_F6\"}]}
         assert_eq!(got, [Action::Studio(true), Action::Transition, Action::Studio(false)]);
         // Écriture : nouveau nom, JSON compact, ancien nom retiré.
         // Après diffusion (2), arrêt immédiat (1), enregistrement (2), pause
-        // (2), fractionnement (1), repères (5) et tampon de relecture (3) :
-        // le mode studio (16, 17) puis la transition (18).
-        let id = f.ids()[18];
+        // (2), fractionnement (1), repères (5), affichage en jeu (1) et tampon de relecture (3) :
+        // le mode studio (17, 18) puis la transition (19).
+        let id = f.ids()[19];
         hk.load_bindings(id, &[KeyCombination::new(0, Key::F7)]);
         let mut out = ini.clone();
-        f.save(&mut out, &[f.ids()[16], id]);
+        f.save(&mut out, &[f.ids()[17], id]);
         assert_eq!(out.get_string("Hotkeys", "OBSBasic.Transition"), Some(r#"{"bindings":[{"key":"OBS_KEY_F7"}]}"#));
         assert_eq!(
             out.get_string("Hotkeys", "OBSBasic.EnablePreviewProgram"),

@@ -251,6 +251,31 @@ pub fn adopt_window(title: &str, owner: isize) -> isize {
     h
 }
 
+/// Fenêtre posée au-dessus des autres, translucide (`alpha` de 0 à 255),
+/// que les clics traversent (`through`) et qu'on peut cacher des captures
+/// d'écran (`hidden`).
+pub fn float_window(hwnd: isize, alpha: u8, through: bool, hidden: bool) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, WDA_EXCLUDEFROMCAPTURE,
+        WDA_NONE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    };
+    let h = hwnd as _;
+    // SAFETY : fenêtre de ce programme ; une fenêtre disparue est refusée.
+    unsafe {
+        let mut ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 | WS_EX_LAYERED | WS_EX_TOOLWINDOW;
+        if through {
+            ex |= WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+        } else {
+            ex &= !(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+        }
+        SetWindowLongPtrW(h, GWL_EXSTYLE, ex as isize);
+        SetLayeredWindowAttributes(h, 0, alpha, LWA_ALPHA);
+        SetWindowDisplayAffinity(h, if hidden { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE });
+        SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) != 0
+    }
+}
+
 /// Titre d'une fenêtre.
 pub fn window_text(hwnd: isize) -> String {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW;
@@ -520,6 +545,54 @@ mod tests {
     }
 
     use super::*;
+
+    /// Fenêtre flottante : translucide, traversée par les clics, au-dessus,
+    /// absente des captures ; puis de nouveau cliquable.
+    #[test]
+    fn fenetre_flottante() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        // SAFETY : classe système, fenêtre cachée détruite à la fin.
+        let h = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                std::ptr::null(),
+                WS_POPUP,
+                0,
+                0,
+                50,
+                50,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert!(!h.is_null());
+        assert!(float_window(h as isize, 191, true, true), "{}", std::io::Error::last_os_error());
+        let (mut key, mut alpha, mut flags, mut affinity) = (0, 0u8, 0, 0);
+        // SAFETY : fenêtre créée ci-dessus.
+        let ex = unsafe {
+            GetLayeredWindowAttributes(h, &mut key, &mut alpha, &mut flags);
+            GetWindowDisplayAffinity(h, &mut affinity);
+            GetWindowLongPtrW(h, GWL_EXSTYLE) as u32
+        };
+        assert_eq!((alpha, flags & LWA_ALPHA), (191, LWA_ALPHA));
+        for s in [WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_EX_TOPMOST, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW] {
+            assert_ne!(ex & s, 0, "{s:#x}");
+        }
+        assert_eq!(affinity, WDA_EXCLUDEFROMCAPTURE);
+        float_window(h as isize, 255, false, false);
+        // SAFETY : idem.
+        let ex = unsafe {
+            GetWindowDisplayAffinity(h, &mut affinity);
+            GetWindowLongPtrW(h, GWL_EXSTYLE) as u32
+        };
+        assert_eq!((ex & WS_EX_TRANSPARENT, affinity), (0, WDA_NONE));
+        // SAFETY : idem.
+        unsafe { DestroyWindow(h) };
+    }
 
     #[test]
     fn priorite_et_reseau() {

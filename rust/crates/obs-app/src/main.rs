@@ -29,6 +29,7 @@ mod audio;
 mod autoconfig;
 mod autoconfig_calc;
 mod bot;
+mod bot_jeux;
 mod bpm;
 mod browser_docks;
 mod browser_source;
@@ -49,6 +50,7 @@ mod edit;
 mod editor;
 mod encoder_props;
 mod encoders;
+mod etiquettes;
 mod fenetre;
 mod filters_dialog;
 mod filters_ui;
@@ -62,6 +64,7 @@ mod interaction;
 mod item_color;
 mod item_render;
 mod item_transition;
+mod jeu_overlay;
 mod journal;
 mod langue;
 mod layout;
@@ -140,6 +143,7 @@ mod stroke_glow;
 mod studio_options;
 mod subtitles;
 mod switch;
+mod telecommande;
 mod theme;
 mod themes;
 mod transition_table;
@@ -674,6 +678,9 @@ struct App {
     /// Bot de chat et lecteur des musiques demandées.
     bot: bot::Bot,
     markers: markers::Markers,
+    remote: telecommande::Remote,
+    game_overlay: jeu_overlay::GameOverlay,
+    labels: etiquettes::Labels,
     music: music::Player,
     /// Moments forts.
     highlights: highlights::Highlights,
@@ -1004,6 +1011,9 @@ impl App {
             alerts_ui: alerts_ui::AlertsUi::new(false),
             bot: bot::Bot::new(!ephemeral),
             markers: markers::Markers::new(!ephemeral),
+            remote: telecommande::Remote::new(!ephemeral),
+            game_overlay: jeu_overlay::GameOverlay::new(!ephemeral),
+            labels: etiquettes::Labels::new(!ephemeral),
             music: music::Player::default(),
             highlights: highlights::Highlights::new(false),
             recordings: Default::default(),
@@ -1801,6 +1811,8 @@ impl eframe::App for App {
         self.vertical_tick(&ctx);
         self.source_record_tick(&ctx);
         self.alerts_tick();
+        self.labels_tick();
+        self.remote_tick(&ctx);
         self.highlights_tick(&ctx);
         self.replay_tick(&ctx);
         self.vcam_tick(&ctx);
@@ -1898,8 +1910,12 @@ impl eframe::App for App {
         self.streaming_dialogs(&ctx);
         self.golive_window(&ctx);
         self.youtube_window(&ctx);
+        self.alerts_asked();
         self.alerts_window(&ctx);
         self.bot_window(&ctx);
+        self.remote_window(&ctx);
+        self.game_overlay_window(&ctx);
+        self.game_overlay_show(&ctx);
         self.collab_window(&ctx);
         self.replay_dialogs(&ctx);
         self.vcam_dialogs(&ctx);

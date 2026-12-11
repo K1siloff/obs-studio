@@ -24,6 +24,7 @@ pub mod screen;
 pub mod speech;
 pub mod system;
 pub mod text;
+pub mod tts;
 pub mod vcam;
 pub mod vst;
 pub mod wgc;

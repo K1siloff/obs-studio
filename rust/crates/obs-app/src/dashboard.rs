@@ -124,6 +124,7 @@ impl App {
                 }
             });
             ui.add_space(12.0);
+            let mut replay = None;
             let since = self.alerts_ui.session_start();
             let t = tally(self.chat.events(), since);
             let w = &self.alerts_ui.settings.widgets;
@@ -176,7 +177,9 @@ impl App {
                     let mut any = false;
                     for e in self.chat.events().rev().take(8) {
                         any = true;
-                        crate::chat::event_row(ui, e, None);
+                        if crate::chat::event_row(ui, e, None, self.chat.alerts.on) {
+                            replay = Some(e.clone());
+                        }
                     }
                     if !any {
                         ui.label(
@@ -185,6 +188,9 @@ impl App {
                     }
                 });
             });
+            if let Some(e) = replay {
+                self.chat.alert_ask = Some(crate::chat::AlertAsk::Replay(e));
+            }
             ui.add_space(12.0);
             card(ui, icon::CHAT_CIRCLE_TEXT, "Chat", |ui| {
                 ui.allocate_ui(Vec2::new(ui.available_width(), 380.0), |ui| {

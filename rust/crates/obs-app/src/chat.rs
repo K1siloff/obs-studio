@@ -303,6 +303,27 @@ pub struct Chat {
     write_to: Option<Platform>,
     /// Message dont le menu est ouvert, et où.
     menu: Option<(Message, egui::Pos2)>,
+    /// Boîte d'alertes : son état, et ce que l'Activité lui demande.
+    pub(crate) alerts: AlertsState,
+    pub(crate) alert_ask: Option<AlertAsk>,
+}
+
+/// État de la boîte d'alertes, montré dans l'Activité.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct AlertsState {
+    /// Le serveur des overlays tourne.
+    pub on: bool,
+    pub paused: bool,
+    pub muted: bool,
+}
+
+/// Ce que l'Activité demande à la boîte d'alertes.
+#[derive(Clone, Debug)]
+pub(crate) enum AlertAsk {
+    Replay(Event),
+    Pause,
+    Skip,
+    Mute,
 }
 
 /// Chiffres d'une chaîne.
@@ -395,6 +416,8 @@ impl Chat {
             write: String::new(),
             write_to: None,
             menu: None,
+            alerts: AlertsState::default(),
+            alert_ask: None,
             saved: settings.clone(),
             settings,
             hub: Hub::default(),
@@ -971,6 +994,31 @@ impl Chat {
         ui.allocate_rect(full, Sense::hover());
     }
 
+    /// Les derniers messages, sans barre ni champ (affichage en jeu).
+    pub(crate) fn compact_ui(&mut self, ui: &mut egui::Ui, size: f32) {
+        let mut s = self.settings.clone();
+        s.text_size = size;
+        let many = self.settings.channels.len() + self.site_only().len() > 1;
+        let Chat { lines, emotes, third_global, third_rooms, .. } = self;
+        egui::ScrollArea::vertical()
+            .id_salt("chat-compact")
+            .stick_to_bottom(true)
+            .auto_shrink(false)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                let skip = lines.len().saturating_sub(80);
+                let mut any = false;
+                for l in lines.iter().skip(skip).filter(|l| !l.deleted) {
+                    any = true;
+                    let extra = Extra { room: third_rooms.get(&l.msg.channel), global: third_global };
+                    egui::translate::untranslated(|| message_row(ui, l, &s, emotes, &extra, many));
+                }
+                if !any {
+                    ui.label(RichText::new("En attente de messages…").font(chat_font(size)).color(CHAT_MUTED()));
+                }
+            });
+    }
+
     /// Ligne pour écrire dans le chat.
     fn write_row(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -1410,6 +1458,8 @@ impl Chat {
             })
             .collect();
         let shown = list.len();
+        let alerts = self.alerts;
+        let mut ask = None;
         if list.is_empty() {
             let (title, text) = if self.events.is_empty() {
                 (
@@ -1425,7 +1475,11 @@ impl Chat {
             egui::ScrollArea::vertical().id_salt("activite").auto_shrink(false).show(&mut body, |ui| {
                 for (e, age) in list {
                     let (offset, opacity) = crate::motion::arrival(age);
-                    crate::motion::shifted(ui, offset, opacity, |ui| event_row(ui, e, age));
+                    crate::motion::shifted(ui, offset, opacity, |ui| {
+                        if event_row(ui, e, age, alerts.on) {
+                            ask = Some(AlertAsk::Replay(e.clone()));
+                        }
+                    });
                 }
             });
         }
@@ -1437,7 +1491,6 @@ impl Chat {
         } else {
             format!("{shown} sur {total} événements")
         };
-        bar.label(RichText::new(count).small().color(ICON()));
         let mut clear = false;
         bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let r = ui.add_enabled_ui(total > 0, |ui| icon_button(ui, icon::TRASH, ICON(), "Effacer l'historique"));
@@ -1452,7 +1505,35 @@ impl Chat {
             egui::Popup::menu(&f)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show(|ui| self.events_filters(ui));
+            if alerts.on {
+                let (g, c, tip) = if alerts.muted {
+                    (icon::SPEAKER_SLASH, WARNING(), "Remettre le son des alertes")
+                } else {
+                    (icon::SPEAKER_HIGH, ICON(), "Couper le son des alertes")
+                };
+                if icon_button(ui, g, c, tip).clicked() {
+                    ask = Some(AlertAsk::Mute);
+                }
+                if icon_button(ui, icon::SKIP_FORWARD, ICON(), "Passer l'alerte en cours").clicked() {
+                    ask = Some(AlertAsk::Skip);
+                }
+                let (g, c, tip) = if alerts.paused {
+                    (icon::PLAY, WARNING(), "Reprendre les alertes")
+                } else {
+                    (icon::PAUSE, ICON(), "Mettre les alertes en pause")
+                };
+                if icon_button(ui, g, c, tip).clicked() {
+                    ask = Some(AlertAsk::Pause);
+                }
+            }
+            // Le compte prend la place qui reste.
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(egui::Label::new(RichText::new(count).small().color(ICON())).truncate());
+            });
         });
+        if ask.is_some() {
+            self.alert_ask = ask;
+        }
         if clear {
             self.events.clear();
             self.events_at.clear();
@@ -1883,8 +1964,9 @@ pub(crate) fn event_label(e: &Event) -> (String, Option<String>) {
 
 /// Une ligne de l'activité : icône de la famille, pseudo et heure, puis le
 /// libellé et son détail en discret, le message éventuel ; liseré fin
-/// dessous. Un nouvel événement s'éclaire à peine, puis s'éteint.
-pub(crate) fn event_row(ui: &mut egui::Ui, e: &Event, age: Option<f32>) {
+/// dessous. Un nouvel événement s'éclaire à peine, puis s'éteint. Au survol,
+/// un bouton rejoue son alerte (`replay`) ; vrai s'il a été cliqué.
+pub(crate) fn event_row(ui: &mut egui::Ui, e: &Event, age: Option<f32>, replay: bool) -> bool {
     let f = e.kind.family();
     let glow = age
         .filter(|a| *a < FRESH_SECS)
@@ -1946,6 +2028,15 @@ pub(crate) fn event_row(ui: &mut egui::Ui, e: &Event, age: Option<f32>) {
     }
     ui.painter().line_segment([egui::pos2(x.min, y), egui::pos2(x.max, y)], Stroke::new(1.0, CHAT_LINE()));
     ui.add_space(1.0);
+    let rect = egui::Rect::from_x_y_ranges(x, top..=y);
+    let mut asked = false;
+    if replay && crate::overlay::values_of(e).is_some() && ui.rect_contains_pointer(rect) {
+        ui.painter().set(under, egui::Shape::rect_filled(rect, 0.0, HOVER_BG().gamma_multiply(0.55)));
+        let at = egui::Rect::from_min_size(egui::pos2(x.max - 36.0, top + 24.0), Vec2::splat(28.0));
+        let mut over = ui.new_child(egui::UiBuilder::new().max_rect(at).layer_id(ui.layer_id()));
+        asked = icon_button(&mut over, icon::ARROW_CLOCKWISE, CHAT_TEXT(), "Rejouer l'alerte").clicked();
+    }
+    asked
 }
 
 #[cfg(test)]

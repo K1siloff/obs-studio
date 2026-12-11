@@ -236,8 +236,24 @@ pub fn parse(text: &str) -> Option<LayoutFile> {
     (f.version == 1 && tree_ok(&f.dock)).then_some(f)
 }
 
+/// Une disposition gardée sous un nom (`dispositions.json`).
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Named {
+    pub name: String,
+    /// Le `LayoutFile`, relu avec [`parse`] au moment de l'appliquer.
+    pub layout: serde_json::Value,
+}
+
+fn named_path() -> Option<PathBuf> {
+    Some(layout_path()?.with_file_name("dispositions.json"))
+}
+
 /// État de la disposition dans l'application.
 pub struct Layout {
+    /// Dispositions de la personne, par nom.
+    pub named: Vec<Named>,
+    /// Nom tapé pour enregistrer la disposition.
+    pub new_name: String,
     pub dock: Option<DockState<Dock>>,
     pub detached: Vec<Detached>,
     pub locked: bool,
@@ -254,7 +270,14 @@ impl Layout {
             Some(f) => (f.dock, f.detached, f.locked, Some((f.mixer_vertical, f.nav_open)), f.browser_known),
             None => (preset.build(), Vec::new(), false, None, Vec::new()),
         };
+        let named = (!ephemeral)
+            .then(|| std::fs::read_to_string(named_path()?).ok())
+            .flatten()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
         let l = Self {
+            named,
+            new_name: String::new(),
             dock: Some(dock),
             detached,
             locked,
@@ -269,6 +292,66 @@ impl Layout {
     pub fn apply(&mut self, preset: Preset) {
         self.dock = Some(preset.build());
         self.detached.clear();
+    }
+
+    /// La disposition telle qu'elle est maintenant.
+    pub fn file(&self, mixer_vertical: bool, nav_open: bool) -> Option<LayoutFile> {
+        Some(LayoutFile {
+            version: 1,
+            dock: self.dock.clone()?,
+            detached: self.detached.clone(),
+            locked: self.locked,
+            mixer_vertical,
+            nav_open,
+            browser_known: self.browser_known.clone(),
+        })
+    }
+
+    /// Garde la disposition actuelle sous ce nom (le remplace s'il existe).
+    pub fn save_named(&mut self, name: &str, mixer_vertical: bool, nav_open: bool) -> bool {
+        let name = name.trim();
+        let Some(layout) = self.file(mixer_vertical, nav_open).and_then(|f| serde_json::to_value(f).ok()) else {
+            return false;
+        };
+        if name.is_empty() {
+            return false;
+        }
+        match self.named.iter_mut().find(|n| n.name == name) {
+            Some(n) => n.layout = layout,
+            None => self.named.push(Named { name: name.to_owned(), layout }),
+        }
+        self.write_named();
+        true
+    }
+
+    pub fn remove_named(&mut self, i: usize) {
+        if i < self.named.len() {
+            self.named.remove(i);
+            self.write_named();
+        }
+    }
+
+    fn write_named(&self) {
+        if self.ephemeral {
+            return;
+        }
+        let (Some(p), Ok(text)) = (named_path(), serde_json::to_string_pretty(&self.named)) else { return };
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        if let Err(e) = std::fs::write(p, text) {
+            log::warn!("dispositions.json non écrit : {e}");
+        }
+    }
+
+    /// Reprend une disposition gardée ; son mixeur vertical, ou `None` si
+    /// elle ne se relit plus.
+    pub fn apply_named(&mut self, i: usize) -> Option<bool> {
+        let f = parse(&self.named.get(i)?.layout.to_string())?;
+        self.dock = Some(f.dock);
+        self.detached = f.detached;
+        self.locked = f.locked;
+        Some(f.mixer_vertical)
     }
 
     /// Le bloc est-il affiché (dans la disposition ou détaché) ?
@@ -333,16 +416,7 @@ impl Layout {
             return;
         }
         self.last_check = std::time::Instant::now();
-        let Some(dock) = self.dock.clone() else { return };
-        let f = LayoutFile {
-            version: 1,
-            dock,
-            detached: self.detached.clone(),
-            locked: self.locked,
-            mixer_vertical,
-            nav_open,
-            browser_known: self.browser_known.clone(),
-        };
+        let Some(f) = self.file(mixer_vertical, nav_open) else { return };
         let Ok(text) = serde_json::to_string_pretty(&f) else { return };
         if text == self.saved {
             return;
@@ -771,6 +845,53 @@ impl App {
                 ui.close();
             }
         }
+        ui.separator();
+        ui.label(egui::RichText::new("Mes dispositions").small().color(ICON()));
+        let (mut apply, mut remove) = (None, None);
+        for (i, n) in self.layout.named.iter().enumerate() {
+            ui.horizontal(|ui| {
+                let b = egui::Button::new(format!("{}  {}", icon::LAYOUT, n.name)).frame(false);
+                if egui::translate::untranslated(|| ui.add(b)).clicked() {
+                    apply = Some(i);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let tip = format!("Supprimer la disposition {}", n.name);
+                    if crate::widgets::icon_button(ui, icon::TRASH, ICON(), &tip).clicked() {
+                        remove = Some(i);
+                    }
+                });
+            });
+        }
+        if let Some(i) = apply {
+            match self.layout.apply_named(i) {
+                Some(v) => {
+                    self.mixer_vertical = v;
+                    self.page = crate::Page::Editor;
+                    ui.close();
+                }
+                None => self.notify("Cette disposition ne se relit plus."),
+            }
+        }
+        if let Some(i) = remove {
+            self.layout.remove_named(i);
+        }
+        ui.horizontal(|ui| {
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.layout.new_name)
+                    .hint_text("Nom de la disposition")
+                    .desired_width(200.0),
+            );
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Nom de la disposition"));
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let ok = !self.layout.new_name.trim().is_empty();
+            let b = ui.add_enabled(ok, egui::Button::new(format!("{}  Enregistrer", icon::FLOPPY_DISK)));
+            b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ok, "Enregistrer la disposition"));
+            if (b.clicked() || (enter && ok))
+                && self.layout.save_named(&self.layout.new_name.clone(), self.mixer_vertical, self.nav_open)
+            {
+                self.layout.new_name.clear();
+            }
+        });
         ui.separator();
         ui.label(egui::RichText::new("Blocs").small().color(ICON()));
         for d in Dock::ALL {

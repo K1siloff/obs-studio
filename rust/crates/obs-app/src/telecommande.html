@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d0f14">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Télécommande OBS</title>
+<style>
+:root { --fond: #0d0f14; --carte: #171a22; --bord: #2a2f3b; --texte: #f2f4f8; --doux: #98a1b3; --accent: #1f6fff; --rouge: #ef4444; --vert: #22c55e; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+body { margin: 0; background: var(--fond); color: var(--texte); font: 16px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; padding: 0 14px calc(28px + env(safe-area-inset-bottom)); }
+header { position: sticky; top: 0; z-index: 2; background: var(--fond); padding: calc(12px + env(safe-area-inset-top)) 0 10px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--bord); margin: 0 -14px 14px; padding-left: 14px; padding-right: 14px; }
+#point { width: 10px; height: 10px; border-radius: 50%; background: var(--doux); flex: none; }
+#point.live { background: var(--rouge); animation: pouls 1.4s infinite; }
+@keyframes pouls { 50% { opacity: .35; } }
+#etat { font-weight: 700; }
+#plus { margin-left: auto; color: var(--doux); font-size: 14px; font-variant-numeric: tabular-nums; }
+h2 { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--doux); margin: 22px 2px 8px; font-weight: 700; }
+button { font: inherit; color: inherit; background: var(--carte); border: 1px solid var(--bord); border-radius: 12px; padding: 14px; font-weight: 600; min-height: 52px; transition: background .15s, border-color .15s, transform .08s; touch-action: manipulation; }
+button:active { transform: scale(.97); border-color: var(--accent); }
+button:disabled { opacity: .4; }
+.grille { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+.scene { overflow-wrap: anywhere; }
+.actif { background: var(--accent); border-color: var(--accent); }
+.rouge { background: var(--rouge); border-color: var(--rouge); }
+.ligne { display: flex; align-items: center; gap: 12px; background: var(--carte); border: 1px solid var(--bord); border-radius: 12px; padding: 8px 12px; margin-bottom: 8px; }
+.ligne .nom { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.ligne button { min-height: 44px; min-width: 44px; padding: 0; display: grid; place-items: center; border-radius: 10px; }
+.ligne.coupe .nom { color: var(--doux); }
+.son { flex-wrap: wrap; }
+.son input { flex-basis: 100%; margin: 2px 0 6px; accent-color: var(--accent); height: 30px; }
+.db { color: var(--doux); font-size: 13px; font-variant-numeric: tabular-nums; }
+svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ev { padding: 9px 2px; border-bottom: 1px solid var(--bord); }
+.ev b { font-weight: 700; }
+.ev span { color: var(--doux); }
+#panne { display: none; background: #4a1a1d; border: 1px solid var(--rouge); border-radius: 12px; padding: 14px; margin: 14px 0; }
+</style>
+</head>
+<body>
+<header><div id="point"></div><div id="etat">Connexion…</div><div id="plus"></div></header>
+<div id="panne"></div>
+<main id="page" hidden>
+  <div class="grille">
+    <button id="direct"></button>
+    <button id="rec"></button>
+    <button id="pause">Pause</button>
+    <button id="repere">Poser un repère</button>
+    <button id="relecture">Garder le dernier moment</button>
+    <button id="transition">Passer à l'antenne</button>
+  </div>
+  <h2>Scènes</h2><div class="grille" id="scenes"></div>
+  <h2>Sons</h2><div id="sons"></div>
+  <h2>Sources de la scène</h2><div id="sources"></div>
+  <div id="alertes">
+    <h2>Alertes</h2>
+    <div class="grille"><button id="a-pause"></button><button id="a-passer">Passer l'alerte</button><button id="a-muet"></button></div>
+  </div>
+  <h2>Activité</h2><div id="activite"></div>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const cle = location.hash.slice(1);
+const ICONES = {
+  son: '<path d="M4 9v6h4l5 4V5L8 9H4zM16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>',
+  muet: '<path d="M4 9v6h4l5 4V5L8 9H4zM17 9.5l5 5M22 9.5l-5 5"/>',
+  oeil: '<path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.8"/>',
+  cache: '<path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12zM4 20 20 4"/>'
+};
+const icone = n => '<svg viewBox="0 0 24 24" aria-hidden="true">' + ICONES[n] + '</svg>';
+function faire(a, plus) {
+  fetch('/faire', { method: 'POST', headers: { 'X-Cle': cle }, body: JSON.stringify(Object.assign({ a }, plus)) }).then(lire).catch(() => {});
+}
+function duree(s) {
+  s = Math.floor(s || 0);
+  const n = v => String(v).padStart(2, '0');
+  return Math.floor(s / 3600) + ':' + n(Math.floor(s / 60) % 60) + ':' + n(s % 60);
+}
+// Reconstruit une liste seulement quand elle change de forme.
+const formes = {};
+function liste(id, items, forme, creer, maj) {
+  const f = JSON.stringify(items.map(forme)), d = $(id);
+  if (formes[id] !== f) { formes[id] = f; d.textContent = ''; items.forEach(i => d.appendChild(creer(i))); }
+  items.forEach((i, n) => maj(d.children[n], i));
+}
+function el(t, c, texte) { const e = document.createElement(t); if (c) e.className = c; if (texte !== undefined) e.textContent = texte; return e; }
+let E = null, tient = null;
+function dessiner(e) {
+  E = e;
+  $('page').hidden = false; $('panne').style.display = 'none';
+  const on = e.stream.on, rec = e.record.on;
+  $('point').className = on ? 'live' : '';
+  $('etat').textContent = on ? 'En direct ' + duree(e.stream.s) : (rec ? 'Enregistrement ' + duree(e.record.s) : 'Hors ligne');
+  const plus = [];
+  if (e.viewers !== null && e.viewers !== undefined) plus.push(e.viewers + (e.viewers > 1 ? ' spectateurs' : ' spectateur'));
+  if (on && e.stream.total) plus.push((100 * e.stream.lost / e.stream.total).toFixed(1).replace('.', ',') + ' % perdues');
+  $('plus').textContent = plus.join(' · ');
+  $('direct').textContent = on ? 'Arrêter le direct' : 'Passer en direct'; $('direct').className = on ? 'rouge' : '';
+  $('rec').textContent = rec ? "Arrêter l'enregistrement" : 'Enregistrer'; $('rec').className = rec ? 'rouge' : '';
+  $('pause').hidden = !rec; $('pause').textContent = e.record.pause ? 'Reprendre' : 'Pause'; $('pause').className = e.record.pause ? 'actif' : '';
+  $('repere').hidden = !rec; $('relecture').hidden = !e.replay; $('transition').hidden = !e.studio;
+  liste('scenes', e.scenes, s => s, s => { const b = el('button', 'scene', s); b.onclick = () => faire('scene', { v: s }); return b; },
+    (b, s) => b.className = 'scene' + (s === e.scene ? ' actif' : ''));
+  liste('sons', e.audio, a => a.name, a => {
+    const d = el('div', 'ligne son'), n = el('div', 'nom', a.name), db = el('div', 'db'), b = el('button'), r = el('input');
+    b.onclick = () => faire('mute', { v: a.name });
+    r.type = 'range'; r.min = -60; r.max = 0; r.step = 0.5; r.setAttribute('aria-label', 'Volume ' + a.name);
+    r.oninput = () => { tient = a.name; db.textContent = texteDb(+r.value); envoyer(a.name, +r.value); };
+    r.onchange = () => setTimeout(() => tient = null, 800);
+    d.append(n, db, b, r); return d;
+  }, (d, a) => {
+    const [, db, b, r] = d.children;
+    d.classList.toggle('coupe', !!a.muted);
+    if (b.dataset.m !== String(a.muted)) { b.dataset.m = String(a.muted); b.innerHTML = icone(a.muted ? 'muet' : 'son'); b.className = a.muted ? 'rouge' : ''; b.setAttribute('aria-label', (a.muted ? 'Remettre ' : 'Couper ') + a.name); }
+    if (tient !== a.name) { const v = Math.max(-60, a.db === null ? -60 : a.db); r.value = v; db.textContent = texteDb(v); }
+  });
+  liste('sources', e.sources, s => [s.id, s.name], s => {
+    const d = el('div', 'ligne'), b = el('button');
+    b.onclick = () => faire('source', { id: s.id, on: !E.sources.find(x => x.id === s.id).on });
+    d.append(el('div', 'nom', s.name), b); return d;
+  }, (d, s) => {
+    const b = d.children[1]; d.classList.toggle('coupe', !s.on);
+    if (b.dataset.o !== String(s.on)) { b.dataset.o = String(s.on); b.innerHTML = icone(s.on ? 'oeil' : 'cache'); b.setAttribute('aria-label', (s.on ? 'Cacher ' : 'Montrer ') + s.name); }
+  });
+  $('alertes').hidden = !e.alerts.on;
+  $('a-pause').textContent = e.alerts.pause ? 'Reprendre' : 'Pause'; $('a-pause').className = e.alerts.pause ? 'actif' : '';
+  $('a-muet').textContent = e.alerts.muet ? 'Remettre le son' : 'Couper le son'; $('a-muet').className = e.alerts.muet ? 'actif' : '';
+  liste('activite', e.events, v => [v.user, v.text], v => { const d = el('div', 'ev'); d.append(el('b', '', v.user), el('span', '', ' ' + v.text)); return d; }, () => {});
+  if (!e.events.length) $('activite').textContent = "Rien pour l'instant.";
+}
+const texteDb = v => v <= -60 ? '−∞ dB' : v.toFixed(1).replace('.', ',').replace('-', '−') + ' dB';
+// Au plus dix réglages de volume par seconde pendant le glissé.
+let attente = {};
+function envoyer(nom, v) {
+  if (nom in attente) { attente[nom] = v; return; }
+  attente[nom] = null; faire('volume', { v: nom, n: v <= -60 ? -100 : v });
+  setTimeout(() => { const d = attente[nom]; delete attente[nom]; if (d !== null) envoyer(nom, d); }, 100);
+}
+function panne(t) { $('panne').textContent = t; $('panne').style.display = 'block'; $('etat').textContent = 'Déconnecté'; $('point').className = ''; $('plus').textContent = ''; $('page').hidden = true; }
+function lire() {
+  return fetch('/etat', { headers: { 'X-Cle': cle } }).then(r => {
+    if (r.status === 403) { panne('Clé refusée : scannez de nouveau le code dans Outils > Télécommande.'); return; }
+    return r.json().then(e => { if (e.scenes) dessiner(e); });
+  }).catch(() => panne('Le logiciel ne répond pas. Vérifiez que le téléphone est sur le même Wi-Fi.'));
+}
+$('direct').onclick = () => { if (confirm(E.stream.on ? 'Arrêter le direct ?' : 'Passer en direct ?')) faire('stream'); };
+$('rec').onclick = () => { if (!E.record.on || confirm("Arrêter l'enregistrement ?")) faire('record'); };
+$('pause').onclick = () => faire('pause');
+$('repere').onclick = () => faire('marker');
+$('relecture').onclick = () => faire('replay-save');
+$('transition').onclick = () => faire('transition');
+$('a-pause').onclick = () => faire('alert-pause');
+$('a-passer').onclick = () => faire('alert-skip');
+$('a-muet').onclick = () => faire('alert-mute');
+(function boucle() { (document.hidden ? Promise.resolve() : lire()).then(() => setTimeout(boucle, 700)); })();
+</script>
+</body>
+</html>

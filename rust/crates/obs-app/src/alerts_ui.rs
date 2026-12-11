@@ -33,6 +33,11 @@ pub(crate) struct AlertsUi {
     /// Listes (événements, générique) déjà données au serveur.
     published: bool,
     pub last_spin: Option<String>,
+    /// Alertes en pause, son coupé (le temps de la session).
+    pub paused: bool,
+    pub muted: bool,
+    /// Voix de Windows, lues à la première ouverture du réglage.
+    voices: Option<Vec<obs_platform::tts::Voice>>,
     /// Onglet « Thèmes ».
     pub theme: crate::overlay_themes::ThemeForm,
 }
@@ -40,7 +45,7 @@ pub(crate) struct AlertsUi {
 impl AlertsUi {
     /// L'onglet « Thèmes » (les habillages) est affiché.
     pub fn on_themes(&self) -> bool {
-        self.tab >= PAGES.len()
+        self.tab == PAGES.len()
     }
 
     /// Ouvre la fenêtre sur les habillages, ou sur les alertes et widgets.
@@ -72,6 +77,9 @@ impl AlertsUi {
             was_live: false,
             published: false,
             last_spin: None,
+            paused: false,
+            muted: false,
+            voices: None,
             theme: Default::default(),
         };
         if start {
@@ -189,6 +197,7 @@ struct Asks {
     spin: bool,
     restart_credits: bool,
     theme: Option<usize>,
+    label: Option<(&'static str, &'static str)>,
 }
 
 impl App {
@@ -221,6 +230,11 @@ impl App {
                         s.event(&e);
                     }
                     widgets::goal_add(&mut ui.settings.widgets, &e.kind);
+                    if let Some(v) = widgets::boss_event(&mut ui.settings.widgets, &e)
+                        && let Some(s) = &ui.server
+                    {
+                        s.send(&v);
+                    }
                     lists = true;
                 }
                 Fresh::Message { msg, parts } => {
@@ -247,10 +261,34 @@ impl App {
         if lists && let Some(s) = &ui.server {
             s.publish("evenements", widgets::event_list(self.chat.events(), 20));
             s.publish("credits", widgets::credits(self.chat.events(), ui.session_start));
+            s.publish("alertes", json!({"pause": ui.paused, "muet": ui.muted}));
             ui.published = true;
         }
         ui.commit();
+        self.chat.alerts = crate::chat::AlertsState { on: ui.server.is_some(), paused: ui.paused, muted: ui.muted };
         self.bot_tick(replies, info, now);
+    }
+
+    /// Ce que l'Activité demande à la boîte d'alertes.
+    pub(crate) fn alerts_asked(&mut self) {
+        use crate::chat::AlertAsk;
+        let Some(ask) = self.chat.alert_ask.take() else { return };
+        let ui = &mut self.alerts_ui;
+        let Some(s) = &ui.server else { return };
+        match ask {
+            AlertAsk::Replay(e) => {
+                if s.listeners() == 0 {
+                    self.notify("Aucune boîte d'alertes n'est ouverte : ajoutez-la à une scène.");
+                } else if !s.event(&e) {
+                    self.notify("Cette alerte est coupée dans Alertes et widgets.");
+                }
+                return;
+            }
+            AlertAsk::Skip => return s.alerts_command("passer"),
+            AlertAsk::Pause => ui.paused = !ui.paused,
+            AlertAsk::Mute => ui.muted = !ui.muted,
+        }
+        s.publish("alertes", json!({"pause": ui.paused, "muet": ui.muted}));
     }
 
     /// Source Navigateur d'une page des overlays dans la scène affichée.
@@ -288,12 +326,17 @@ impl App {
         let live = self.streaming_active();
         let last_spin = self.alerts_ui.last_spin.clone();
         let mut asks = Asks::default();
+        let label_values = self.labels.shown.clone();
+        let label_dir = self.labels.dir.clone();
         let mut theme = std::mem::take(&mut self.alerts_ui.theme);
+        let mut voices = std::mem::take(&mut self.alerts_ui.voices);
+        let (paused, muted) = (self.alerts_ui.paused, self.alerts_ui.muted);
+        let mut ask_alert = None;
         crate::fenetre::Window::new("Alertes et widgets")
             .open(&mut open)
             .collapsible(false)
-            .default_width(660.0)
-            .default_height(660.0)
+            .default_width(860.0)
+            .default_height(680.0)
             .show(ctx, |ui| {
                 match (&base, &error) {
                     (Some(_), _) => {
@@ -329,69 +372,74 @@ impl App {
                         }
                     }
                 });
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    for (i, p) in PAGES.iter().enumerate() {
-                        let r = ui.selectable_label(tab == i, p.title);
-                        r.widget_info(|| {
-                            egui::WidgetInfo::selected(egui::Role::Tab, true, tab == i, format!("Onglet {}", p.title))
-                        });
-                        if r.clicked() {
-                            tab = i;
-                        }
-                    }
-                    let i = PAGES.len();
-                    let r = ui.selectable_label(tab == i, "Thèmes");
-                    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, tab == i, "Onglet Thèmes"));
-                    if r.clicked() {
-                        tab = i;
-                    }
-                });
                 ui.separator();
-                if tab >= PAGES.len() {
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        asks.theme = crate::overlay_themes::themes_tab(ui, &mut theme, base.is_some(), editable);
-                    });
-                    return;
-                }
-                let page = &PAGES[tab];
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    ui.label(RichText::new(page.help).small().color(ICON()));
-                    ui.add_space(6.0);
-                    if let Some(b) = &base {
-                        let url = format!("{b}{}", page.path);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(icon::GLOBE).color(ICON()));
-                            ui.label(RichText::new(&url).color(TITLE()));
-                            let name = format!("Copier l'adresse {}", page.title);
-                            if button(ui, format!("{}  Copier", icon::COPY), &name) {
-                                asks.copy = Some(url.clone());
+                let themes = (PAGES.len(), icon::PALETTE, "Thèmes");
+                let labels = (PAGES.len() + 1, icon::TEXT_AA, "Étiquettes");
+                let pages = PAGES.iter().enumerate().map(|(i, p)| (i, p.glyph, p.title));
+                pages_list(ui, pages.chain([themes, labels]), &mut tab);
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().inner_margin(egui::Margin { left: 14, ..Default::default() }))
+                    .show(ui, |ui| {
+                        if tab > PAGES.len() {
+                            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                                let dir = label_dir.as_deref();
+                                asks.label =
+                                    crate::etiquettes::labels_tab(ui, &mut s.labels, &label_values, dir, editable);
+                            });
+                            return;
+                        }
+                        if tab >= PAGES.len() {
+                            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                                asks.theme =
+                                    crate::overlay_themes::themes_tab(ui, &mut theme, base.is_some(), editable);
+                            });
+                            return;
+                        }
+                        let page = &PAGES[tab];
+                        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                            ui.label(RichText::new(page.help).small().color(ICON()));
+                            ui.add_space(6.0);
+                            if let Some(b) = &base {
+                                let url = format!("{b}{}", page.path);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(icon::GLOBE).color(ICON()));
+                                    ui.label(RichText::new(&url).color(TITLE()));
+                                    let name = format!("Copier l'adresse {}", page.title);
+                                    if button(ui, format!("{}  Copier", icon::COPY), &name) {
+                                        asks.copy = Some(url.clone());
+                                    }
+                                });
                             }
+                            let b = ui.add_enabled(
+                                editable && base.is_some(),
+                                egui::Button::new(format!("{}  Ajouter « {} » à « {scene} »", icon::PLUS, page.source)),
+                            );
+                            b.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::Role::Button,
+                                    b.enabled(),
+                                    format!("Ajouter à la scène : {}", page.title),
+                                )
+                            });
+                            if b.clicked() {
+                                asks.add = Some(tab);
+                            }
+                            ui.add_space(10.0);
+                            if page.path == "alertes" {
+                                alerts_controls(ui, base.is_some(), paused, muted, &mut ask_alert);
+                                voice_options(ui, &mut s, &mut voices);
+                                ui.add_space(10.0);
+                            }
+                            page_options(ui, page.path, &mut s, &mut asks, live, last_spin.as_deref(), base.is_some());
                         });
-                    }
-                    let b = ui.add_enabled(
-                        editable && base.is_some(),
-                        egui::Button::new(format!("{}  Ajouter « {} » à « {scene} »", icon::PLUS, page.source)),
-                    );
-                    b.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::Role::Button,
-                            b.enabled(),
-                            format!("Ajouter à la scène : {}", page.title),
-                        )
                     });
-                    if b.clicked() {
-                        asks.add = Some(tab);
-                    }
-                    ui.add_space(10.0);
-                    page_options(ui, page.path, &mut s, &mut asks, live, last_spin.as_deref(), base.is_some());
-                });
             });
         if let Some(u) = asks.copy {
             ctx.copy_text(u);
         }
         let ui = &mut self.alerts_ui;
         ui.theme = theme;
+        ui.voices = voices;
         ui.tab = tab;
         ui.settings = s;
         if asks.restart_credits {
@@ -405,6 +453,10 @@ impl App {
             ui.spin();
         }
         ui.commit();
+        if ask_alert.is_some() {
+            self.chat.alert_ask = ask_alert;
+        }
+        let ui = &mut self.alerts_ui;
         if let Some(k) = asks.test
             && let Some(v) = &ui.server
             && !v.alert(k, &overlay::sample(k), "Message d'essai")
@@ -413,6 +465,9 @@ impl App {
         }
         if let Some(p) = asks.add {
             self.add_overlay_source(p);
+        }
+        if let Some((key, title)) = asks.label {
+            self.add_label_source(key, title);
         }
         if let Some(t) = asks.theme {
             let n = self.apply_theme(t).len();
@@ -561,6 +616,72 @@ fn page_options(
                 }
             });
         }
+        "boss" => {
+            grid(ui, "w-boss", |ui| {
+                ui.label("Nom du boss");
+                text(ui, &mut w.boss_name, 240.0, "Nom du boss");
+                ui.end_row();
+                ui.label("Points de vie");
+                ui.horizontal(|ui| {
+                    number(ui, &mut w.boss_hp, 0..=10_000_000, "", "Vie du boss");
+                    ui.label("sur");
+                    number(ui, &mut w.boss_max, 1..=10_000_000, "", "Vie maximale du boss");
+                    if button(ui, "Vie pleine".into(), "Remettre le boss à pleine vie") {
+                        w.boss_hp = w.boss_max;
+                    }
+                });
+                ui.end_row();
+                let names = ["Un abonnement", "Un follow", "Une unité donnée (1 €)", "Un bit", "Une pièce TikTok"];
+                for (d, name) in w.boss_damage.iter_mut().zip(names) {
+                    ui.label(name);
+                    number(ui, d, 0..=1_000_000, "", &format!("Dégâts : {name}"));
+                    ui.end_row();
+                }
+            });
+            ui.checkbox(&mut w.boss_takeover, "Celui qui abat le boss prend sa place");
+        }
+        "bandeau" => {
+            ui.label("Phrases (une par ligne)");
+            let mut lines = w.ticker.join("\n");
+            let r = ui.add(egui::TextEdit::multiline(&mut lines).desired_rows(5).desired_width(420.0));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, "Phrases du bandeau"));
+            if r.changed() {
+                w.ticker = lines.split('\n').map(str::to_owned).collect();
+            }
+            grid(ui, "w-ticker", |ui| {
+                ui.label("Vitesse");
+                number(ui, &mut w.ticker_speed, 10..=1000, " px/s", "Vitesse du bandeau");
+                ui.end_row();
+            });
+            ui.checkbox(&mut w.ticker_events, "Ajouter les derniers événements");
+        }
+        "sponsors" => {
+            grid(ui, "w-sponsors", |ui| {
+                ui.label("Durée de chaque image");
+                number(ui, &mut w.sponsor_seconds, 1..=600, " s", "Durée de chaque sponsor");
+                ui.end_row();
+            });
+            let mut remove = None;
+            for (i, f) in w.sponsors.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    egui::translate::untranslated(|| ui.label(file_label(f)));
+                    if crate::widgets::icon_button(ui, icon::TRASH, ICON(), "Retirer ce sponsor").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = remove {
+                w.sponsors.remove(i);
+            }
+            if ui.button(format!("{}  Ajouter des images…", icon::PLUS)).clicked()
+                && let Some(l) = rfd::FileDialog::new()
+                    .set_title("Images des sponsors")
+                    .add_filter("Images", &["png", "gif", "jpg", "jpeg", "webp"])
+                    .pick_files()
+            {
+                w.sponsors.extend(l.iter().map(|f| f.to_string_lossy().into_owned()));
+            }
+        }
         "emotes" => grid(ui, "w-emotes", |ui| {
             ui.label("Taille");
             number(ui, &mut w.emote_size, 16..=512, " px", "Taille des emotes");
@@ -576,6 +697,110 @@ fn page_options(
     }
 }
 
+/// Liste des pages, à gauche de la fenêtre.
+fn pages_list<'a>(ui: &mut egui::Ui, pages: impl Iterator<Item = (usize, &'a str, &'a str)>, tab: &mut usize) {
+    egui::Panel::left("alertes-pages").resizable(false).exact_size(190.0).show(ui, |ui| {
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (i, glyph, title) in pages {
+                let r = crate::widgets::row(ui, *tab == i, 4.0, glyph, &crate::langue::tr(title), &[], false);
+                r.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::Tab, true, *tab == i, format!("Onglet {title}"))
+                });
+                if r.clicked() {
+                    *tab = i;
+                }
+            }
+        });
+    });
+}
+
+/// Pause, alerte passée, son : sur les boîtes d'alertes ouvertes.
+fn alerts_controls(
+    ui: &mut egui::Ui,
+    running: bool,
+    paused: bool,
+    muted: bool,
+    ask: &mut Option<crate::chat::AlertAsk>,
+) {
+    use crate::chat::AlertAsk;
+    let tr = crate::langue::tr;
+    ui.add_enabled_ui(running, |ui| {
+        ui.horizontal(|ui| {
+            let (g, t) = if paused {
+                (icon::PLAY, "Reprendre les alertes")
+            } else {
+                (icon::PAUSE, "Mettre les alertes en pause")
+            };
+            if ui.button(format!("{g}  {}", tr(t))).clicked() {
+                *ask = Some(AlertAsk::Pause);
+            }
+            if ui.button(format!("{}  Passer l'alerte en cours", icon::SKIP_FORWARD)).clicked() {
+                *ask = Some(AlertAsk::Skip);
+            }
+            let (g, t) = if muted {
+                (icon::SPEAKER_HIGH, "Remettre le son des alertes")
+            } else {
+                (icon::SPEAKER_SLASH, "Couper le son des alertes")
+            };
+            if ui.button(format!("{g}  {}", tr(t))).clicked() {
+                *ask = Some(AlertAsk::Mute);
+            }
+        });
+    });
+    ui.add_space(8.0);
+}
+
+/// La voix qui lit les alertes.
+fn voice_options(ui: &mut egui::Ui, s: &mut Settings, voices: &mut Option<Vec<obs_platform::tts::Voice>>) {
+    let r = ui.checkbox(&mut s.voice.enabled, "Lire les alertes à voix haute");
+    if r.changed() && s.voice.enabled && !KINDS.iter().any(|(k, _)| s.kind(k).is_some_and(|a| a.spoken)) {
+        // Réglages d'avant la voix : les dons et les bits, comme d'habitude.
+        (s.tip.spoken, s.bits.spoken) = (true, true);
+    }
+    if !s.voice.enabled {
+        return;
+    }
+    let list = voices.get_or_insert_with(obs_platform::tts::voices);
+    let v = &mut s.voice;
+    grid(ui, "voix", |ui| {
+        ui.label("Voix");
+        let current = list.iter().find(|x| x.id == v.id).map_or("Celle de Windows", |x| x.name.as_str());
+        egui::ComboBox::from_id_salt("voix-nom").width(300.0).selected_text(current).show_ui(ui, |ui| {
+            ui.selectable_value(&mut v.id, String::new(), "Celle de Windows");
+            for x in list.iter() {
+                ui.selectable_value(&mut v.id, x.id.clone(), &x.name);
+            }
+        });
+        ui.end_row();
+        ui.label("Vitesse");
+        ui.add(egui::Slider::new(&mut v.rate, -10..=10));
+        ui.end_row();
+        ui.label("Volume");
+        ui.add(egui::Slider::new(&mut v.volume, 0..=100).suffix(" %"));
+        ui.end_row();
+        ui.label("Lettres lues au plus");
+        number(ui, &mut v.max, 20..=500, "", "Lettres lues au plus");
+        ui.end_row();
+        ui.label("Don minimum");
+        let mut amount = f64::from(v.min_cents) / 100.0;
+        let r = ui.add(egui::DragValue::new(&mut amount).range(0.0..=10_000.0).speed(0.1).fixed_decimals(2));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "Don minimum pour la voix"));
+        if r.changed() {
+            v.min_cents = (amount * 100.0).round() as u32;
+        }
+        ui.end_row();
+        ui.label("");
+        ui.checkbox(&mut v.message_only, "Seulement le message de la personne");
+        ui.end_row();
+    });
+    ui.label(
+        RichText::new("Cochez « Lue à voix haute » dans chaque alerte concernée. Les liens ne sont jamais lus.")
+            .small()
+            .color(ICON()),
+    );
+}
+
 /// Onglet de la boîte d'alertes : une section par sorte.
 fn alerts_tab(ui: &mut egui::Ui, s: &mut Settings, asks: &mut Asks) {
     grid(ui, "alertes-bits", |ui| {
@@ -586,6 +811,7 @@ fn alerts_tab(ui: &mut egui::Ui, s: &mut Settings, asks: &mut Asks) {
         number(ui, &mut s.min_coins, 1..=1_000_000, "", "Pièces minimum");
         ui.end_row();
     });
+    let voice = s.voice.enabled;
     for (key, title) in KINDS {
         ui.add_space(8.0);
         let a = s.kind_mut(key).expect("sorte connue");
@@ -602,6 +828,11 @@ fn alerts_tab(ui: &mut egui::Ui, s: &mut Settings, asks: &mut Asks) {
                         format!("Afficher l'alerte {title}"),
                     )
                 });
+                if voice {
+                    let r = ui.checkbox(&mut a.spoken, "Lue à voix haute");
+                    let name = format!("Lire l'alerte {title}");
+                    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, a.spoken, &name));
+                }
                 grid(ui, &format!("alerte-grille-{key}"), |ui| {
                     ui.label("Message");
                     text(ui, &mut a.message, 420.0, &format!("Message {title}"));

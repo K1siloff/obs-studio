@@ -15,6 +15,7 @@
 use obs_chat::{Event, EventKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -54,6 +55,8 @@ pub struct Alert {
     pub volume: u8,
     /// Durée d'affichage, en secondes.
     pub duration: f32,
+    /// La voix lit cette alerte.
+    pub spoken: bool,
 }
 
 impl Default for Alert {
@@ -65,6 +68,7 @@ impl Default for Alert {
             sound: String::new(),
             volume: 80,
             duration: 6.0,
+            spoken: false,
         }
     }
 }
@@ -91,7 +95,35 @@ pub struct Settings {
     /// Couleur du texte et des mots mis en valeur (`#rrggbb`).
     pub text_color: String,
     pub accent: String,
+    pub voice: Voice,
+    /// Étiquettes écrites dans des fichiers texte.
+    pub labels: bool,
     pub widgets: crate::overlay_widgets::Widgets,
+}
+
+/// La voix qui lit les alertes (synthèse vocale de Windows).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Voice {
+    pub enabled: bool,
+    /// Identifiant de la voix, vide pour celle de Windows.
+    pub id: String,
+    /// De -10 (lente) à 10 (rapide).
+    pub rate: i32,
+    /// Volume, de 0 à 100.
+    pub volume: u8,
+    /// Seulement le message de la personne, sans la phrase de l'alerte.
+    pub message_only: bool,
+    /// Lettres lues au plus.
+    pub max: u32,
+    /// Don en dessous duquel la voix se tait, en centimes.
+    pub min_cents: u32,
+}
+
+impl Default for Voice {
+    fn default() -> Self {
+        Self { enabled: false, id: String::new(), rate: 0, volume: 80, message_only: false, max: 200, min_cents: 0 }
+    }
 }
 
 impl Default for Settings {
@@ -103,15 +135,17 @@ impl Default for Settings {
             resub: a("{nom} se réabonne : {mois} mois !"),
             gift: a("{nom} offre {nombre} abonnement(s) !"),
             raid: a("{nom} arrive en raid avec {spectateurs} spectateurs !"),
-            bits: a("{nom} envoie {montant} bits !"),
+            bits: Alert { spoken: true, ..a("{nom} envoie {montant} bits !") },
             follow: a("{nom} suit la chaîne !"),
-            tip: a("{nom} donne {montant} !"),
+            tip: Alert { spoken: true, ..a("{nom} donne {montant} !") },
             present: a("{nom} offre {nombre} × {cadeau} !"),
             min_bits: 1,
             min_coins: 10,
             font_size: 42,
             text_color: "#ffffff".into(),
             accent: "#a970ff".into(),
+            voice: Voice::default(),
+            labels: false,
             widgets: Default::default(),
         }
     }
@@ -208,6 +242,44 @@ pub fn render(template: &str, values: &[(&str, String)]) -> String {
     out
 }
 
+/// Message d'une alerte en texte simple, valeurs remplacées.
+fn plain(template: &str, values: &[(&str, String)]) -> String {
+    values.iter().fold(template.to_owned(), |t, (k, v)| t.replace(&format!("{{{k}}}"), v))
+}
+
+/// Ce que la voix lit d'une alerte, ou `None` si elle se tait : les
+/// adresses sont retirées, les répétitions de lettres raccourcies.
+pub fn spoken(s: &Settings, kind: &str, values: &[(&str, String)], message: &str) -> Option<String> {
+    let (v, a) = (&s.voice, s.kind(kind)?);
+    if !v.enabled || !a.enabled || !a.spoken {
+        return None;
+    }
+    if kind == "tip" {
+        let amount = values.iter().find(|(k, _)| *k == "montant").map_or("", |(_, v)| v.as_str());
+        if obs_chat::socket::cents(amount) < u64::from(v.min_cents) {
+            return None;
+        }
+    }
+    let mut text = if v.message_only { String::new() } else { plain(&a.message, values) };
+    for w in message.split_whitespace() {
+        let low = w.to_lowercase();
+        if low.contains("://") || low.starts_with("www.") {
+            continue;
+        }
+        text.push(' ');
+        let (mut last, mut run) = (' ', 0);
+        for c in w.chars() {
+            run = if c == last { run + 1 } else { 1 };
+            last = c;
+            if run <= 3 {
+                text.push(c);
+            }
+        }
+    }
+    let text: String = text.trim().chars().take(v.max.clamp(20, 500) as usize).collect();
+    text.chars().any(char::is_alphanumeric).then_some(text)
+}
+
 /// Sorte d'alerte et valeurs d'un événement du chat (`None` : pas
 /// d'alerte, comme une annonce).
 pub fn values_of(e: &Event) -> Option<(&'static str, Vec<(&'static str, String)>)> {
@@ -273,6 +345,13 @@ pub fn sample(kind: &str) -> Vec<(&'static str, String)> {
     }
 }
 
+/// Message à toutes les pages ouvertes ; une page fermée (ou trop lente)
+/// quitte la liste.
+fn broadcast(subs: &Subscribers, v: &Value) {
+    let line = v.to_string();
+    subs.lock().unwrap_or_else(|e| e.into_inner()).retain(|tx| tx.try_send(line.clone()).is_ok());
+}
+
 /// Pages abonnées au flux.
 type Subscribers = Arc<Mutex<Vec<SyncSender<String>>>>;
 
@@ -284,6 +363,8 @@ pub struct Server {
     /// Données des widgets (`/etat`), par clé.
     state: State,
     reports: Reports,
+    /// Voix des dernières alertes : numéro et fichier WAV.
+    voices: Voices,
     stop: Arc<AtomicBool>,
 }
 
@@ -291,6 +372,11 @@ type State = Arc<RwLock<serde_json::Map<String, Value>>>;
 
 /// Ce que la page « Musique » dit au logiciel (`12/fini`).
 type Reports = Arc<Mutex<Vec<String>>>;
+
+type Voices = Arc<Mutex<VecDeque<(u64, Vec<u8>)>>>;
+
+/// Voix gardées pour les pages.
+const VOICES_KEPT: usize = 12;
 
 impl Server {
     /// Écoute sur `127.0.0.1:port` (0 : un port libre, pour les essais).
@@ -303,7 +389,8 @@ impl Server {
         let state: State = Arc::default();
         let reports = Reports::default();
         let (s2, set2, st2, stop2) = (subs.clone(), settings.clone(), state.clone(), stop.clone());
-        let r2 = reports.clone();
+        let voices = Voices::default();
+        let (r2, v2) = (reports.clone(), voices.clone());
         std::thread::Builder::new()
             .name("overlays".into())
             .spawn(move || {
@@ -313,14 +400,15 @@ impl Server {
                     }
                     let Ok(c) = c else { continue };
                     let (s3, set3, st3, r3) = (s2.clone(), set2.clone(), st2.clone(), r2.clone());
+                    let v3 = v2.clone();
                     let _ = std::thread::Builder::new()
                         .name("overlay".into())
-                        .spawn(move || serve(c, &s3, &set3, &st3, &r3));
+                        .spawn(move || serve(c, &s3, &set3, &st3, &r3, &v3));
                 }
             })
             .map_err(|e| e.to_string())?;
         log::info!("Overlays: http://127.0.0.1:{port}/alertes");
-        Ok(Self { port, subs, settings, state, reports, stop })
+        Ok(Self { port, subs, settings, state, reports, voices, stop })
     }
 
     pub fn url(&self, page: &str) -> String {
@@ -340,9 +428,7 @@ impl Server {
 
     /// Message à toutes les pages ouvertes.
     pub fn send(&self, v: &Value) {
-        let line = v.to_string();
-        // Une page fermée (ou trop lente) quitte la liste.
-        self.subs.lock().unwrap_or_else(|e| e.into_inner()).retain(|tx| tx.try_send(line.clone()).is_ok());
+        broadcast(&self.subs, v);
     }
 
     /// Ce que la page « Musique » a dit depuis l'appel précédent.
@@ -366,8 +452,37 @@ impl Server {
         let s = self.settings.read().unwrap_or_else(|e| e.into_inner()).clone();
         let Some(mut a) = alert_json(&s, kind, values, message) else { return false };
         a["type"] = json!("alerte");
-        self.send(&a);
-        true
+        let Some(text) = spoken(&s, kind, values, message) else {
+            self.send(&a);
+            return true;
+        };
+        // La voix est faite à part ; l'alerte part avec elle.
+        let (subs, voices) = (self.subs.clone(), self.voices.clone());
+        let start = std::thread::Builder::new().name("voix".into()).spawn(move || {
+            match obs_platform::tts::to_wav(&text, &s.voice.id, s.voice.rate) {
+                Ok(wav) => {
+                    let secs = obs_platform::tts::wav_seconds(&wav);
+                    let mut v = voices.lock().unwrap_or_else(|e| e.into_inner());
+                    let id = v.back().map_or(1, |(id, _)| id + 1);
+                    v.push_back((id, wav));
+                    while v.len() > VOICES_KEPT {
+                        v.pop_front();
+                    }
+                    a["voix"] = json!(format!("/voix/{id}"));
+                    a["voix_volume"] = json!(f32::from(s.voice.volume.min(100)) / 100.0);
+                    a["voix_duree"] = json!(secs);
+                }
+                Err(e) => log::warn!("Voix des alertes : {e}"),
+            }
+            broadcast(&subs, &a);
+        });
+        start.is_ok()
+    }
+
+    /// Pause, reprise, alerte passée, file vidée, son coupé ou remis : pour
+    /// les boîtes d'alertes ouvertes.
+    pub fn alerts_command(&self, action: &str) {
+        self.send(&json!({"type": "commande-alertes", "action": action}));
     }
 }
 
@@ -406,7 +521,14 @@ fn mime(path: &str) -> &'static str {
 }
 
 /// Une requête : la page, son flux, ses réglages, ses fichiers.
-fn serve(stream: TcpStream, subs: &Subscribers, settings: &RwLock<Settings>, state: &State, reports: &Reports) {
+fn serve(
+    stream: TcpStream,
+    subs: &Subscribers,
+    settings: &RwLock<Settings>,
+    state: &State,
+    reports: &Reports,
+    voices: &Voices,
+) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut r = BufReader::new(stream);
     let mut line = String::new();
@@ -508,6 +630,23 @@ fn serve(stream: TcpStream, subs: &Subscribers, settings: &RwLock<Settings>, sta
             drop(r);
             respond(&mut s, "204 No Content", "text/plain", b"");
         }
+        p if p.starts_with("/voix/") => {
+            let id: u64 = p["/voix/".len()..].parse().unwrap_or(0);
+            let wav = voices.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(i, _)| *i == id).cloned();
+            match wav {
+                Some((_, b)) => respond(&mut s, "200 OK", "audio/wav", &b),
+                None => respond(&mut s, "404 Not Found", "text/plain", b""),
+            }
+        }
+        p if p.starts_with("/fichier/sponsor/") => {
+            let i = p["/fichier/sponsor/".len()..].split('?').next().unwrap_or_default();
+            let i: usize = i.parse().unwrap_or(usize::MAX);
+            let file = settings.read().unwrap_or_else(|e| e.into_inner()).widgets.sponsors.get(i).cloned();
+            match file.and_then(|f| std::fs::read(&f).ok().map(|b| (f, b))) {
+                Some((f, bytes)) => respond(&mut s, "200 OK", mime(&f), &bytes),
+                None => respond(&mut s, "404 Not Found", "text/plain", b""),
+            }
+        }
         p if p.starts_with("/fichier/") => {
             let mut it = p["/fichier/".len()..].split('/');
             let (kind, what) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
@@ -556,7 +695,7 @@ html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
 <script>
 const box = document.getElementById('box'), img = document.getElementById('img');
 const text = document.getElementById('text'), msg = document.getElementById('msg');
-const queue = []; let busy = false; let style = document.createElement('style');
+const queue = []; let busy = false, pause = false, muet = false, sons = [], fin = null; let style = document.createElement('style');
 document.head.appendChild(style);
 function settings() {
   fetch('/reglages').then(r => r.json()).then(s => {
@@ -565,19 +704,40 @@ function settings() {
       'px; color: ' + s.text_color + '; }';
   }).catch(() => {});
 }
+function jouer(url, volume) {
+  const s = new Audio(url); s.volume = volume; s.muted = muet; sons.push(s); s.play().catch(() => {});
+  return s;
+}
+function fermer() {
+  clearTimeout(fin); fin = null;
+  sons.forEach(s => s.pause()); sons = [];
+  box.classList.remove('on');
+  setTimeout(() => { busy = false; next(); }, 600);
+}
+function commande(a) {
+  if (a === 'pause') pause = true;
+  if (a === 'reprise') { pause = false; next(); }
+  if (a === 'passer' && busy && fin) fermer();
+  if (a === 'vider') { queue.length = 0; if (busy && fin) fermer(); }
+  if (a === 'muet' || a === 'son') { muet = a === 'muet'; sons.forEach(s => s.muted = muet); }
+}
 function next() {
-  if (busy || !queue.length) return;
+  if (busy || pause || !queue.length) return;
   busy = true;
   const a = queue.shift();
   text.innerHTML = a.html;
   msg.innerHTML = a.message || '';
   if (a.image) { img.src = a.image + '?t=' + Date.now(); img.hidden = false; } else { img.hidden = true; }
-  if (a.sound) { const s = new Audio(a.sound); s.volume = a.volume; s.play().catch(() => {}); }
+  let duree = a.duration;
+  if (a.sound) jouer(a.sound, a.volume);
+  if (a.voix) {
+    // La voix commence après le son, et l'alerte l'attend.
+    const attente = a.sound ? 1.5 : 0.4;
+    duree = Math.max(duree, attente + a.voix_duree + 0.8);
+    setTimeout(() => { if (fin) jouer(a.voix, a.voix_volume); }, attente * 1000);
+  }
   requestAnimationFrame(() => box.classList.add('on'));
-  setTimeout(() => {
-    box.classList.remove('on');
-    setTimeout(() => { busy = false; next(); }, 600);
-  }, a.duration * 1000);
+  fin = setTimeout(fermer, duree * 1000);
 }
 function listen() {
   const ws = new WebSocket('ws://' + location.host + '/ws');
@@ -586,10 +746,18 @@ function listen() {
     const a = JSON.parse(e.data);
     if (a.type === 'reglages') settings();
     if (a.type === 'alerte') { queue.push(a); next(); }
+    if (a.type === 'commande-alertes') commande(a.action);
+    if (a.type === 'etat' && a.cle === 'alertes') etat(a.valeur);
   };
   ws.onclose = () => setTimeout(listen, 2000);
 }
+function etat(v) {
+  if (!v) return;
+  commande(v.muet ? 'muet' : 'son');
+  commande(v.pause ? 'pause' : 'reprise');
+}
 settings();
+fetch('/etat').then(r => r.json()).then(v => etat(v.alertes)).catch(() => {});
 listen();
 </script></body></html>"#;
 
@@ -647,6 +815,43 @@ mod tests {
         s.bits.enabled = false;
         s.min_bits = 1;
         assert!(alert_json(&s, kind, &values, "").is_none(), "coupée");
+    }
+
+    #[test]
+    fn voix_des_alertes() {
+        let mut s = Settings::default();
+        let v = [("nom", "Léa".to_owned()), ("montant", "5,00 €".to_owned())];
+        assert!(spoken(&s, "tip", &v, "salut").is_none(), "coupée");
+        s.voice.enabled = true;
+        let text = spoken(&s, "tip", &v, "Salut https://x.y www.z   looooool").unwrap();
+        assert_eq!(text, "Léa donne 5,00 € ! Salut loool");
+        assert!(spoken(&s, "follow", &v, "").is_none());
+        s.voice.min_cents = 501;
+        assert!(spoken(&s, "tip", &v, "salut").is_none(), "don trop petit");
+        s.voice.min_cents = 500;
+        s.voice.message_only = true;
+        assert_eq!(spoken(&s, "tip", &v, "Salut").as_deref(), Some("Salut"));
+        assert!(spoken(&s, "tip", &v, " ... ").is_none(), "rien à lire");
+        if obs_platform::tts::voices().is_empty() {
+            eprintln!("aucune voix : fin du test");
+            return;
+        }
+        // L'alerte part avec l'adresse de sa voix, que le serveur donne.
+        let srv = Server::start(0, s).unwrap();
+        let mut c = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
+        c.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
+        write!(c, "GET /flux HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        while srv.listeners() == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(srv.alert("tip", &v, "Merci pour le direct"));
+        let mut lines = BufReader::new(c).lines();
+        let line = lines.find(|l| l.as_ref().unwrap().contains("alerte")).unwrap().unwrap();
+        assert!(line.contains("\"voix\":\"/voix/1\""), "{line}");
+        let (head, wav) = get(srv.port, "/voix/1");
+        assert!(head.contains("200 OK") && head.contains("audio/wav"));
+        assert!(wav.starts_with(b"RIFF") && wav.len() > 10_000);
+        assert!(get(srv.port, "/voix/9").0.contains("404"));
     }
 
     /// Le serveur : la page, ses réglages, un fichier choisi (et rien

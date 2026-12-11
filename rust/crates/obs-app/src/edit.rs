@@ -838,7 +838,12 @@ impl App {
                 self.lock_preview_toggle(ui);
             });
             ui.menu_button("Afficher", |ui| self.view_menu(ui));
-            ui.menu_button("Docks", |ui| self.layout_menu(ui));
+            {
+                use egui::containers::menu::{MenuButton, MenuConfig};
+                // Le nom d'une disposition se tape dans le menu.
+                let config = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                MenuButton::new("Docks").config(config).ui(ui, |ui| self.layout_menu(ui));
+            }
             ui.menu_button("Profil", |ui| self.manage_menu(ui, crate::manage::Kind::Profile));
             ui.menu_button("Collection de scènes", |ui| self.manage_menu(ui, crate::manage::Kind::Collection));
             ui.menu_button("Outils", |ui| {
@@ -892,6 +897,14 @@ impl App {
                 }
                 if ui.button("Collab Cam").clicked() {
                     self.collab.open = true;
+                    ui.close();
+                }
+                if ui.button("Télécommande").clicked() {
+                    self.remote.open = true;
+                    ui.close();
+                }
+                if ui.button("Affichage en jeu").clicked() {
+                    self.game_overlay.open = true;
                     ui.close();
                 }
                 // Pas d'outil de scripts en mode sans échec.
@@ -962,6 +975,7 @@ impl App {
                     }
                 }
                 crate::scene_hotkeys::Action::SplitFile => self.split_recording(),
+                crate::scene_hotkeys::Action::GameOverlay => self.game_overlay_toggle(),
                 crate::scene_hotkeys::Action::Marker(i) => {
                     let name = i.map(|i| self.markers.name(i));
                     self.add_marker(name.as_deref());

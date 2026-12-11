@@ -110,6 +110,7 @@ pub struct Settings {
     pub bets: bool,
     pub bet_chance: u32,
     pub music: crate::music::Settings,
+    pub games: crate::bot_jeux::Settings,
 }
 
 impl Default for Settings {
@@ -126,6 +127,7 @@ impl Default for Settings {
             bets: false,
             bet_chance: 45,
             music: Default::default(),
+            games: Default::default(),
         }
     }
 }
@@ -177,7 +179,7 @@ fn save<T: Serialize>(name: &str, v: &T) {
 }
 
 /// Nombre au hasard de 0 à `n` exclu.
-fn random(n: u64) -> u64 {
+pub(crate) fn random(n: u64) -> u64 {
     if n == 0 { 0 } else { getrandom::u64().unwrap_or(0) % n }
 }
 
@@ -199,6 +201,10 @@ fn command_name(s: &str) -> String {
     }
 }
 
+/// Onglets de la fenêtre.
+const TABS: [&str; 8] =
+    ["Commandes", "Minuteurs", "Points", "Musique", "Sondage", "Concours", "Citations", "File d'attente"];
+
 pub struct Bot {
     pub open: bool,
     tab: usize,
@@ -218,13 +224,19 @@ pub struct Bot {
     /// Réponses récentes : le bot ne se répond pas à lui-même.
     said: VecDeque<(Instant, String)>,
     search: String,
+    pub games: crate::bot_jeux::Games,
 }
 
 impl Bot {
     pub fn new(persist: bool) -> Self {
         let settings: Settings = if persist { load("bot.json").unwrap_or_default() } else { Settings::default() };
         let viewers = if persist { load("points.json").unwrap_or_default() } else { HashMap::new() };
+        let mut games = crate::bot_jeux::Games::default();
+        if persist {
+            games.quotes = load("citations.json").unwrap_or_default();
+        }
         Self {
+            games,
             open: false,
             tab: 0,
             saved: settings.clone(),
@@ -250,6 +262,9 @@ impl Bot {
             save("bot.json", &self.settings);
             self.saved = self.settings.clone();
         }
+        if std::mem::take(&mut self.games.quotes_dirty) {
+            save("citations.json", &self.games.quotes);
+        }
         if self.viewers_dirty && now.duration_since(self.viewers_at) > Duration::from_secs(10) {
             save("points.json", &self.viewers);
             self.viewers_dirty = false;
@@ -263,14 +278,16 @@ impl Bot {
 
     /// Réponse à un message du chat.
     pub fn message(&mut self, m: &Message, live: Live, now: Instant) -> Vec<Reply> {
-        if !self.settings.enabled {
-            return Vec::new();
-        }
         let text = m.text();
         let text = text.trim();
         // Notre propre réponse, relue dans le chat.
         self.said.retain(|(t, _)| now.duration_since(*t) < Duration::from_secs(60));
         if self.said.iter().any(|(_, s)| s == text) {
+            return Vec::new();
+        }
+        // Votes et inscriptions, même si les commandes sont coupées.
+        self.games.listen(m, text, self.settings.games.raffle_who);
+        if !self.settings.enabled {
             return Vec::new();
         }
         for (_, lines) in &mut self.timers {
@@ -406,6 +423,7 @@ impl Bot {
                 if self.settings.music.enabled {
                     l.push(command_name(&self.settings.music.command));
                 }
+                l.extend(crate::bot_jeux::Games::names(&self.settings.games));
                 say(if l.is_empty() { "Aucune commande.".into() } else { l.join(" ") })
             }
             "!points" if self.settings.points => say(format!("{} : {} {unit}", m.user, self.points_of(m))),
@@ -486,9 +504,15 @@ impl Bot {
                     query: args.join(" "),
                 }]);
             }
-            _ => return None,
+            _ => match self.games.command(&self.settings.games, name, args, m, now) {
+                Some(t) if t.is_empty() => Vec::new(),
+                Some(t) => say(t),
+                None => return None,
+            },
         };
-        if !cooled && !Who::Mods.allows(m) {
+        // La file parle à chacun : pas d'attente entre deux personnes.
+        let personal = matches!(name, "!rejoindre" | "!quitter");
+        if !cooled && !personal && !Who::Mods.allows(m) {
             return Some(Vec::new());
         }
         self.used.insert(name.to_owned(), now);
@@ -535,7 +559,7 @@ impl Bot {
         crate::fenetre::Window::new("Bot de chat")
             .open(&mut open)
             .collapsible(false)
-            .default_size([680.0, 560.0])
+            .default_size([760.0, 600.0])
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center())
             .show(ctx, |ui| {
@@ -559,8 +583,8 @@ impl Bot {
                     });
                 }
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    for (i, t) in ["Commandes", "Minuteurs", "Points", "Musique"].into_iter().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    for (i, t) in TABS.into_iter().enumerate() {
                         let r = ui.selectable_label(self.tab == i, t);
                         r.widget_info(|| {
                             egui::WidgetInfo::selected(egui::Role::Tab, true, self.tab == i, format!("Onglet {t}"))
@@ -575,6 +599,10 @@ impl Bot {
                     0 => self.commands_tab(ui),
                     1 => self.timers_tab(ui),
                     2 => self.points_tab(ui),
+                    4 => self.games.poll_tab(ui, &mut self.settings.games),
+                    5 => self.games.raffle_tab(ui, &mut self.settings.games),
+                    6 => self.games.quotes_tab(ui, &mut self.settings.games),
+                    7 => self.games.queue_tab(ui, &mut self.settings.games),
                     _ => music.tab(ui, &mut self.settings.music, url),
                 });
             });
@@ -752,10 +780,17 @@ impl App {
             say.extend(s.reports().iter().filter_map(|r| self.music.report(r)));
         }
         say.extend(self.bot.tick(live, now).into_iter().map(|t| (None, t)));
+        self.bot.games.tick(now);
+        say.extend(std::mem::take(&mut self.bot.games.say).into_iter().map(|t| (None, t)));
         for (to, text) in say {
             self.bot_say(to, &text, now);
         }
         let state = self.music.state(&self.bot.settings.music);
+        if let Some(s) = &self.alerts_ui.server {
+            for (k, v) in self.bot.games.publish(self.music.sent.is_none()) {
+                s.publish(k, v);
+            }
+        }
         if self.music.sent.as_ref() != Some(&state)
             && let Some(s) = &self.alerts_ui.server
         {

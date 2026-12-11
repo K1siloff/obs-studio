@@ -6,6 +6,7 @@
 //! direct (`/ws`).
 
 use crate::chat::{Piece, default_color, describe, readable};
+use egui_phosphor::regular as icon;
 use obs_chat::{Event, EventKind, Message};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -15,8 +16,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub struct Page {
     /// Chemin servi (`/chat`…).
     pub path: &'static str,
-    /// Nom de l'onglet de la fenêtre.
+    /// Nom de l'onglet de la fenêtre, et son icône.
     pub title: &'static str,
+    pub glyph: &'static str,
     /// Nom donné à la source Navigateur.
     pub source: &'static str,
     /// Taille de la source.
@@ -24,10 +26,11 @@ pub struct Page {
     pub help: &'static str,
 }
 
-pub const PAGES: [Page; 9] = [
+pub const PAGES: [Page; 14] = [
     Page {
         path: "alertes",
         title: "Alertes",
+        glyph: icon::BELL_RINGING,
         source: "Boîte d'alertes",
         size: (800, 600),
         help: "Follows, abonnements, dons, cadeaux, raids et bits des chaînes suivies dans le Chat, \
@@ -36,6 +39,7 @@ pub const PAGES: [Page; 9] = [
     Page {
         path: "chat",
         title: "Chat à l'écran",
+        glyph: icon::CHAT_CIRCLE_TEXT,
         source: "Chat à l'écran",
         size: (420, 640),
         help: "Les messages des chaînes suivies dans le Chat, avec les couleurs des pseudos et les emotes \
@@ -44,6 +48,7 @@ pub const PAGES: [Page; 9] = [
     Page {
         path: "evenements",
         title: "Liste d'événements",
+        glyph: icon::LIST_BULLETS,
         source: "Liste d'événements",
         size: (420, 420),
         help: "Les derniers événements de l'Activité : follows, abonnements, dons, cadeaux, raids et bits.",
@@ -51,6 +56,7 @@ pub const PAGES: [Page; 9] = [
     Page {
         path: "objectif",
         title: "Objectif",
+        glyph: icon::TARGET,
         source: "Objectif",
         size: (640, 140),
         help: "Une barre qui avance avec les abonnements, les follows, les dons, les bits ou les cadeaux reçus.",
@@ -58,6 +64,7 @@ pub const PAGES: [Page; 9] = [
     Page {
         path: "compteur",
         title: "Compteur",
+        glyph: icon::HASH,
         source: "Compteur",
         size: (560, 120),
         help: "Un compteur affiché (morts, victoires…), changé ici ou par une commande du chat tapée par le \
@@ -66,6 +73,7 @@ pub const PAGES: [Page; 9] = [
     Page {
         path: "credits",
         title: "Générique de fin",
+        glyph: icon::FILM_STRIP,
         source: "Générique de fin",
         size: (800, 600),
         help: "Le générique qui défile : follows, abonnés, dons, cadeaux, raids et bits depuis \
@@ -74,6 +82,7 @@ pub const PAGES: [Page; 9] = [
     Page {
         path: "roue",
         title: "Roue",
+        glyph: icon::SPINNER_GAP,
         source: "Roue",
         size: (640, 720),
         help: "Une roue de choix : le tirage est fait au hasard par le logiciel, la roue tourne jusqu'à lui.",
@@ -81,6 +90,7 @@ pub const PAGES: [Page; 9] = [
     Page {
         path: "emotes",
         title: "Mur d'emotes",
+        glyph: icon::SMILEY,
         source: "Mur d'emotes",
         size: (1920, 1080),
         help: "Les emotes envoyées dans le chat montent à l'écran.",
@@ -88,10 +98,53 @@ pub const PAGES: [Page; 9] = [
     Page {
         path: "musique",
         title: "Musique",
+        glyph: icon::MUSIC_NOTES,
         source: "Musique",
         size: (640, 440),
         help: "Les vidéos YouTube demandées par le chat (Outils > Bot de chat > Musique), jouées l'une après l'autre \
                par le lecteur de YouTube.",
+    },
+    Page {
+        path: "boss",
+        title: "Boss",
+        glyph: icon::SWORD,
+        source: "Boss",
+        size: (560, 150),
+        help: "Un boss avec une barre de vie : abonnements, follows, dons, bits et cadeaux lui font des dégâts, \
+               celui qui l'abat prend sa place.",
+    },
+    Page {
+        path: "bandeau",
+        title: "Bandeau",
+        glyph: icon::TEXT_T,
+        source: "Bandeau",
+        size: (1920, 64),
+        help: "Un bandeau de texte qui défile : vos phrases, puis les derniers événements si vous le voulez.",
+    },
+    Page {
+        path: "sponsors",
+        title: "Sponsors",
+        glyph: icon::HANDSHAKE,
+        source: "Sponsors",
+        size: (420, 200),
+        help: "Vos images de sponsors, l'une après l'autre, en fondu.",
+    },
+    Page {
+        path: "sondage",
+        title: "Sondage",
+        glyph: icon::CHART_BAR,
+        source: "Sondage",
+        size: (520, 420),
+        help: "Le sondage en cours (Outils > Bot de chat > Sondage) : tout le chat vote en tapant un numéro, \
+               toutes plateformes confondues. Il disparaît peu après la fin.",
+    },
+    Page {
+        path: "concours",
+        title: "Concours",
+        glyph: icon::GIFT,
+        source: "Concours",
+        size: (640, 220),
+        help: "Le concours en cours (Outils > Bot de chat > Concours) : mot à taper, participants, puis le tirage.",
     },
 ];
 
@@ -161,6 +214,21 @@ pub struct Widgets {
     pub emote_max: u32,
     /// Durée de la montée, en secondes.
     pub emote_duration: f32,
+    pub boss_name: String,
+    pub boss_max: u32,
+    pub boss_hp: u32,
+    /// Dégâts : abonnement, follow, unité de monnaie, bit, pièce TikTok.
+    pub boss_damage: [u32; 5],
+    /// Celui qui abat le boss prend sa place.
+    pub boss_takeover: bool,
+    /// Phrases du bandeau, vitesse (pixels par seconde), derniers événements
+    /// à la suite.
+    pub ticker: Vec<String>,
+    pub ticker_speed: u32,
+    pub ticker_events: bool,
+    /// Images des sponsors, et secondes pour chacune.
+    pub sponsors: Vec<String>,
+    pub sponsor_seconds: u32,
 }
 
 impl Default for Widgets {
@@ -184,6 +252,16 @@ impl Default for Widgets {
             emote_size: 72,
             emote_max: 6,
             emote_duration: 5.0,
+            boss_name: "Boss".into(),
+            boss_max: 5000,
+            boss_hp: 5000,
+            boss_damage: [500, 100, 100, 1, 1],
+            boss_takeover: true,
+            ticker: vec!["Bienvenue sur le direct !".into()],
+            ticker_speed: 90,
+            ticker_events: false,
+            sponsors: Vec::new(),
+            sponsor_seconds: 10,
         }
     }
 }
@@ -210,6 +288,47 @@ pub fn goal_add(w: &mut Widgets, e: &EventKind) {
         gain = u32::try_from(total / 100).unwrap_or(u32::MAX);
     }
     w.goal_current = w.goal_current.saturating_add(gain);
+}
+
+/// Dégâts d'un événement au boss.
+pub fn boss_hit(w: &Widgets, e: &EventKind) -> u32 {
+    let [sub, follow, tip, bit, coin] = w.boss_damage;
+    match e {
+        EventKind::Sub { .. } | EventKind::Resub { .. } | EventKind::Gift { .. } => sub,
+        EventKind::GiftBomb { count, .. } => sub.saturating_mul(*count),
+        EventKind::Follow => follow,
+        EventKind::Tip { amount } => {
+            u32::try_from(obs_chat::socket::cents(amount) * u64::from(tip) / 100).unwrap_or(u32::MAX)
+        }
+        EventKind::Bits { amount } => bit.saturating_mul(*amount),
+        EventKind::Present { coins, .. } => coin.saturating_mul(*coins),
+        _ => 0,
+    }
+}
+
+/// Un événement frappe le boss (ou le soigne, si c'est lui qui donne) ; le
+/// message pour la page, `None` s'il ne se passe rien.
+pub fn boss_event(w: &mut Widgets, e: &Event) -> Option<Value> {
+    let n = boss_hit(w, &e.kind);
+    if n == 0 {
+        return None;
+    }
+    let max = w.boss_max.max(1);
+    let own = w.boss_takeover && e.user.eq_ignore_ascii_case(&w.boss_name);
+    let mut killed = false;
+    if own {
+        w.boss_hp = w.boss_hp.saturating_add(n).min(max);
+    } else {
+        w.boss_hp = w.boss_hp.min(max).saturating_sub(n);
+        if w.boss_hp == 0 {
+            killed = true;
+            w.boss_hp = max;
+            if w.boss_takeover {
+                w.boss_name = e.user.clone();
+            }
+        }
+    }
+    Some(json!({"type": "boss", "user": e.user, "n": n, "heal": own, "killed": killed}))
 }
 
 /// Le message est-il la commande du compteur, tapée par le streamer ou un
@@ -605,6 +724,202 @@ ecouter();
 "#,
 );
 
+const BOSS: (&str, &str, &str) = (
+    r#"
+body { padding: 12px 18px; box-sizing: border-box; }
+#haut { display: flex; justify-content: space-between; align-items: baseline; font-weight: 800; font-size: 28px;
+  margin: 0 4px 8px; white-space: nowrap; }
+#pv { font-size: 20px; opacity: .9; }
+#bar { position: relative; height: 40px; border-radius: 8px; background: rgba(0,0,0,.65); overflow: hidden;
+  border: 2px solid rgba(255,255,255,.25); }
+#perdu, #vie { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; }
+#perdu { background: #fff; opacity: .55; transition: width 1.1s ease-out .25s; }
+#vie { background: var(--accent); transition: width .35s cubic-bezier(.2,.8,.2,1); }
+#coup { height: 34px; font-weight: 700; font-size: 20px; margin: 6px 4px 0; opacity: 0; transition: opacity .3s; }
+#coup.on { opacity: 1; }
+#coup b { color: var(--accent); }
+.choc { animation: choc .4s; }
+@keyframes choc { 20% { transform: translateX(-7px); } 45% { transform: translateX(6px); } 70% { transform: translateX(-3px); } }
+"#,
+    r#"<div id="haut" class="ombre"><span id="nom"></span><span id="pv"></span></div>
+<div id="bar"><div id="perdu"></div><div id="vie"></div></div><div id="coup" class="ombre"></div>"#,
+    r#"
+const $ = id => document.getElementById(id);
+let cache = null;
+onReglages(r => {
+  const w = r.widgets, max = Math.max(1, w.boss_max), p = Math.min(1, w.boss_hp / max) * 100 + '%';
+  $('nom').textContent = w.boss_name;
+  $('pv').textContent = w.boss_hp.toLocaleString('fr-FR') + ' / ' + max.toLocaleString('fr-FR');
+  $('vie').style.width = p; $('perdu').style.width = p;
+});
+onMsg('boss', m => {
+  const c = $('coup'); c.textContent = '';
+  const b = document.createElement('b'); b.textContent = m.user; c.appendChild(b);
+  c.appendChild(document.createTextNode(m.killed ? ' abat le boss !' : (m.heal ? ' se soigne de ' : ' frappe : −') + m.n.toLocaleString('fr-FR')));
+  c.classList.add('on'); clearTimeout(cache); cache = setTimeout(() => c.classList.remove('on'), 4500);
+  if (!m.heal) { $('bar').classList.remove('choc'); void $('bar').offsetWidth; $('bar').classList.add('choc'); }
+});
+ecouter();
+"#,
+);
+
+const TICKER: (&str, &str, &str) = (
+    r#"
+body { background: rgba(0,0,0,.6); border-left: 6px solid var(--accent); box-sizing: border-box; }
+#t { position: absolute; top: 0; height: 100%; display: flex; align-items: center; gap: 28px; white-space: nowrap;
+  font-weight: 700; font-size: 26px; will-change: transform; }
+#t i { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
+#t b { color: var(--accent); font-weight: 800; }
+"#,
+    r#"<div id="t" class="ombre"></div>"#,
+    r#"
+const t = document.getElementById('t');
+let x = null, t0 = null;
+// Le texte est refait quand il est entièrement sorti, jamais en route.
+function build() {
+  t.textContent = '';
+  const add = f => { if (t.children.length) t.appendChild(document.createElement('i')); const s = document.createElement('span'); f(s); t.appendChild(s); };
+  for (const l of R.widgets.ticker) if (l.trim()) add(s => s.textContent = l);
+  if (R.widgets.ticker_events) for (const e of (ETAT.evenements || []).slice(0, 8)) add(s => {
+    const b = document.createElement('b'); b.textContent = e.user; s.appendChild(b); s.appendChild(document.createTextNode(' ' + e.text));
+  });
+}
+function frame(n) {
+  if (R) {
+    if (x === null || x < -t.offsetWidth) { build(); x = innerWidth; }
+    else if (t0 !== null) x -= Math.min(.1, (n - t0) / 1000) * R.widgets.ticker_speed;
+    t.style.transform = 'translateX(' + x + 'px)';
+  }
+  t0 = n; requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+ecouter();
+"#,
+);
+
+const SPONSORS: (&str, &str, &str) = (
+    r#"
+img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0;
+  transition: opacity .8s; }
+img.on { opacity: 1; }
+"#,
+    "",
+    r#"
+let list = '', at = 0, timer = null;
+function show() {
+  clearTimeout(timer);
+  const imgs = document.querySelectorAll('img');
+  if (!imgs.length) return;
+  at %= imgs.length;
+  imgs.forEach((m, i) => m.classList.toggle('on', i === at));
+  at++;
+  timer = setTimeout(show, Math.max(1, R.widgets.sponsor_seconds) * 1000);
+}
+onReglages(r => {
+  const now = JSON.stringify(r.widgets.sponsors);
+  if (now === list) return;
+  list = now; at = 0;
+  document.body.querySelectorAll('img').forEach(m => m.remove());
+  r.widgets.sponsors.forEach((f, i) => {
+    const m = new Image(); m.src = '/fichier/sponsor/' + i + '?' + encodeURIComponent(f); document.body.appendChild(m);
+  });
+  setTimeout(show, 60);
+});
+ecouter();
+"#,
+);
+
+const POLL: (&str, &str, &str) = (
+    r#"
+#s { margin: 12px; padding: 18px 20px; background: rgba(12,14,18,.86); border-radius: 12px;
+  border-top: 5px solid var(--accent); opacity: 0; transform: translateY(16px); transition: opacity .4s, transform .4s; }
+#s.on { opacity: 1; transform: none; }
+#q { font-weight: 800; font-size: 26px; margin-bottom: 12px; overflow-wrap: anywhere; }
+.o { margin: 8px 0; position: relative; height: 40px; border-radius: 8px; background: rgba(255,255,255,.1); overflow: hidden; }
+.o .f { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--accent); opacity: .75;
+  transition: width .5s ease-out; }
+.o .l, .o .p { position: absolute; top: 0; line-height: 40px; font-weight: 700; font-size: 20px; white-space: nowrap; }
+.o .l { left: 12px; right: 90px; overflow: hidden; text-overflow: ellipsis; }
+.o .p { right: 12px; }
+.o.gagne { outline: 3px solid #fff; }
+#n { margin-top: 10px; font-weight: 600; font-size: 17px; opacity: .85; }
+"#,
+    r#"<div id="s"><div id="q" class="ombre"></div><div id="l"></div><div id="n"></div></div>"#,
+    r#"
+const $ = id => document.getElementById(id);
+let cache = null, shown = '';
+onEtat('sondage', v => {
+  clearTimeout(cache);
+  if (!v) { $('s').classList.remove('on'); return; }
+  $('q').textContent = v.question;
+  const key = JSON.stringify(v.options.map(o => o.text));
+  if (key !== shown) {
+    shown = key; $('l').textContent = '';
+    v.options.forEach(() => {
+      const d = document.createElement('div'); d.className = 'o';
+      for (const c of ['f', 'l ombre', 'p ombre']) { const s = document.createElement('div'); s.className = c; d.appendChild(s); }
+      $('l').appendChild(d);
+    });
+  }
+  const best = Math.max(...v.options.map(o => o.votes));
+  v.options.forEach((o, i) => {
+    const d = $('l').children[i], p = v.total ? Math.round(100 * o.votes / v.total) : 0;
+    d.children[0].style.width = p + '%'; d.children[1].textContent = (i + 1) + '. ' + o.text;
+    d.children[2].textContent = p + ' %'; d.classList.toggle('gagne', !v.open && best > 0 && o.votes === best);
+  });
+  $('n').textContent = v.total + (v.total > 1 ? ' votes' : ' vote') + (v.open ? ' · tapez le numéro dans le chat' : ' · terminé');
+  $('s').classList.add('on');
+  if (!v.open) cache = setTimeout(() => $('s').classList.remove('on'), 15000);
+});
+ecouter();
+"#,
+);
+
+const RAFFLE: (&str, &str, &str) = (
+    r#"
+#s { margin: 12px; padding: 18px 22px; background: rgba(12,14,18,.86); border-radius: 12px; text-align: center;
+  border-top: 5px solid var(--accent); opacity: 0; transform: translateY(16px); transition: opacity .4s, transform .4s; }
+#s.on { opacity: 1; transform: none; }
+#t { font-weight: 800; font-size: 26px; }
+#n { font-weight: 800; font-size: 46px; color: var(--accent); margin: 8px 0; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; }
+#n.fin { animation: fin .6s cubic-bezier(.2,1.6,.4,1); }
+@keyframes fin { from { transform: scale(.6); } }
+#p { font-weight: 600; font-size: 18px; opacity: .85; }
+"#,
+    r#"<div id="s"><div id="t" class="ombre"></div><div id="n" class="ombre"></div><div id="p"></div></div>"#,
+    r#"
+const $ = id => document.getElementById(id);
+let cache = null, vu = 0;
+const pers = n => n + (n > 1 ? ' participants' : ' participant');
+onEtat('concours', v => {
+  clearTimeout(cache);
+  if (!v) { $('s').classList.remove('on'); return; }
+  $('p').textContent = pers(v.entries);
+  $('t').textContent = v.prize || 'Concours';
+  if (v.winner) return tirage(v);
+  $('n').className = ''; $('n').textContent = v.open ? 'Tapez ' + v.keyword : 'Inscriptions fermées';
+  $('s').classList.add('on');
+});
+function tirage(v) {
+  $('s').classList.add('on');
+  if (vu === v.draw) { $('n').textContent = v.winner; return; }
+  vu = v.draw;
+  const n = $('n'), noms = v.names.length ? v.names : [v.winner], t0 = performance.now();
+  n.className = '';
+  (function roule(i) {
+    if (performance.now() - t0 > 3200) {
+      n.textContent = v.winner; n.className = 'fin'; $('p').textContent = 'gagne parmi ' + pers(v.entries);
+      cache = setTimeout(() => $('s').classList.remove('on'), 20000); return;
+    }
+    n.textContent = noms[i % noms.length];
+    setTimeout(() => roule(i + 1), 60 + (performance.now() - t0) / 18);
+  })(0);
+}
+ecouter();
+"#,
+);
+
 /// La page d'un widget (`None` : pas un widget).
 pub fn html(path: &str) -> Option<String> {
     let (css, body, js) = match path {
@@ -616,6 +931,11 @@ pub fn html(path: &str) -> Option<String> {
         "roue" => WHEEL,
         "emotes" => EMOTES,
         "musique" => crate::music::PAGE,
+        "boss" => BOSS,
+        "bandeau" => TICKER,
+        "sponsors" => SPONSORS,
+        "sondage" => POLL,
+        "concours" => RAFFLE,
         _ => return None,
     };
     Some(format!(
@@ -681,6 +1001,23 @@ mod tests {
         assert_eq!(l[0]["user"], "Eve");
         assert_eq!(l[0]["text"], "envoie 50 bits");
         assert_eq!(l.as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn boss_du_direct() {
+        let t = SystemTime::now();
+        let mut w = Widgets { boss_max: 600, boss_hp: 600, ..Widgets::default() };
+        assert!(boss_event(&mut w, &ev("Max", EventKind::Announcement, t)).is_none());
+        let v = boss_event(&mut w, &ev("Léa", EventKind::Sub { tier: 1 }, t)).unwrap();
+        assert_eq!((w.boss_hp, v["killed"].as_bool()), (100, Some(false)));
+        // 1,50 € à 100 de dégâts l'unité : 150, le boss tombe et Max le remplace.
+        let v = boss_event(&mut w, &ev("Max", EventKind::Tip { amount: "1,50 €".into() }, t)).unwrap();
+        assert_eq!(v["killed"], true);
+        assert_eq!((w.boss_name.as_str(), w.boss_hp), ("Max", 600));
+        // Le boss se soigne, sans dépasser son maximum.
+        boss_event(&mut w, &ev("Léa", EventKind::Bits { amount: 50 }, t));
+        let v = boss_event(&mut w, &ev("max", EventKind::Follow, t)).unwrap();
+        assert_eq!((w.boss_hp, v["heal"].as_bool()), (600, Some(true)));
     }
 
     #[test]

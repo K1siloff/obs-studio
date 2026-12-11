@@ -1647,3 +1647,147 @@ Ajouter le repère 2	Add marker 2
 Ajouter le repère 3	Add marker 3
 Ajouter le repère 4	Add marker 4
 Ajouter un marqueur de chapitre à l'enregistrement	Add a chapter marker to the recording
+Aucune boîte d'alertes n'est ouverte : ajoutez-la à une scène.	No alert box is open: add it to a scene.
+Cette alerte est coupée dans Alertes et widgets.	This alert is turned off in Alerts and widgets.
+Étiquettes	Stream labels
+Nom du boss	Boss name
+Points de vie	Hit points
+Vie du boss	Boss health
+Vie maximale du boss	Boss maximum health
+Remettre le boss à pleine vie	Restore the boss to full health
+Un abonnement	A subscription
+Un follow	A follow
+Une unité donnée (1 €)	One unit donated (1 €)
+Un bit	A bit
+Une pièce TikTok	A TikTok coin
+Dégâts : {}	Damage: {}
+Celui qui abat le boss prend sa place	Whoever defeats the boss takes its place
+Phrases (une par ligne)	Lines (one per line)
+Phrases du bandeau	Ticker lines
+Vitesse du bandeau	Ticker speed
+Ajouter les derniers événements	Add the latest events
+Durée de chaque image	Duration of each image
+Durée de chaque sponsor	Duration of each sponsor
+Retirer ce sponsor	Remove this sponsor
+Ajouter des images…	Add images…
+Reprendre les alertes	Resume alerts
+Mettre les alertes en pause	Pause alerts
+Passer l'alerte en cours	Skip the current alert
+Remettre le son des alertes	Unmute alerts
+Couper le son des alertes	Mute alerts
+Lire les alertes à voix haute	Read alerts aloud
+Celle de Windows	Windows default
+Lettres lues au plus	Maximum characters read
+Don minimum pour la voix	Minimum donation for the voice
+Seulement le message de la personne	Only the viewer's message
+Cochez « Lue à voix haute » dans chaque alerte concernée. Les liens ne sont jamais lus.	Tick “Read aloud” in each alert concerned. Links are never read.
+Lue à voix haute	Read aloud
+Rejouer l'alerte	Replay the alert
+{} : {} ({} voix sur {})	{}: {} ({} votes out of {})
+{} — tapez {} pour participer	{} — type {} to enter
+Le gagnant est {} !	The winner is {}!
+!sondage question | réponse 1 | réponse 2 (« !sondage fin » l'arrête)	!sondage question | answer 1 | answer 2 (“!sondage fin” ends it)
+Personne ne participe.	Nobody has entered.
+Citation #{} ajoutée	Quote #{} added
+Citation #{} supprimée	Quote #{} deleted
+Cette citation n'existe pas	This quote does not exist
+Aucune citation pour l'instant	No quotes yet
+{} : déjà dans la file, place {}	{}: already in the queue, position {}
+La file d'attente est fermée	The queue is closed
+La file d'attente est pleine	The queue is full
+{} quitte la file	{} leaves the queue
+File d'attente fermée	Queue closed
+File d'attente vidée	Queue cleared
+La file d'attente est vide	The queue is empty
+Au tour de {} !	{}'s turn!
+Tout le chat vote en tapant le numéro de la réponse, sur Twitch, YouTube, TikTok ou Kick. Montrez-le à l'écran avec le widget « Sondage ».	The whole chat votes by typing the answer's number, on Twitch, YouTube, TikTok or Kick. Show it on screen with the “Poll” widget.
+Quel jeu ce soir ?	Which game tonight?
+Question du sondage	Poll question
+Réponse {}	Answer {}
+Réponse {} du sondage	Poll answer {}
+Retirer la réponse	Remove the answer
+Ajouter une réponse	Add an answer
+0 : jusqu'à ce que vous l'arrêtiez	0: until you end it
+Lancer le sondage	Start the poll
+Terminer le sondage	End the poll
+Retirer de l'écran	Remove from screen
+{} votes · en cours	{} votes · in progress
+{} votes · terminé	{} votes · ended
+{} votes · encore {} s	{} votes · {} s left
+Chacun tape le mot une fois pour participer ; le gagnant est tiré au hasard parmi les inscrits. Montrez-le à l'écran avec le widget « Concours ».	Everyone types the word once to enter; the winner is drawn at random among the entrants. Show it on screen with the “Giveaway” widget.
+Une clé du jeu	A game key
+Lot du concours	Giveaway prize
+Mot à taper	Word to type
+Mot du concours	Giveaway word
+Ouvrir les inscriptions	Open entries
+Tirer un autre gagnant	Draw another winner
+Tirer un gagnant	Draw a winner
+{} participants · inscriptions fermées	{} entrants · entries closed
+{} participants · inscriptions ouvertes	{} entrants · entries open
+« !citation » en dit une au hasard, « !citation 3 » la troisième ; un modérateur tape « !citation ajouter texte » ou « !citation supprimer 3 ».	“!citation” says a random one, “!citation 3” the third; a moderator types “!citation ajouter text” or “!citation supprimer 3”.
+Supprimer la citation	Delete the quote
+Nouvelle citation	New quote
+Commande !citation	!citation command
+File d'attente (jouer avec les spectateurs)	Queue (play with viewers)
+Dans le chat : !rejoindre, !quitter, !file ; pour les modérateurs !suivant et « !file ouvrir / fermer / vider ».	In chat: !rejoindre, !quitter, !file; for moderators !suivant and “!file ouvrir / fermer / vider”.
+Fermer la file	Close the queue
+Ouvrir la file	Open the queue
+Suivant	Next
+Places	Places
+Sondage	Poll
+Concours	Giveaway
+Citations	Quotes
+File d'attente	Queue
+Télécommande	Remote control
+Affichage en jeu	In-game overlay
+Dernier follow	Latest follow
+Dernier abonné	Latest subscriber
+Dernier don	Latest donation
+Meilleur don du direct	Top donation of the stream
+Derniers bits	Latest bits
+Dernier cadeau TikTok	Latest TikTok gift
+Dernier raid	Latest raid
+Follows du direct	Follows this stream
+Abonnés du direct	Subscribers this stream
+Bits du direct	Bits this stream
+Durée du direct	Stream duration
+Des fichiers texte tenus à jour, qu'une source Texte affiche : dernier follow, meilleur don, spectateurs… Ajoutez-en une à la scène, puis réglez sa police dans ses propriétés.	Text files kept up to date, shown by a Text source: latest follow, top donation, viewers… Add one to the scene, then set its font in its properties.
+Écrire les étiquettes	Write the labels
+Ajouter l'étiquette {}	Add the label {}
+Placez et dimensionnez cette fenêtre.	Place and size this window.
+Le chat, l'activité et l'état du direct par-dessus votre jeu, sans deuxième écran.	Chat, activity and stream status on top of your game, no second screen needed.
+Afficher par-dessus le jeu	Show over the game
+Terminer le placement	Finish placing
+Déplacer et redimensionner	Move and resize
+État du direct	Stream status
+Invisible pour les spectateurs (absente des captures)	Invisible to viewers (left out of captures)
+Raccourci pour la montrer ou la cacher : Paramètres > Raccourcis.	Hotkey to show or hide it: Settings > Hotkeys.
+Les clics la traversent. Mettez le jeu en « plein écran fenêtré » (sans bordure) : en plein écran exclusif, Windows n'affiche rien par-dessus.	Clicks go through it. Set the game to “borderless windowed”: in exclusive fullscreen, Windows shows nothing on top.
+Supprimer la disposition {}	Delete the layout {}
+Cette disposition ne se relit plus.	This layout can no longer be read.
+Nom de la disposition	Layout name
+Enregistrer la disposition	Save the layout
+Mes dispositions	My layouts
+Télécommande : le direct depuis votre téléphone	Remote control: your stream from your phone
+Affichage en jeu : chat et activité par-dessus le jeu	In-game overlay: chat and activity over the game
+Boss	Boss
+Sponsors	Sponsors
+Un boss avec une barre de vie : abonnements, follows, dons, bits et cadeaux lui font des dégâts, celui qui l'abat prend sa place.	A boss with a health bar: subscriptions, follows, donations, bits and gifts damage it, whoever defeats it takes its place.
+Un bandeau de texte qui défile : vos phrases, puis les derniers événements si vous le voulez.	A scrolling text ticker: your lines, then the latest events if you want.
+Vos images de sponsors, l'une après l'autre, en fondu.	Your sponsor images, one after another, with a fade.
+Le sondage en cours (Outils > Bot de chat > Sondage) : tout le chat vote en tapant un numéro, toutes plateformes confondues. Il disparaît peu après la fin.	The current poll (Tools > Chat bot > Poll): the whole chat votes by typing a number, across all platforms. It disappears shortly after it ends.
+Le concours en cours (Outils > Bot de chat > Concours) : mot à taper, participants, puis le tirage.	The current giveaway (Tools > Chat bot > Giveaway): word to type, entrants, then the draw.
+Bienvenue sur le direct !	Welcome to the stream!
+Afficher ou cacher l'affichage en jeu	Show or hide the in-game overlay
+Pilotez le direct depuis votre téléphone : scènes, sons, sources, enregistrement et alertes.	Control your stream from your phone: scenes, audio, sources, recording and alerts.
+Activer la télécommande	Enable the remote control
+Port de la télécommande	Remote control port
+aucun téléphone connecté	no phone connected
+1 téléphone connecté	1 phone connected
+{} téléphones connectés	{} phones connected
+Copier l'adresse	Copy the address
+Cacher le code	Hide the code
+Nouvelle clé	New key
+Déconnecte tous les téléphones	Disconnects every phone
+Scannez ce code avec l'appareil photo du téléphone, connecté au même Wi-Fi. Si Windows le demande, autorisez l'accès au réseau privé. Ne le montrez pas en direct : il donne la main sur le logiciel.	Scan this code with the phone's camera, on the same Wi-Fi. If Windows asks, allow access on private networks. Never show it on stream: it gives control of the software.
+Montrer le code à scanner	Show the code to scan
