@@ -1546,3 +1546,13 @@ Copie du flux	Stream copy
 Une erreur d'encodeur s'est produite durant le streaming :	An encoder error occurred while streaming:
 Récupération de la configuration de la vidéo multipiste...	Fetching the multitrack video configuration...
 Tester {}	Test {}
+La diffusion en direct n'est pas activée sur la chaîne YouTube sélectionnée.\n\nVisitez youtube.com/features pour plus d'informations.	Live streaming is not enabled on the selected YouTube channel.\n\nSee youtube.com/features for more information.
+La diffusion en direct n'est pas disponible sur la chaîne YouTube sélectionnée.\nVeuillez noter que cela peut prendre jusqu'à 24 heures pour que la diffusion en direct devienne disponible après l'activation dans vos paramètres de chaîne.\n\nVisitez youtube.com/features pour plus de détails.	Live streaming is unavailable on the selected YouTube channel.\nPlease note that it may take up to 24 hours for live streaming to become available after enabling it in your channel settings.\n\nSee youtube.com/features for details.
+aucun service YouTube dans ce profil	no YouTube service in this profile
+destinations non enregistrées : {}	destinations not saved: {}
+Vous ne pourrez pas vous reconnecter.\nVotre diffusion s'arrêtera et vous ne serez plus en direct.	You will not be able to reconnect.\nYour stream will stop and you will no longer be live.
+Si cette erreur persiste, ouvrez la diffusion dans YouTube Studio et essayez manuellement.	If this error persists, open the broadcast in YouTube Studio and try manually.
+Configuration de la diffusion YouTube	YouTube Broadcast Setup
+Cette date n'existe pas.	This date does not exist.
+Aucune diffusion prévue sur cette chaîne.	No broadcast planned on this channel.
+Ouvrir le studio YouTube	Open YouTube Studio

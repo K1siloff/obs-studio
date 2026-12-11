@@ -155,6 +155,8 @@ mod ws_dialog;
 mod ws_requests;
 mod ws_server;
 mod xform;
+mod youtube;
+mod youtube_ui;
 
 use audio::{DECAY_FAST, Strip};
 use eframe::egui::{self, Align, Align2, FontId, Layout, Margin, Rect, RichText, Sense, Stroke};
@@ -416,6 +418,7 @@ struct App {
     account: account::Account,
     /// Fenêtre « Passer en direct » ouverte.
     golive: Option<golive::GoLive>,
+    youtube: youtube::Youtube,
     /// Propriétaire des filtres VST de cette application.
     vst_owner: u64,
     /// Collection en cours de modification (`None` si illisible).
@@ -843,6 +846,7 @@ impl App {
             chat: chat::Chat::new(ephemeral, env("OBS_RS_CHAT")),
             account: account::Account::new(ephemeral),
             golive: None,
+            youtube: youtube::Youtube::default(),
             vst_owner: vst_filter::new_owner(),
             doc: None,
             renaming: None,
@@ -1960,6 +1964,7 @@ impl eframe::App for App {
         self.recording_dialogs(&ctx);
         self.streaming_dialogs(&ctx);
         self.golive_window(&ctx);
+        self.youtube_window(&ctx);
         self.alerts_window(&ctx);
         self.bot_window(&ctx);
         self.collab_window(&ctx);

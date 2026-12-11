@@ -199,7 +199,7 @@ Accessibilité, Avancé), environ 100 options. Version Rust : une page
 | Gestionnaire de plugins | Fait | Outils > Gestionnaire de plugins (`PluginManagerWindow` d'OBS 32, `plugin_manager.rs`) : la liste qu'OBS tient dans `plugin_manager/modules.json` (relue par OBS à son lancement pour désactiver les plugins décochés), réécrite à l'octet près comme OBS (vérifié sur le fichier réel, fins de ligne CRLF) ; Installé (bibliothèque trouvée aux emplacements d'OBS, « Ancien » pour les emplacements hérités, « Désactivé »), Erreurs (échecs d'ouverture du dernier lancement d'OBS lus dans son journal), Manquants (corbeille) ; interrupteurs, avis de redémarrage, « Enregistrer » / « Ignorer les modifications » ; OBS ouvert : fermé puis relancé à la demande. Les plugins eux-mêmes ne sont pas exécutés ici (ligne « Plugins natifs ») |
 | Caméra virtuelle (réglages) | Fait | fenêtre « Caméra virtuelle » d'OBS (`OBSBasicVCamConfig`) : Type de sortie (Programme (par défaut), Aperçu, Scène, Source), Sélection de sortie (scènes dans l'ordre de la liste, sources ayant une image par ordre alphabétique, « Aucune sélection pour ce type de sortie » grisée), avertissement « La caméra virtuelle sera redémarrée… » quand le type quitte ou rejoint le programme pendant qu'elle tourne, puis arrêt et redémarrage 100 ms après (`RestartingVirtualCam`) ; une source seule est centrée et ajustée au canevas comme la scène privée `vcam_source` ; rangé dans la collection (`virtual-camera` : `type2`, `scene` ou `source`, anciennes clés `type` / `internal` relues), réécrit à chaque enregistrement comme `SaveProjectNow`. Vérifié par le test réel (passage à la scène B vide : noir, Y 16) |
 | Docks navigateur personnalisés | Fait | le dialogue « Docks Internet personnalisés » (voir la ligne de la section 1) |
-| Actions YouTube (titre, planification) | Absent | |
+| Actions YouTube (titre, planification) | Fait | `youtube.rs`, `youtube_ui.rs` : bouton « Gérer la diffusion » du dock Commandes et fenêtre d'OBS (créer : titre, description, confidentialité, catégorie, miniature, public enfant, latence, contrôle du direct, 360°, date, démarrage et arrêt automatiques, « retenir les réglages » ; ou reprendre une diffusion existante), « Passer en direct » quand YouTube reçoit le flux, « Arrêter le direct », arrêt automatique confirmé, erreurs de YouTube expliquées, clé mise dans le service ou dans la destination YouTube du multistream. Passe par le site du compte (`docs/compte-site.md`, partie 5). Vérifié de bout en bout contre un site d'essai local, flux reçu compris ; pas encore contre le vrai YouTube, le site n'étant pas en ligne |
 
 ## 10. Types de sources (plugins Windows d'OBS)
 
@@ -319,15 +319,15 @@ Comptés ligne par ligne à partir des tableaux ci-dessus :
 | 6. Transitions | 5 | 0 | 0 | 5 |
 | 7. Commandes et sorties | 8 | 2 | 0 | 10 |
 | 8. Paramètres | 10 | 0 | 0 | 10 |
-| 9. Fenêtres et dialogues d'OBS | 16 | 0 | 1 | 17 |
+| 9. Fenêtres et dialogues d'OBS | 17 | 0 | 0 | 17 |
 | 10. Types de sources (plugins Windows d'OBS) | 15 | 0 | 1 | 16 |
 | 11. Streamlabs Desktop (ce que l'utilisateur veut retrouver, en mieux) | 13 | 0 | 0 | 13 |
 | 12. StreamElements (SE.Live) et multi-chat | 13 | 2 | 1 | 16 |
 | 13. Fond (fiabilité, distribution) | 9 | 1 | 1 | 11 |
 | 14. Motion design | 18 | 0 | 0 | 18 |
-| **Ensemble** | **197** | **6** | **4** | **207** |
+| **Ensemble** | **198** | **6** | **3** | **207** |
 
-Sur 207 fonctions : 197 faites (95 %), 6 partielles (3 %), 4 absentes (2 %).
+Sur 207 fonctions : 198 faites (96 %), 6 partielles (3 %), 3 absentes (1 %).
 
 ## Ordre de travail
 

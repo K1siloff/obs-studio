@@ -38,6 +38,8 @@ pub(crate) enum Ask {
     Start,
     /// « Arrêter le stream ? »
     Stop,
+    /// Arrêt d'une diffusion YouTube à l'arrêt automatique.
+    StopYoutube,
 }
 
 /// Question de la vidéo multipiste.
@@ -117,7 +119,9 @@ impl App {
             if s.stopping {
                 return;
             }
-            if self.user_flag("WarnBeforeStoppingStream") {
+            if self.youtube_final_stop() {
+                self.stream_ui.ask = Some(Ask::StopYoutube);
+            } else if self.user_flag("WarnBeforeStoppingStream") {
                 self.stream_ui.ask = Some(Ask::Stop);
             } else {
                 self.stop_streaming(false);
@@ -136,6 +140,11 @@ impl App {
             match step {
                 0 if self.video_source_count() == 0 => {
                     self.stream_ui.ask = Some(Ask::NoSources);
+                    return;
+                }
+                // Diffusion YouTube à choisir (`broadcastFlow`).
+                1 if self.youtube_missing() => {
+                    self.open_youtube();
                     return;
                 }
                 1 | 2 => {
@@ -240,6 +249,7 @@ impl App {
         match Streaming::start(plan, &bin) {
             Ok(s) => {
                 log::info!("{STREAMING_START}");
+                self.youtube_started();
                 self.ws_track.live = false;
                 self.ws_track.reconnecting = false;
                 // `RecordWhenStreaming`, `ReplayBufferWhileStreaming`.
@@ -291,6 +301,7 @@ impl App {
         self.stop_vertical_stream(force);
         // `StreamStopping` / `StreamDelayStopping`.
         if first {
+            self.youtube_stopped();
             self.ws_output_state("StreamStateChanged", crate::ws_requests::out_state::STOPPING);
         }
         // `KeepRecordingWhenStreamStops`, `KeepReplayBufferStreamStops`.
@@ -554,6 +565,7 @@ impl App {
             ),
             Ask::Start => ("Démarrer le stream ?", "Êtes-vous sûr de vouloir démarrer le stream ?", "Oui", "Non"),
             Ask::Stop => ("Arrêter le stream ?", "Êtes-vous sûr de vouloir arrêter le stream ?", "Oui", "Non"),
+            Ask::StopYoutube => ("Arrêter le stream ?", crate::youtube::FINAL_STOP, "Oui", "Non"),
         };
         let mut answer = None;
         crate::fenetre::Modal::new(egui::Id::unique("diffusion-question")).show(ctx, |ui| {
@@ -580,7 +592,7 @@ impl App {
             Ask::NoSources => self.stream_steps(1),
             Ask::Missing(_) => self.page = crate::Page::Settings,
             Ask::BwTest | Ask::Start => self.stream_steps(3),
-            Ask::Stop => self.stop_streaming(false),
+            Ask::Stop | Ask::StopYoutube => self.stop_streaming(false),
         }
     }
 

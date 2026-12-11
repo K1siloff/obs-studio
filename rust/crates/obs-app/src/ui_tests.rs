@@ -8937,6 +8937,134 @@ fn diffusion_multipiste() {
     assert!(video[2] * 2 >= video[0] - 4 && video[2] * 2 <= video[0] + 4, "{got:?}");
 }
 
+/// Actions YouTube par le site du compte : le stream demande d'abord une
+/// diffusion ; celle choisie donne sa clé, le bouton « Passer en direct »
+/// attend que YouTube reçoive le flux, puis « Arrêter le direct » finit.
+#[test]
+fn actions_youtube() {
+    let Some(bin) = crate::outputs::bin_dir() else { return };
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(
+        prof.join("basic.ini"),
+        "[General]\nName=Essai\n\n[Video]\nBaseCX=320\nBaseCY=180\nOutputCX=160\nOutputCY=90\nFPSCommon=30\n\n\
+         [Output]\nMode=Simple\n\n[SimpleOutput]\nStreamEncoder=x264\nVBitrate=600\nABitrate=128\n",
+    )
+    .unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let server = format!("rtmp://127.0.0.1:{port}/live");
+    let plugin = crate::services::config_dir(&dir);
+    std::fs::create_dir_all(&plugin).unwrap();
+    let list = serde_json::json!({ "format_version": 5, "services": [{ "name": "YouTube - RTMPS", "common": true,
+        "servers": [{ "name": "Local", "url": server }], "supported video codecs": ["h264"] }] });
+    std::fs::write(plugin.join("services.json"), list.to_string()).unwrap();
+    let service = serde_json::json!({ "type": "rtmp_common",
+        "settings": { "service": "YouTube - RTMPS", "server": server, "key": "" } });
+    std::fs::write(prof.join("service.json"), service.to_string()).unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n\
+         [BasicWindow]\nObsRsGoLiveWindow=false\n",
+    )
+    .unwrap();
+    let site = crate::account::tests::FakeSite::start();
+    site.youtube.store(true, Ordering::Release);
+    let mut h = harness(&dir);
+    let Some(v) = crate::video::Video::new(None) else { return };
+    h.state_mut().video = Some(v);
+    h.run_steps(2);
+    assert!(h.query_by_label("Gérer la diffusion").is_none(), "sans compte");
+    h.state_mut().account.site_edit = site.url.clone();
+    h.state_mut().account.sign_in();
+    let wait = |h: &mut Harness<'static, App>, what: &str, ok: &dyn Fn(&Harness<'static, App>) -> bool| {
+        let t0 = std::time::Instant::now();
+        while !ok(h) {
+            assert!(t0.elapsed().as_secs() < 20, "{what} : {:?}", h.state().stream_ui.error);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            h.run_steps(1);
+        }
+    };
+    wait(&mut h, "compte", &|h| h.state().account.profile().is_some());
+    h.run_steps(2);
+    // Une diffusion planifiée : rien à diffuser tout de suite.
+    h.get_by_label("Gérer la diffusion").click();
+    h.run_steps(2);
+    wait(&mut h, "chaîne", &|h| h.state().youtube.window.as_ref().is_some_and(|w| w.info.broadcasts.len() == 2));
+    {
+        let f = &mut h.state_mut().youtube.window.as_mut().unwrap().form;
+        (f.title, f.kids, f.later) = ("refus".into(), Some(false), true);
+        f.at.year = 2031;
+        f.remember = true;
+    }
+    h.run_steps(12);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    // Refus de YouTube, expliqué comme OBS.
+    h.get_by_label("Programmer la diffusion").click();
+    h.run_steps(1);
+    wait(&mut h, "refus", &|h| h.query_by_label_contains("n'est pas activée sur la chaîne").is_some());
+    h.state_mut().youtube.window.as_mut().unwrap().form.title = "Grande soirée".into();
+    h.run_steps(2);
+    h.get_by_label("Programmer la diffusion").click();
+    h.run_steps(1);
+    wait(&mut h, "créée", &|h| h.query_by_label("Évènement créé avec succès.").is_some());
+    h.get_by_label("OK").click();
+    h.run_steps(2);
+    assert!(h.state().youtube.window.is_none() && !h.state().youtube.ready);
+    let calls = site.calls.lock().unwrap().join("\n");
+    assert!(calls.contains("bind=0") && calls.contains("scheduled_start=2031-"), "{calls}");
+    let c = obs_config::Config::open(prof.join("basic.ini"), obs_config::OpenType::Existing).unwrap();
+    assert_eq!(c.get_string("YouTube", "Title"), Some("Grande soirée"));
+    // Commencer le streaming : la fenêtre s'ouvre, la diffusion prévue
+    // (démarrage et arrêt manuels) est choisie.
+    let listener = {
+        let (b, url) = (bin.clone(), format!("{server}/cle"));
+        std::thread::spawn(move || obs_platform::encode::probe_with(&b, &url, &[("listen", "1"), ("timeout", "40")]))
+    };
+    h.get_by_label("Commencer le streaming").click();
+    h.run_steps(1);
+    if h.state().stream_ui.ask == Some(crate::streaming_ui::Ask::NoSources) {
+        h.get_by_label("Oui").click();
+        h.run_steps(1);
+    }
+    assert!(h.state().youtube.window.is_some());
+    wait(&mut h, "liste", &|h| h.state().youtube.window.as_ref().is_some_and(|w| w.info.broadcasts.len() == 2));
+    h.get_by_label("Sélectionner une diffusion existante").click();
+    h.run_steps(2);
+    h.get_by_label("Soirée prévue").click();
+    h.run_steps(2);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT2") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Sélectionnez la diffusion et démarrez le streaming").click();
+    h.run_steps(1);
+    wait(&mut h, "flux", &|h| h.query_by_label("Démarrage manuel requis").is_some());
+    let s = obs_data::Data::from_json_file(prof.join("service.json")).unwrap();
+    assert_eq!(s.get_obj("settings").unwrap().get_string("key"), "cle");
+    h.get_by_label("OK").click();
+    h.run_steps(2);
+    let enabled = |h: &Harness<'static, App>, label: &str| {
+        h.query_by_label(label).is_some_and(|n| !egui_kittest::kittest::NodeT::accesskit_node(&n).is_disabled())
+    };
+    assert!(!enabled(&h, "Passer en direct"), "YouTube ne reçoit pas encore le flux");
+    wait(&mut h, "reçu par YouTube", &|h| enabled(h, "Passer en direct"));
+    h.get_by_label("Passer en direct").click();
+    h.run_steps(1);
+    wait(&mut h, "en direct", &|h| enabled(h, "Arrêter le direct"));
+    assert!(h.state().youtube.active);
+    h.get_by_label("Arrêter le direct").click();
+    h.run_steps(1);
+    wait(&mut h, "fini", &|h| !h.state().streaming_active());
+    assert!(!h.state().youtube.active && !h.state().youtube.ready);
+    let calls = site.calls.lock().unwrap().join("\n");
+    assert!(calls.contains("/broadcasts/b7/start") && calls.contains("/broadcasts/b7/stop"), "{calls}");
+    let (_, got) = listener.join().unwrap().expect("réception");
+    assert!(got.iter().any(|(n, c)| n == "h264" && *c > 10), "{got:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Paramètres > Stream, section Multistream : une destination ajoutée,
 /// nommée, avec son adresse et sa clé, puis « Appliquer » : le fichier du
 /// profil la garde, clé chiffrée ; « Retirer » la supprime.

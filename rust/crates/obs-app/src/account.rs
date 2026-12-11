@@ -289,7 +289,31 @@ pub struct Api {
     refreshed: bool,
 }
 
+/// Corps d'une demande à l'API.
+pub enum Body<'a> {
+    None,
+    Form(&'a [(&'a str, String)]),
+    /// Type et contenu d'un fichier.
+    Bytes(&'a str, &'a [u8]),
+}
+
 impl Api {
+    /// Demande authentifiée quelconque : statut et corps JSON.
+    pub fn request(&mut self, method: &str, path: &str, body: &Body) -> Result<(u16, serde_json::Value), String> {
+        self.call(|a, site, auth| {
+            let url = format!("{site}{path}");
+            if method == "GET" {
+                return a.get(url).header("Authorization", auth).call();
+            }
+            let r = a.post(url).header("Authorization", auth);
+            match body {
+                Body::None => r.send_empty(),
+                Body::Form(f) => r.send_form(f.iter().map(|(k, v)| (*k, v.as_str()))),
+                Body::Bytes(mime, b) => r.header("Content-Type", *mime).send(*b),
+            }
+        })
+    }
+
     fn renew(&mut self, a: &ureq::Agent) -> Result<(), String> {
         match refresh(a, &self.site, &self.tokens) {
             Ok(n) => {
@@ -320,7 +344,7 @@ impl Api {
         json(req(&a, &self.site, &bearer(&self.tokens)))
     }
 
-    fn failed(v: &serde_json::Value, status: u16) -> String {
+    pub fn failed(v: &serde_json::Value, status: u16) -> String {
         oauth_error(v, status).replacen("refus du site : ", "", 1)
     }
 
@@ -992,6 +1016,8 @@ pub(crate) mod tests {
         pub calls: Arc<Mutex<Vec<String>>>,
         /// Titre et catégorie de chaque chaîne, tels que le site les garde.
         pub titles: Arc<Mutex<HashMap<String, (String, String)>>>,
+        /// Chaîne YouTube liée, dont la clé de stream est `cle`.
+        pub youtube: Arc<AtomicBool>,
     }
 
     impl FakeSite {
@@ -1005,8 +1031,12 @@ pub(crate) mod tests {
                 ("Ancien titre".to_owned(), "509658".to_owned()),
             )])));
             let t2 = titles.clone();
+            let youtube = Arc::new(AtomicBool::new(false));
+            let yt = youtube.clone();
             std::thread::spawn(move || {
                 let titles = t2;
+                // Le flux n'arrive à YouTube qu'à la deuxième question.
+                let mut asked = 0;
                 let mut pending = 1;
                 for s in l.incoming().flatten() {
                     let mut r = BufReader::new(s);
@@ -1067,6 +1097,34 @@ pub(crate) mod tests {
                             200,
                             r#"{"access_token":"acces-secret","refresh_token":"rafraichir","token_type":"Bearer","expires_in":3600}"#.to_owned(),
                         ),
+                        "/api/v1/me" if auth == "Bearer acces-secret" && yt.load(Ordering::Acquire) => (
+                            200,
+                            r#"{"id":"u1","name":"Kisiloff","platforms":[{"platform":"youtube","login":"chaine","display_name":"Ma chaîne"}]}"#.to_owned(),
+                        ),
+                        "/api/v1/youtube" if auth == "Bearer acces-secret" => (
+                            200,
+                            r#"{"channel":{"id":"UC1","title":"Ma chaîne"},"categories":[{"id":"20","name":"Jeux vidéo"},{"id":"24","name":"Divertissement"}]}"#.to_owned(),
+                        ),
+                        "/api/v1/youtube/broadcasts" if body.is_empty() => (
+                            200,
+                            r#"{"broadcasts":[{"id":"b7","title":"Soirée prévue","status":"ready","scheduled_start":"2030-06-01T18:00:00Z","auto_start":false,"auto_stop":false},{"id":"b8","title":"Coupée","status":"live","scheduled_start":"2030-06-01T18:00:00Z","auto_start":false,"auto_stop":true}]}"#.to_owned(),
+                        ),
+                        "/api/v1/youtube/broadcasts" if body.contains("title=refus") => {
+                            (403, r#"{"error":"liveStreamingNotEnabled"}"#.to_owned())
+                        }
+                        "/api/v1/youtube/broadcasts" if body.contains("bind=0") => (200, r#"{"id":"b9"}"#.to_owned()),
+                        "/api/v1/youtube/broadcasts" | "/api/v1/youtube/broadcasts/b7/select" => (
+                            200,
+                            r#"{"id":"b7","stream_id":"s7","server":"rtmp://a.rtmp.youtube.com/live2","key":"cle"}"#.to_owned(),
+                        ),
+                        "/api/v1/youtube/streams/s7" => {
+                            asked += 1;
+                            let s = if asked < 2 { "ready" } else { "active" };
+                            (200, format!(r#"{{"status":"{s}"}}"#))
+                        }
+                        "/api/v1/youtube/broadcasts/b7/start"
+                        | "/api/v1/youtube/broadcasts/b7/stop"
+                        | "/api/v1/youtube/broadcasts/b7/thumbnail" => (204, String::new()),
                         "/api/v1/me" if auth == "Bearer acces-secret" => (
                             200,
                             r#"{"id":"u1","name":"Kisiloff","platforms":[{"platform":"tiktok","login":"moi","display_name":"Moi"},{"platform":"twitch","login":"moi_tv","display_name":""}]}"#.to_owned(),
@@ -1135,7 +1193,7 @@ pub(crate) mod tests {
                     );
                 }
             });
-            Self { url, calls, titles }
+            Self { url, calls, titles, youtube }
         }
     }
 

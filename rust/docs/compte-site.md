@@ -188,7 +188,39 @@ Réponse 200 ou 204 si la plateforme a accepté. Sinon, un statut d'erreur avec 
 
 Les requêtes partent une à une, dans l'ordre. Le bot de chat envoie ses réponses par la première.
 
-## 5. À venir (pas encore dans le logiciel)
+## 5. Diffusions YouTube
+
+Quand le profil diffuse vers YouTube et que le compte a une chaîne `youtube`, le bouton « Gérer la diffusion » ouvre une fenêtre comme celle d'OBS. Le logiciel ne parle qu'au site, et le site appelle l'API YouTube Live avec le jeton qu'il garde.
+
+| Requête | Réponse ou effet |
+|---|---|
+| `GET /api/v1/youtube` | `{"channel": {"id", "title"}, "categories": [{"id", "name"}]}` |
+| `GET /api/v1/youtube/broadcasts` | `{"broadcasts": [...]}` : les diffusions prêtes ou en cours, comme ci-dessous |
+| `POST /api/v1/youtube/broadcasts` | crée une diffusion, champs ci-dessous ; rend `{"id", "stream_id", "server", "key"}` |
+| `POST /api/v1/youtube/broadcasts/{id}/select` | relie une diffusion existante à une clé de stream ; même réponse |
+| `POST /api/v1/youtube/broadcasts/{id}/thumbnail` | reçoit l'image dans le corps (`Content-Type` : `image/png`, `image/jpeg` ou `image/gif`, 2 Mio au plus) |
+| `POST /api/v1/youtube/broadcasts/{id}/start` | passe la diffusion en direct |
+| `POST /api/v1/youtube/broadcasts/{id}/stop` | termine la diffusion |
+| `GET /api/v1/youtube/streams/{stream_id}` | `{"status"}`, le `streamStatus` de YouTube (`active` quand YouTube reçoit le flux) ; demandé toutes les secondes avant un démarrage manuel |
+
+Une diffusion de la liste : `{"id", "title", "status", "scheduled_start", "auto_start", "auto_stop"}`, où `status` est le `lifeCycleStatus` de YouTube et `scheduled_start` une date RFC 3339 (absente si la diffusion vient de YouTube Studio).
+
+Les champs de la création, en `application/x-www-form-urlencoded` :
+
+| Champ | Valeur |
+|---|---|
+| `title`, `description` | textes |
+| `privacy` | `public`, `unlisted` ou `private` |
+| `category_id` | identifiant d'une catégorie de `/api/v1/youtube` |
+| `made_for_kids`, `auto_start`, `auto_stop`, `dvr` | `1` ou `0` |
+| `latency` | `normal`, `low` ou `ultraLow` |
+| `projection` | `rectangular` ou `360` |
+| `scheduled_start` | date RFC 3339 |
+| `bind` | `1` : créer aussi la clé de stream ; `0` : diffusion seulement planifiée, `stream_id`, `server` et `key` peuvent être absents |
+
+Le logiciel explique lui-même ces valeurs de `error` : `liveStreamingNotEnabled`, `livePermissionBlocked`, `errorExecutingTransition`, `errorStreamInactive`, `invalidTransition`. Pour les autres, il affiche `error_description`.
+
+## 6. À venir (pas encore dans le logiciel)
 
 Les points suivants sont prévus. Ils seront écrits quand le site pourra les servir :
 

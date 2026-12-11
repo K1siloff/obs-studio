@@ -878,6 +878,7 @@ impl App {
                 let w = ui.available_width();
                 let size = egui::vec2(w, 28.0);
                 self.stream_button(ui, size);
+                self.youtube_button(ui, size);
                 // « Démarrer l'enregistrement », coché pendant l'enregistrement,
                 // et le bouton de pause à côté quand la sortie le permet.
                 let active = self.recording_active();
