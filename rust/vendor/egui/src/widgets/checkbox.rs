@@ -124,6 +124,16 @@ impl Widget for Checkbox<'_> {
                 );
                 let small_icon_rect =
                     Rect::from_center_size(big_icon_rect.center(), Vec2::splat(check_size));
+                // Ajout d'OBS en Rust : une case cochée prend la couleur
+                // principale.
+                let mut checkbox_frame = checkbox_frame;
+                let mut check_stroke = check_stroke;
+                if (*checked || indeterminate) && ui.is_enabled() {
+                    let visuals = ui.visuals();
+                    checkbox_frame.fill = visuals.selection.bg_fill;
+                    checkbox_frame.stroke = visuals.selection.stroke;
+                    check_stroke = epaint::Stroke::new(1.8, visuals.widgets.active.fg_stroke.color);
+                }
                 ui.painter().add(epaint::RectShape::new(
                     big_icon_rect.expand(checkbox_frame.inner_margin.left.into()),
                     checkbox_frame.corner_radius,

@@ -38,6 +38,23 @@ pub(crate) struct AlertsUi {
 }
 
 impl AlertsUi {
+    /// L'onglet « Thèmes » (les habillages) est affiché.
+    pub fn on_themes(&self) -> bool {
+        self.tab >= PAGES.len()
+    }
+
+    /// Ouvre la fenêtre sur les habillages, ou sur les alertes et widgets.
+    pub fn open_themes(&mut self) {
+        (self.open, self.tab) = (true, PAGES.len());
+    }
+
+    pub fn open_widgets(&mut self) {
+        self.open = true;
+        if self.on_themes() {
+            self.tab = 0;
+        }
+    }
+
     /// `start` : réglages lus et serveur lancé (pas dans les essais, qui le
     /// lancent eux-mêmes).
     pub fn new(start: bool) -> Self {

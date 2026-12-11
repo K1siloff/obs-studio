@@ -239,7 +239,7 @@ impl App {
     /// Rangée du dock Commandes : le bouton du tampon, et « Sauvegarder la
     /// relecture » collé à droite pendant qu'il tourne.
     pub(crate) fn replay_row(&mut self, ui: &mut egui::Ui, size: egui::Vec2) {
-        use crate::theme::{ACCENT, BORDER, PRIMARY};
+        use crate::widgets::{Tone, command, named};
         if !self.replay_available() && !self.replay_active() {
             return;
         }
@@ -249,11 +249,8 @@ impl App {
         let gap = if active { 4.0 } else { 0.0 };
         let main = egui::Rect::from_min_size(row.min, egui::vec2(row.width() - save_w - gap, row.height()));
         let label = if active { "Arrêter le tampon de relecture" } else { "Démarrer le tampon de relecture" };
-        let b = egui::Button::new(label)
-            .fill(if active { PRIMARY() } else { BORDER() })
-            .stroke(egui::Stroke::new(1.0, if active { ACCENT() } else { BORDER() }))
-            .wrap_mode(egui::TextWrapMode::Truncate);
-        if ui.put(main, b).on_hover_text(label).clicked() {
+        let b = command(ui, label, icon::CLOCK_COUNTER_CLOCKWISE, if active { Tone::On } else { Tone::Idle });
+        if named(ui.put(main, b), label).on_hover_text(label).clicked() {
             self.replay_clicked();
         }
         if active {

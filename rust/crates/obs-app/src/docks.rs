@@ -761,7 +761,7 @@ fn name_button(ui: &mut egui::Ui, rect: Rect, strip: &Strip, action: &mut Option
     let resp = ui.interact(rect, ui.scope_id().with(("nom", &strip.uuid)), Sense::click());
     let p = ui.painter();
     if resp.hovered() {
-        p.rect(rect, 2.0, BUTTON(), Stroke::new(1.0, INPUT_BORDER()), egui::StrokeKind::Inside);
+        p.rect(rect, 3.0, HOVER_BG(), Stroke::new(1.0, ACCENT()), egui::StrokeKind::Inside);
     }
     let color = if strip.muted || !strip.is_live() { ICON() } else { TITLE() };
     let caret = Rect::from_min_max(Pos2::new(rect.right() - 14.0, rect.top()), rect.right_bottom());
@@ -872,11 +872,12 @@ fn vertical_strip(
 impl App {
     /// Dock « Commandes », comme celui d'OBS.
     pub(crate) fn controls_dock(&mut self, ui: &mut egui::Ui) {
+        use crate::widgets::{Tone, command, named};
         egui::Frame::new().inner_margin(Margin::same(6)).show(ui, |ui| {
             // Texte des boutons centré, comme dans OBS.
             ui.vertical_centered(|ui| {
                 let w = ui.available_width();
-                let size = egui::vec2(w, 28.0);
+                let size = egui::vec2(w, 30.0);
                 self.stream_button(ui, size);
                 self.youtube_button(ui, size);
                 // « Démarrer l'enregistrement », coché pendant l'enregistrement,
@@ -891,11 +892,8 @@ impl App {
                 let gap = if pausable { 4.0 } else { 0.0 };
                 let main = egui::Rect::from_min_size(row.min, egui::vec2(row.width() - pause_w - gap, row.height()));
                 let label = if active { "Arrêter l'enregistrement" } else { "Démarrer l'enregistrement" };
-                let b = egui::Button::new(label)
-                    .fill(if active { PRIMARY() } else { BORDER() })
-                    .stroke(Stroke::new(1.0, if active { ACCENT() } else { BORDER() }))
-                    .wrap_mode(egui::TextWrapMode::Truncate);
-                if ui.put(main, b).on_hover_text(label).clicked() {
+                let b = command(ui, label, icon::RECORD, if active { Tone::Live } else { Tone::Idle });
+                if named(ui.put(main, b), label).on_hover_text(label).clicked() {
                     self.record_clicked();
                 }
                 if pausable {
@@ -915,21 +913,17 @@ impl App {
                 self.replay_row(ui, size);
                 self.vcam_row(ui, size);
                 // Bouton coché en bleu, comme `QPushButton:checked` d'OBS.
-                let studio = egui::Button::new("Mode studio")
-                    .fill(if self.studio { PRIMARY() } else { BORDER() })
-                    .stroke(Stroke::new(1.0, if self.studio { ACCENT() } else { BORDER() }));
-                if ui.add_sized(size, studio).clicked() {
+                let studio = command(ui, "Mode studio", icon::COLUMNS, if self.studio { Tone::On } else { Tone::Idle });
+                if named(ui.add_sized(size, studio), "Mode studio").clicked() {
                     let on = !self.studio;
                     self.set_studio(on);
                 }
-                if ui.add_sized(size, egui::Button::new("Paramètres")).clicked() {
+                let b = command(ui, "Paramètres", icon::GEAR_SIX, Tone::Idle);
+                if named(ui.add_sized(size, b), "Paramètres").clicked() {
                     self.page = crate::Page::Settings;
                 }
-                if ui
-                    .add_sized(size, egui::Button::new("Statistiques"))
-                    .on_hover_text("Ouvre le bloc Statistiques")
-                    .clicked()
-                {
+                let b = command(ui, "Statistiques", icon::CHART_LINE, Tone::Idle);
+                if named(ui.add_sized(size, b), "Statistiques").on_hover_text("Ouvre le bloc Statistiques").clicked() {
                     self.layout.show(crate::layout::Dock::Stats);
                 }
             });

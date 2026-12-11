@@ -374,8 +374,8 @@ pub fn dock_style(ui: &egui::Ui) -> Style {
     s.main_surface_border_rounding = CornerRadius::ZERO;
     s.separator.width = 4.0;
     s.separator.color_idle = BACKGROUND();
-    s.separator.color_hovered = PARAGRAPH();
-    s.separator.color_dragged = ACCENT();
+    s.separator.color_hovered = ACCENT();
+    s.separator.color_dragged = ACCENT_LIGHT();
     s.tab_bar.bg_fill = TITLE_BAR();
     s.tab_bar.height = TITLE_HEIGHT;
     s.tab_bar.hline_color = BORDER();
@@ -401,7 +401,7 @@ pub fn dock_style(ui: &egui::Ui) -> Style {
         st.outline_color = Color32::TRANSPARENT;
         st.corner_radius = top;
     }
-    s.tab.hovered.bg_fill = BUTTON();
+    s.tab.hovered.bg_fill = HOVER_BG();
     // Couleur repère : l'aperçu de dépôt est retrouvé puis animé
     // (`animate_drop_preview`).
     s.overlay.selection_color = DROP_SENTINEL;

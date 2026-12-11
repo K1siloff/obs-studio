@@ -48,7 +48,9 @@ impl StyleProvider<ButtonStyle> for DefaultStyle {
             let visuals = &style.visuals;
             widget_visuals.weak_bg_fill = visuals.selection.bg_fill;
             widget_visuals.bg_fill = visuals.selection.bg_fill;
-            widget_visuals.fg_stroke = visuals.selection.stroke;
+            // Ajout d'OBS en Rust : le texte d'un bouton choisi reste lisible
+            // (sa couleur n'est pas celle du liseré de sélection).
+            widget_visuals.fg_stroke = visuals.widgets.active.fg_stroke;
         }
 
         let mut inner_margin: Margin = spacing.button_padding.into();

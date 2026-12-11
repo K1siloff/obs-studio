@@ -320,7 +320,7 @@ fn list_row(ui: &mut egui::Ui, selected: bool, text: &str) -> egui::Response {
         let fill = if selected {
             Some(PRIMARY())
         } else if resp.hovered() {
-            Some(HOVER())
+            Some(HOVER_BG())
         } else {
             None
         };

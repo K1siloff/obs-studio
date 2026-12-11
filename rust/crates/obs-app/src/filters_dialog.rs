@@ -643,7 +643,7 @@ fn row(
     if sel {
         p.rect(rect, 3.0, PRIMARY(), Stroke::new(1.0, ACCENT()), egui::StrokeKind::Inside);
     } else if resp.hovered() {
-        p.rect(rect, 3.0, HOVER(), Stroke::NONE, egui::StrokeKind::Inside);
+        p.rect(rect, 3.0, HOVER_BG(), Stroke::new(1.0, HOVER_EDGE()), egui::StrokeKind::Inside);
     }
     let eye = Rect::from_center_size(Pos2::new(rect.left() + 16.0, rect.center().y), egui::vec2(24.0, 24.0));
     let er = ui.interact(eye, ui.scope_id().with(("œil", &f.uuid)), Sense::click());

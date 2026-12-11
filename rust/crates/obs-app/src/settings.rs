@@ -1192,7 +1192,7 @@ impl App {
             crate::a11y::set_colors(s.a11y.now.effective());
         }
         if s.a11y.ui != s.a11y.ui_original {
-            let ui = s.a11y.ui;
+            let ui = crate::a11y::Interface { reduce_motion: s.a11y.ui.reduce_motion, ..self.interface };
             if !self.layout.ephemeral
                 && let Err(e) = ui.save()
             {
@@ -1381,7 +1381,8 @@ impl App {
     /// Thème en aperçu : retour à celui enregistré (`savedTheme`).
     fn restore_theme(&mut self, ctx: &egui::Context) {
         if let Some(s) = &self.settings
-            && s.appearance.now.theme != s.appearance.original.theme
+            && (s.appearance.now.theme != s.appearance.original.theme
+                || s.appearance.now.accent != s.appearance.original.accent)
         {
             crate::themes::activate(ctx, &s.appearance.themes, &s.appearance.original);
         }
@@ -1551,6 +1552,7 @@ impl App {
                 if std::mem::take(&mut s.appearance.preview) {
                     let a = crate::themes::Appearance {
                         theme: s.appearance.now.theme.clone(),
+                        accent: s.appearance.now.accent.clone(),
                         ..s.appearance.original.clone()
                     };
                     crate::themes::activate(&ctx, &s.appearance.themes, &a);

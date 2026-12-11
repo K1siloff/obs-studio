@@ -12,6 +12,43 @@ use std::path::Path;
 /// `DEFAULT_THEME` d'OBS.
 pub const DEFAULT_THEME: &str = "com.obsproject.Yami.Original";
 
+/// Thème du programme tant que la personne n'en a pas choisi un autre.
+pub const OWN_DEFAULT: &str = "obs-rs.Nuit";
+/// Préfixe des thèmes propres au programme : OBS ne les a pas, ils sont
+/// rangés à part (`ObsRsTheme`) pour qu'OBS garde le sien.
+pub const OWN_PREFIX: &str = "obs-rs.";
+
+/// Couleurs d'accent proposées : identifiant, nom, puis `--primary`,
+/// `--primary_light`, `--primary_lighter`, `--primary_darker`, `--blue6`.
+pub const ACCENTS: &[(&str, &str, [u32; 5])] = &[
+    ("bleu", "Bleu", [0x1f6bff, 0x4d8dff, 0x9cc0ff, 0x123f96, 0x0d2b66]),
+    ("turquoise", "Turquoise", [0x08877b, 0x17cdb9, 0x84efe2, 0x07544d, 0x063b36]),
+    ("violet", "Violet", [0x7a35f5, 0x9d6bff, 0xcdb5ff, 0x43208f, 0x2d1561]),
+    ("rose", "Rose", [0xc81e6e, 0xff4d9d, 0xffa8cf, 0x7a1043, 0x520a2d]),
+    ("rouge", "Rouge", [0xc9253b, 0xff5468, 0xffa9b4, 0x7d1523, 0x540e18]),
+    ("orange", "Orange", [0xc4500c, 0xff8534, 0xffc193, 0x7a3208, 0x522105]),
+    ("or", "Or", [0x8f6a00, 0xffc83a, 0xffe29a, 0x5a4300, 0x3d2d00]),
+    ("vert", "Vert", [0x14823a, 0x2fd06a, 0x8becae, 0x0c5126, 0x08381a]),
+];
+
+/// Couleurs d'un accent, pour un thème sombre ou clair (où le texte posé
+/// dessus est noir : le fond est éclairci, le trait assombri).
+pub fn accent_colors(id: &str, dark: bool) -> Option<[Color32; 5]> {
+    let (_, _, v) = ACCENTS.iter().find(|(i, _, _)| *i == id)?;
+    let c = v.map(|v| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8));
+    if dark {
+        return Some(c);
+    }
+    let mix = crate::theme::mix;
+    Some([
+        mix(c[1], Color32::WHITE, 0.45),
+        c[0],
+        c[3],
+        mix(c[1], Color32::WHITE, 0.65),
+        mix(c[1], Color32::WHITE, 0.82),
+    ])
+}
+
 /// Thèmes livrés avec OBS (`frontend/data/themes`).
 const BUILTIN: &[(&str, &str)] = &[
     ("Yami.obt", include_str!("../../../../frontend/data/themes/Yami.obt")),
@@ -22,6 +59,11 @@ const BUILTIN: &[(&str, &str)] = &[
     ("Yami_Light.ovt", include_str!("../../../../frontend/data/themes/Yami_Light.ovt")),
     ("Yami_Rachni.ovt", include_str!("../../../../frontend/data/themes/Yami_Rachni.ovt")),
     ("System.obt", include_str!("../../../../frontend/data/themes/System.obt")),
+    ("Nuit.ovt", include_str!("../data/themes/Nuit.ovt")),
+    ("Ardoise.ovt", include_str!("../data/themes/Ardoise.ovt")),
+    ("Noir.ovt", include_str!("../data/themes/Noir.ovt")),
+    ("Braise.ovt", include_str!("../data/themes/Braise.ovt")),
+    ("Clair.ovt", include_str!("../data/themes/Clair.ovt")),
 ];
 
 /// Ancienne clé `[General] CurrentTheme3` vers l'identifiant d'aujourd'hui
@@ -60,8 +102,6 @@ pub struct Theme {
     pub base: bool,
     pub visible: bool,
     pub high_contrast: bool,
-    /// Nom du fichier sans extension.
-    pub filename: String,
     /// Thèmes à charger avant celui-ci, du plus lointain au plus proche.
     pub dependencies: Vec<String>,
     text: String,
@@ -120,7 +160,6 @@ fn parse_meta(filename: &str, text: &str) -> Option<Theme> {
         base: filename.ends_with(".obt"),
         visible: !filename.contains("System"),
         high_contrast: filename.ends_with(".oha"),
-        filename: Path::new(filename).file_stem()?.to_string_lossy().into_owned(),
         dependencies: Vec::new(),
         text: text.to_owned(),
     };
@@ -360,10 +399,22 @@ pub fn saved_id(themes: &[Theme], u: &obs_config::Config) -> String {
     if id.is_empty() || !themes.iter().any(|t| t.id == id) { DEFAULT_THEME.to_owned() } else { id }
 }
 
+/// Thème du programme : le sien (`ObsRsTheme`) s'il existe encore, sinon
+/// celui par défaut.
+pub fn own_id(themes: &[Theme], u: &obs_config::Config) -> String {
+    match u.get_string("Appearance", "ObsRsTheme") {
+        Some(id) if themes.iter().any(|t| t.id == id) => id.to_owned(),
+        Some(_) => saved_id(themes, u),
+        None => OWN_DEFAULT.to_owned(),
+    }
+}
+
 /// Réglages de `[Appearance]` dans `user.ini`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Appearance {
     pub theme: String,
+    /// Couleur d'accent (`ObsRsAccent`), vide : celle du thème.
+    pub accent: String,
     /// `FontScale` (10 par défaut).
     pub font_scale: i64,
     /// `Density` : identifiant du bouton d'OBS (-2 à -5 ; 1 par défaut,
@@ -373,14 +424,19 @@ pub struct Appearance {
 
 impl Default for Appearance {
     fn default() -> Self {
-        Self { theme: DEFAULT_THEME.to_owned(), font_scale: 10, density: 1 }
+        Self { theme: OWN_DEFAULT.to_owned(), accent: String::new(), font_scale: 10, density: 1 }
     }
 }
 
 impl Appearance {
     pub fn load(themes: &[Theme], u: &obs_config::Config) -> Self {
         let int = |k: &str, d: i64| if u.has_user_value("Appearance", k) { u.get_int("Appearance", k) } else { d };
-        Self { theme: saved_id(themes, u), font_scale: int("FontScale", 10), density: int("Density", 1) }
+        Self {
+            theme: own_id(themes, u),
+            accent: u.get_string("Appearance", "ObsRsAccent").unwrap_or_default().to_owned(),
+            font_scale: int("FontScale", 10),
+            density: int("Density", 1),
+        }
     }
 
     /// Lit `user.ini` (absent : les valeurs par défaut).
@@ -392,10 +448,22 @@ impl Appearance {
     }
 }
 
+/// Pose une couleur d'accent sur une palette.
+pub fn set_accent(colors: &mut [Color32], c: [Color32; 5]) {
+    for (name, v) in ["primary", "primary_light", "primary_lighter", "primary_darker", "blue6"].iter().zip(c) {
+        if let Some(i) = crate::theme::VARS.iter().position(|x| x == name) {
+            colors[i] = v;
+        }
+    }
+}
+
 /// `SetTheme` : palette du thème, puis taille de police et densité si le
 /// thème s'en sert. `None` si le thème est introuvable (rien ne change).
 pub fn activate(ctx: &eframe::egui::Context, themes: &[Theme], a: &Appearance) -> Option<Applied> {
-    let applied = apply(themes, &a.theme)?;
+    let mut applied = apply(themes, &a.theme)?;
+    if let Some(c) = accent_colors(&a.accent, applied.dark) {
+        set_accent(&mut applied.colors, c);
+    }
     crate::theme::apply_palette(&applied.colors, applied.dark, applied.radius);
     let font = if applied.uses_font_scale { a.font_scale } else { 10 };
     let pad = if applied.uses_density { padding_for_density(a.density) } else { 4.0 };

@@ -2,6 +2,38 @@
 //! `net-if.c`) : priorité du processus, atténuation audio de Windows et
 //! adresses réseau proposées pour « Lier à ».
 
+/// Met un fichier à la corbeille de Windows (jamais effacé pour de bon).
+pub fn move_to_trash(path: &std::path::Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::{
+            FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING,
+            SHFILEOPSTRUCTW, SHFileOperationW,
+        };
+        // Liste de chemins terminée par deux zéros.
+        let from: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+        // SAFETY : structure remise à zéro puis remplie ; `from` vit pendant
+        // l'appel.
+        let (code, aborted) = unsafe {
+            let mut op: SHFILEOPSTRUCTW = std::mem::zeroed();
+            op.wFunc = FO_DELETE;
+            op.pFrom = from.as_ptr();
+            op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING) as u16;
+            (SHFileOperationW(&mut op), op.fAnyOperationsAborted != 0)
+        };
+        if code != 0 || aborted {
+            return Err(format!("La corbeille a refusé ce fichier (code {code})."));
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("La corbeille n'est pas gérée sur ce système.".into())
+    }
+}
+
 /// `SetProcessPriority` : `High`, `AboveNormal`, `Normal`, `BelowNormal`
 /// ou `Idle` ; faux pour une autre valeur ou un refus du système.
 pub fn set_process_priority(priority: &str) -> bool {

@@ -39,7 +39,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 flate2 = "1"
 # glow : rendu OpenGL (Paramètres > Avancé > Rendu).
 eframe = { version = "0.38", features = ["glow"] }
-egui-phosphor = "0.15"
+# `fill` : icônes pleines de la page ouverte (barre latérale).
+egui-phosphor = { version = "0.15", features = ["fill"] }
 cpal = "0.18"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "tga", "webp"] }
 sysinfo = { version = "0.38", default-features = false, features = ["system", "disk"] }

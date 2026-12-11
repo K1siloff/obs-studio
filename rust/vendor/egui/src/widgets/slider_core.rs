@@ -427,8 +427,9 @@ pub fn paint_handle(ui: &Ui, geom: &SliderGeometry, center: Pos2, visuals: &styl
             ui.painter().add(epaint::CircleShape {
                 center,
                 radius: radius + visuals.expansion,
-                fill: visuals.bg_fill,
-                stroke: visuals.fg_stroke,
+                // Ajout d'OBS en Rust : poignée claire, cerclée au survol.
+                fill: visuals.fg_stroke.color,
+                stroke: epaint::Stroke::new(2.0, visuals.bg_stroke.color),
             });
         }
         HandleShape::Rect { .. } => {

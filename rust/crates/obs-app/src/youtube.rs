@@ -531,11 +531,9 @@ impl App {
         } else {
             ("Arrêter le direct", y.transition.is_none())
         };
-        let b = egui::Button::new(label)
-            .fill(if y.ready { PRIMARY() } else { BORDER() })
-            .stroke(egui::Stroke::new(1.0, if y.ready { ACCENT() } else { BORDER() }))
-            .wrap_mode(egui::TextWrapMode::Truncate);
-        if !ui.add_enabled(enabled, b.min_size(size)).clicked() {
+        use crate::widgets::{Tone, command, named};
+        let b = command(ui, label, egui_phosphor::regular::YOUTUBE_LOGO, if y.ready { Tone::On } else { Tone::Idle });
+        if !named(ui.add_enabled(enabled, b.min_size(size)), label).clicked() {
             return;
         }
         if setup {

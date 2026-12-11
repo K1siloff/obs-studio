@@ -11,6 +11,54 @@ use crate::audio::{Display, ERROR_LEVEL, MINIMUM_INPUT_LEVEL, MINIMUM_LEVEL, WAR
 use crate::theme::*;
 use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
+/// Repère à gauche d'une ligne survolée ou choisie.
+fn edge_bar(p: &egui::Painter, rect: Rect, t: f32) {
+    let h = (rect.height() - 8.0) * t;
+    let bar = Rect::from_center_size(Pos2::new(rect.left() + 2.5, rect.center().y), egui::vec2(3.0, h));
+    p.rect_filled(bar, 1.5, ACCENT().gamma_multiply(t));
+}
+
+/// Ce que dit la couleur d'un bouton du bloc Commandes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    /// Au repos.
+    Idle,
+    /// L'action principale du bloc.
+    Go,
+    /// Coché : en marche.
+    On,
+    /// En direct ou en train d'enregistrer.
+    Live,
+}
+
+/// Bouton du bloc Commandes : icône, texte et couleur de son état.
+pub fn command(ui: &egui::Ui, label: &str, glyph: &str, tone: Tone) -> egui::Button<'static> {
+    let (fill, edge, ink) = match tone {
+        Tone::Idle => (BUTTON_BG(), mix(BUTTON_BG(), BUTTON_BORDER_HOVER(), 0.35), TITLE()),
+        Tone::Go | Tone::On => (PRIMARY(), ACCENT(), ON_PRIMARY()),
+        Tone::Live => (mix(WARNING(), Color32::BLACK, 0.2), WARNING(), Color32::WHITE),
+    };
+    // Bloc étroit : le texte avant l'icône.
+    let label = crate::langue::tr(label);
+    let room = ui.available_width() > 190.0;
+    let text = if room { format!("{glyph}  {label}") } else { label.to_string() };
+    // Le point rouge d'un enregistrement prêt à partir.
+    let mut job = egui::text::LayoutJob::default();
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    for (i, part) in [&text[..text.len() - label.len()], &*label].into_iter().enumerate() {
+        let red = i == 0 && tone == Tone::Idle && glyph == egui_phosphor::regular::RECORD;
+        let c = if red { WARNING() } else { ink };
+        job.append(part, 0.0, egui::TextFormat::simple(font.clone(), c));
+    }
+    egui::Button::new(job).fill(fill).stroke(Stroke::new(1.0, edge)).wrap_mode(egui::TextWrapMode::Truncate)
+}
+
+/// Nom d'un bouton dont le texte porte une icône (lecteurs d'écran).
+pub fn named(resp: egui::Response, label: &str) -> egui::Response {
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, resp.enabled(), label));
+    resp
+}
+
 /// Une ligne de liste : icône, texte, indicateurs à droite. `caret` :
 /// `Some(ouvert)` pour un groupe qu'on peut replier. Renvoie la réponse,
 /// vrai si le triangle du groupe a été cliqué, et l'indicateur de droite
@@ -40,20 +88,22 @@ pub fn row_ex(
             p.rect(
                 rect,
                 2.0,
-                HOVER().gamma_multiply(h),
-                Stroke::new(1.0, BUTTON().gamma_multiply(h)),
+                HOVER_BG().gamma_multiply(h),
+                Stroke::new(1.0, HOVER_EDGE().gamma_multiply(h)),
                 egui::StrokeKind::Inside,
             );
+            edge_bar(p, rect, h);
         }
     } else if h > 0.0 || s > 0.0 {
-        let fill = mix(HOVER().gamma_multiply(h), PRIMARY(), s);
-        let stroke = mix(BUTTON().gamma_multiply(h), ACCENT(), s);
+        let fill = mix(HOVER_BG().gamma_multiply(h), PRIMARY(), s);
+        let stroke = mix(HOVER_EDGE().gamma_multiply(h), ACCENT(), s);
         p.rect(rect, 2.0, fill, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+        edge_bar(p, rect, h.max(s));
     }
     // Nom lu par les lecteurs d'écran (et retrouvé par les tests).
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, text));
     let base = if dim { ICON() } else { PARAGRAPH() };
-    let text_color = mix(base, TITLE(), s.max(h * 0.5));
+    let text_color = mix(base, TITLE(), s.max(h));
     let mut left = rect.left() + 12.0 + indent;
     let mut caret_clicked = false;
     if let Some(open) = caret {
@@ -77,7 +127,7 @@ pub fn row_ex(
             Align2::LEFT_CENTER,
             glyph,
             FontId::proportional(15.0),
-            mix(PARAGRAPH(), TITLE(), s),
+            mix(mix(PARAGRAPH(), ACCENT_LIGHT(), h), TITLE(), s),
         );
     }
     let mut x = rect.right() - 10.0;
@@ -88,7 +138,7 @@ pub fn row_ex(
         let hovered = ui.rect_contains_pointer(r);
         let t = fade(ui.ctx(), resp.id.with(("indicateur", k)), hovered, HOVER_TIME);
         if t > 0.0 {
-            p.rect_filled(r, 3.0, BORDER().gamma_multiply(t));
+            p.rect_filled(r, 4.0, ACCENT().gamma_multiply(0.45 * t));
         }
         p.text(r.center(), Align2::CENTER_CENTER, *g, FontId::proportional(14.0), mix(*c, TITLE(), t));
         if hovered && !tip.is_empty() {
@@ -133,12 +183,12 @@ pub fn tile(ui: &mut egui::Ui, size: Vec2, selected: bool, text: &str, live: boo
     let ctx = ui.ctx();
     let h = fade(ctx, resp.id.with("survol"), resp.hovered(), HOVER_TIME);
     let s = fade(ctx, resp.id.with("choix"), selected, SELECT_TIME);
-    let fill = mix(mix(BACKGROUND(), HOVER(), h), PRIMARY(), s);
-    let stroke = mix(mix(BORDER(), BUTTON(), h), ACCENT(), s);
+    let fill = mix(mix(BACKGROUND(), HOVER_BG(), h), PRIMARY(), s);
+    let stroke = mix(mix(BORDER(), ACCENT(), h), ACCENT(), s);
     p.rect(rect, 3.0, fill, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, text));
     let base = if dim { ICON() } else { PARAGRAPH() };
-    let color = mix(base, TITLE(), s.max(h * 0.5));
+    let color = mix(base, TITLE(), s.max(h));
     let mut right = rect.right() - 6.0;
     if live {
         let c = Pos2::new(rect.right() - 10.0, rect.center().y);
@@ -182,7 +232,9 @@ pub fn icon_button(ui: &mut egui::Ui, glyph: &str, color: Color32, tip: &str) ->
     let t = fade(ui.ctx(), resp.id.with("survol"), resp.hovered() && ui.is_enabled(), HOVER_TIME);
     let pressed = fade(ui.ctx(), resp.id.with("appui"), resp.is_pointer_button_down_on(), 0.06);
     if t > 0.0 {
-        ui.painter().rect_filled(rect.shrink(pressed), 4.0, BORDER().gamma_multiply(t));
+        let fill = mix(HOVER_BG(), PRIMARY(), pressed).gamma_multiply(t);
+        let edge = Stroke::new(1.0, HOVER_EDGE().gamma_multiply(t));
+        ui.painter().rect(rect.shrink(pressed), 5.0, fill, edge, egui::StrokeKind::Inside);
     }
     let c = if ui.is_enabled() { mix(color, TITLE(), t) } else { color.gamma_multiply(0.4) };
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(17.0 - pressed), c);
@@ -449,37 +501,55 @@ pub fn smooth_value(ctx: &egui::Context, id: egui::Id, target: f32, held: bool) 
 
 // --------------------------------------------------------------- navigation
 
-/// Une entrée de la barre latérale : l'icône dans la colonne de 50 px, le
-/// libellé à droite quand la barre est ouverte (`open` de 0 à 1).
-pub fn nav_item(ui: &mut egui::Ui, open: f32, glyph: &str, label: &str, active: bool, tip: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 42.0), Sense::click());
+/// Une entrée de la barre latérale : l'icône dans la colonne de gauche, le
+/// nom à droite quand la barre est ouverte (`open` de 0 à 1). Survolée,
+/// elle s'allume et son icône grossit ; active, elle prend la couleur
+/// principale et son icône devient pleine. `glyphs` : au repos, active.
+pub fn nav_item(
+    ui: &mut egui::Ui,
+    open: f32,
+    glyphs: (&str, &str),
+    label: &str,
+    active: bool,
+    tip: &str,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
     let p = ui.painter();
     let ctx = ui.ctx();
     let h = fade(ctx, resp.id.with("survol"), resp.hovered(), HOVER_TIME);
     let a = fade(ctx, resp.id.with("actif"), active, SELECT_TIME);
-    let color = mix(mix(PARAGRAPH(), TITLE(), h), ACCENT(), a);
-    if h > 0.0 {
-        p.rect_filled(rect.shrink2(egui::vec2(6.0, 3.0)), 4.0, HOVER().gamma_multiply(h * 0.6));
+    let down = fade(ctx, resp.id.with("appui"), resp.is_pointer_button_down_on(), 0.06);
+    let tile = rect.shrink2(egui::vec2(8.0, 1.0)).shrink(down);
+    if h > 0.0 || a > 0.0 {
+        if h > 0.0 {
+            let glow = egui::Shadow { offset: [0, 0], blur: 10, spread: 0, color: ACCENT().gamma_multiply(0.35 * h) };
+            p.add(glow.as_shape(tile, 8.0));
+        }
+        let fill = mix(HOVER_BG().gamma_multiply(h), mix(PRIMARY(), ACCENT(), 0.35 * h), a);
+        let edge = mix(HOVER_EDGE().gamma_multiply(h), ACCENT(), a);
+        p.rect(tile, 8.0, fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
     }
     // Repère de la page active : il grandit depuis le centre.
     if a > 0.0 {
-        let bar = Rect::from_center_size(Pos2::new(rect.left() + 1.5, rect.center().y), egui::vec2(3.0, 26.0 * a));
-        p.rect_filled(bar, 1.5, ACCENT());
+        let bar = Rect::from_center_size(Pos2::new(rect.left() + 2.0, rect.center().y), egui::vec2(3.0, 22.0 * a));
+        p.rect_filled(bar, 1.5, ACCENT_LIGHT());
     }
-    let size = 18.0 + 3.0 * h * (1.0 - open.min(1.0));
-    let icon_center = Pos2::new(rect.left() + 25.0, rect.center().y);
-    p.text(icon_center, Align2::CENTER_CENTER, glyph, FontId::proportional(size), color);
+    let color = mix(mix(ICON(), TITLE(), h), ON_PRIMARY(), a);
+    let size = 19.0 + 2.5 * h - 1.0 * down;
+    let at = Pos2::new(rect.left() + crate::nav::CLOSED / 2.0, rect.center().y);
+    let (idle, full) = glyphs;
+    if active {
+        p.text(at, Align2::CENTER_CENTER, full, solid(size), color);
+    } else {
+        p.text(at, Align2::CENTER_CENTER, idle, FontId::proportional(size), color);
+    }
     if open > 0.05 {
-        let c = color.linear_multiply(open);
-        let clip = Rect::from_min_max(Pos2::new(rect.left() + 46.0, rect.top()), rect.right_bottom());
-        p.with_clip_rect(clip).text(
-            Pos2::new(rect.left() + 50.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            label,
-            FontId::proportional(14.0),
-            c,
-        );
+        let c = mix(mix(PARAGRAPH(), TITLE(), h), ON_PRIMARY(), a).gamma_multiply(open);
+        let clip = Rect::from_min_max(Pos2::new(rect.left() + 46.0, rect.top()), tile.right_bottom());
+        let font = if active { medium(13.5) } else { text_font(13.5) };
+        let x = rect.left() + crate::nav::CLOSED - 6.0 + 3.0 * h;
+        p.with_clip_rect(clip).text(Pos2::new(x, rect.center().y), Align2::LEFT_CENTER, label, font, c);
     }
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if open < 0.5 { resp.on_hover_text(tip) } else { resp }

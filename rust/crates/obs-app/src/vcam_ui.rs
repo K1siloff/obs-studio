@@ -397,7 +397,7 @@ impl App {
     /// Rangée du dock Commandes : bouton de la caméra et sa roue de
     /// réglages (`virtualCamLayout`), visibles quand la sortie existe.
     pub(crate) fn vcam_row(&mut self, ui: &mut egui::Ui, size: egui::Vec2) {
-        use crate::theme::{ACCENT, BORDER, PRIMARY};
+        use crate::widgets::{Tone, command, named};
         if !self.vcam_enabled() {
             return;
         }
@@ -407,11 +407,8 @@ impl App {
         let main = egui::Rect::from_min_size(row.min, egui::vec2(row.width() - cfg_w - gap, row.height()));
         let label = if active { "Arrêter la caméra virtuelle" } else { "Démarrer la caméra virtuelle" };
         // `state-active` : bouton coloré pendant que la caméra tourne.
-        let b = egui::Button::new(label)
-            .fill(if active { PRIMARY() } else { BORDER() })
-            .stroke(egui::Stroke::new(1.0, if active { ACCENT() } else { BORDER() }))
-            .wrap_mode(egui::TextWrapMode::Truncate);
-        if ui.put(main, b).on_hover_text(label).clicked() {
+        let b = command(ui, label, icon::WEBCAM, if active { Tone::On } else { Tone::Idle });
+        if named(ui.put(main, b), label).on_hover_text(label).clicked() {
             self.vcam_clicked();
         }
         let cr = egui::Rect::from_min_size(egui::pos2(main.right() + gap, row.top()), egui::vec2(cfg_w, row.height()));

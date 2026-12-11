@@ -744,11 +744,7 @@ impl App {
                 if ui.button(format!("{}  Convertir des enregistrements", icon::FILE_VIDEO)).clicked()
                     && self.remux.is_none()
                 {
-                    let path = self.profile.as_ref().and_then(|p| p.rec_path.clone()).unwrap_or_default();
-                    self.remux = Some(crate::remux::RemuxDialog::new(
-                        path.to_string_lossy().into_owned(),
-                        crate::encoder_props::obs_bin_dir(),
-                    ));
+                    self.open_remux(None);
                 }
                 ui.separator();
                 // Bascule vers OBS : même collection, même profil, même scène.

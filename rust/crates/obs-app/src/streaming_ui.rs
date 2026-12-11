@@ -466,7 +466,7 @@ impl App {
     /// (`OBSBasicControls::Streaming*`) ; un délai lui donne le menu
     /// démarrer / arrêter / arrêter immédiatement.
     pub(crate) fn stream_button(&mut self, ui: &mut egui::Ui, size: egui::Vec2) {
-        use crate::theme::{ACCENT, BORDER, PRIMARY};
+        use crate::widgets::{Tone, command, named};
         let preparing = self.stream_ui.preparing.is_some();
         let (label, enabled, active, menu) = match &self.stream_ui.stream {
             None if preparing => ("Préparation...", false, false, false),
@@ -487,11 +487,8 @@ impl App {
                 }
             }
         };
-        let b = egui::Button::new(label)
-            .fill(if active { PRIMARY() } else { BORDER() })
-            .stroke(egui::Stroke::new(1.0, if active { ACCENT() } else { BORDER() }))
-            .wrap_mode(egui::TextWrapMode::Truncate);
-        let resp = ui.add_enabled(enabled, b.min_size(size));
+        let b = command(ui, label, icon::BROADCAST, if active { Tone::Live } else { Tone::Go });
+        let resp = named(ui.add_enabled(enabled, b.min_size(size)), label);
         if !menu {
             if resp.clicked() {
                 self.stream_clicked();

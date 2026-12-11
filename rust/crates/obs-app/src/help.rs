@@ -266,6 +266,11 @@ pub fn open_folder(path: &Path) {
     let _ = std::process::Command::new("explorer").arg(path).spawn();
 }
 
+/// Montre un fichier, choisi, dans l'explorateur.
+pub fn show_file(path: &Path) {
+    let _ = std::process::Command::new("explorer").arg("/select,").arg(path).spawn();
+}
+
 /// Texte affiché ligne par ligne, seules les lignes visibles sont posées.
 fn text_rows(ui: &mut egui::Ui, id: &str, lines: &[&str], bottom: bool) {
     let font = egui::FontId::monospace(12.0);

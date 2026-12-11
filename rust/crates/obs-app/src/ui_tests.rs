@@ -1096,6 +1096,8 @@ Name=Essai
         dir.join("user.ini"),
         "[General]
 CurrentTheme3=Dark
+[Appearance]
+ObsRsTheme=com.obsproject.Yami.Classic
 [Basic]
 SceneCollection=Essai
 SceneCollectionFile=Essai
@@ -1106,29 +1108,22 @@ ProfileDir=Essai
     .unwrap();
     let mut h = harness_dt(&dir, 0.05);
     h.set_size(egui::vec2(1500.0, 1000.0));
-    // L'ancien thème « Dark » devient Yami Classic au démarrage.
+    // Le thème du programme, rangé à part de celui d'OBS.
     assert_eq!(h.state().appearance.theme, "com.obsproject.Yami.Classic");
     assert_eq!(theme::BACKGROUND(), egui::Color32::from_rgb(58, 57, 58));
     h.state_mut().page = crate::Page::Settings;
     h.run_steps(4);
     h.get_by_label("Apparence").click();
     h.run_steps(3);
-    let combo = |h: &Harness<'static, App>, name: &str| {
-        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, name).click();
-    };
     // Style Grey : l'interface le prend aussitôt ; « Annuler » rend Classic.
-    combo(&h, "Style");
-    h.run_steps(3);
-    h.get_by_label("Grey").click();
+    h.get_by_label("Thème Grey").click();
     h.run_steps(3);
     assert_eq!(theme::BACKGROUND(), egui::Color32::from_rgb(33, 33, 33));
     h.get_by_label("Annuler").click();
     h.run_steps(3);
     assert_eq!(theme::BACKGROUND(), egui::Color32::from_rgb(58, 57, 58));
     // Style Light, densité compacte, police 11, puis « Appliquer ».
-    combo(&h, "Style");
-    h.run_steps(3);
-    h.get_by_label("Light").click();
+    h.get_by_label("Thème Light").click();
     h.run_steps(3);
     assert!(!theme::is_dark());
     h.get_by_label("Compacte").click();
@@ -12154,4 +12149,164 @@ fn source_record_reel() {
     };
     let (a, b) = (peak("scene.mkv"), peak("rouge.mkv"));
     assert!(a > 0.2 && b < 0.01, "son : scène {a}, source {b}");
+}
+
+/// Les survols s'allument (mesuré sur l'image), la barre latérale se
+/// choisit, les pages suivent.
+#[test]
+fn couleurs_et_survols() {
+    use egui::accesskit::Role;
+    let dir = fixture();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    std::fs::write(prof.join("basic.ini"), "[General]\nName=Essai\n").unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n",
+    )
+    .unwrap();
+    let mut h = harness_dt(&dir, 0.05);
+    h.set_size(egui::vec2(1500.0, 920.0));
+    h.run_steps(6);
+    // Sans choix de la personne : le thème du programme.
+    assert_eq!(h.state().appearance.theme, crate::themes::OWN_DEFAULT);
+    let pixel = |h: &mut Harness<'static, App>, at: egui::Pos2| -> [u8; 4] {
+        h.render().expect("rendu wgpu").get_pixel(at.x as u32, at.y as u32).0
+    };
+    let far = |a: [u8; 4], b: [u8; 4]| (0..3).map(|i| a[i].abs_diff(b[i]) as u32).max().unwrap_or(0);
+    // Boutons du bloc Commandes, entrée du menu et ligne de scène : le fond
+    // change franchement sous la souris.
+    for (role, name, dx) in [
+        (Role::Button, "Démarrer l'enregistrement", -0.45),
+        (Role::Button, "Commencer le streaming", -0.45),
+        (Role::Button, "Moments forts", -0.2),
+    ] {
+        let r = h.get_by_role_and_label(role, name).rect();
+        let at = r.center() + egui::vec2(r.width() * dx, r.height() * 0.28);
+        h.hover_at(egui::pos2(700.0, 20.0));
+        h.run_steps(10);
+        let rest = pixel(&mut h, at);
+        h.hover_at(r.center());
+        h.run_steps(10);
+        let lit = pixel(&mut h, at);
+        assert!(far(rest, lit) >= 14, "{name} : {rest:?} puis {lit:?}");
+    }
+    // Barre ouverte.
+    h.state_mut().nav_open = true;
+    h.run_steps(16);
+    let at = h.get_by_role_and_label(Role::Button, "Alertes et widgets").rect().center();
+    h.hover_at(at);
+    h.run_steps(10);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    // Une entrée décochée disparaît.
+    assert!(h.query_by_role_and_label(Role::Button, "Code source").is_none());
+    assert!(h.query_by_role_and_label(Role::Button, "Collab Cam").is_some());
+    h.state_mut().interface.nav_hidden |= 1 << crate::nav::Key::Collab as u32;
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Button, "Collab Cam").is_none());
+    // Couleur d'accent : prise aussitôt, rangée à part de celle d'OBS.
+    h.state_mut().page = crate::Page::Settings;
+    h.run_steps(4);
+    h.get_by_label("Apparence").click();
+    h.run_steps(4);
+    let before = crate::theme::ACCENT();
+    h.get_by_label("Couleur Rose").click();
+    h.run_steps(3);
+    assert_ne!(crate::theme::ACCENT(), before);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT2") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Annuler").click();
+    h.run_steps(3);
+    assert_eq!(crate::theme::ACCENT(), before);
+    h.get_by_label("Thème Ardoise").click();
+    h.get_by_label("Couleur Vert").click();
+    h.run_steps(2);
+    h.get_by_label("Appliquer").click();
+    h.run_steps(3);
+    let u = obs_config::Config::open(dir.join("user.ini"), obs_config::OpenType::Existing).unwrap();
+    assert_eq!(u.get_string("Appearance", "ObsRsTheme"), Some("obs-rs.Ardoise"));
+    assert_eq!(u.get_string("Appearance", "ObsRsAccent"), Some("vert"));
+    assert!(!u.has_user_value("Appearance", "Theme"), "le thème d'OBS ne change pas");
+}
+
+/// Page Enregistrements : vignette et durée lues, changement de nom, envoi
+/// aux Moments forts.
+#[test]
+fn page_enregistrements() {
+    use egui::accesskit::Role;
+    use obs_platform::encode::{ColorSpace, Spec, VideoSpec, Writer};
+    let Some(bin) = crate::replay::bin_dir() else {
+        eprintln!("FFmpeg d'OBS absent : essai sauté");
+        return;
+    };
+    let dir = fixture();
+    let videos = dir.join("videos");
+    std::fs::create_dir_all(&videos).unwrap();
+    let spec = Spec {
+        url: videos.join("Partie.mkv").to_string_lossy().into_owned(),
+        format: None,
+        muxer: String::new(),
+        video: Some(VideoSpec {
+            codec: "libx264".into(),
+            width: 320,
+            height: 180,
+            fps: (30, 1),
+            options: vec![("preset".into(), "ultrafast".into())],
+            color: ColorSpace::Bt709,
+            full_range: false,
+            pix_fmt: "yuv420p".into(),
+        }),
+        audio: Vec::new(),
+    };
+    let mut w = Writer::open(&bin, &spec).unwrap();
+    for f in 0..90 {
+        w.video(&[40, 160, 90, 255].repeat(320 * 180), 320, 180, f).unwrap();
+    }
+    w.finish().unwrap();
+    std::fs::write(videos.join("notes.txt"), "rien").unwrap();
+    let prof = dir.join("basic/profiles/Essai");
+    std::fs::create_dir_all(&prof).unwrap();
+    let path = videos.to_string_lossy().replace('\\', "/");
+    std::fs::write(prof.join("basic.ini"), format!("[General]\nName=Essai\n[SimpleOutput]\nFilePath={path}\n"))
+        .unwrap();
+    std::fs::write(
+        dir.join("user.ini"),
+        "[Basic]\nSceneCollection=Essai\nSceneCollectionFile=Essai\nProfile=Essai\nProfileDir=Essai\n",
+    )
+    .unwrap();
+    let mut h = harness_dt(&dir, 0.05);
+    h.get_by_role_and_label(Role::Button, "Enregistrements").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("1 vidéo").is_some());
+    let start = std::time::Instant::now();
+    while h.query_by_label_contains("0:03").is_none() {
+        h.run_steps(1);
+        assert!(start.elapsed().as_secs() < 20, "durée jamais lue");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let at = h.get_by_label("Lire Partie.mkv").rect().center();
+    h.hover_at(at);
+    h.run_steps(8);
+    if let Some(p) = std::env::var_os("OBS_RS_TEST_SHOT") {
+        h.render().expect("rendu wgpu").save(p).unwrap();
+    }
+    h.get_by_label("Renommer : Partie.mkv").click();
+    h.run_steps(2);
+    let f = h.get_by_role_and_label(Role::TextInput, "Nouveau nom");
+    f.focus();
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::TextInput, "Nouveau nom").type_text(" 1");
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Renommer").click();
+    h.run_steps(3);
+    let names: Vec<String> = crate::recordings::list(&videos).iter().map(|e| e.name()).collect();
+    assert_eq!(names.len(), 1);
+    assert!(names[0].contains(" 1") && names[0].ends_with(".mkv"), "{names:?}");
+    h.get_by_label(&format!("Envoyer aux Moments forts : {}", names[0])).click();
+    h.run_steps(2);
+    assert_eq!(h.state().highlights.clips.len(), 1);
+    assert!(h.state().page == crate::Page::Highlights);
 }

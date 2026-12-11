@@ -88,18 +88,22 @@ impl Widget for RadioButton<'_> {
 
                 let painter = ui.painter();
 
+                // Ajout d'OBS en Rust : un choix coché prend la couleur
+                // principale.
+                let on = checked && ui.is_enabled();
+                let selection = ui.visuals().selection;
                 painter.add(epaint::CircleShape {
                     center: big_icon_rect.center(),
                     radius: big_icon_rect.width() * 0.5 + visuals.expansion,
-                    fill: visuals.bg_fill,
-                    stroke: visuals.bg_stroke,
+                    fill: if on { selection.bg_fill } else { visuals.bg_fill },
+                    stroke: if on { selection.stroke } else { visuals.bg_stroke },
                 });
 
                 if checked {
                     painter.add(epaint::CircleShape {
                         center: small_icon_rect.center(),
-                        radius: small_icon_rect.width() / 3.0,
-                        fill: visuals.fg_stroke.color, // Intentional to use stroke and not fill
+                        radius: small_icon_rect.width() / 2.6,
+                        fill: if on { ui.visuals().widgets.active.fg_stroke.color } else { visuals.fg_stroke.color }, // Intentional to use stroke and not fill
                         // fill: ui.visuals().selection.stroke.color, // too much color
                         stroke: Default::default(),
                     });

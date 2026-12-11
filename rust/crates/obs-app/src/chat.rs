@@ -947,15 +947,12 @@ impl Chat {
         bar.painter().circle_filled(r.center(), 3.5, dot);
         // Le bloc est étroit : les spectateurs remplacent le compte des
         // chaînes quand tout va bien.
-        match self.viewers() {
+        let (shown, tip) = match self.viewers() {
             Some(n) if live == total => {
-                bar.label(RichText::new(format!("{}  {}", icon::EYE, thousands(n))).small().color(ICON()))
-                    .on_hover_text(format!("Spectateurs, toutes plateformes · {text}"));
+                (format!("{}  {}", icon::EYE, thousands(n)), format!("Spectateurs, toutes plateformes · {text}"))
             }
-            _ => {
-                bar.label(RichText::new(text).small().color(ICON()));
-            }
-        }
+            _ => (text.clone(), text),
+        };
         bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let opts = ui.add(egui::Button::new(RichText::new(format!("Options  {}", icon::CARET_DOWN)).small()));
             egui::Popup::menu(&opts)
@@ -965,6 +962,11 @@ impl Chat {
             egui::Popup::menu(&chans)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show(|ui| self.channels_menu(ui));
+            // Le texte prend la place qui reste entre le point et les menus.
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let l = egui::Label::new(RichText::new(shown).small().color(ICON())).truncate();
+                ui.add(l).on_hover_text(tip);
+            });
         });
         ui.allocate_rect(full, Sense::hover());
     }

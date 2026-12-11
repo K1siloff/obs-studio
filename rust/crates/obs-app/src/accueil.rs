@@ -298,9 +298,9 @@ fn choice_box(ui: &mut egui::Ui, size: Vec2, on: bool, enabled: bool, label: &st
     let (rect, r) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, on, label));
     let h = fade(ui.ctx(), r.id, r.hovered() || r.has_focus(), HOVER_TIME);
-    let edge = if on { ACCENT() } else { mix(BORDER(), BUTTON_BORDER_HOVER(), h) };
-    let fill = mix(SECTION(), TITLE_BAR(), if on { 0.6 } else { h * 0.6 });
-    let width = if on { 2.0 } else { 1.0 };
+    let edge = if on { ACCENT() } else { mix(BORDER(), ACCENT(), h) };
+    let fill = mix(SECTION(), HOVER_BG(), if on { 0.75 } else { h * 0.75 });
+    let width = if on { 2.0 } else { 1.0 + 0.5 * h };
     ui.painter().rect(rect, 8.0, fill, Stroke::new(width, edge), StrokeKind::Inside);
     if on {
         let c = rect.right_top() + vec2(-20.0, 20.0);

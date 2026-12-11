@@ -135,6 +135,8 @@ pub fn setup_fonts(ctx: &egui::Context) {
     if let Some(f) = fonts.families.get_mut(&FontFamily::Name("medium".into())) {
         f.push("phosphor".into());
     }
+    // Icônes pleines (page ouverte de la barre latérale).
+    egui_phosphor::add_font_bytes_as_family(&mut fonts, "plein", egui_phosphor::Variant::Fill.font_bytes());
     // Inter, la police du chat de Twitch (licence OFL, `fonts/`), pour le
     // chat et l'activité ; les autres polices servent de repli (emojis,
     // icônes).
@@ -213,6 +215,25 @@ pub fn text_size(size: f32) -> f32 {
     size * font_factor()
 }
 
+/// Fond d'une ligne, d'une case ou d'une entrée survolée : le gris du thème
+/// teinté de la couleur d'accent, pour que le survol se voie d'un coup d'œil.
+#[allow(non_snake_case)]
+pub fn HOVER_BG() -> Color32 {
+    mix(HOVER(), ACCENT(), if is_dark() { 0.26 } else { 0.22 })
+}
+
+/// Liseré d'un élément survolé.
+#[allow(non_snake_case)]
+pub fn HOVER_EDGE() -> Color32 {
+    mix(BORDER(), ACCENT(), 0.75)
+}
+
+/// Couleur d'un texte posé sur la couleur principale.
+#[allow(non_snake_case)]
+pub fn ON_PRIMARY() -> Color32 {
+    if is_dark() { Color32::WHITE } else { TITLE() }
+}
+
 /// Police d'un texte dessiné à la main, à la taille de police choisie.
 pub fn text_font(size: f32) -> FontId {
     FontId::proportional(text_size(size))
@@ -234,7 +255,7 @@ pub fn setup_style(ctx: &egui::Context) {
     v.faint_bg_color = SECTION();
     v.override_text_color = Some(PARAGRAPH());
     v.selection.bg_fill = PRIMARY();
-    v.selection.stroke = Stroke::new(1.0, ACCENT_LIGHT());
+    v.selection.stroke = Stroke::new(1.0, ACCENT());
     v.hyperlink_color = ACCENT_LIGHT();
     v.window_stroke = Stroke::new(1.0, BORDER());
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER());
@@ -242,20 +263,27 @@ pub fn setup_style(ctx: &egui::Context) {
     for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
         w.corner_radius = CornerRadius::same(radius);
     }
-    // Boutons d'OBS : `--button_bg`, survol `--button_bg_hover` bordé de
-    // `--button_border_hover`, appui `--button_bg_down`.
+    // Boutons : `--button_bg` au repos ; au survol, le fond prend la couleur
+    // d'accent et un liseré franc ; à l'appui, la couleur principale.
     v.widgets.inactive.bg_fill = BUTTON_BG();
     v.widgets.inactive.weak_bg_fill = BUTTON_BG();
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0, BUTTON_BG());
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0, mix(BUTTON_BG(), INPUT_BORDER(), 0.35));
     v.widgets.inactive.fg_stroke = Stroke::new(1.0, TITLE());
-    v.widgets.hovered.bg_fill = BUTTON();
-    v.widgets.hovered.weak_bg_fill = BUTTON();
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, BUTTON_BORDER_HOVER());
+    let lit = mix(BUTTON(), ACCENT(), if is_dark() { 0.34 } else { 0.24 });
+    v.widgets.hovered.bg_fill = lit;
+    v.widgets.hovered.weak_bg_fill = lit;
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT());
     v.widgets.hovered.fg_stroke = Stroke::new(1.0, TITLE());
-    v.widgets.active.bg_fill = BUTTON_DOWN();
-    v.widgets.active.weak_bg_fill = BUTTON_DOWN();
-    v.widgets.active.bg_stroke = Stroke::new(1.0, INPUT_BORDER());
-    v.widgets.open.weak_bg_fill = BUTTON();
+    v.widgets.active.bg_fill = PRIMARY();
+    v.widgets.active.weak_bg_fill = PRIMARY();
+    v.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT_LIGHT());
+    v.widgets.active.fg_stroke = Stroke::new(1.0, ON_PRIMARY());
+    v.widgets.open.bg_fill = lit;
+    v.widgets.open.weak_bg_fill = lit;
+    v.widgets.open.bg_stroke = Stroke::new(1.0, ACCENT());
+    v.widgets.open.fg_stroke = Stroke::new(1.0, TITLE());
+    // Le curseur d'un réglage colore sa piste jusqu'à la poignée.
+    v.slider_trailing_fill = true;
     v.window_corner_radius = CornerRadius::same(radius);
     v.menu_corner_radius = CornerRadius::same(radius);
     ctx.set_visuals(v);
@@ -276,6 +304,11 @@ pub fn setup_style(ctx: &egui::Context) {
         s.text_styles.insert(egui::TextStyle::Heading, FontId::proportional(18.0 * k));
         s.text_styles.insert(egui::TextStyle::Monospace, FontId::monospace(12.0 * k));
     });
+}
+
+/// Police des icônes pleines.
+pub fn solid(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("plein".into()))
 }
 
 /// Police grasse des titres (Open Sans Bold).

@@ -1,0 +1,30 @@
+@OBSThemeMeta {
+    name: 'Noir';
+    id: 'obs-rs.Noir';
+    extends: 'com.obsproject.Yami';
+    author: 'OBS en Rust';
+    dark: 'true';
+}
+
+@OBSThemeVars {
+    --grey1: #525A69;
+    --grey2: #3D4450;
+    --grey3: #2D333D;
+    --grey4: #1F242C;
+    --grey5: #12151A;
+    --grey6: #0A0C0F;
+    --grey7: #000000;
+    --grey8: #000000;
+    --primary: #7A35F5;
+    --primary_light: #9D6BFF;
+    --primary_lighter: #CDB5FF;
+    --primary_darker: #43208F;
+    --blue6: #2D1561;
+    --red2: #FF3D57;
+    --yellow2: #FFB020;
+    --green2: #2FDC6B;
+    --text: #FFFFFF;
+    --white2: #E6E6EE;
+    --text_muted: #9D9FAE;
+    --border_radius: 6px;
+}

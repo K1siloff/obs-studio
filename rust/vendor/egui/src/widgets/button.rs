@@ -361,10 +361,19 @@ impl<'a> Button<'a> {
             atom_layout_style.frame = atom_layout_style.frame.corner_radius(corner_radius);
         }
 
-        let prepared = atom_layout_style
+        let mut prepared = atom_layout_style
             .apply(layout)
             .min_size(min_size)
             .allocate(ui);
+
+        // Ajout d'OBS en Rust : un bouton à la couleur imposée s'allume
+        // aussi au survol, et tous les survols se font en fondu.
+        lively(
+            ui,
+            &prepared.response,
+            &mut prepared.container.frame,
+            fill.is_some() || classes.has_class(&Self::CLASS_SELECTED),
+        );
 
         // Get WidgetAtomResponse, empty if not visible
         let response = if ui.is_rect_visible(prepared.response.rect) {
@@ -394,6 +403,54 @@ impl<'a> Button<'a> {
         });
 
         response
+    }
+}
+
+/// Ajout d'OBS en Rust : le survol et l'appui d'un bouton, en fondu.
+fn lively(ui: &Ui, response: &Response, frame: &mut crate::Frame, own_fill: bool) {
+    let hovered = response.hovered() && ui.is_enabled();
+    let time = ui.style().animation_time * 0.6;
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("obs-survol"), hovered, time);
+    if t <= 0.0 {
+        return;
+    }
+    let t = 1.0 - (1.0 - t).powi(3);
+    let visuals = ui.visuals();
+    let accent = visuals.widgets.hovered.bg_stroke.color;
+    let rest = frame.fill;
+    if own_fill {
+        let pressed = response.is_pointer_button_down_on();
+        let target = if rest.a() == 0 {
+            visuals.widgets.hovered.weak_bg_fill
+        } else {
+            let tinted = rest.lerp_to_gamma(accent, 0.35);
+            let light = tinted.lerp_to_gamma(Color32::WHITE, if visuals.dark_mode { 0.10 } else { 0.18 });
+            if pressed { light.lerp_to_gamma(Color32::BLACK, 0.22) } else { light }
+        };
+        frame.fill = rest.lerp_to_gamma(target, t);
+        if frame.stroke.width > 0.0 {
+            frame.stroke.color = frame.stroke.color.lerp_to_gamma(accent, t);
+        }
+    } else if rest.a() > 0 {
+        let base = visuals.widgets.inactive.weak_bg_fill;
+        if hovered && !response.is_pointer_button_down_on() {
+            frame.fill = base.lerp_to_gamma(rest, t);
+        } else if !hovered {
+            frame.fill = rest.lerp_to_gamma(visuals.widgets.hovered.weak_bg_fill, t);
+        }
+    } else {
+        return;
+    }
+    // Halo discret de la couleur d'accent autour du bouton survolé.
+    if rest.a() > 0 && response.rect.height() > 16.0 {
+        frame.shadow = epaint::Shadow {
+            offset: [0, 0],
+            blur: 9,
+            spread: 0,
+            color: accent.gamma_multiply(0.38 * t),
+        };
     }
 }
 

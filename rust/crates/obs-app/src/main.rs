@@ -81,6 +81,7 @@ mod multistream;
 mod multitrack;
 mod multiview;
 mod music;
+mod nav;
 mod output_timer;
 mod outputs;
 mod overlay;
@@ -97,6 +98,7 @@ mod props_filters;
 mod props_transitions;
 mod rec_names;
 mod recording_ui;
+mod recordings;
 mod remux;
 mod replay;
 mod replay_ui;
@@ -161,7 +163,7 @@ mod youtube;
 mod youtube_ui;
 
 use audio::{DECAY_FAST, Strip};
-use eframe::egui::{self, Align, Align2, FontId, Layout, Margin, Rect, RichText, Sense, Stroke};
+use eframe::egui::{self, Align, Align2, FontId, Layout, Margin, RichText, Sense, Stroke};
 use egui_phosphor::regular as icon;
 use model::{Loaded, Profile};
 use std::collections::HashSet;
@@ -170,7 +172,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use theme::*;
-use widgets::nav_item;
 
 /// Collection de départ, comme OBS : celle nommée dans `user.ini`, sinon
 /// son fichier (avec ou sans `.json`), sinon la première.
@@ -359,6 +360,8 @@ pub(crate) enum Page {
     Dashboard,
     /// Moments forts (clips du tampon de relecture).
     Highlights,
+    /// Vidéos du dossier d'enregistrement.
+    Recordings,
 }
 
 struct App {
@@ -672,6 +675,10 @@ struct App {
     music: music::Player,
     /// Moments forts.
     highlights: highlights::Highlights,
+    /// Page Enregistrements, et si un enregistrement tournait la dernière
+    /// fois qu'elle a été dessinée.
+    recordings: recordings::Recordings,
+    was_recording: bool,
     /// Invités à distance (Collab Cam).
     collab: collab::CollabUi,
     replay_ui: replay_ui::ReplayUi,
@@ -996,6 +1003,8 @@ impl App {
             bot: bot::Bot::new(!ephemeral),
             music: music::Player::default(),
             highlights: highlights::Highlights::new(false),
+            recordings: Default::default(),
+            was_recording: false,
             collab: collab::CollabUi::new(false),
             replay_ui: replay_ui::ReplayUi::default(),
             vcam_ui: vcam_ui::VcamUi::default(),
@@ -1540,103 +1549,6 @@ impl App {
         self.rebuild_strips();
     }
 
-    // ------------------------------------------------------- barre latérale
-
-    fn nav(&mut self, ui: &mut egui::Ui, open: f32) {
-        ui.add_space(10.0);
-        if nav_item(ui, open, icon::SQUARES_FOUR, "Éditeur", self.page == Page::Editor && !self.studio, "Éditeur")
-            .clicked()
-        {
-            self.page = Page::Editor;
-            if self.studio {
-                self.set_studio(false);
-            }
-        }
-        if nav_item(
-            ui,
-            open,
-            icon::COLUMNS,
-            "Mode studio",
-            self.studio && self.page == Page::Editor,
-            "Mode studio : aperçu et programme côte à côte",
-        )
-        .clicked()
-        {
-            let on = !(self.studio && self.page == Page::Editor);
-            self.set_studio(on);
-        }
-        if nav_item(ui, open, icon::GAUGE, "Tableau de bord", self.page == Page::Dashboard, "Tableau de bord").clicked()
-        {
-            self.page = Page::Dashboard;
-        }
-        if nav_item(ui, open, icon::FILM_STRIP, "Moments forts", self.page == Page::Highlights, "Moments forts")
-            .clicked()
-        {
-            self.page = Page::Highlights;
-        }
-        if nav_item(ui, open, icon::CHART_LINE, "Statistiques", self.page == Page::Stats, "Statistiques").clicked() {
-            self.page = Page::Stats;
-        }
-        let resp = nav_item(
-            ui,
-            open,
-            icon::LAYOUT,
-            "Disposition",
-            false,
-            "Disposition : blocs affichés, dispositions prêtes, verrou",
-        );
-        egui::Popup::menu(&resp).show(|ui| self.layout_menu(ui));
-
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            ui.add_space(8.0);
-            let link = "https://github.com/K1siloff/obs-studio/tree/rust/rust";
-            if nav_item(ui, open, icon::GITHUB_LOGO, "Code source", false, "Code source du moteur Rust (GitHub)")
-                .clicked()
-            {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(link));
-            }
-            if let Some(dir) = self.dir.clone()
-                && nav_item(
-                    ui,
-                    open,
-                    icon::FOLDER_OPEN,
-                    "Dossier d'OBS",
-                    false,
-                    "Ouvrir le dossier de configuration d'OBS",
-                )
-                .clicked()
-            {
-                let _ = std::process::Command::new("explorer").arg(&dir).spawn();
-            }
-            if nav_item(
-                ui,
-                open,
-                icon::GEAR_SIX,
-                "Réglages",
-                self.settings_open || self.page == Page::Settings,
-                "Réglages du profil",
-            )
-            .clicked()
-            {
-                self.page = Page::Settings;
-            }
-            let who = match self.account.profile() {
-                Some(p) => format!("Compte : {}", p.name),
-                None => "Compte : connexion au site et chaînes liées".to_owned(),
-            };
-            if nav_item(ui, open, icon::USER_CIRCLE, "Compte", self.page == Page::Account, &who).clicked() {
-                self.page = Page::Account;
-            }
-            // Séparateur de 2 px au-dessus des outils.
-            let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 10.0), Sense::hover());
-            ui.painter().rect_filled(
-                Rect::from_center_size(r.center(), egui::vec2(r.width() - 20.0, 2.0)),
-                1.0,
-                BORDER(),
-            );
-        });
-    }
-
     // ----------------------------------------------------------- pied de page
 
     /// Barre d'état d'OBS : petites mesures alignées à droite. Les
@@ -1736,25 +1648,25 @@ impl App {
         // bouton de bascule sur toute la hauteur.
         let open = ctx.animate_bool_with_time(egui::Id::unique("nav-ouverte"), self.nav_open, motion_time(0.3));
         egui::Panel::left("navigation")
-            .exact_size(50.0 + 150.0 * open)
+            .exact_size(nav::CLOSED + (nav::OPEN - nav::CLOSED) * open)
             .resizable(false)
             .show_separator_line(false)
-            .frame(egui::Frame::new().fill(SECTION()))
+            .frame(egui::Frame::new().fill(BACKGROUND()))
             .show(ui, |ui| self.nav(ui, open));
         egui::Panel::left("bascule")
             .exact_size(12.0)
             .resizable(false)
             .show_separator_line(false)
-            .frame(egui::Frame::new().fill(SECTION()))
+            .frame(egui::Frame::new().fill(BACKGROUND()))
             .show(ui, |ui| {
                 let rect = ui.max_rect();
                 let resp = ui.interact(rect, ui.scope_id().with("bascule"), Sense::click());
+                let h = fade(ui.ctx(), resp.id.with("survol"), resp.hovered(), HOVER_TIME);
                 let p = ui.painter();
-                p.line_segment([rect.left_top(), rect.left_bottom()], Stroke::new(1.0, BORDER()));
-                p.line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(1.0, BORDER()));
+                p.rect_filled(rect, 0.0, HOVER_BG().gamma_multiply(h));
+                p.line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(1.0, mix(BORDER(), ACCENT(), h)));
                 let g = if self.nav_open { icon::CARET_LEFT } else { icon::CARET_RIGHT };
-                let c = if resp.hovered() { TITLE() } else { ICON() };
-                p.text(rect.center(), Align2::CENTER_CENTER, g, FontId::proportional(12.0), c);
+                p.text(rect.center(), Align2::CENTER_CENTER, g, FontId::proportional(12.0), mix(ICON(), TITLE(), h));
                 let tip = if self.nav_open { "Replier le menu" } else { "Déplier le menu" };
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
                     self.nav_open = !self.nav_open;
@@ -1800,6 +1712,11 @@ impl App {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::same(24)))
                     .show(ui, |ui| self.highlights_page(ui));
+            }
+            Page::Recordings => {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(BACKGROUND()).inner_margin(Margin::same(24)))
+                    .show(ui, |ui| self.recordings_page(ui));
             }
             Page::Dashboard => {
                 egui::CentralPanel::default()

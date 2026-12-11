@@ -302,7 +302,7 @@ fn load() -> Option<Vec<Clip>> {
 }
 
 /// Vignette de 192 pixels de large (plus proche voisin).
-fn thumb(w: u32, h: u32, rgba: &[u8]) -> egui::ColorImage {
+pub(crate) fn thumb(w: u32, h: u32, rgba: &[u8]) -> egui::ColorImage {
     let tw = 192usize;
     let th = ((h as usize * tw) / w.max(1) as usize).max(1);
     let mut out = vec![0u8; tw * th * 4];

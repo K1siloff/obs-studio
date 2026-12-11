@@ -1603,3 +1603,25 @@ Source Record : {} de « {} » n'a pas pu démarrer : {}	Source Record: {} of "{
 Source Record : erreur de l'enregistrement de « {} » : {}	Source Record: recording error of "{}": {}
 Enregistrement de « {} » sauvegardé dans '{}'	Recording of "{}" saved to '{}'
 Source Record : erreur du tampon de relecture de « {} » : {}	Source Record: replay buffer error of "{}": {}
+Création	Create
+Habillages : scènes prêtes à l'emploi	Overlays: ready-made scenes
+Bot de chat : commandes, minuteurs, points	Chat bot: commands, timers, points
+Collab Cam : des invités par un simple lien	Collab Cam: guests from a simple link
+Enregistrements : toutes vos vidéos	Recordings: all your videos
+Entrées du menu	Menu entries
+Tout remettre comme au départ	Reset everything
+Toutes vos vidéos, à portée de clic.	All your videos, one click away.
+Le dossier d'enregistrement n'est pas réglé (Paramètres > Sortie).	The recording folder is not set (Settings > Output).
+Rechercher une vidéo	Search for a video
+{} vidéo{} · {}	{} video{} · {}
+Aucune vidéo dans le dossier d'enregistrement pour l'instant.	No videos in the recording folder yet.
+Aucune vidéo ne correspond à cette recherche.	No video matches this search.
+Mettre à la corbeille	Move to Recycle Bin
+Envoyer aux Moments forts	Send to Highlights
+Montrer dans le dossier	Show in folder
+Mettre cette vidéo à la corbeille ?	Move this video to the Recycle Bin?
+Ce nom est vide.	This name is empty.
+Une vidéo porte déjà ce nom.	A video already has this name.
+Cette vidéo est utilisée par un autre programme.	This video is being used by another program.
+Thème {}	Theme {}
+Celle du thème	Theme color

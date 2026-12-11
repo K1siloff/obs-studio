@@ -641,7 +641,7 @@ fn type_row(ui: &mut egui::Ui, row: &TypeRow, dlg: &mut SourceSelect, cmd: &mut 
             let fill = if selected {
                 PRIMARY()
             } else if resp.hovered() {
-                HOVER()
+                HOVER_BG()
             } else {
                 Color32::TRANSPARENT
             };
@@ -707,7 +707,7 @@ fn source_button(ui: &mut egui::Ui, e: &Existing, checked: bool, tex: Option<egu
     } else if checked {
         (PRIMARY(), ACCENT())
     } else if resp.hovered() {
-        (BUTTON(), BUTTON())
+        (HOVER_BG(), ACCENT())
     } else {
         (TITLE_BAR(), BUTTON())
     };

@@ -155,10 +155,18 @@ pub fn set_colors(c: Colors) {
 }
 
 /// Réglages propres au logiciel (`interface.json`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(crate) struct Interface {
-    #[serde(default)]
     pub reduce_motion: bool,
+    /// Entrées cachées de la barre latérale (un bit par [`crate::nav::Key`]).
+    pub nav_hidden: u32,
+}
+
+impl Default for Interface {
+    fn default() -> Self {
+        Self { reduce_motion: false, nav_hidden: crate::nav::HIDDEN_BY_DEFAULT }
+    }
 }
 
 fn interface_path() -> Option<std::path::PathBuf> {
