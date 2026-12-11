@@ -133,6 +133,13 @@ pub fn video_encoder(id: &str, s: &Data, fps: (u32, u32)) -> Result<(String, Vec
             }
             let profile = s.get_string("profile");
             if !profile.is_empty() {
+                // `av1_nvenc` de FFmpeg 8 n'a pas de nom pour ses profils :
+                // le numéro d'`AV_PROFILE_AV1_*` (celui d'obs-nvenc).
+                let profile = match (codec, profile) {
+                    ("av1_nvenc", "main") => "0",
+                    ("av1_nvenc", "high") => "1",
+                    (_, p) => p,
+                };
                 o.push(opt("profile", profile));
             }
             // Reconnexion : une image clé demandée est une vraie reprise.
@@ -1203,6 +1210,105 @@ mod tests {
         assert_eq!(c, "h264_amf");
         assert!(o.contains(&opt("rc", "cbr")) && o.contains(&opt("b", 6_000_000)));
         assert!(video_encoder("obs_qsv11_v2", &d, (30, 1)).is_err());
+    }
+
+    /// NVENC H.264, HEVC et AV1 sur la vraie carte : 2 s en 1080p60 à
+    /// 6000 kb/s (CBR, réglages par défaut d'OBS), fichier relu et première
+    /// image décodée. Passé quand OBS ou NVENC manque.
+    #[test]
+    fn nvenc_encodage_reel() {
+        use obs_platform::encode::{ColorSpace, Spec, VideoSpec, Writer};
+        let Some(bin) = crate::encoder_props::obs_bin_dir() else {
+            eprintln!("OBS introuvable : essai passé");
+            return;
+        };
+        let (w, h, frames) = (1920u32, 1080u32, 120i64);
+        let dir = std::env::temp_dir().join("obs-rs-nvenc");
+        let _ = std::fs::create_dir_all(&dir);
+        let ids = [
+            "obs_nvenc_h264_tex",
+            "obs_nvenc_hevc_tex",
+            "obs_nvenc_av1_tex",
+            "h264_texture_amf",
+            "h265_texture_amf",
+            "av1_texture_amf",
+        ];
+        for id in ids {
+            let amd = id.contains("amf");
+            let mut d = data(r#"{"rate_control": "CBR", "bitrate": 6000}"#);
+            crate::encoder_props::defaults(id, &NvCaps::default(), &mut d);
+            let (codec, options) = video_encoder(id, &d, (60, 1)).unwrap();
+            if obs_platform::encode::encoders_available(&bin, &[codec.as_str()]).is_empty() {
+                eprintln!("{codec} absent : passé");
+                continue;
+            }
+            let file = dir.join(format!("{codec}.mp4"));
+            let spec = Spec {
+                url: file.to_string_lossy().into_owned(),
+                format: None,
+                muxer: String::new(),
+                video: Some(VideoSpec {
+                    codec: codec.clone(),
+                    width: w,
+                    height: h,
+                    fps: (60, 1),
+                    options,
+                    color: ColorSpace::Bt709,
+                    full_range: false,
+                    pix_fmt: "yuv420p".into(),
+                }),
+                audio: Vec::new(),
+            };
+            let mut wr = match Writer::open(&bin, &spec) {
+                Ok(w) => w,
+                // AMF : la puce AMD de la machine peut ne pas savoir
+                // encoder ce format.
+                Err(e) if amd => {
+                    eprintln!("{codec} refusé par la carte : {e}");
+                    continue;
+                }
+                Err(e) => panic!("{codec} : {e}"),
+            };
+            let mut img = vec![0u8; (w * h * 4) as usize];
+            let start = std::time::Instant::now();
+            for f in 0..frames {
+                // Moitié gauche rouge, moitié droite bleue, une bande qui
+                // défile.
+                for y in 0..h {
+                    for x in 0..w {
+                        let i = ((y * w + x) * 4) as usize;
+                        let band = (x as i64 + f * 16) % 256 < 32;
+                        let px = if band {
+                            [255, 255, 255, 255]
+                        } else if x < w / 2 {
+                            [220, 20, 20, 255]
+                        } else {
+                            [20, 20, 220, 255]
+                        };
+                        img[i..i + 4].copy_from_slice(&px);
+                    }
+                }
+                wr.video(&img, w, h, f).unwrap_or_else(|e| panic!("{codec} : {e}"));
+            }
+            wr.finish().unwrap();
+            let took = start.elapsed();
+            let (_, streams) = obs_platform::encode::probe(&bin, &spec.url).expect("relu");
+            assert_eq!(streams.len(), 1, "{codec}");
+            assert_eq!(streams[0].1, frames as u64, "{codec} : {streams:?}");
+            let (fw, fh, px) = obs_platform::encode::first_frame(&bin, &spec.url).expect("image");
+            assert_eq!((fw, fh), (w, h));
+            // Pixel de la moitié gauche (hors de la bande) : rouge.
+            let at = |x: u32, y: u32| {
+                let i = ((y * w + x) * 4) as usize;
+                [px[i], px[i + 1], px[i + 2]]
+            };
+            let (l, r) = (at(400, 540), at(1500, 540));
+            assert!(l[0] > 180 && l[2] < 60, "{codec} : gauche {l:?}");
+            assert!(r[2] > 180 && r[0] < 60, "{codec} : droite {r:?}");
+            let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+            eprintln!("{codec} : {frames} images en {took:?}, {} ko", size / 1024);
+            let _ = std::fs::remove_file(&file);
+        }
     }
 
     #[test]
