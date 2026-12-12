@@ -48,6 +48,7 @@ mod downstream_keyer;
 mod dshow_source;
 mod edit;
 mod editor;
+mod effect_3d;
 mod encoder_props;
 mod encoders;
 mod etiquettes;

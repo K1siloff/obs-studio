@@ -1742,7 +1742,11 @@ fn record(
     for (((n, li), (ta, tb, tm)), srcs) in nodes.iter().zip(layer_index).zip(trans_index).zip(fx_srcs) {
         match n {
             Node::Effect(e) => {
-                fx.push(fx::FxDraw { node: (**e).clone(), srcs, view_proj: fx::view_proj(&e.xf, size) });
+                fx.push(fx::FxDraw {
+                    node: (**e).clone(),
+                    srcs,
+                    view_proj: e.view_proj.unwrap_or_else(|| fx::view_proj(&e.xf, size)),
+                });
                 let d = DrawCmd {
                     shader: Shader::Effect,
                     blend: e.blend,

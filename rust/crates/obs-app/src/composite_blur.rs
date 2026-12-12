@@ -547,6 +547,7 @@ fn draw(
                 flip: 0,
                 blend,
                 srgb,
+                view_proj: None,
             }))
         })
         .collect()
@@ -1025,6 +1026,7 @@ pub(crate) fn render(st: &mut State, s: &Data, size: (u32, u32), io: &Io) -> Opt
                 flip: 0,
                 blend: NO_BLEND,
                 srgb: true,
+                view_proj: None,
             }))
         })
         .collect();

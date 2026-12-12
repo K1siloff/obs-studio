@@ -1201,6 +1201,13 @@ impl Video {
                     None => (None, size, space),
                 }
             }
+            // `effect_3d_video_render` : la cible projetée en 3D.
+            crate::effect_3d::ID => {
+                let p = crate::effect_3d::Params::read(&s);
+                self.script_refs.insert(f.uuid.clone(), Vec::new());
+                let nodes = crate::effect_3d::render(&p, size);
+                (Some(Draw::Script(f.uuid.clone(), nodes, Vec::new())), size, Space::Srgb)
+            }
             // `stroke_filter_video_render`, `glow_filter_video_render`.
             id if crate::stroke_glow::filter(id).is_some() => {
                 use crate::stroke_glow as sg;
@@ -1385,6 +1392,7 @@ impl Video {
                 // droit : ONE / INVSRCALPHA sur la capture prémultipliée.
                 blend: Blend::Funcs { enabled: true, src_c: 1, dst_c: 5, src_a: 1, dst_a: 5, op: 0 },
                 srgb: false,
+                view_proj: None,
             })));
         }
         out

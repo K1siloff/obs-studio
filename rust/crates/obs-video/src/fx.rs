@@ -36,6 +36,10 @@ pub struct EffectNode {
     pub blend: Blend,
     /// `gs_enable_framebuffer_srgb`
     pub srgb: bool,
+    /// `ViewProj` posé tel quel (déjà transposé, comme
+    /// `UpdateViewProjMatrix`) quand le dessin a sa propre projection
+    /// (`gs_perspective`, `gs_matrix_*` en 3D) ; sinon calculé de `xf`.
+    pub view_proj: Option<[f32; 16]>,
 }
 
 impl std::fmt::Debug for EffectNode {

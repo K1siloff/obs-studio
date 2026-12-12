@@ -952,6 +952,7 @@ fn fx_node(
         flip: 0,
         blend: Blend::Straight,
         srgb: false,
+        view_proj: None,
     }
 }
 

@@ -11425,6 +11425,95 @@ fn downstream_keyer_reel() {
     }
 }
 
+/// 3D Effect dans l'application : un carré rouge de 100 × 100 sur le
+/// fond gris, réduit de moitié (centré), décalé en orthographique, puis
+/// tourné autour de Y en perspective (le bord qui s'approche plus haut que
+/// l'autre) : pixels lus sur le GPU aux places que donne le calcul des
+/// matrices du module.
+#[test]
+fn effet_3d_reel() {
+    use crate::effect_3d as e3;
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let carre = "00000000-0000-4000-8000-000000000e31";
+    let b = "00000000-0000-4000-8000-00000000000b";
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({"name": "Carré", "uuid": carre,
+        "id": "color_source", "versioned_id": "color_source_v3",
+        "settings": {"color": 0xFF00_00FFu32, "width": 100, "height": 100},
+        "filters": [{"name": "3D", "uuid": "00000000-0000-4000-8000-000000000e32", "id": e3::ID,
+            "versioned_id": e3::ID, "enabled": true, "settings": {"scale_x": 50.0, "scale_y": 50.0}}]}));
+    json["sources"][1]["settings"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"name": "Carré", "source_uuid": carre, "id": 1, "visible": true, "locked": false}));
+    json["sources"][0]["settings"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"name": "B", "source_uuid": b, "id": 3, "visible": true, "locked": false}));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let video = crate::video::Video::new(None);
+    let Some(_) = &video else {
+        eprintln!("pas de GPU : passé");
+        return;
+    };
+    h.state_mut().video = video;
+    h.run_steps(3);
+    let px = |h: &Harness<'static, App>, x: f32, y: f32| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(crate::video::Video::OUTPUT).unwrap();
+        let i = (y as usize * w as usize + x as usize) * 4;
+        [img[i], img[i + 1], img[i + 2]]
+    };
+    let set = |h: &mut Harness<'static, App>, json: &str| {
+        let settings = obs_data::Data::from_json(json).unwrap();
+        h.state_mut().doc.as_mut().unwrap().edit_source_quiet(carre, |s| {
+            s.filters[0].settings = settings;
+        });
+        h.state_mut().refresh();
+        h.run_steps(3);
+    };
+    const GRIS: [u8; 3] = [209, 209, 209];
+    let red = |p: [u8; 3]| p[0] >= 250 && p[1] <= 6 && p[2] <= 6;
+    // Échelle 50 % : le carré de 25 à 75.
+    assert!(red(px(&h, 30.0, 30.0)) && red(px(&h, 70.0, 70.0)), "{:?}", px(&h, 30.0, 30.0));
+    assert_eq!(px(&h, 20.0, 50.0), GRIS);
+    assert_eq!(px(&h, 80.0, 50.0), GRIS);
+    // Orthographique, 20 px à droite : de 20 à 100 (coupé au bord de la
+    // texture de la cible).
+    set(&mut h, r#"{"mode": 1, "pos_x": 20.0}"#);
+    assert!(red(px(&h, 25.0, 50.0)) && red(px(&h, 98.0, 50.0)), "{:?}", px(&h, 25.0, 50.0));
+    assert_eq!(px(&h, 15.0, 50.0), GRIS);
+    assert_eq!(px(&h, 105.0, 50.0), GRIS);
+    // Perspective, 40° autour de Y, moitié de la taille : coins projetés
+    // par le `ViewProj` du module.
+    let json = r#"{"rot_y": 40.0, "scale_x": 50.0, "scale_y": 50.0}"#;
+    set(&mut h, json);
+    let mut d = obs_data::Data::from_json(json).unwrap();
+    e3::defaults(&mut d);
+    let vp = e3::view_proj(&e3::Params::read(&d), 100.0, 100.0);
+    let proj = |x: f32, y: f32| {
+        let c = |col: usize| x * vp[col * 4] + y * vp[col * 4 + 1] + vp[col * 4 + 3];
+        ((c(0) / c(3) + 1.0) * 50.0, (1.0 - c(1) / c(3)) * 50.0)
+    };
+    let (tl, bl, tr, br) = (proj(0.0, 0.0), proj(0.0, 100.0), proj(100.0, 0.0), proj(100.0, 100.0));
+    let (hl, hr) = (bl.1 - tl.1, br.1 - tr.1);
+    assert!((hl - hr).abs() > 8.0, "hauteurs {hl} {hr}");
+    // Juste sous le coin haut du bord le plus haut : rouge ; même hauteur
+    // près de l'autre bord, plus court : le fond.
+    let (tall, short) = if hl > hr { (tl, tr) } else { (tr, tl) };
+    let inward = if hl > hr { 3.0 } else { -3.0 };
+    let y = tall.1 + 3.0;
+    assert!(red(px(&h, tall.0 + inward, y)), "bord haut {:?} à {:?}", px(&h, tall.0 + inward, y), (tall, short));
+    assert_eq!(px(&h, short.0 - inward, y), GRIS, "bord court à {:?}", (tall, short));
+    // À mi-hauteur : le bord qui s'approche sort de la texture à gauche
+    // (rouge jusqu'au bord), le bord qui s'éloigne passe à x ≈ 61,7.
+    let (left, right) = (proj(0.0, 50.0).0, proj(100.0, 50.0).0);
+    assert!(left < 0.0 && (55.0..95.0).contains(&right), "{left} {right}");
+    assert!(red(px(&h, 1.0, 50.0)) && red(px(&h, right - 3.0, 50.0)), "{right}");
+    assert_eq!(px(&h, right + 3.0, 50.0), GRIS, "droite {right}");
+}
+
 /// Composite Blur dans l'application : la scène B (un carré rouge) floutée
 /// sur le GPU au-dessus du fond gris de A par chaque algorithme (bord du
 /// carré mêlé, loin du bord intact), masque de rognage qui rend la cible au

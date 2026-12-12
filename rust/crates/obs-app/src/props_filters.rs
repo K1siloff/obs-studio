@@ -183,6 +183,15 @@ const SOURCE_RECORD: FilterType = FilterType {
     obsolete: false,
 };
 
+/// « 3D Effect » d'Exeldro (`effect_3d.rs`).
+const EFFECT_3D: FilterType = FilterType {
+    id: crate::effect_3d::ID,
+    versioned: crate::effect_3d::ID,
+    name: crate::effect_3d::NAME,
+    flags: VIDEO,
+    obsolete: false,
+};
+
 /// « Composite Blur » de FiniteSingularity (`composite_blur.rs`).
 const COMPOSITE_BLUR: FilterType = FilterType {
     id: crate::composite_blur::ID,
@@ -235,6 +244,7 @@ const OTHERS: &[FilterType] = &[
     FREEZE,
     SOURCE_RECORD,
     COMPOSITE_BLUR,
+    EFFECT_3D,
     STROKE,
     GLOW,
     SHADOW,
@@ -394,7 +404,7 @@ pub fn source_accepts(source: u32, filter: u32) -> bool {
 pub fn addable(async_list: bool, source: u32) -> Vec<&'static FilterType> {
     let mut v: Vec<&FilterType> = TYPES
         .iter()
-        .chain([&SHADER, &MOVE_OVERRIDE, &FREEZE, &SOURCE_RECORD, &COMPOSITE_BLUR, &STROKE, &GLOW, &SHADOW])
+        .chain([&SHADER, &MOVE_OVERRIDE, &FREEZE, &SOURCE_RECORD, &COMPOSITE_BLUR, &EFFECT_3D, &STROKE, &GLOW, &SHADOW])
         .chain(script_filters())
         .filter(|t| !t.obsolete && compatible(async_list, source, t.flags))
         .collect();
@@ -566,6 +576,7 @@ pub fn defaults(versioned: &str, s: &mut Data) -> bool {
         crate::freeze_filter::ID => crate::freeze_filter::defaults(s),
         crate::source_record::ID => crate::source_record::defaults(s),
         crate::composite_blur::ID => crate::composite_blur::defaults(s),
+        crate::effect_3d::ID => crate::effect_3d::defaults(s),
         id => match crate::stroke_glow::filter(id) {
             Some(kind) => crate::stroke_glow::defaults(kind, s),
             None => return false,
@@ -653,6 +664,9 @@ pub fn properties(versioned: &str, s: &Data, ctx: &Ctx) -> Option<Properties> {
     }
     if let Some(kind) = crate::stroke_glow::filter(versioned) {
         return Some(crate::stroke_glow::properties(kind, false, &ctx.sources));
+    }
+    if versioned == crate::effect_3d::ID {
+        return Some(crate::effect_3d::properties());
     }
     if versioned == crate::composite_blur::ID {
         return Some(crate::composite_blur::properties(&ctx.sources));

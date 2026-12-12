@@ -1017,6 +1017,7 @@ fn passes(
                 flip: 0,
                 blend,
                 srgb,
+                view_proj: None,
             }))
         })
         .collect()
