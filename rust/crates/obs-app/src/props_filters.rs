@@ -192,6 +192,15 @@ const SCALE_TO_SOUND: FilterType = FilterType {
     obsolete: false,
 };
 
+/// « Time Warp Scan » d'Exeldro (`time_warp_scan.rs`).
+const TIME_WARP_SCAN: FilterType = FilterType {
+    id: crate::time_warp_scan::ID,
+    versioned: crate::time_warp_scan::ID,
+    name: crate::time_warp_scan::NAME,
+    flags: VIDEO,
+    obsolete: false,
+};
+
 /// « 3D Effect » d'Exeldro (`effect_3d.rs`).
 const EFFECT_3D: FilterType = FilterType {
     id: crate::effect_3d::ID,
@@ -255,6 +264,7 @@ const OTHERS: &[FilterType] = &[
     COMPOSITE_BLUR,
     EFFECT_3D,
     SCALE_TO_SOUND,
+    TIME_WARP_SCAN,
     STROKE,
     GLOW,
     SHADOW,
@@ -422,6 +432,7 @@ pub fn addable(async_list: bool, source: u32) -> Vec<&'static FilterType> {
             &COMPOSITE_BLUR,
             &EFFECT_3D,
             &SCALE_TO_SOUND,
+            &TIME_WARP_SCAN,
             &STROKE,
             &GLOW,
             &SHADOW,
@@ -599,6 +610,7 @@ pub fn defaults(versioned: &str, s: &mut Data) -> bool {
         crate::composite_blur::ID => crate::composite_blur::defaults(s),
         crate::effect_3d::ID => crate::effect_3d::defaults(s),
         crate::scale_to_sound::ID => crate::scale_to_sound::defaults(s),
+        crate::time_warp_scan::ID => crate::time_warp_scan::defaults(s),
         id => match crate::stroke_glow::filter(id) {
             Some(kind) => crate::stroke_glow::defaults(kind, s),
             None => return false,
@@ -689,6 +701,9 @@ pub fn properties(versioned: &str, s: &Data, ctx: &Ctx) -> Option<Properties> {
     }
     if versioned == crate::effect_3d::ID {
         return Some(crate::effect_3d::properties());
+    }
+    if versioned == crate::time_warp_scan::ID {
+        return Some(crate::time_warp_scan::properties());
     }
     if versioned == crate::scale_to_sound::ID {
         return Some(crate::scale_to_sound::properties(&ctx.audio_sources));

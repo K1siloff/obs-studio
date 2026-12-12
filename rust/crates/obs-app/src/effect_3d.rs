@@ -159,7 +159,7 @@ impl Stack {
 }
 
 /// `device_ortho` de Direct3D 11.
-fn ortho(left: f32, right: f32, top: f32, bottom: f32, near: f32, far: f32) -> M4 {
+pub(crate) fn ortho(left: f32, right: f32, top: f32, bottom: f32, near: f32, far: f32) -> M4 {
     let (rml, bmt, fmn) = (right - left, bottom - top, far - near);
     let mut m = [[0.0f32; 4]; 4];
     m[0][0] = 2.0 / rml;
@@ -217,11 +217,17 @@ pub fn view_proj(p: &Params, w: f32, h: f32) -> [f32; 16] {
     st.pre(&shear);
     st.translate(-1.0, -1.0, 0.0);
     st.scale(2.0 / w, 2.0 / h, 1.0);
-    let mut view = st.0;
+    to_view_proj(&st.0, &proj)
+}
+
+/// `UpdateViewProjMatrix` de Direct3D 11 : colonne z de la vue inversée,
+/// produit par la projection, transposée.
+pub(crate) fn to_view_proj(view: &M4, proj: &M4) -> [f32; 16] {
+    let mut view = *view;
     for row in &mut view {
         row[2] = -row[2];
     }
-    let vp = mul(&view, &proj);
+    let vp = mul(&view, proj);
     let mut out = [0.0f32; 16];
     for (i, o) in out.iter_mut().enumerate() {
         *o = vp[i % 4][i / 4];

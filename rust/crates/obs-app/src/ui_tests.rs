@@ -11637,6 +11637,102 @@ fn scale_to_sound_reel() {
     assert!(red(px(&h, 10.0, 90.0)) && px(&h, 10.0, 94.0) == GRIS, "{:?}", px(&h, 10.0, 94.0));
 }
 
+/// Time Warp Scan dans l'application, sur le GPU : la ligne descend sur un
+/// carré rouge qui passe au vert pendant le balayage ; au-dessus de la
+/// ligne, ce qu'elle a vu reste figé (rouge puis vert), la ligne a sa
+/// couleur, sous elle la cible vivante ; à la fin, l'image reste figée ;
+/// paire de raccourcis « tws.Enable » / « tws.Disable » sur la source.
+#[test]
+fn time_warp_scan_reel() {
+    use crate::time_warp_scan as tw;
+    use std::time::{Duration, Instant};
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let carre = "00000000-0000-4000-8000-000000000e51";
+    let scan = "00000000-0000-4000-8000-000000000e52";
+    let b = "00000000-0000-4000-8000-00000000000b";
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({"name": "Carré", "uuid": carre,
+        "id": "color_source", "versioned_id": "color_source_v3",
+        "settings": {"color": 0xFF00_00FFu32, "width": 100, "height": 100},
+        "filters": [{"name": "Balayage", "uuid": scan, "id": tw::ID, "versioned_id": tw::ID, "enabled": true,
+            "settings": {"scan_duration": 1000}}]}));
+    json["sources"][1]["settings"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"name": "Carré", "source_uuid": carre, "id": 1, "visible": true, "locked": false}));
+    json["sources"][0]["settings"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"name": "B", "source_uuid": b, "id": 3, "visible": true, "locked": false}));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let desc = |h: &Harness<'static, App>, n: &str| {
+        h.state().hotkeys.hotkeys().into_iter().find(|i| i.name == n).map(|i| i.description.to_string())
+    };
+    assert_eq!(desc(&h, "tws.Enable").as_deref(), Some("Activer Time Warp Scan"));
+    assert_eq!(desc(&h, "tws.Disable").as_deref(), Some("Désactiver Time Warp Scan"));
+    let video = crate::video::Video::new(None);
+    let Some(_) = &video else {
+        eprintln!("pas de GPU : passé");
+        return;
+    };
+    h.state_mut().video = video;
+    let column = |h: &Harness<'static, App>| -> Vec<[u8; 3]> {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(crate::video::Video::OUTPUT).unwrap();
+        (0..100)
+            .map(|y| {
+                let i = (y * w as usize + 50) * 4;
+                [img[i], img[i + 1], img[i + 2]]
+            })
+            .collect()
+    };
+    let near = |p: [u8; 3], c: [u8; 3]| p.iter().zip(c).all(|(a, b)| a.abs_diff(b) <= 2);
+    const RED: [u8; 3] = [255, 0, 0];
+    const GREEN: [u8; 3] = [0, 255, 0];
+    const LINE: [u8; 3] = [0x55, 255, 255];
+    let run_until = |h: &mut Harness<'static, App>, start: Instant, ms: u64| {
+        while start.elapsed() < Duration::from_millis(ms) {
+            h.run_steps(1);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let start = Instant::now();
+    run_until(&mut h, start, 350);
+    h.state_mut().doc.as_mut().unwrap().edit_source_quiet(carre, |s| s.settings.set_int("color", 0xFF00_FF00));
+    h.state_mut().refresh();
+    run_until(&mut h, start, 650);
+    // Pendant le balayage : rouge figé en haut, la ligne, le vert vivant
+    // sous elle (la cible est lue deux fois en bilinéaire à un décalage
+    // fractionnaire, comme dans le module : la dernière rangée et la
+    // rangée du changement de couleur sont mêlées).
+    let col = column(&h);
+    let line = col.iter().position(|p| near(*p, LINE)).unwrap_or_else(|| panic!("pas de ligne : {col:?}"));
+    assert!(near(col[1], RED), "{:?}", col[1]);
+    assert!(line > 20 && line < 97, "ligne à {line}");
+    assert!(col[line + 3..99].iter().all(|p| near(*p, GREEN)), "sous la ligne : {:?}", &col[line..]);
+    let first_green = col.iter().position(|p| near(*p, GREEN)).unwrap();
+    assert!(first_green > 5 && first_green <= line, "{first_green} {line}");
+    assert!(col[..first_green - 1].iter().all(|p| near(*p, RED)), "{:?}", &col[..first_green]);
+    // Fin du balayage : l'image ne change plus, même quand la cible change.
+    run_until(&mut h, start, 1500);
+    let done = column(&h);
+    assert!(near(done[1], RED) && near(done[first_green + 1], GREEN), "{done:?}");
+    h.state_mut().doc.as_mut().unwrap().edit_source_quiet(carre, |s| s.settings.set_int("color", 0xFFFF_0000));
+    h.state_mut().refresh();
+    h.run_steps(3);
+    assert_eq!(column(&h), done, "figé après le balayage");
+    // « Désactiver » par la paire : la cible (bleue) revient.
+    h.state()
+        .hk_queue
+        .lock()
+        .unwrap()
+        .push(crate::scene_hotkeys::Action::TimeWarp { filter: scan.to_owned(), on: false });
+    h.run_steps(3);
+    assert!(!h.state().loaded.as_ref().unwrap().source(carre).unwrap().filters[0].enabled);
+    assert!(column(&h).iter().all(|p| near(*p, [0, 0, 255])), "{:?}", column(&h));
+}
+
 /// Composite Blur dans l'application : la scène B (un carré rouge) floutée
 /// sur le GPU au-dessus du fond gris de A par chaque algorithme (bord du
 /// carré mêlé, loin du bord intact), masque de rognage qui rend la cible au

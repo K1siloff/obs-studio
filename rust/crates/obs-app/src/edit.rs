@@ -1033,6 +1033,9 @@ impl App {
                 crate::scene_hotkeys::Action::CompositeBlur { filter, on } => {
                     changed |= self.composite_blur_hotkey(&filter, on);
                 }
+                crate::scene_hotkeys::Action::TimeWarp { filter, on } => {
+                    changed |= self.time_warp_hotkey(&filter, on);
+                }
             }
         }
         if changed {

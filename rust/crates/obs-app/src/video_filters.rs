@@ -33,6 +33,8 @@ pub(super) struct FilterState {
     blur: Option<crate::composite_blur::State>,
     /// Filtre « Scale To Sound » : niveau du son écouté.
     sts: Option<crate::scale_to_sound::State>,
+    /// Filtre « Time Warp Scan » : temps, position de la ligne, textures.
+    tws: Option<crate::time_warp_scan::State>,
     /// Filtres « Contour », « Lueur », « Ombre » : textures de leurs passes.
     passes: Vec<TexId>,
 }
@@ -289,6 +291,7 @@ impl FilterState {
         out.extend(self.freeze.as_ref().map(|f| f.tex));
         out.extend(self.blur.as_ref().and_then(|b| b.scratch));
         out.extend(&self.passes);
+        out.extend(self.tws.as_ref().map(|t| t.textures()).unwrap_or_default());
         out
     }
 }
@@ -757,6 +760,12 @@ enum Draw {
         uuid: String,
         mask: Option<[f32; 4]>,
     },
+    /// Filtre « Time Warp Scan » : réglages et image de fond.
+    TimeWarp {
+        uuid: String,
+        params: crate::time_warp_scan::Params,
+        image: Option<TexId>,
+    },
 }
 
 /// Un filtre de la chaîne, avant que ses cibles soient connues.
@@ -879,6 +888,7 @@ impl Video {
                 }
                 Draw::Delay { uuid, delay_ms, tick } => self.gpu_delay(uuid, *delay_ms, *tick, step, nodes, current),
                 Draw::Freeze { uuid, mask } => self.freeze(uuid, *mask, step, nodes),
+                Draw::TimeWarp { uuid, params, image } => self.time_warp(uuid, params, *image, step, nodes),
                 Draw::Script(uuid, out, captures) => {
                     let refs = self.render_refs(l, uuid, depth);
                     for (id, size, c, depth) in captures {
@@ -1210,6 +1220,22 @@ impl Video {
                 let nodes = crate::effect_3d::render(&p, size);
                 (Some(Draw::Script(f.uuid.clone(), nodes, Vec::new())), size, Space::Srgb)
             }
+            // `tws_tick` : temps écoulé depuis l'activation ; le rendu
+            // (`tws_video_render`) suit, une fois par image.
+            crate::time_warp_scan::ID => {
+                let params = crate::time_warp_scan::Params::read(&s);
+                // `gs_texture_create_from_file` : alpha droit.
+                let image = (!params.image.is_empty())
+                    .then(|| self.image_file(&format!("{}\u{0}tws", f.uuid), &params.image, Alpha::Straight, false))
+                    .flatten()
+                    .map(|(t, _)| t);
+                let tws = st.tws.get_or_insert_with(Default::default);
+                if tick {
+                    tws.duration += f64::from(dt);
+                    tws.processed = false;
+                }
+                (Some(Draw::TimeWarp { uuid: f.uuid.clone(), params, image }), size, Space::Srgb)
+            }
             // `scale_to_sound_render` : la cible à la taille donnée par le son.
             crate::scale_to_sound::ID => {
                 use crate::scale_to_sound as sts;
@@ -1411,6 +1437,93 @@ impl Video {
             })));
         }
         out
+    }
+
+    /// `tws_video_render` : bandes et balayage rendus une fois par image,
+    /// puis `draw_frame` (la cible dessinée d'abord si le balayage est
+    /// transparent : `obs_source_skip_video_filter`).
+    fn time_warp(
+        &mut self,
+        uuid: &str,
+        p: &crate::time_warp_scan::Params,
+        image: Option<TexId>,
+        step: &Step,
+        input: Vec<Node>,
+    ) -> Vec<Node> {
+        use crate::time_warp_scan as tw;
+        let size = step.in_size;
+        let Some(mut st) = self.filter_states.remove(uuid) else { return input };
+        let mut tws = st.tws.take().unwrap_or_default();
+        let mut out = if p.transparent { input.clone() } else { Vec::new() };
+        if !tws.processed {
+            tws.processed = true;
+            // `duration * 1000 > scan_duration` : balayage fini.
+            let done = tws.duration * 1000.0 > p.scan_duration as f64;
+            if !done {
+                let scan = tw::calc_scan(size.0, size.1, p.rotation, p.line_width);
+                let a = tw::advance(&scan, tws.duration, p.scan_duration, tws.line_position);
+                let (mut bg, mut line) = (None, None);
+                if a.width > 0 {
+                    if let Some(img) = image {
+                        let (band, nodes) = tw::background(&scan, &a, p, img, size);
+                        let id = self.band_texture(&mut tws, 0, band);
+                        self.engine.render_to_texture(id, band.0, band.1, false, &nodes);
+                        bg = Some(id);
+                    }
+                    let (band, nodes) = tw::line(&scan, &a, p, input, size);
+                    let id = self.band_texture(&mut tws, 1, band);
+                    self.engine.render_to_texture(id, band.0, band.1, false, &nodes);
+                    line = Some((id, band));
+                }
+                let nodes = tw::scan(&scan, &a, p, bg, line, size);
+                let id = *tws.scan.get_or_insert_with(|| {
+                    self.next_id += 1;
+                    self.next_id - 1
+                });
+                // Vidé seulement au départ de la ligne.
+                if tws.line_position <= 0.0 {
+                    self.engine.render_to_texture(id, size.0, size.1, false, &nodes);
+                } else {
+                    self.engine.render_onto(id, size.0, size.1, &nodes);
+                }
+                tws.line_position = a.new_position;
+            }
+        }
+        if let Some(tex) = tws.scan {
+            out.push(Node::Texture {
+                xf: Affine2::IDENTITY,
+                width: size.0 as f32,
+                height: size.1 as f32,
+                tex,
+                blend: Blend::Premultiplied,
+                srgb: false,
+                point: false,
+            });
+        }
+        st.tws = Some(tws);
+        self.filter_states.insert(uuid.to_owned(), st);
+        out
+    }
+
+    /// Texture d'une bande de Time Warp Scan (`role` 0 : fond, 1 : cible) :
+    /// celle de la paire qui a déjà cette taille, sinon l'autre.
+    fn band_texture(&mut self, tws: &mut crate::time_warp_scan::State, role: usize, band: (u32, u32)) -> TexId {
+        let pair = tws.bands[role];
+        let fits = |id: Option<TexId>| {
+            id.is_some_and(|id| self.engine.texture_size(id) == Some((band.0.max(1), band.1.max(1))))
+        };
+        let slot = if fits(pair[0]) {
+            0
+        } else if fits(pair[1]) {
+            1
+        } else {
+            1 - tws.last[role]
+        };
+        tws.last[role] = slot;
+        *tws.bands[role][slot].get_or_insert_with(|| {
+            self.next_id += 1;
+            self.next_id - 1
+        })
     }
 
     /// `processed_frame = false` du filtre « Freeze » `uuid` : capturé de

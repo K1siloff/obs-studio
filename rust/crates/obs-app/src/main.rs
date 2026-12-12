@@ -149,6 +149,7 @@ mod switch;
 mod telecommande;
 mod theme;
 mod themes;
+mod time_warp_scan;
 mod transition_table;
 mod transitions_dock;
 mod tray;
@@ -1297,7 +1298,10 @@ impl App {
             !matches!(s.id.as_str(), "scene" | "group")
                 && s.filters.iter().any(|f| {
                     move_filter::is_ported(&f.id)
-                        || matches!(f.id.as_str(), freeze_filter::ID | composite_blur::ID | source_record::ID)
+                        || matches!(
+                            f.id.as_str(),
+                            freeze_filter::ID | composite_blur::ID | source_record::ID | time_warp_scan::ID
+                        )
                 })
         };
         let shows: Vec<&obs_scene::Source> = l

@@ -1046,6 +1046,18 @@ impl Engine {
         self.textures.insert(id, tex);
     }
 
+    /// `render_to_texture` en `GS_RGBA` sans vider la texture d'abord :
+    /// `gs_texrender_begin` sans `gs_clear`, les dessins s'ajoutent à son
+    /// contenu (une nouvelle texture part transparente).
+    pub fn render_onto(&mut self, id: TexId, width: u32, height: u32, nodes: &[Node]) {
+        let tex = match self.textures.remove(&id) {
+            Some(t) if t.width == width.max(1) && t.height == height.max(1) && t.depth == Depth::Unorm8 => t,
+            _ => Texture::with_format(&self.device, width, height, "obs-video image gardée", Depth::Unorm8),
+        };
+        self.render_with(&tex, nodes, true);
+        self.textures.insert(id, tex);
+    }
+
     /// `update_async_texrender` : convertit une image YUV dans la texture
     /// `id`, en `GS_RGBA16F` (`convert_video_format` des formats 10 bits et
     /// des transferts PQ / HLG), gardée jusqu'à la prochaine image.
@@ -1232,6 +1244,11 @@ impl Engine {
     /// Rend `nodes` dans `target`, vidée en noir transparent
     /// (`obs_render_main_texture`).
     pub fn render(&mut self, target: &Texture, nodes: &[Node]) {
+        self.render_with(target, nodes, false);
+    }
+
+    /// `render` ; `keep` : la cible n'est pas vidée.
+    fn render_with(&mut self, target: &Texture, nodes: &[Node], keep: bool) {
         let mut passes: Vec<Pass> = Vec::new();
         let mut uniforms: Vec<Uniforms> = Vec::new();
         let mut layers: Vec<(u32, u32, Depth)> = Vec::new();
@@ -1246,6 +1263,11 @@ impl Engine {
             &mut layers,
             &mut fxd,
         );
+        if keep {
+            for p in passes.iter_mut().filter(|p| p.target.is_none()) {
+                p.clear = false;
+            }
+        }
 
         // Textures intermédiaires : une par calque de cette image.
         while self.pool.len() < layers.len() {

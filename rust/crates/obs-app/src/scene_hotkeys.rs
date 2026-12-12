@@ -77,6 +77,9 @@ pub(crate) enum Action {
     /// Paire d'un filtre « Composite Blur » (`composite_blur_enable_hotkey`,
     /// `_disable_hotkey`).
     CompositeBlur { filter: String, on: bool },
+    /// Paire d'un filtre « Time Warp Scan » (`tws_enable_hotkey`,
+    /// `tws_disable_hotkey`).
+    TimeWarp { filter: String, on: bool },
     /// Raccourci d'un filtre « Source Record ».
     SourceRecord { filter: String, op: RecordOp },
 }
@@ -98,6 +101,8 @@ pub(crate) enum FilterKind {
     Freeze,
     /// « Composite Blur » : son nom, dans ses descriptions.
     Blur(String),
+    /// « Time Warp Scan ».
+    TimeWarp,
     /// « Source Record » : enregistre, en pause.
     Record {
         recording: bool,
@@ -497,6 +502,36 @@ fn sync_freeze_hotkeys(
             continue;
         }
         let flag = Arc::new(AtomicBool::new(*enabled));
+        // `tws_tick` : la paire « tws.Enable » / « tws.Disable ».
+        if *kind == FilterKind::TimeWarp {
+            let f = |on: bool| -> PairFn {
+                let (q, flag, filter) = (queue.clone(), flag.clone(), uuid.clone());
+                Arc::new(move |_, _, pressed| {
+                    if !pressed || flag.load(Ordering::SeqCst) == on {
+                        return false;
+                    }
+                    push(&q, Action::TimeWarp { filter: filter.clone(), on });
+                    true
+                })
+            };
+            let pair = hk.register_pair(
+                Some(ctx),
+                RegistererType::Source,
+                None,
+                ["tws.Enable", "tws.Disable"],
+                ["Activer Time Warp Scan", "Désactiver Time Warp Scan"],
+                [f(true), f(false)],
+            );
+            freezes.push(FreezeHotkeys {
+                filter: uuid.clone(),
+                pair,
+                shot: obs_hotkey::INVALID_HOTKEY_ID,
+                blur: None,
+                enabled: flag,
+                record: None,
+            });
+            continue;
+        }
         if let Some(name) = blur {
             let f = |on: bool| -> PairFn {
                 let (q, flag, filter) = (queue.clone(), flag.clone(), uuid.clone());
