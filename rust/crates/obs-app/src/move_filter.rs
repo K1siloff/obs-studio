@@ -33,7 +33,7 @@ mod audio;
 mod directshow;
 mod swap;
 mod value;
-mod value_fmt;
+pub(crate) mod value_fmt;
 pub use action::{
     ACTION_FRONTEND_HOTKEY, ACTION_ID, ACTION_NAME, ACTION_SETTING, ACTION_SOURCE_HOTKEY, AUDIO_ACTION_ID, Action,
     ActionCtx, ActionSide, External, MoveAction, Queued, action_defaults, action_properties, hotkey_end,

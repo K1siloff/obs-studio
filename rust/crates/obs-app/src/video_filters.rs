@@ -1237,6 +1237,9 @@ impl Video {
                 let nodes = crate::effect_3d::render(&p, size);
                 (Some(Draw::Script(f.uuid.clone(), nodes, Vec::new())), size, Space::Srgb)
             }
+            // `dir_watch_media_source_render` : l'image telle quelle (le
+            // travail est dans `dir_watch_tick`).
+            crate::dir_watch_media::ID => (None, size, space),
             // `recursion_effect_tick`, `_video_render` : une image par
             // image vidéo.
             crate::recursion_effect::ID => {

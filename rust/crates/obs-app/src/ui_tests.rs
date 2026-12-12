@@ -11637,6 +11637,111 @@ fn scale_to_sound_reel() {
     assert!(red(px(&h, 10.0, 90.0)) && px(&h, 10.0, 94.0) == GRIS, "{:?}", px(&h, 10.0, 94.0));
 }
 
+/// Directory watch media dans l'application : une source image prend le
+/// fichier le plus récemment modifié de son dossier, puis le nouveau qui
+/// arrive ; extension sans fichier : vidée ; ordre alphabétique ;
+/// raccourcis « Au hasard » et « Vider » ; une source VLC voit sa liste
+/// s'allonger sans doublon, « Supprimer le premier » efface le fichier du
+/// disque ; raccourcis inscrits sur les sources (quatre de plus pour VLC).
+#[test]
+fn dir_watch_media_reel() {
+    use crate::dir_watch_media as dwm;
+    use std::time::{Duration, SystemTime};
+    let dir = fixture();
+    let watch = dir.join("regarde");
+    std::fs::create_dir_all(&watch).unwrap();
+    let png = |name: &str, c: [u8; 4], age: u64| {
+        let p = watch.join(name);
+        image::RgbaImage::from_pixel(2, 2, image::Rgba(c)).save(&p).unwrap();
+        let f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
+        f.set_modified(SystemTime::now() - Duration::from_secs(age)).unwrap();
+    };
+    png("a.png", [255, 0, 0, 255], 300);
+    png("b.png", [0, 255, 0, 255], 200);
+    let dir_s = watch.to_string_lossy().replace('\\', "/");
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let img = "00000000-0000-4000-8000-000000000e71";
+    let vlc = "00000000-0000-4000-8000-000000000e73";
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({"name": "Image", "uuid": img,
+        "id": "image_source", "versioned_id": "image_source", "settings": {},
+        "filters": [{"name": "Dossier", "uuid": "00000000-0000-4000-8000-000000000e72", "id": dwm::ID,
+            "versioned_id": dwm::ID, "enabled": true, "settings": {"dir": dir_s, "scan_interval": 100}}]}));
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({"name": "Liste", "uuid": vlc,
+        "id": "vlc_source", "versioned_id": "vlc_source", "settings": {},
+        "filters": [{"name": "Dossier", "uuid": "00000000-0000-4000-8000-000000000e74", "id": dwm::ID,
+            "versioned_id": dwm::ID, "enabled": true,
+            "settings": {"dir": dir_s, "scan_interval": 100, "extension": "png"}}]}));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let file = |h: &Harness<'static, App>| {
+        h.state().loaded.as_ref().unwrap().source(img).unwrap().settings.get_string("file").to_owned()
+    };
+    let playlist = |h: &Harness<'static, App>| -> Vec<String> {
+        let l = h.state().loaded.as_ref().unwrap();
+        let s = &l.source(vlc).unwrap().settings;
+        s.get_array("playlist")
+            .map(|a| a.iter().map(|i| i.get_string("value").to_owned()).collect())
+            .unwrap_or_default()
+    };
+    let at = |name: &str| format!("{dir_s}/{name}");
+    let slow = |h: &mut Harness<'static, App>, what: &str, f: &dyn Fn(&Harness<'static, App>) -> bool| {
+        let start = std::time::Instant::now();
+        while !f(h) {
+            assert!(start.elapsed().as_secs() < 5, "attendu : {what}");
+            h.run_steps(1);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    slow(&mut h, "b.png", &|h| file(h) == at("b.png"));
+    slow(&mut h, "liste", &|h| playlist(h) == [at("b.png")]);
+    // Un fichier plus récent arrive.
+    png("c.png", [0, 0, 255, 255], 100);
+    slow(&mut h, "c.png", &|h| file(h) == at("c.png"));
+    slow(&mut h, "liste allongée", &|h| playlist(h) == [at("b.png"), at("c.png")]);
+    let set = |h: &mut Harness<'static, App>, json: &str| {
+        let mut settings = obs_data::Data::from_json(json).unwrap();
+        settings.set_string("dir", &dir_s);
+        settings.set_int("scan_interval", 100);
+        h.state_mut().doc.as_mut().unwrap().edit_source_quiet(img, |s| s.filters[0].settings = settings);
+        h.state_mut().refresh();
+    };
+    // Aucune image JPEG : la source est vidée.
+    set(&mut h, r#"{"extension": "jpg"}"#);
+    slow(&mut h, "vidée", &|h| file(h).is_empty());
+    set(&mut h, &format!(r#"{{"sort_by": {}}}"#, dwm::ALPHA_FIRST));
+    slow(&mut h, "a.png", &|h| file(h) == at("a.png"));
+    // Raccourcis inscrits sur les sources.
+    let names: Vec<String> = h.state().hotkeys.hotkeys().into_iter().map(|i| i.name.to_string()).collect();
+    let n = |k: &str| names.iter().filter(|x| *x == k).count();
+    assert_eq!((n("dwm_clear"), n("dwm_random"), n("dwm_refresh")), (2, 2, 2));
+    assert_eq!((n("dwm_remove_last"), n("dwm_delete_first")), (1, 1));
+    let desc =
+        h.state().hotkeys.hotkeys().into_iter().find(|i| i.name == "dwm_random").unwrap().description.to_string();
+    assert_eq!(desc, "Au hasard");
+    let push = |h: &mut Harness<'static, App>, uuid: &str, op: dwm::Op| {
+        let filter = h.state().loaded.as_ref().unwrap().source(uuid).unwrap().filters[0].uuid.clone();
+        h.state().hk_queue.lock().unwrap().push(crate::scene_hotkeys::Action::DirWatch { filter, op });
+        h.run_steps(2);
+    };
+    // « Vider » puis « Au hasard » (intervalle nul : plus de lecture du
+    // dossier tant que le filtre reste activé).
+    h.state_mut().doc.as_mut().unwrap().edit_source_quiet(img, |s| s.filters[0].settings.set_int("scan_interval", 0));
+    h.state_mut().refresh();
+    h.run_steps(3);
+    push(&mut h, img, dwm::Op::Clear);
+    assert_eq!(file(&h), "");
+    push(&mut h, img, dwm::Op::Random);
+    assert!(["a.png", "b.png", "c.png"].iter().any(|n| file(&h) == at(n)), "{}", file(&h));
+    // VLC : retirer le dernier, puis supprimer le premier (effacé du
+    // disque).
+    push(&mut h, vlc, dwm::Op::RemoveLast);
+    assert_eq!(playlist(&h), [at("b.png")]);
+    push(&mut h, vlc, dwm::Op::DeleteFirst);
+    slow(&mut h, "b.png effacé", &|_| !watch.join("b.png").exists());
+    assert!(watch.join("a.png").exists() && watch.join("c.png").exists());
+}
+
 /// Recursion Effect dans l'application, sur le GPU : un carré rouge de
 /// 20 px sur une image transparente laisse une traînée de carrés décalés
 /// de 20 px à chaque image vidéo ; atténuée avec l'alpha ; « Reset

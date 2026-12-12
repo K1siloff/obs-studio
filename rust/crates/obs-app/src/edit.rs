@@ -1033,6 +1033,9 @@ impl App {
                 crate::scene_hotkeys::Action::CompositeBlur { filter, on } => {
                     changed |= self.composite_blur_hotkey(&filter, on);
                 }
+                crate::scene_hotkeys::Action::DirWatch { filter, op } => {
+                    self.dir_watch.pending.push((filter, op));
+                }
                 crate::scene_hotkeys::Action::FilterToggle { filter, on } => {
                     changed |= self.filter_toggle_hotkey(&filter, on);
                 }

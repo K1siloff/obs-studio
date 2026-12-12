@@ -42,6 +42,7 @@ mod collab;
 mod composite_blur;
 mod context_bar;
 mod dashboard;
+mod dir_watch_media;
 mod doc;
 mod docks;
 mod downstream_keyer;
@@ -578,6 +579,8 @@ struct App {
     /// Filtres « Recursion Effect » : sources actives et montrées à
     /// l'image précédente (déclencheurs de remise à zéro).
     recursions: Option<(std::collections::HashSet<String>, std::collections::HashSet<String>)>,
+    /// Filtres « Directory watch media ».
+    dir_watch: dir_watch_media::Watches,
     /// Filtres « Source Record ».
     records: source_record::Records,
     /// Raccourcis propres aux sources (diaporamas).
@@ -964,6 +967,7 @@ impl App {
             move_pending: Default::default(),
             freezes: Default::default(),
             recursions: None,
+            dir_watch: Default::default(),
             records: Default::default(),
             source_hk: Vec::new(),
             hk_queue: Default::default(),
@@ -1310,6 +1314,7 @@ impl App {
                                 | source_record::ID
                                 | time_warp_scan::ID
                                 | recursion_effect::ID
+                                | dir_watch_media::ID
                         )
                 })
         };
@@ -1843,6 +1848,7 @@ impl eframe::App for App {
         self.media_tick();
         self.move_filters_tick(dt);
         self.freeze_tick(dt);
+        self.dir_watch_tick(dt);
         self.run_fades(now);
         self.hide_from_capture(now);
         self.scene_switcher_tick(&ctx, now);

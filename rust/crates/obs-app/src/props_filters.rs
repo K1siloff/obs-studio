@@ -192,6 +192,15 @@ const SCALE_TO_SOUND: FilterType = FilterType {
     obsolete: false,
 };
 
+/// « Directory watch media » d'Exeldro (`dir_watch_media.rs`).
+const DIR_WATCH_MEDIA: FilterType = FilterType {
+    id: crate::dir_watch_media::ID,
+    versioned: crate::dir_watch_media::ID,
+    name: crate::dir_watch_media::NAME,
+    flags: VIDEO,
+    obsolete: false,
+};
+
 /// « Recursion Effect » d'Exeldro (`recursion_effect.rs`) : `OBS_SOURCE_SRGB`
 /// et `OBS_SOURCE_CUSTOM_DRAW` n'y changent rien ici.
 const RECURSION_EFFECT: FilterType = FilterType {
@@ -276,6 +285,7 @@ const OTHERS: &[FilterType] = &[
     SCALE_TO_SOUND,
     TIME_WARP_SCAN,
     RECURSION_EFFECT,
+    DIR_WATCH_MEDIA,
     STROKE,
     GLOW,
     SHADOW,
@@ -445,6 +455,7 @@ pub fn addable(async_list: bool, source: u32) -> Vec<&'static FilterType> {
             &SCALE_TO_SOUND,
             &TIME_WARP_SCAN,
             &RECURSION_EFFECT,
+            &DIR_WATCH_MEDIA,
             &STROKE,
             &GLOW,
             &SHADOW,
@@ -624,6 +635,7 @@ pub fn defaults(versioned: &str, s: &mut Data) -> bool {
         crate::scale_to_sound::ID => crate::scale_to_sound::defaults(s),
         crate::time_warp_scan::ID => crate::time_warp_scan::defaults(s),
         crate::recursion_effect::ID => crate::recursion_effect::defaults(s),
+        crate::dir_watch_media::ID => crate::dir_watch_media::defaults(s),
         id => match crate::stroke_glow::filter(id) {
             Some(kind) => crate::stroke_glow::defaults(kind, s),
             None => return false,
@@ -714,6 +726,9 @@ pub fn properties(versioned: &str, s: &Data, ctx: &Ctx) -> Option<Properties> {
     }
     if versioned == crate::effect_3d::ID {
         return Some(crate::effect_3d::properties());
+    }
+    if versioned == crate::dir_watch_media::ID {
+        return Some(crate::dir_watch_media::properties(s.get_string("dir")));
     }
     if versioned == crate::recursion_effect::ID {
         return Some(crate::recursion_effect::properties());

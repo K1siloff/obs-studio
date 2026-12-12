@@ -335,6 +335,9 @@ impl App {
                         .iter()
                         .filter_map(|f| match f.id.as_str() {
                             ID => Some((f.uuid.clone(), f.enabled, FilterKind::Freeze)),
+                            crate::dir_watch_media::ID => {
+                                Some((f.uuid.clone(), f.enabled, FilterKind::DirWatch(s.id == "vlc_source")))
+                            }
                             id @ (crate::time_warp_scan::ID | crate::recursion_effect::ID) => {
                                 let id = if id == crate::time_warp_scan::ID {
                                     crate::time_warp_scan::ID

@@ -158,7 +158,7 @@ fn value_string(v: &Value) -> Option<String> {
 
 /// Types qu'OBS inscrit lui-même (sources, filtres, transitions, scènes).
 fn builtin_type(id: &str) -> bool {
-    const OTHERS: [&str; 33] = [
+    const OTHERS: [&str; 34] = [
         "scene",
         "group",
         "cut_transition",
@@ -185,6 +185,7 @@ fn builtin_type(id: &str) -> bool {
         crate::scale_to_sound::ID,
         crate::time_warp_scan::ID,
         crate::recursion_effect::ID,
+        crate::dir_watch_media::ID,
         crate::gradient_source::ID,
         crate::stroke_glow::STROKE_FILTER,
         crate::stroke_glow::GLOW_FILTER,

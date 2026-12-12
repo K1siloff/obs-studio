@@ -1592,6 +1592,14 @@ impl Video {
         self.image_file(&src.uuid, st.get_string("file"), alpha, st.get_bool("unload"))
     }
 
+    /// `obs_source_update` d'une source image : son fichier relu à la
+    /// prochaine image.
+    pub(crate) fn reload_image(&mut self, uuid: &str) {
+        if let Some(Some(old)) = self.images.remove(uuid) {
+            self.engine.retain_textures(|id| id != old.id);
+        }
+    }
+
     /// Image `path` gardée sous la clé `key`.
     fn image_file(&mut self, key: &str, path: &str, alpha: Alpha, unload: bool) -> Option<(TexId, (u32, u32))> {
         let modified = || std::fs::metadata(path).and_then(|m| m.modified()).ok();

@@ -80,6 +80,8 @@ pub(crate) enum Action {
     /// Paire « activer / désactiver » d'un filtre (`tws_enable_hotkey`,
     /// `recursion_effect_enable_hotkey`…).
     FilterToggle { filter: String, on: bool },
+    /// Raccourci d'un filtre « Directory watch media ».
+    DirWatch { filter: String, op: crate::dir_watch_media::Op },
     /// Raccourci d'un filtre « Source Record ».
     SourceRecord { filter: String, op: RecordOp },
 }
@@ -103,6 +105,9 @@ pub(crate) enum FilterKind {
     Blur(String),
     /// Filtre dont la seule paire l'active et le désactive : son type.
     Toggle(&'static str),
+    /// « Directory watch media » ; vrai : sa source est une source VLC
+    /// (raccourcis de la liste en plus).
+    DirWatch(bool),
     /// « Source Record » : enregistre, en pause.
     Record {
         recording: bool,
@@ -442,6 +447,8 @@ struct FreezeHotkeys {
     /// `obs_source_enabled` du filtre vu par le fil des raccourcis.
     enabled: Arc<AtomicBool>,
     record: Option<RecordHotkeys>,
+    /// Raccourcis simples de plus (Directory watch media).
+    extra: Vec<HotkeyId>,
 }
 
 /// Ce qu'un filtre « Source Record » ajoute : pause et reprise,
@@ -463,6 +470,7 @@ impl FreezeHotkeys {
             v.extend(hk.pair(r.pause).map(|p| p.id.to_vec()).unwrap_or_default());
             v.extend(r.singles);
         }
+        v.extend(&self.extra);
         v
     }
 }
@@ -489,6 +497,9 @@ fn sync_freeze_hotkeys(
                     hk.unregister(id);
                 }
             }
+            for id in &f.extra {
+                hk.unregister(*id);
+            }
         }
         keep
     });
@@ -514,6 +525,32 @@ fn sync_freeze_hotkeys(
             continue;
         }
         let flag = Arc::new(AtomicBool::new(*enabled));
+        // `dir_watch_media_source_tick` : raccourcis simples sur la source.
+        if let FilterKind::DirWatch(vlc) = kind {
+            let extra = crate::dir_watch_media::HOTKEYS
+                .iter()
+                .take(if *vlc { 7 } else { 3 })
+                .map(|&(name, text, op)| {
+                    let (q, filter) = (queue.clone(), uuid.clone());
+                    let f: obs_hotkey::HotkeyFn = Arc::new(move |_, _, pressed| {
+                        if pressed {
+                            push(&q, Action::DirWatch { filter: filter.clone(), op });
+                        }
+                    });
+                    hk.register(Some(ctx), RegistererType::Source, None, name, text, f)
+                })
+                .collect();
+            freezes.push(FreezeHotkeys {
+                filter: uuid.clone(),
+                pair: obs_hotkey::INVALID_PAIR_ID,
+                shot: obs_hotkey::INVALID_HOTKEY_ID,
+                blur: None,
+                enabled: flag,
+                record: None,
+                extra,
+            });
+            continue;
+        }
         // `tws_tick`, `recursion_effect_update` : la paire du module.
         if let FilterKind::Toggle(id) = kind {
             let (names, descriptions) = toggle_names(id);
@@ -536,6 +573,7 @@ fn sync_freeze_hotkeys(
                 blur: None,
                 enabled: flag,
                 record: None,
+                extra: Vec::new(),
             });
             continue;
         }
@@ -566,6 +604,7 @@ fn sync_freeze_hotkeys(
                 blur: Some(name.clone()),
                 enabled: flag,
                 record: None,
+                extra: Vec::new(),
             });
             continue;
         }
@@ -603,7 +642,15 @@ fn sync_freeze_hotkeys(
         };
         let shot =
             hk.register(Some(ctx), RegistererType::Source, None, "Freeze.Screenshot", FREEZE_SCREENSHOT, shot_fn);
-        freezes.push(FreezeHotkeys { filter: uuid.clone(), pair, shot, blur: None, enabled: flag, record: None });
+        freezes.push(FreezeHotkeys {
+            filter: uuid.clone(),
+            pair,
+            shot,
+            blur: None,
+            enabled: flag,
+            record: None,
+            extra: Vec::new(),
+        });
     }
 }
 
@@ -678,6 +725,7 @@ fn register_record(
         blur: None,
         enabled,
         record: Some(RecordHotkeys { pause: pause_pair, singles, recording, paused }),
+        extra: Vec::new(),
     }
 }
 
