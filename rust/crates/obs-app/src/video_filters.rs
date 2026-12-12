@@ -38,6 +38,9 @@ pub(super) struct FilterState {
     /// Filtre « Recursion Effect » : file d'images, gardée pendant que la
     /// source est cachée (vidée par « Reset Trigger » : `recursion_sync`).
     rec: Option<crate::recursion_effect::State>,
+    /// Filtre « Dynamic Delay » : vitesse, décalage, images gardées (tenus
+    /// par `dynamic_delay_step`, même source cachée).
+    dd: Option<crate::dynamic_delay::State>,
     /// Filtres « Contour », « Lueur », « Ombre » : textures de leurs passes.
     passes: Vec<TexId>,
 }
@@ -296,12 +299,13 @@ impl FilterState {
         out.extend(&self.passes);
         out.extend(self.tws.as_ref().map(|t| t.textures()).unwrap_or_default());
         out.extend(self.rec.as_ref().map(|r| r.textures()).unwrap_or_default());
+        out.extend(self.dd.as_ref().map(|d| d.textures()).unwrap_or_default());
         out
     }
 
     /// File de Recursion Effect : gardée quand le filtre n'est pas rendu.
     pub(super) fn keeps_frames(&self) -> bool {
-        self.rec.is_some()
+        self.rec.is_some() || self.dd.is_some()
     }
 }
 
@@ -769,6 +773,11 @@ enum Draw {
         uuid: String,
         mask: Option<[f32; 4]>,
     },
+    /// Filtre « Dynamic Delay » : image d'interface où le temps avance.
+    DynamicDelay {
+        uuid: String,
+        tick: bool,
+    },
     /// Filtre « Recursion Effect » : réglages, image d'interface où le
     /// temps avance.
     Recursion {
@@ -906,6 +915,7 @@ impl Video {
                 Draw::Freeze { uuid, mask } => self.freeze(uuid, *mask, step, nodes),
                 Draw::TimeWarp { uuid, params, image } => self.time_warp(uuid, params, *image, step, nodes),
                 Draw::Recursion { uuid, params, tick } => self.recursion(uuid, params, *tick, step, nodes),
+                Draw::DynamicDelay { uuid, tick } => self.dynamic_delay(uuid, *tick, step, nodes),
                 Draw::Script(uuid, out, captures) => {
                     let refs = self.render_refs(l, uuid, depth);
                     for (id, size, c, depth) in captures {
@@ -1237,6 +1247,9 @@ impl Video {
                 let nodes = crate::effect_3d::render(&p, size);
                 (Some(Draw::Script(f.uuid.clone(), nodes, Vec::new())), size, Space::Srgb)
             }
+            // `dynamic_delay_video_render` (la vitesse avance dans
+            // `dynamic_delay_tick`).
+            crate::dynamic_delay::ID => (Some(Draw::DynamicDelay { uuid: f.uuid.clone(), tick }), size, Space::Srgb),
             // `dir_watch_media_source_render` : l'image telle quelle (le
             // travail est dans `dir_watch_tick`).
             crate::dir_watch_media::ID => (None, size, space),
@@ -1600,6 +1613,126 @@ impl Video {
             srgb: false,
             point: false,
         }]
+    }
+
+    /// `dynamic_delay_update` et `dynamic_delay_tick` du filtre `uuid` :
+    /// tampon vidé quand la durée baisse ou que le filtre est désactivé ;
+    /// vitesse, vitesse visée et décalage à écrire dans la source de texte
+    /// (rien quand le filtre reste désactivé).
+    pub(crate) fn dynamic_delay_step(
+        &mut self,
+        uuid: &str,
+        enabled: bool,
+        p: &crate::dynamic_delay::Params,
+        dt: f32,
+        ts: u64,
+    ) -> Option<(f64, f64, f64)> {
+        let st = self.filter_states.entry(uuid.to_owned()).or_default();
+        let d = st.dd.get_or_insert_with(Default::default);
+        let mut freed = Vec::new();
+        if p.duration < d.max_duration {
+            freed.extend(d.frames.drain(..).map(|f| f.0));
+        }
+        d.max_duration = p.duration;
+        let out = if enabled != d.enabled {
+            d.enabled = enabled;
+            if !enabled {
+                freed.extend(d.frames.drain(..).map(|f| f.0));
+                d.time_diff = 0.0;
+                d.speed = 1.0;
+                Some((d.speed, d.target_speed, d.time_diff))
+            } else {
+                d.tick(p, dt, ts);
+                Some((d.speed, d.target_speed, d.time_diff))
+            }
+        } else if enabled {
+            d.tick(p, dt, ts);
+            Some((d.speed, d.target_speed, d.time_diff))
+        } else {
+            None
+        };
+        if !freed.is_empty() {
+            self.engine.retain_textures(|id| !freed.contains(&id));
+        }
+        out
+    }
+
+    /// Raccourci d'un filtre « Dynamic Delay » (`index` dans
+    /// `dynamic_delay::HOTKEYS`).
+    pub(crate) fn dynamic_delay_hotkey(&mut self, uuid: &str, p: &crate::dynamic_delay::Params, index: usize) {
+        if let Some(d) = self.filter_states.get_mut(uuid).and_then(|s| s.dd.as_mut()) {
+            d.hotkey(p, index);
+        }
+    }
+
+    /// Tampons de Dynamic Delay des filtres retirés libérés.
+    pub(crate) fn dynamic_delay_sync(&mut self, keep: &std::collections::HashSet<String>) {
+        let mut freed = Vec::new();
+        for (k, s) in self.filter_states.iter_mut() {
+            if !keep.contains(k)
+                && let Some(d) = s.dd.take()
+            {
+                freed.extend(d.textures());
+            }
+        }
+        if !freed.is_empty() {
+            self.engine.retain_textures(|id| !freed.contains(&id));
+        }
+    }
+
+    /// `dynamic_delay_video_render` : à chaque image vidéo, la cible
+    /// gardée (texture la plus ancienne réutilisée quand elle a fait son
+    /// temps) ; `draw_frame` : l'image d'il y a « décalage ».
+    fn dynamic_delay(&mut self, uuid: &str, tick: bool, step: &Step, input: Vec<Node>) -> Vec<Node> {
+        let size = step.in_size;
+        let interval_ns = self.interval_ns();
+        let now = Instant::now();
+        let Some(mut st) = self.filter_states.remove(uuid) else { return input };
+        let Some(mut d) = st.dd.take().filter(|d| d.enabled) else {
+            self.filter_states.insert(uuid.to_owned(), st);
+            return input;
+        };
+        let mut freed = Vec::new();
+        // `check_size`
+        if d.size != size {
+            freed.extend(d.frames.drain(..).map(|f| f.0));
+            d.size = size;
+        }
+        if tick && d.next.is_none_or(|t| now >= t) {
+            let interval = std::time::Duration::from_nanos(interval_ns);
+            d.next = Some(match d.next {
+                Some(t) if now.duration_since(t) < interval => t + interval,
+                _ => now + interval,
+            });
+            let ts = crate::dynamic_delay::video_time();
+            let (reuse, old) = d.take_slot(ts);
+            freed.extend(old);
+            let id = reuse.unwrap_or_else(|| {
+                self.next_id += 1;
+                self.next_id - 1
+            });
+            self.engine.render_to_texture(id, size.0, size.1, false, &input);
+            d.frames.push_back((id, ts));
+            d.last_ts = ts;
+        }
+        if !freed.is_empty() {
+            self.engine.retain_textures(|id| !freed.contains(&id));
+        }
+        let shown = d.pick(d.last_ts);
+        st.dd = Some(d);
+        self.filter_states.insert(uuid.to_owned(), st);
+        shown
+            .map(|tex| Node::Texture {
+                xf: Affine2::IDENTITY,
+                width: size.0 as f32,
+                height: size.1 as f32,
+                tex,
+                blend: Blend::Premultiplied,
+                srgb: false,
+                point: false,
+            })
+            .into_iter()
+            .collect()
     }
 
     /// Files de Recursion Effect : celles des filtres retirés libérées,

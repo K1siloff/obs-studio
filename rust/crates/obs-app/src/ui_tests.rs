@@ -11637,6 +11637,104 @@ fn scale_to_sound_reel() {
     assert!(red(px(&h, 10.0, 90.0)) && px(&h, 10.0, 94.0) == GRIS, "{:?}", px(&h, 10.0, 94.0));
 }
 
+/// Dynamic Delay dans l'application, sur le GPU : « Pause » fige l'image
+/// du moment pendant que la cible passe au vert (le décalage grandit),
+/// « Sauter à la fin » revient au direct, « Avant » rend la vitesse 1 ;
+/// la source de texte affiche vitesse, visée et décalage ; neuf raccourcis
+/// sur la source ; filtre désactivé : la cible directe.
+#[test]
+fn dynamic_delay_reel() {
+    use crate::dynamic_delay as dd;
+    use std::time::Duration;
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let carre = "00000000-0000-4000-8000-000000000e81";
+    let delay = "00000000-0000-4000-8000-000000000e82";
+    let texte = "00000000-0000-4000-8000-000000000e83";
+    let b = "00000000-0000-4000-8000-00000000000b";
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({"name": "Carré", "uuid": carre,
+        "id": "color_source", "versioned_id": "color_source_v3",
+        "settings": {"color": 0xFF00_00FFu32, "width": 100, "height": 100},
+        "filters": [{"name": "Délai", "uuid": delay, "id": dd::ID, "versioned_id": dd::ID, "enabled": true,
+            "settings": {"duration": 2.0, "easing_duration": 0.0, "text_source": "Vitesse"}}]}));
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({"name": "Vitesse", "uuid": texte,
+        "id": "text_gdiplus", "versioned_id": "text_gdiplus_v3", "settings": {"text": ""}}));
+    json["sources"][1]["settings"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"name": "Carré", "source_uuid": carre, "id": 1, "visible": true, "locked": false}));
+    json["sources"][0]["settings"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"name": "B", "source_uuid": b, "id": 3, "visible": true, "locked": false}));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let names: Vec<String> = h.state().hotkeys.hotkeys().into_iter().map(|i| i.name.to_string()).collect();
+    for (n, _) in dd::HOTKEYS {
+        assert!(names.iter().any(|x| x == n), "raccourci {n}");
+    }
+    let video = crate::video::Video::new(None);
+    let Some(_) = &video else {
+        eprintln!("pas de GPU : passé");
+        return;
+    };
+    h.state_mut().video = video;
+    let px = |h: &Harness<'static, App>| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(crate::video::Video::OUTPUT).unwrap();
+        let i = (50 * w as usize + 50) * 4;
+        [img[i], img[i + 1], img[i + 2]]
+    };
+    let text = |h: &Harness<'static, App>| {
+        h.state().loaded.as_ref().unwrap().source(texte).unwrap().settings.get_string("text").to_owned()
+    };
+    let run = |h: &mut Harness<'static, App>, ms: u64| {
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_millis(ms) {
+            h.run_steps(1);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let key = |h: &mut Harness<'static, App>, index: usize| {
+        h.state()
+            .hk_queue
+            .lock()
+            .unwrap()
+            .push(crate::scene_hotkeys::Action::FilterSingle { filter: delay.to_owned(), index });
+        h.run_steps(1);
+    };
+    let color = |h: &mut Harness<'static, App>, c: u32| {
+        h.state_mut().doc.as_mut().unwrap().edit_source_quiet(carre, |s| s.settings.set_int("color", i64::from(c)));
+        h.state_mut().refresh();
+    };
+    run(&mut h, 400);
+    assert_eq!(px(&h), [255, 0, 0]);
+    assert_eq!(text(&h), "Speed: 100.0%%\nTarget speed: 100.0%\nTime diff: 0.0 seconds");
+    // Pause, puis la cible passe au vert : l'image reste rouge (celle
+    // gardée juste après la pause, comme le module).
+    key(&mut h, 8);
+    run(&mut h, 150);
+    color(&mut h, 0xFF00_FF00);
+    run(&mut h, 400);
+    assert_eq!(px(&h), [255, 0, 0], "figée");
+    let t = text(&h);
+    assert!(t.starts_with("Speed: 0.0%%\nTarget speed: 0.0%\nTime diff: "), "{t}");
+    let lag: f64 = t.rsplit("Time diff: ").next().unwrap().trim_end_matches(" seconds").parse().unwrap();
+    assert!(lag >= 0.3, "décalage {lag}");
+    // Retour au direct puis vitesse 1 : le vert.
+    key(&mut h, 1);
+    key(&mut h, 2);
+    run(&mut h, 200);
+    assert_eq!(px(&h), [0, 255, 0], "direct");
+    assert!(text(&h).starts_with("Speed: 100.0%%"), "{}", text(&h));
+    // Filtre désactivé : la cible telle quelle.
+    color(&mut h, 0xFFFF_0000);
+    h.state_mut().doc.as_mut().unwrap().edit_source_quiet(carre, |s| s.filters[0].enabled = false);
+    h.state_mut().refresh();
+    run(&mut h, 100);
+    assert_eq!(px(&h), [0, 0, 255]);
+}
+
 /// Directory watch media dans l'application : une source image prend le
 /// fichier le plus récemment modifié de son dossier, puis le nouveau qui
 /// arrive ; extension sans fichier : vidée ; ordre alphabétique ;
@@ -11721,7 +11819,8 @@ fn dir_watch_media_reel() {
     assert_eq!(desc, "Au hasard");
     let push = |h: &mut Harness<'static, App>, uuid: &str, op: dwm::Op| {
         let filter = h.state().loaded.as_ref().unwrap().source(uuid).unwrap().filters[0].uuid.clone();
-        h.state().hk_queue.lock().unwrap().push(crate::scene_hotkeys::Action::DirWatch { filter, op });
+        let index = dwm::OPS.iter().position(|o| *o == op).unwrap();
+        h.state().hk_queue.lock().unwrap().push(crate::scene_hotkeys::Action::FilterSingle { filter, index });
         h.run_steps(2);
     };
     // « Vider » puis « Au hasard » (intervalle nul : plus de lecture du

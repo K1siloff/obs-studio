@@ -47,6 +47,7 @@ mod doc;
 mod docks;
 mod downstream_keyer;
 mod dshow_source;
+mod dynamic_delay;
 mod edit;
 mod editor;
 mod effect_3d;
@@ -1315,6 +1316,7 @@ impl App {
                                 | time_warp_scan::ID
                                 | recursion_effect::ID
                                 | dir_watch_media::ID
+                                | dynamic_delay::ID
                         )
                 })
         };
@@ -1849,6 +1851,7 @@ impl eframe::App for App {
         self.move_filters_tick(dt);
         self.freeze_tick(dt);
         self.dir_watch_tick(dt);
+        self.dynamic_delay_tick(dt);
         self.run_fades(now);
         self.hide_from_capture(now);
         self.scene_switcher_tick(&ctx, now);

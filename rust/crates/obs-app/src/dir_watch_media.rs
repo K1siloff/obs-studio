@@ -281,15 +281,19 @@ pub enum Op {
 
 /// Noms et descriptions des raccourcis ; les quatre derniers seulement sur
 /// une source VLC.
-pub const HOTKEYS: [(&str, &str, Op); 7] = [
-    ("dwm_clear", "Vider", Op::Clear),
-    ("dwm_random", "Au hasard", Op::Random),
-    ("dwm_refresh", "Rafraîchir", Op::Refresh),
-    ("dwm_remove_last", "Retirer le dernier", Op::RemoveLast),
-    ("dwm_remove_first", "Retirer le premier", Op::RemoveFirst),
-    ("dwm_delete_last", "Supprimer le dernier", Op::DeleteLast),
-    ("dwm_delete_first", "Supprimer le premier", Op::DeleteFirst),
+pub static HOTKEYS: [(&str, &str); 7] = [
+    ("dwm_clear", "Vider"),
+    ("dwm_random", "Au hasard"),
+    ("dwm_refresh", "Rafraîchir"),
+    ("dwm_remove_last", "Retirer le dernier"),
+    ("dwm_remove_first", "Retirer le premier"),
+    ("dwm_delete_last", "Supprimer le dernier"),
+    ("dwm_delete_first", "Supprimer le premier"),
 ];
+
+/// Action de chaque raccourci de [`HOTKEYS`].
+pub static OPS: [Op; 7] =
+    [Op::Clear, Op::Random, Op::Refresh, Op::RemoveLast, Op::RemoveFirst, Op::DeleteLast, Op::DeleteFirst];
 
 /// Un filtre suivi (`struct dir_watch_media_source`).
 #[derive(Debug, Default)]

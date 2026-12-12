@@ -80,8 +80,9 @@ pub(crate) enum Action {
     /// Paire « activer / désactiver » d'un filtre (`tws_enable_hotkey`,
     /// `recursion_effect_enable_hotkey`…).
     FilterToggle { filter: String, on: bool },
-    /// Raccourci d'un filtre « Directory watch media ».
-    DirWatch { filter: String, op: crate::dir_watch_media::Op },
+    /// Raccourci simple d'un filtre (`FilterKind::Singles`) : son rang
+    /// dans la liste de son type.
+    FilterSingle { filter: String, index: usize },
     /// Raccourci d'un filtre « Source Record ».
     SourceRecord { filter: String, op: RecordOp },
 }
@@ -105,9 +106,9 @@ pub(crate) enum FilterKind {
     Blur(String),
     /// Filtre dont la seule paire l'active et le désactive : son type.
     Toggle(&'static str),
-    /// « Directory watch media » ; vrai : sa source est une source VLC
-    /// (raccourcis de la liste en plus).
-    DirWatch(bool),
+    /// Filtre qui inscrit des raccourcis simples sur sa source (Directory
+    /// watch media, Dynamic Delay) : leurs noms et descriptions.
+    Singles(&'static [(&'static str, &'static str)]),
     /// « Source Record » : enregistre, en pause.
     Record {
         recording: bool,
@@ -525,16 +526,17 @@ fn sync_freeze_hotkeys(
             continue;
         }
         let flag = Arc::new(AtomicBool::new(*enabled));
-        // `dir_watch_media_source_tick` : raccourcis simples sur la source.
-        if let FilterKind::DirWatch(vlc) = kind {
-            let extra = crate::dir_watch_media::HOTKEYS
+        // `dir_watch_media_source_tick`, `dynamic_delay_load_hotkeys` :
+        // raccourcis simples sur la source.
+        if let FilterKind::Singles(list) = kind {
+            let extra = list
                 .iter()
-                .take(if *vlc { 7 } else { 3 })
-                .map(|&(name, text, op)| {
+                .enumerate()
+                .map(|(index, &(name, text))| {
                     let (q, filter) = (queue.clone(), uuid.clone());
                     let f: obs_hotkey::HotkeyFn = Arc::new(move |_, _, pressed| {
                         if pressed {
-                            push(&q, Action::DirWatch { filter: filter.clone(), op });
+                            push(&q, Action::FilterSingle { filter: filter.clone(), index });
                         }
                     });
                     hk.register(Some(ctx), RegistererType::Source, None, name, text, f)

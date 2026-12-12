@@ -336,7 +336,12 @@ impl App {
                         .filter_map(|f| match f.id.as_str() {
                             ID => Some((f.uuid.clone(), f.enabled, FilterKind::Freeze)),
                             crate::dir_watch_media::ID => {
-                                Some((f.uuid.clone(), f.enabled, FilterKind::DirWatch(s.id == "vlc_source")))
+                                let all = &crate::dir_watch_media::HOTKEYS;
+                                let list = if s.id == "vlc_source" { &all[..] } else { &all[..3] };
+                                Some((f.uuid.clone(), f.enabled, FilterKind::Singles(list)))
+                            }
+                            crate::dynamic_delay::ID => {
+                                Some((f.uuid.clone(), f.enabled, FilterKind::Singles(&crate::dynamic_delay::HOTKEYS)))
                             }
                             id @ (crate::time_warp_scan::ID | crate::recursion_effect::ID) => {
                                 let id = if id == crate::time_warp_scan::ID {

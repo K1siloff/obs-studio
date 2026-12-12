@@ -192,6 +192,15 @@ const SCALE_TO_SOUND: FilterType = FilterType {
     obsolete: false,
 };
 
+/// « Dynamic Delay » d'Exeldro (`dynamic_delay.rs`).
+const DYNAMIC_DELAY: FilterType = FilterType {
+    id: crate::dynamic_delay::ID,
+    versioned: crate::dynamic_delay::ID,
+    name: crate::dynamic_delay::NAME,
+    flags: VIDEO,
+    obsolete: false,
+};
+
 /// « Directory watch media » d'Exeldro (`dir_watch_media.rs`).
 const DIR_WATCH_MEDIA: FilterType = FilterType {
     id: crate::dir_watch_media::ID,
@@ -286,6 +295,7 @@ const OTHERS: &[FilterType] = &[
     TIME_WARP_SCAN,
     RECURSION_EFFECT,
     DIR_WATCH_MEDIA,
+    DYNAMIC_DELAY,
     STROKE,
     GLOW,
     SHADOW,
@@ -456,6 +466,7 @@ pub fn addable(async_list: bool, source: u32) -> Vec<&'static FilterType> {
             &TIME_WARP_SCAN,
             &RECURSION_EFFECT,
             &DIR_WATCH_MEDIA,
+            &DYNAMIC_DELAY,
             &STROKE,
             &GLOW,
             &SHADOW,
@@ -636,6 +647,7 @@ pub fn defaults(versioned: &str, s: &mut Data) -> bool {
         crate::time_warp_scan::ID => crate::time_warp_scan::defaults(s),
         crate::recursion_effect::ID => crate::recursion_effect::defaults(s),
         crate::dir_watch_media::ID => crate::dir_watch_media::defaults(s),
+        crate::dynamic_delay::ID => crate::dynamic_delay::defaults(s),
         id => match crate::stroke_glow::filter(id) {
             Some(kind) => crate::stroke_glow::defaults(kind, s),
             None => return false,
@@ -726,6 +738,9 @@ pub fn properties(versioned: &str, s: &Data, ctx: &Ctx) -> Option<Properties> {
     }
     if versioned == crate::effect_3d::ID {
         return Some(crate::effect_3d::properties());
+    }
+    if versioned == crate::dynamic_delay::ID {
+        return Some(crate::dynamic_delay::properties());
     }
     if versioned == crate::dir_watch_media::ID {
         return Some(crate::dir_watch_media::properties(s.get_string("dir")));
