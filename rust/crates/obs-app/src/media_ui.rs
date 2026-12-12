@@ -88,7 +88,7 @@ impl App {
                     return Err(Reply::err(status::INVALID_RESOURCE_STATE, NOT_VALID));
                 }
                 let ms = int(req.get("mediaCursor"));
-                if let Some(v) = self.video.as_ref() {
+                if let Some(v) = self.video.as_mut() {
                     v.media_set_time(uuid, ms);
                 }
                 Ok(Reply::ok())
@@ -99,7 +99,7 @@ impl App {
                     return Err(Reply::err(status::INVALID_RESOURCE_STATE, NOT_VALID));
                 }
                 let ms = (time + int(req.get("mediaCursorOffset"))).max(0);
-                if let Some(v) = self.video.as_ref() {
+                if let Some(v) = self.video.as_mut() {
                     v.media_set_time(uuid, ms);
                 }
                 Ok(Reply::ok())
@@ -135,8 +135,8 @@ impl App {
         }
     }
 
-    fn media_seek(&self, uuid: &str, ms: i64) {
-        if let Some(v) = self.video.as_ref() {
+    fn media_seek(&mut self, uuid: &str, ms: i64) {
+        if let Some(v) = self.video.as_mut() {
             v.media_set_time(uuid, ms);
         }
     }

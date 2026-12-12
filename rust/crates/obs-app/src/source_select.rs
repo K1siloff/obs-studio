@@ -781,6 +781,8 @@ mod tests {
                 "Navigateur web",
                 "Ombre",
                 "Périphérique de capture vidéo",
+                // Module réécrit (`replay_source.rs`).
+                "Replay Source",
                 "Scène",
                 // Module réécrit (`source_clone.rs`).
                 "Source Clone",

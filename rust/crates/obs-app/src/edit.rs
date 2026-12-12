@@ -1036,6 +1036,9 @@ impl App {
                 crate::scene_hotkeys::Action::FilterSingle { filter, index } => {
                     self.filter_single_hotkey(&filter, index);
                 }
+                crate::scene_hotkeys::Action::SourceSingle { uuid, index } => {
+                    self.replay_source_hotkey(&uuid, index);
+                }
                 crate::scene_hotkeys::Action::FilterToggle { filter, on } => {
                     changed |= self.filter_toggle_hotkey(&filter, on);
                 }

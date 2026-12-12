@@ -83,6 +83,9 @@ pub(crate) enum Action {
     /// Raccourci simple d'un filtre (`FilterKind::Singles`) : son rang
     /// dans la liste de son type.
     FilterSingle { filter: String, index: usize },
+    /// Raccourci simple d'une source (« Replay Source ») : son rang dans
+    /// la liste de son type.
+    SourceSingle { uuid: String, index: usize },
     /// Raccourci d'un filtre « Source Record ».
     SourceRecord { filter: String, op: RecordOp },
 }
@@ -218,6 +221,39 @@ impl SourceHotkeys {
                 ("VLCSource.PlaylistPrev", "Précédent", MediaOp::Previous),
             ],
         )
+    }
+
+    /// Raccourcis simples d'une source (`replay_source_create` en inscrit
+    /// 37) : `Action::SourceSingle` avec leur rang.
+    pub fn singles(hk: &Arc<Hotkeys>, queue: &Queue, src: &Source, list: &[(&str, &str)]) -> Self {
+        let ctx = hk.create_context(src.hotkeys.clone());
+        let mut ids = Vec::new();
+        for (index, &(name, desc)) in list.iter().enumerate() {
+            let (q, uuid) = (queue.clone(), src.uuid.clone());
+            ids.push(hk.register(
+                Some(ctx),
+                RegistererType::Source,
+                None,
+                name,
+                desc,
+                Arc::new(move |_, _, pressed| {
+                    if pressed {
+                        push(&q, Action::SourceSingle { uuid: uuid.clone(), index });
+                    }
+                }),
+            ));
+        }
+        ids.retain(|&i| i != obs_hotkey::INVALID_HOTKEY_ID);
+        Self {
+            hotkeys: hk.clone(),
+            queue: queue.clone(),
+            ctx,
+            uuid: src.uuid.clone(),
+            name: src.name.clone(),
+            ids,
+            moves: Vec::new(),
+            freezes: Vec::new(),
+        }
     }
 
     fn media_ops(hk: &Arc<Hotkeys>, queue: &Queue, src: &Source, list: [(&str, &str, MediaOp); 5]) -> Self {

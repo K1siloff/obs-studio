@@ -201,6 +201,30 @@ const DYNAMIC_DELAY: FilterType = FilterType {
     obsolete: false,
 };
 
+/// Filtres de « Replay Source » d'Exeldro (`replay_source.rs`) : rendu,
+/// asynchrone (image et son), audio.
+const REPLAY: FilterType = FilterType {
+    id: crate::replay_source::FILTER_ID,
+    versioned: crate::replay_source::FILTER_ID,
+    name: crate::replay_source::FILTER_NAME,
+    flags: VIDEO,
+    obsolete: false,
+};
+const REPLAY_ASYNC: FilterType = FilterType {
+    id: crate::replay_source::FILTER_ASYNC_ID,
+    versioned: crate::replay_source::FILTER_ASYNC_ID,
+    name: crate::replay_source::FILTER_ASYNC_NAME,
+    flags: VIDEO | AUDIO | ASYNC,
+    obsolete: false,
+};
+const REPLAY_AUDIO: FilterType = FilterType {
+    id: crate::replay_source::FILTER_AUDIO_ID,
+    versioned: crate::replay_source::FILTER_AUDIO_ID,
+    name: crate::replay_source::FILTER_AUDIO_NAME,
+    flags: AUDIO,
+    obsolete: false,
+};
+
 /// « Directory watch media » d'Exeldro (`dir_watch_media.rs`).
 const DIR_WATCH_MEDIA: FilterType = FilterType {
     id: crate::dir_watch_media::ID,
@@ -296,6 +320,9 @@ const OTHERS: &[FilterType] = &[
     RECURSION_EFFECT,
     DIR_WATCH_MEDIA,
     DYNAMIC_DELAY,
+    REPLAY,
+    REPLAY_ASYNC,
+    REPLAY_AUDIO,
     STROKE,
     GLOW,
     SHADOW,
@@ -467,6 +494,9 @@ pub fn addable(async_list: bool, source: u32) -> Vec<&'static FilterType> {
             &RECURSION_EFFECT,
             &DIR_WATCH_MEDIA,
             &DYNAMIC_DELAY,
+            &REPLAY,
+            &REPLAY_ASYNC,
+            &REPLAY_AUDIO,
             &STROKE,
             &GLOW,
             &SHADOW,
@@ -741,6 +771,9 @@ pub fn properties(versioned: &str, s: &Data, ctx: &Ctx) -> Option<Properties> {
     }
     if versioned == crate::dynamic_delay::ID {
         return Some(crate::dynamic_delay::properties());
+    }
+    if crate::replay_source::is_filter(versioned) {
+        return Some(crate::replay_source::filter_properties(versioned));
     }
     if versioned == crate::dir_watch_media::ID {
         return Some(crate::dir_watch_media::properties(s.get_string("dir")));

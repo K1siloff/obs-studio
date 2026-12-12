@@ -13546,3 +13546,175 @@ fn dispositions_nommees() {
     assert_eq!(tabs(&h), before);
     assert_eq!(h.state().layout.named.len(), 1);
 }
+
+/// Attend le fichier `ext` d'une « Replay Source » dans `dir`, écrit et
+/// fermé.
+fn replay_saved(h: &mut Harness<'static, App>, dir: &Path, uuid: &str, ext: &str) -> PathBuf {
+    let start = std::time::Instant::now();
+    loop {
+        h.run_steps(1);
+        let done = h.state().video.as_ref().unwrap().replays[uuid].saving == crate::replay_source::Saving::None;
+        let f = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|e| e == ext));
+        if let Some(f) = f.filter(|_| done) {
+            return f;
+        }
+        assert!(start.elapsed().as_secs() < 20, "enregistrement {ext}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// Replay Source dans l'application, sur le vrai GPU : le filtre est posé
+/// sur une source cachée (rendue quand même), la relecture se charge par
+/// raccourci et rejoue le rouge puis le vert, s'arrête sur la fin ; texte
+/// écrit, vitesse changée ; le son d'un média repris par le filtre audio et
+/// rejoué ; enregistrement dans un fichier ; source désactivée : filtre
+/// retiré.
+#[test]
+fn replay_source_reel() {
+    use crate::replay_source as rs;
+    use std::time::Duration;
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let carre = "00000000-0000-4000-8000-000000000e91";
+    let relecture = "00000000-0000-4000-8000-000000000e92";
+    let texte = "00000000-0000-4000-8000-000000000e93";
+    let clip = "00000000-0000-4000-8000-000000000e94";
+    let son = "00000000-0000-4000-8000-000000000e95";
+    let saves = dir.join("relectures");
+    std::fs::create_dir_all(&saves).unwrap();
+    let saves_s = saves.to_string_lossy().replace('\\', "/");
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({"name": "Carré", "uuid": carre,
+        "id": "color_source", "versioned_id": "color_source_v3",
+        "settings": {"color": 0xFF00_00FFu32, "width": 100, "height": 100}}));
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({"name": "Relecture", "uuid": relecture,
+        "id": rs::ID, "versioned_id": rs::ID,
+        "settings": {"source": "Carré", "duration": 1000, "end_action": rs::END_ACTION_PAUSE,
+            "text_source": "Infos", "text": "%COUNT% %SPEED%", "directory": saves_s}}));
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({"name": "Infos", "uuid": texte,
+        "id": "text_gdiplus", "versioned_id": "text_gdiplus_v3", "settings": {"text": ""}}));
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({"name": "Clip", "uuid": clip,
+        "id": "ffmpeg_source", "versioned_id": "ffmpeg_source", "settings": {"local_file": ""}}));
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({"name": "Son", "uuid": son,
+        "id": rs::ID, "versioned_id": rs::ID, "settings": {"source_audio": "Clip", "duration": 1000}}));
+    // La relecture est au programme (A) ; le carré n'est que dans C, qui
+    // n'est pas affichée.
+    json["sources"][0]["settings"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"name": "Son", "source_uuid": son, "id": 10, "visible": true, "locked": false}));
+    json["sources"][0]["settings"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"name": "Clip", "source_uuid": clip, "id": 12, "visible": true, "locked": false}));
+    json["sources"][0]["settings"]["items"].as_array_mut().unwrap().push(
+        serde_json::json!({"name": "Relecture", "source_uuid": relecture, "id": 11, "visible": true, "locked": false}),
+    );
+    json["sources"][2]["settings"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"name": "Carré", "source_uuid": carre, "id": 3, "visible": true, "locked": false}));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let names: Vec<String> = h.state().hotkeys.hotkeys().into_iter().map(|i| i.name.to_string()).collect();
+    for (n, _) in rs::HOTKEYS {
+        assert!(names.iter().any(|x| x == n), "raccourci {n}");
+    }
+    let video = crate::video::Video::new(None);
+    let Some(_) = &video else {
+        eprintln!("pas de GPU : passé");
+        return;
+    };
+    h.state_mut().video = video;
+    let px = |h: &Harness<'static, App>| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(crate::video::Video::OUTPUT).unwrap();
+        let i = (50 * w as usize + 50) * 4;
+        [img[i], img[i + 1], img[i + 2]]
+    };
+    let src = |h: &Harness<'static, App>, uuid: &str| h.state().loaded.as_ref().unwrap().source(uuid).unwrap().clone();
+    let run = |h: &mut Harness<'static, App>, ms: u64| {
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_millis(ms) {
+            h.run_steps(1);
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+    let key = |h: &mut Harness<'static, App>, uuid: &str, index: usize| {
+        h.state()
+            .hk_queue
+            .lock()
+            .unwrap()
+            .push(crate::scene_hotkeys::Action::SourceSingle { uuid: uuid.to_owned(), index });
+        h.run_steps(1);
+    };
+    run(&mut h, 700);
+    // Filtres posés par les sources : rendu sur le carré (réglages
+    // repris), audio sur le média.
+    let c = src(&h, carre);
+    let f = c.filters.iter().find(|f| f.name == "Relecture").expect("filtre posé");
+    assert_eq!(f.id, rs::FILTER_ID);
+    assert_eq!(f.settings.get_int("duration"), 1000);
+    let m = src(&h, clip);
+    let fa = m.filters.iter().find(|f| f.name == "Son").expect("filtre audio posé");
+    assert_eq!(fa.id, rs::FILTER_AUDIO_ID);
+    // Le carré caché a quand même été capturé.
+    let frames = rs::find_capture(&f.uuid).map_or(0, |c| c.lock().unwrap().video.len());
+    assert!(frames >= 5, "images gardées : {frames}");
+    // Le carré passe au vert, puis la relecture se charge.
+    h.state_mut().doc.as_mut().unwrap().edit_source_quiet(carre, |s| s.settings.set_int("color", 0xFF00_FF00));
+    h.state_mut().refresh();
+    run(&mut h, 400);
+    key(&mut h, relecture, rs::hk::LOAD);
+    run(&mut h, 60);
+    assert_eq!(px(&h), [255, 0, 0], "début de la relecture");
+    assert_eq!(src(&h, texte).settings.get_string("text"), "1 100.0%");
+    run(&mut h, 1600);
+    assert_eq!(px(&h), [0, 255, 0], "fin de la relecture");
+    assert_eq!(h.state().video.as_ref().unwrap().media_state(relecture), Some(crate::media::MediaState::Ended));
+    // Demi-vitesse : le texte suit.
+    key(&mut h, relecture, rs::hk::HALF);
+    run(&mut h, 50);
+    assert_eq!(src(&h, texte).settings.get_string("text"), "1 50.0%");
+    // Son : des paquets du média sont gardés puis rejoués par « Son ».
+    let feed = crate::audio::feed(clip).expect("voie du média");
+    for _ in 0..40 {
+        feed.push(vec![vec![0.25f32; 480], vec![-0.25f32; 480]], 48_000);
+        h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let kept = rs::find_capture(&fa.uuid).map_or(0, |c| c.lock().unwrap().audio.len());
+    assert!(kept >= 30, "paquets gardés : {kept}");
+    key(&mut h, son, rs::hk::LOAD);
+    run(&mut h, 300);
+    assert_eq!(crate::audio::feed_format(son), Some((48_000, 2)), "son rejoué");
+    // Enregistrement de la relecture courante.
+    if crate::outputs::bin_dir().is_some() {
+        key(&mut h, relecture, rs::hk::SAVE);
+        let file = replay_saved(&mut h, &saves, relecture, "flv");
+        let size = std::fs::metadata(&file).unwrap().len();
+        assert!(size > 1000, "fichier de {size} octets");
+        // Première image du fichier : le carré rouge, à sa taille.
+        let bin = crate::outputs::bin_dir().unwrap();
+        let (w, fh, img) = obs_platform::encode::first_frame(&bin, &file.to_string_lossy()).expect("image");
+        assert_eq!((w, fh), (100, 100));
+        let p = &img[(50 * 100 + 50) * 4..][..3];
+        assert!(p[0] > 230 && p[1] < 30 && p[2] < 30, "{p:?}");
+        // Sans perte : UT Video en AVI, image exacte.
+        h.state_mut().doc.as_mut().unwrap().edit_source_quiet(relecture, |s| s.settings.set_bool("lossless", true));
+        h.state_mut().refresh();
+        run(&mut h, 50);
+        key(&mut h, relecture, rs::hk::SAVE);
+        let avi = replay_saved(&mut h, &saves, relecture, "avi");
+        let (_, _, img) = obs_platform::encode::first_frame(&bin, &avi.to_string_lossy()).expect("image");
+        let p = &img[(50 * 100 + 50) * 4..][..3];
+        assert!(p[0] > 250 && p[1] < 5 && p[2] < 5, "{p:?}");
+    }
+    // Désactivée : le filtre quitte le carré.
+    key(&mut h, relecture, rs::hk::DISABLE);
+    run(&mut h, 50);
+    assert!(src(&h, carre).filters.iter().all(|f| f.name != "Relecture"), "filtre retiré");
+}

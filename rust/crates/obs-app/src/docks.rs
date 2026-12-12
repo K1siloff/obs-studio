@@ -34,6 +34,8 @@ pub fn source_icon(id: &str) -> &'static str {
         crate::source_clone::ID => icon::COPY,
         // `OBS_ICON_TYPE_COLOR`
         crate::gradient_source::ID => icon::PALETTE,
+        // `OBS_ICON_TYPE_MEDIA`
+        crate::replay_source::ID => icon::FILM_STRIP,
         // `OBS_ICON_TYPE_COLOR`
         id if crate::stroke_glow::source(id).is_some() => icon::PALETTE,
         crate::downstream_keyer::OUTPUT_ID => icon::STACK_SIMPLE,

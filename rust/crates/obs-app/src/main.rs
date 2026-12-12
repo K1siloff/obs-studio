@@ -110,6 +110,7 @@ mod recordings;
 mod recursion_effect;
 mod remux;
 mod replay;
+mod replay_source;
 mod replay_ui;
 mod safe_mode;
 mod scale_to_sound;
@@ -582,6 +583,8 @@ struct App {
     recursions: Option<(std::collections::HashSet<String>, std::collections::HashSet<String>)>,
     /// Filtres « Directory watch media ».
     dir_watch: dir_watch_media::Watches,
+    /// « Replay Source » : réglages appliqués, activité, enregistrements.
+    replay_sources: replay_source::Replays,
     /// Filtres « Source Record ».
     records: source_record::Records,
     /// Raccourcis propres aux sources (diaporamas).
@@ -969,6 +972,7 @@ impl App {
             freezes: Default::default(),
             recursions: None,
             dir_watch: Default::default(),
+            replay_sources: Default::default(),
             records: Default::default(),
             source_hk: Vec::new(),
             hk_queue: Default::default(),
@@ -1327,7 +1331,12 @@ impl App {
             .filter(|s| {
                 matches!(
                     s.id.as_str(),
-                    "slideshow" | "ffmpeg_source" | "vlc_source" | "game_capture" | "browser_source"
+                    "slideshow"
+                        | "ffmpeg_source"
+                        | "vlc_source"
+                        | "game_capture"
+                        | "browser_source"
+                        | replay_source::ID
                 ) || moves(s)
             })
             .collect();
@@ -1350,6 +1359,12 @@ impl App {
                 None if s.id == "ffmpeg_source" => {
                     self.source_hk.push(scene_hotkeys::SourceHotkeys::media(&self.hotkeys, &self.hk_queue, s))
                 }
+                None if s.id == replay_source::ID => self.source_hk.push(scene_hotkeys::SourceHotkeys::singles(
+                    &self.hotkeys,
+                    &self.hk_queue,
+                    s,
+                    &replay_source::HOTKEYS,
+                )),
                 None => self.source_hk.push(scene_hotkeys::SourceHotkeys::plain(&self.hotkeys, &self.hk_queue, s)),
             }
         }
@@ -1852,6 +1867,7 @@ impl eframe::App for App {
         self.freeze_tick(dt);
         self.dir_watch_tick(dt);
         self.dynamic_delay_tick(dt);
+        self.replay_source_tick();
         self.run_fades(now);
         self.hide_from_capture(now);
         self.scene_switcher_tick(&ctx, now);

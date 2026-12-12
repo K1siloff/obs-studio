@@ -773,7 +773,9 @@ impl Engine<'_> {
             self.got_first_keyframe = true;
         }
         if !preload {
-            // `get_frame`.
+            // `get_frame` ; « Replay Filter Async » avec « Capturer les
+            // images internes » prend chaque image du lecteur.
+            crate::replay_source::tap_media(&self.o.uuid, &frame, true);
             lock(self.shared).screen.output(Some(frame));
         } else if self.seek_next_ts {
             // `seek_frame` : `obs_source_set_video_frame`.
@@ -1150,6 +1152,7 @@ impl MediaSource {
         };
         self.range = range;
         self.is_linear_alpha = settings.get_bool("linear_alpha");
+        crate::replay_source::set_linear_alpha(&self.uuid, self.is_linear_alpha);
         self.speed_percent = speed_percent;
         self.buffering_mb = settings.get_int("buffering_mb");
         self.is_local_file = is_local_file;

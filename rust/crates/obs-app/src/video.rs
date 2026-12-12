@@ -314,6 +314,10 @@ pub struct Video {
     probing: Vec<String>,
     /// Sources média, par source.
     media: HashMap<String, MediaSlot>,
+    /// Sources « Replay Source » : lecture, et la texture de l'image
+    /// montrée avec l'image qu'elle porte.
+    pub(crate) replays: HashMap<String, crate::replay_source::Player>,
+    replay_tex: HashMap<String, (TexId, crate::replay_source::Img)>,
     /// Captures d'écran, par uuid.
     screens: HashMap<String, ScreenSlot>,
     /// Captures de fenêtre, par source.
@@ -1119,6 +1123,7 @@ fn preview_stinger_key(key: &str) -> String {
 fn media_texture(
     engine: &mut Engine,
     next_id: &mut TexId,
+    uuid: &str,
     src: &crate::media::MediaSource,
     slot: &mut Option<(TexId, u64)>,
 ) -> Option<((u32, u32), TexId)> {
@@ -1134,19 +1139,42 @@ fn media_texture(
                 },
                 |(id, _)| id,
             );
-            if f.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
-                engine.upload(id, f.width, f.height, &f.rgba);
-            } else {
-                let mut px = f.rgba.clone();
-                let how = if src.linear_alpha() { Alpha::PremultiplySrgb } else { Alpha::Premultiply };
-                premultiply(&mut px, how);
-                engine.upload(id, f.width, f.height, &px);
-            }
+            upload_media_frame(engine, id, &f, src.linear_alpha());
+            // `filter_async_video` : « Replay Filter Async » prend l'image
+            // affichée.
+            crate::replay_source::tap_media(uuid, &f, false);
             *slot = Some((id, serial));
             id
         }
     };
     Some(((f.width, f.height), id))
+}
+
+/// Envoi d'une image de média : alpha prémultiplié en gamma
+/// (`DrawNonlinearAlpha`) ou en linéaire, sauf image opaque.
+fn upload_media_frame(engine: &mut Engine, id: TexId, f: &crate::media::VideoFrame, linear_alpha: bool) {
+    if f.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
+        engine.upload(id, f.width, f.height, &f.rgba);
+    } else {
+        let mut px = f.rgba.clone();
+        let how = if linear_alpha { Alpha::PremultiplySrgb } else { Alpha::Premultiply };
+        premultiply(&mut px, how);
+        engine.upload(id, f.width, f.height, &px);
+    }
+}
+
+/// Envoi d'une image de périphérique : texture étendue convertie sur le
+/// GPU, ou RGBA (alpha droit prémultiplié en linéaire).
+fn upload_dshow_frame(engine: &mut Engine, id: TexId, f: &crate::dshow_source::Frame, sdr_white: f32, hdr_peak: f32) {
+    if let Some(x) = &f.extended {
+        engine.convert_yuv(id, &yuv_frame(f.width, f.height, x, sdr_white, hdr_peak));
+    } else if f.straight_alpha && f.rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
+        let mut px = f.rgba.clone();
+        premultiply(&mut px, Alpha::PremultiplySrgb);
+        engine.upload(id, f.width, f.height, &px);
+    } else {
+        engine.upload(id, f.width, f.height, &f.rgba);
+    }
 }
 
 /// Image d'une source média dessinée à sa taille, puis par `xf`.
@@ -1420,6 +1448,8 @@ impl Video {
             gradients: HashMap::new(),
             probing: Vec::new(),
             media: HashMap::new(),
+            replays: HashMap::new(),
+            replay_tex: HashMap::new(),
             screens: HashMap::new(),
             windows: HashMap::new(),
             games: HashMap::new(),
@@ -1876,7 +1906,8 @@ impl Video {
                 let slot = self.media.get_mut(&src.uuid)?;
                 slot.seen = frame;
                 // Rien d'affiché : taille nulle (`async_active` faux).
-                let Some((size, id)) = media_texture(&mut self.engine, &mut self.next_id, &slot.src, &mut slot.tex)
+                let Some((size, id)) =
+                    media_texture(&mut self.engine, &mut self.next_id, &src.uuid, &slot.src, &mut slot.tex)
                 else {
                     return Some(((0, 0), Vec::new()));
                 };
@@ -1942,6 +1973,7 @@ impl Video {
             }
             crate::source_clone::ID => Some(self.clone_content(l, src, depth)),
             crate::gradient_source::ID => Some(self.gradient_content(src)),
+            crate::replay_source::ID => Some(self.replay_content(&src.uuid)),
             id if crate::stroke_glow::source(id).is_some() => {
                 Some(self.stroke_glow_content(l, src, crate::stroke_glow::source(id)?, depth))
             }
@@ -2900,7 +2932,7 @@ impl Video {
         let Some(st) = key.and_then(|k| self.stingers.get_mut(k)) else { return b.unwrap_or_default() };
         st.seen = frame;
         let mut slot = self.stinger_tex.get(&st.uuid).copied();
-        let media = media_texture(&mut self.engine, &mut self.next_id, &st.media, &mut slot);
+        let media = media_texture(&mut self.engine, &mut self.next_id, "", &st.media, &mut slot);
         if let Some(sl) = slot {
             self.stinger_tex.insert(st.uuid.clone(), sl);
         }
@@ -2917,7 +2949,7 @@ impl Video {
                         Some(m) => {
                             let k = format!("{}\u{0}cache", st.uuid);
                             let mut ms = self.stinger_tex.get(&k).copied();
-                            let r = media_texture(&mut self.engine, &mut self.next_id, m, &mut ms);
+                            let r = media_texture(&mut self.engine, &mut self.next_id, "", m, &mut ms);
                             if let Some(sl) = ms {
                                 self.stinger_tex.insert(k, sl);
                             }
@@ -4149,15 +4181,10 @@ impl Video {
                     },
                     |(id, _)| id,
                 );
-                if let Some(x) = &f.extended {
-                    self.engine.convert_yuv(id, &yuv_frame(f.width, f.height, x, sdr_white, hdr_peak));
-                } else if f.straight_alpha && f.rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
-                    let mut px = f.rgba.clone();
-                    premultiply(&mut px, Alpha::PremultiplySrgb);
-                    self.engine.upload(id, f.width, f.height, &px);
-                } else {
-                    self.engine.upload(id, f.width, f.height, &f.rgba);
-                }
+                upload_dshow_frame(&mut self.engine, id, &f, sdr_white, hdr_peak);
+                // `filter_async_video` : « Replay Filter Async » prend l'image
+                // affichée.
+                crate::replay_source::tap_dshow(uuid, crate::audio::now_ns(), &f, false);
                 slot.tex = Some((id, serial));
                 id
             }
@@ -4180,6 +4207,111 @@ impl Video {
             None => media_node((f.width, f.height), id, xf, true),
         };
         (size, vec![node])
+    }
+
+    /// « Replay Source » (`obs_source_output_video`, source sans tampon) :
+    /// l'image montrée par la lecture, envoyée au moteur quand elle change.
+    fn replay_content(&mut self, uuid: &str) -> Content {
+        use crate::replay_source::Img;
+        let (sdr_white, hdr_peak) = (self.sdr_white, self.hdr_peak);
+        let Some(img) = self.replays.get(uuid).and_then(|p| p.shown.as_ref()).map(|f| f.img.clone()) else {
+            return ((0, 0), Vec::new());
+        };
+        let (w, h) = img.size();
+        if w == 0 || h == 0 {
+            return ((0, 0), Vec::new());
+        }
+        let id = match self.replay_tex.get(uuid) {
+            Some((id, cur)) if cur.same(&img) => *id,
+            other => {
+                let id = other.map_or_else(
+                    || {
+                        self.next_id += 1;
+                        self.next_id - 1
+                    },
+                    |(id, _)| *id,
+                );
+                match &img {
+                    Img::Rgba { data, .. } => self.engine.upload(id, w, h, data),
+                    Img::Media { frame, linear_alpha } => {
+                        upload_media_frame(&mut self.engine, id, frame, *linear_alpha);
+                    }
+                    Img::Dshow(f) => upload_dshow_frame(&mut self.engine, id, f, sdr_white, hdr_peak),
+                }
+                self.replay_tex.insert(uuid.to_owned(), (id, img.clone()));
+                id
+            }
+        };
+        let node = match &img {
+            // Octets relus de la cible : dessinés tels quels.
+            Img::Rgba { .. } => Node::Texture {
+                xf: Affine2::IDENTITY,
+                width: w as f32,
+                height: h as f32,
+                tex: id,
+                blend: Blend::Premultiplied,
+                srgb: false,
+                point: false,
+            },
+            Img::Media { .. } => media_node((w, h), id, Affine2::IDENTITY, true),
+            Img::Dshow(f) => match &f.extended {
+                Some(x) => Node::Opaque {
+                    xf: Affine2::IDENTITY,
+                    width: w as f32,
+                    height: h as f32,
+                    tex: id,
+                    multiplier: 1.0,
+                    tonemap: x.tonemap(),
+                    opaque: true,
+                },
+                None => media_node((w, h), id, Affine2::IDENTITY, true),
+            },
+        };
+        ((w, h), vec![node])
+    }
+
+    /// Image 10 bits d'un périphérique convertie sur le GPU et relue en
+    /// RGBA (enregistrement d'une relecture).
+    pub(crate) fn replay_hdr_rgba(&mut self, f: &crate::dshow_source::Frame) -> Vec<u8> {
+        let Some(x) = &f.extended else { return f.rgba.clone() };
+        let id = self.next_id;
+        self.next_id += 1;
+        upload_dshow_frame(&mut self.engine, id, f, self.sdr_white, self.hdr_peak);
+        let node = Node::Opaque {
+            xf: Affine2::IDENTITY,
+            width: f.width as f32,
+            height: f.height as f32,
+            tex: id,
+            multiplier: 1.0,
+            tonemap: x.tonemap(),
+            opaque: true,
+        };
+        let t = self.engine.create_target(f.width, f.height);
+        self.engine.render(&t, &[node]);
+        let px = self.engine.read(&t);
+        self.engine.retain_textures(|t| t != id);
+        px
+    }
+
+    /// Lectures des « Replay Source » qui n'existent plus libérées.
+    pub(crate) fn replay_retain(&mut self, keep: &std::collections::HashSet<String>) {
+        self.replays.retain(|k, _| keep.contains(k));
+        let gone: Vec<TexId> =
+            self.replay_tex.iter().filter(|(k, _)| !keep.contains(*k)).map(|(_, (id, _))| *id).collect();
+        if !gone.is_empty() {
+            self.replay_tex.retain(|k, _| keep.contains(k));
+            self.engine.retain_textures(|id| !gone.contains(&id));
+        }
+    }
+
+    /// Rend les sources dont un « Replay Filter » attend son image (le
+    /// module rend la cible à chaque image, affichée ou non).
+    pub(crate) fn replay_force(&mut self, l: &Loaded, sources: &[String]) {
+        for uuid in sources {
+            if let Some(src) = l.source(uuid).cloned() {
+                let _ = self.content(l, &src, 0);
+            }
+        }
     }
 
     /// Pages de réglage du pilote d'un périphérique (`OpenDialog`).
@@ -4396,6 +4528,9 @@ impl Video {
     /// Signaux média émis depuis la dernière image, par source.
     pub(crate) fn media_events(&mut self) -> Vec<(String, crate::media::MediaEvent)> {
         let mut v = std::mem::take(&mut self.slide_events);
+        for (uuid, p) in &mut self.replays {
+            v.extend(p.events.drain(..).map(|e| (uuid.clone(), e)));
+        }
         for (uuid, slot) in &mut self.media {
             v.extend(slot.src.take_events().into_iter().map(|e| (uuid.clone(), e)));
             if let Some(pl) = &mut slot.playlist {
@@ -4412,6 +4547,9 @@ impl Video {
         if let Some(m) = self.media.get(uuid) {
             return Some(m.src.state());
         }
+        if let Some(p) = self.replays.get(uuid) {
+            return Some(p.media_state());
+        }
         self.slides.get(uuid).map(|ss| match ss.state {
             S::None => M::None,
             S::Playing => M::Playing,
@@ -4424,11 +4562,18 @@ impl Video {
     /// `obs_source_media_get_time` / `_get_duration`, en millisecondes (0
     /// pour un diaporama, qui n'en donne pas).
     pub(crate) fn media_times(&self, uuid: &str) -> (i64, i64) {
+        if let Some(p) = self.replays.get(uuid) {
+            return (p.media_time(crate::audio::now_ns()), p.media_duration());
+        }
         self.media.get(uuid).map_or((0, 0), |m| (m.src.time(), m.src.duration()))
     }
 
     /// `obs_source_media_set_time`.
-    pub(crate) fn media_set_time(&self, uuid: &str, ms: i64) {
+    pub(crate) fn media_set_time(&mut self, uuid: &str, ms: i64) {
+        if let Some(p) = self.replays.get_mut(uuid) {
+            p.media_set_time(ms, crate::audio::now_ns());
+            return;
+        }
         if let Some(m) = self.media.get(uuid) {
             m.src.set_time(ms);
         }
@@ -4451,6 +4596,17 @@ impl Video {
     /// rien sur un type qui n'a pas l'action.
     pub(crate) fn media_action(&mut self, uuid: &str, act: crate::media::MediaAction) {
         use crate::media::{MediaAction as A, MediaEvent as E};
+        if let Some(p) = self.replays.get_mut(uuid) {
+            let now = crate::audio::now_ns();
+            match act {
+                A::PlayPause(pause) => p.media_play_pause(pause, now),
+                A::Restart => p.media_restart(),
+                A::Stop => p.media_stop(),
+                A::Next => p.media_next(now),
+                A::Previous => p.media_previous(now),
+            }
+            return;
+        }
         if let Some(m) = self.media.get_mut(uuid) {
             if let Some(pl) = &mut m.playlist {
                 pl.action(&mut m.src, act);

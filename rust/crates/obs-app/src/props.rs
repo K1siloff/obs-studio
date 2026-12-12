@@ -91,6 +91,7 @@ pub fn defaults(versioned_id: &str, base: (u32, u32), s: &mut Data) {
         }
         crate::source_clone::ID => crate::source_clone::defaults(s),
         crate::gradient_source::ID => crate::gradient_source::defaults(s),
+        crate::replay_source::ID => crate::replay_source::defaults(s),
         id if crate::stroke_glow::source(id).is_some() => {
             if let Some(kind) = crate::stroke_glow::source(id) {
                 crate::stroke_glow::defaults(kind, s);
@@ -1921,6 +1922,10 @@ impl App {
     pub(crate) fn property_button(&mut self, uuid: &str, key: &str) -> Option<(String, Edit)> {
         let src = self.doc.as_ref()?.source_by_uuid(uuid)?;
         // `BrowserSource::Refresh`
+        if src.id == crate::replay_source::ID && key == "replay_button" {
+            self.replay_source_button(uuid);
+            return None;
+        }
         if src.id == "browser_source" && key == "refreshnocache" {
             self.video.as_ref()?.browser_refresh(uuid);
             return None;
@@ -2025,6 +2030,13 @@ impl App {
         } else if let Some(kind) = crate::stroke_glow::source(&src.id) {
             let mut eff = effective(&src.versioned_id, &src.settings, base);
             let mut p = crate::stroke_glow::properties(kind, true, &crate::shader_filter::enum_sources(l));
+            p.apply_settings(&mut eff);
+            Some((p, eff))
+        } else if src.id == crate::replay_source::ID {
+            // `replay_source_properties` : sources, scènes et sources de
+            // texte de la collection.
+            let mut eff = effective(&src.versioned_id, &src.settings, base);
+            let mut p = crate::replay_source::properties(&crate::replay_source::PropsCtx::of(l));
             p.apply_settings(&mut eff);
             Some((p, eff))
         } else if src.id == crate::gradient_source::ID {

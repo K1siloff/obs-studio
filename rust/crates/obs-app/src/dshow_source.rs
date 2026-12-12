@@ -162,6 +162,8 @@ fn convert_video_format(format: i64) -> Option<Format> {
 /// Ce que le rappel garde d'une image à l'autre.
 struct Receiver {
     shared: Arc<Shared>,
+    /// Source (images internes de « Replay Filter Async »).
+    uuid: String,
     /// Dossier des DLL de FFmpeg d'OBS (décodage MJPEG, H.264, HEVC).
     bin: Option<PathBuf>,
     decoder: Option<VideoDecoder>,
@@ -178,7 +180,9 @@ impl Receiver {
     /// en ns (`startTime * 100`).
     fn store(&mut self, start_time: i64, key: crate::async_video::Key, frame: Frame) {
         let ts = (start_time as u64).wrapping_mul(100);
-        self.shared.queue.lock().unwrap_or_else(|e| e.into_inner()).push(ts, key, Arc::new(frame));
+        let frame = Arc::new(frame);
+        crate::replay_source::tap_dshow(&self.uuid, ts, &frame, true);
+        self.shared.queue.lock().unwrap_or_else(|e| e.into_inner()).push(ts, key, frame);
     }
 
     /// `OnEncodedVideoData` : décodeur refait si le codec change.
@@ -409,7 +413,7 @@ impl Slot {
     pub fn new(uuid: &str, bin: Option<PathBuf>) -> Self {
         let shared = Arc::new(Shared::default());
         let mut a = AudioReceiver { uuid: uuid.to_owned(), bin: bin.clone(), decoder: None };
-        let mut r = Receiver { shared: shared.clone(), bin, decoder: None, last_rotation: 0 };
+        let mut r = Receiver { shared: shared.clone(), uuid: uuid.to_owned(), bin, decoder: None, last_rotation: 0 };
         let sh = shared.clone();
         let capture = Capture::new(
             Box::new(move |s| match s {
@@ -457,7 +461,8 @@ impl Slot {
     /// Une image comme si le périphérique l'avait livrée (tests).
     #[cfg(test)]
     pub(crate) fn feed(&self, s: &VideoSample) {
-        Receiver { shared: self.shared.clone(), bin: None, decoder: None, last_rotation: 0 }.video(s);
+        Receiver { shared: self.shared.clone(), bin: None, decoder: None, last_rotation: 0, uuid: String::new() }
+            .video(s);
     }
 
     /// `QueueActivate` : réglages relus à l'activation.

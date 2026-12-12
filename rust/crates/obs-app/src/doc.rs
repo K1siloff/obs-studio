@@ -62,6 +62,7 @@ pub fn addable() -> Vec<(&'static str, &'static str, &'static str)> {
     // Modules réécrits (`obs_register_source` de leur DLL).
     v.push((crate::source_clone::ID, crate::source_clone::ID, crate::source_clone::NAME));
     v.push((crate::gradient_source::ID, crate::gradient_source::ID, crate::gradient_source::NAME));
+    v.push((crate::replay_source::ID, crate::replay_source::ID, crate::replay_source::NAME));
     use crate::stroke_glow as sg;
     v.push((sg::STROKE_SOURCE, sg::STROKE_SOURCE, sg::STROKE_NAME));
     v.push((sg::GLOW_SOURCE, sg::GLOW_SOURCE, sg::GLOW_NAME));
@@ -1387,6 +1388,21 @@ impl Doc {
         let src = self.source_by_uuid(parent)?;
         let f = src.filters.iter().find(|f| f.uuid == filter)?;
         Some((src.name.clone(), f.name.clone()))
+    }
+
+    /// Filtre posé par une source sur une autre (`obs_source_filter_add`
+    /// d'un module), sans étape d'annulation.
+    pub fn add_filter_quiet(&mut self, parent: &str, id: &str, name: &str, settings: Data) -> Option<String> {
+        let mut f = Source::from_data(&self.new_source_data(name, id, id));
+        f.settings = settings;
+        let uuid = f.uuid.clone();
+        self.edit_source_quiet(parent, |s| s.filters.push(f)).then_some(uuid)
+    }
+
+    /// Filtres retirés par un module (`obs_source_filter_remove`), sans
+    /// étape d'annulation.
+    pub fn remove_filters_quiet(&mut self, parent: &str, drop: impl Fn(&Source) -> bool) -> bool {
+        self.edit_source_quiet(parent, |s| s.filters.retain(|f| !drop(f)))
     }
 
     pub fn remove_filter(&mut self, parent: &str, filter: &str) -> bool {

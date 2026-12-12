@@ -41,6 +41,8 @@ pub(super) struct FilterState {
     /// Filtre « Dynamic Delay » : vitesse, décalage, images gardées (tenus
     /// par `dynamic_delay_step`, même source cachée).
     dd: Option<crate::dynamic_delay::State>,
+    /// Filtre « Replay Filter » : cible du rendu et relectures en cours.
+    replay: Option<ReplayCap>,
     /// Filtres « Contour », « Lueur », « Ombre » : textures de leurs passes.
     passes: Vec<TexId>,
 }
@@ -305,8 +307,21 @@ impl FilterState {
 
     /// File de Recursion Effect : gardée quand le filtre n'est pas rendu.
     pub(super) fn keeps_frames(&self) -> bool {
-        self.rec.is_some() || self.dd.is_some()
+        self.rec.is_some() || self.dd.is_some() || self.replay.is_some()
     }
+}
+
+/// `replay_filter_offscreen_render` : la cible rendue une fois par image
+/// vidéo (`gs_texrender`), relue sans attendre le GPU (`gs_stage_texture`)
+/// ; l'image arrive dans les tampons du filtre quand la copie est faite.
+#[derive(Default)]
+pub(super) struct ReplayCap {
+    target: Option<obs_video::Texture>,
+    next: Option<Instant>,
+    /// Relectures lancées : heure de l'image, taille.
+    pending: std::collections::VecDeque<(u64, (u32, u32), obs_video::Readback)>,
+    /// Image d'interface du dernier rendu forcé ([`Video::replay_poll`]).
+    forced: u64,
 }
 
 /// LUT chargée par `color_grade_filter_update`.
@@ -773,6 +788,10 @@ enum Draw {
         uuid: String,
         mask: Option<[f32; 4]>,
     },
+    /// Filtre « Replay Filter » : la cible capturée, puis laissée passer.
+    ReplayCapture {
+        uuid: String,
+    },
     /// Filtre « Dynamic Delay » : image d'interface où le temps avance.
     DynamicDelay {
         uuid: String,
@@ -871,7 +890,10 @@ impl Video {
         let mut space = Space::Srgb;
         let mut steps = Vec::new();
         for f in &src.filters {
-            if !f.enabled {
+            // « Replay Filter » capture même désactivé (rappel de rendu
+            // principal du module) ; il laisse passer l'image dans tous les
+            // cas.
+            if !f.enabled && f.id != crate::replay_source::FILTER_ID {
                 continue;
             }
             // Filtre d'un type de script : ses dessins, sa taille
@@ -916,6 +938,7 @@ impl Video {
                 Draw::TimeWarp { uuid, params, image } => self.time_warp(uuid, params, *image, step, nodes),
                 Draw::Recursion { uuid, params, tick } => self.recursion(uuid, params, *tick, step, nodes),
                 Draw::DynamicDelay { uuid, tick } => self.dynamic_delay(uuid, *tick, step, nodes),
+                Draw::ReplayCapture { uuid } => self.replay_capture(uuid, step, nodes),
                 Draw::Script(uuid, out, captures) => {
                     let refs = self.render_refs(l, uuid, depth);
                     for (id, size, c, depth) in captures {
@@ -1250,6 +1273,9 @@ impl Video {
             // `dynamic_delay_video_render` (la vitesse avance dans
             // `dynamic_delay_tick`).
             crate::dynamic_delay::ID => (Some(Draw::DynamicDelay { uuid: f.uuid.clone(), tick }), size, Space::Srgb),
+            // `replay_filter_offscreen_render` puis `replay_filter_video_render`
+            // (`obs_source_skip_video_filter`).
+            crate::replay_source::FILTER_ID => (Some(Draw::ReplayCapture { uuid: f.uuid.clone() }), size, space),
             // `dir_watch_media_source_render` : l'image telle quelle (le
             // travail est dans `dir_watch_tick`).
             crate::dir_watch_media::ID => (None, size, space),
@@ -1733,6 +1759,88 @@ impl Video {
             })
             .into_iter()
             .collect()
+    }
+
+    /// `replay_filter_offscreen_render` : à chaque image vidéo, la cible
+    /// (la chaîne sous le filtre, à sa taille) rendue sur fond transparent
+    /// puis relue ; l'image passe telle quelle.
+    fn replay_capture(&mut self, uuid: &str, step: &Step, input: Vec<Node>) -> Vec<Node> {
+        let (w, h) = step.in_size;
+        let interval = std::time::Duration::from_nanos(self.interval_ns());
+        let now = Instant::now();
+        let mut st = self.filter_states.remove(uuid).unwrap_or_default();
+        let mut cap = st.replay.take().unwrap_or_default();
+        self.replay_finish(uuid, &mut cap);
+        if w > 0 && h > 0 && cap.next.is_none_or(|t| now >= t) {
+            cap.next = Some(match cap.next {
+                Some(t) if now.duration_since(t) < interval => t + interval,
+                _ => now + interval,
+            });
+            if cap.target.as_ref().is_none_or(|t| t.width != w || t.height != h) {
+                cap.target = Some(self.engine.create_target(w, h));
+            }
+            if let Some(t) = &cap.target {
+                self.engine.render(t, &input);
+                let r = self.engine.read_start(t);
+                cap.pending.push_back((crate::audio::now_ns(), (w, h), r));
+            }
+        }
+        st.replay = Some(cap);
+        self.filter_states.insert(uuid.to_owned(), st);
+        input
+    }
+
+    /// Relectures faites : les images rejoignent les tampons du filtre
+    /// (`replay_filter_raw_video`), dans l'ordre.
+    fn replay_finish(&self, uuid: &str, cap: &mut ReplayCap) {
+        while let Some((ts, (w, h), r)) = cap.pending.front() {
+            let Some(data) = self.engine.read_finish(r, false) else { break };
+            let img = crate::replay_source::Img::Rgba { width: *w, height: *h, data };
+            crate::replay_source::capture(uuid).lock().unwrap_or_else(|e| e.into_inner()).push_rendered(*ts, img);
+            cap.pending.pop_front();
+        }
+    }
+
+    /// Relectures en attente de tous les « Replay Filter » ; ceux dont la
+    /// cible n'a pas été rendue à temps sont rendus ici (le module rend la
+    /// cible à chaque image, affichée ou non). Rend les sources à rendre.
+    pub(crate) fn replay_poll(&mut self) -> Vec<String> {
+        let now = Instant::now();
+        let mut late = Vec::new();
+        let frame = self.frame;
+        let keys: Vec<String> =
+            self.filter_states.iter().filter(|(_, s)| s.replay.is_some()).map(|(k, _)| k.clone()).collect();
+        for k in keys {
+            let Some((mut cap, seen)) = self.filter_states.get_mut(&k).and_then(|s| Some((s.replay.take()?, s.seen)))
+            else {
+                continue;
+            };
+            self.replay_finish(&k, &mut cap);
+            // Rendue par l'aperçu ou une sortie à l'image précédente ou à
+            // celle-ci : rien à forcer.
+            let rendered = seen != cap.forced && seen + 1 >= frame;
+            if cap.next.is_none_or(|t| now >= t) && !rendered {
+                late.push(k.clone());
+                cap.forced = frame;
+            }
+            if let Some(s) = self.filter_states.get_mut(&k) {
+                s.replay = Some(cap);
+            }
+        }
+        late
+    }
+
+    /// Captures des « Replay Filter » : celles des filtres retirés
+    /// libérées, celles des filtres de `keep` prêtes (rendues même cachées).
+    pub(crate) fn replay_sync(&mut self, keep: &std::collections::HashSet<String>) {
+        for (k, s) in self.filter_states.iter_mut() {
+            if !keep.contains(k) {
+                s.replay = None;
+            }
+        }
+        for k in keep {
+            self.filter_states.entry(k.clone()).or_default().replay.get_or_insert_default();
+        }
     }
 
     /// Files de Recursion Effect : celles des filtres retirés libérées,

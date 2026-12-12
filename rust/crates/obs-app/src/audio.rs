@@ -424,6 +424,12 @@ impl Display {
 /// Filtres audio d'OBS qui ne sont pas encore portés.
 const UNPORTED_AUDIO_FILTERS: [&str; 1] = ["async_delay_filter"];
 
+/// Filtre de relecture audio : le son passe tel quel, gardé par
+/// `replay_source::tap_audio`.
+fn is_passthrough(id: &str) -> bool {
+    id == crate::replay_source::FILTER_AUDIO_ID
+}
+
 /// Suppression du bruit (versions 1 et 2) : portée avec RNNoise à 48 kHz.
 fn is_noise_suppress(id: &str) -> bool {
     id == "noise_suppress_filter" || id == "noise_suppress_filter_v2"
@@ -436,6 +442,7 @@ pub fn is_audio_filter(id: &str) -> bool {
         || is_noise_suppress(id)
         || id == crate::vst_filter::ID
         || UNPORTED_AUDIO_FILTERS.contains(&id)
+        || is_passthrough(id)
 }
 
 /// Un filtre audio de la source.
@@ -824,7 +831,7 @@ impl Strip {
                 }));
                 (None, Capture::Waiting("source clonée"), output_channels)
             }
-            "ffmpeg_source" | "vlc_source" | "dshow_input" | "browser_source" => {
+            "ffmpeg_source" | "vlc_source" | "dshow_input" | "browser_source" | crate::replay_source::ID => {
                 let f = Arc::new(Feed {
                     sink: Mutex::new(Sink::new(&source.uuid, &meter, &chain, output_channels, None)),
                     format: Mutex::new(None),
@@ -834,6 +841,7 @@ impl Strip {
                 let what = match source.id.as_str() {
                     "dshow_input" => "périphérique de capture",
                     "browser_source" => "navigateur",
+                    crate::replay_source::ID => "relecture",
                     _ => "lecture de médias",
                 };
                 (None, Capture::Waiting(what), output_channels)
@@ -1098,6 +1106,9 @@ impl Sink {
         // `source_signal_audio_data` : l'audio filtré, avant le volume, vers
         // les compresseurs qui écoutent cette source.
         filters::capture_audio(&self.uuid, &refs, packet.frames, silenced);
+        // `replay_filter_audio` : les filtres de relecture gardent le son
+        // filtré (avant le volume, sourdine comprise).
+        crate::replay_source::tap_audio(&self.uuid, &refs, packet.frames, rate);
         // `source_clone_audio_callback` : les « Source Clone » qui
         // reprennent ce son (sourdine comprise, comme le module).
         clone_tap(&self.uuid, &refs, packet.frames, rate);
