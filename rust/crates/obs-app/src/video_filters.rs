@@ -31,6 +31,8 @@ pub(super) struct FilterState {
     pub(super) freeze: Option<Frozen>,
     /// Filtre « Composite Blur » : noyau gaussien, temps de l'animation.
     blur: Option<crate::composite_blur::State>,
+    /// Filtre « Scale To Sound » : niveau du son écouté.
+    sts: Option<crate::scale_to_sound::State>,
     /// Filtres « Contour », « Lueur », « Ombre » : textures de leurs passes.
     passes: Vec<TexId>,
 }
@@ -1207,6 +1209,19 @@ impl Video {
                 self.script_refs.insert(f.uuid.clone(), Vec::new());
                 let nodes = crate::effect_3d::render(&p, size);
                 (Some(Draw::Script(f.uuid.clone(), nodes, Vec::new())), size, Space::Srgb)
+            }
+            // `scale_to_sound_render` : la cible à la taille donnée par le son.
+            crate::scale_to_sound::ID => {
+                use crate::scale_to_sound as sts;
+                let p = sts::Params::read(&s);
+                let state = st.sts.get_or_insert_with(Default::default);
+                state.update(&p);
+                let (aw, ah, show, pos) = {
+                    let mut lv = state.level.lock().unwrap_or_else(|e| e.into_inner());
+                    sts::frame(&p, &mut lv, size, Instant::now())
+                };
+                self.script_refs.insert(f.uuid.clone(), Vec::new());
+                (Some(Draw::Script(f.uuid.clone(), sts::render(aw, ah, show, pos), Vec::new())), size, Space::Srgb)
             }
             // `stroke_filter_video_render`, `glow_filter_video_render`.
             id if crate::stroke_glow::filter(id).is_some() => {

@@ -183,6 +183,15 @@ const SOURCE_RECORD: FilterType = FilterType {
     obsolete: false,
 };
 
+/// « Scale To Sound » de Dimtpap (`scale_to_sound.rs`).
+const SCALE_TO_SOUND: FilterType = FilterType {
+    id: crate::scale_to_sound::ID,
+    versioned: crate::scale_to_sound::ID,
+    name: crate::scale_to_sound::NAME,
+    flags: VIDEO,
+    obsolete: false,
+};
+
 /// « 3D Effect » d'Exeldro (`effect_3d.rs`).
 const EFFECT_3D: FilterType = FilterType {
     id: crate::effect_3d::ID,
@@ -245,6 +254,7 @@ const OTHERS: &[FilterType] = &[
     SOURCE_RECORD,
     COMPOSITE_BLUR,
     EFFECT_3D,
+    SCALE_TO_SOUND,
     STROKE,
     GLOW,
     SHADOW,
@@ -404,7 +414,18 @@ pub fn source_accepts(source: u32, filter: u32) -> bool {
 pub fn addable(async_list: bool, source: u32) -> Vec<&'static FilterType> {
     let mut v: Vec<&FilterType> = TYPES
         .iter()
-        .chain([&SHADER, &MOVE_OVERRIDE, &FREEZE, &SOURCE_RECORD, &COMPOSITE_BLUR, &EFFECT_3D, &STROKE, &GLOW, &SHADOW])
+        .chain([
+            &SHADER,
+            &MOVE_OVERRIDE,
+            &FREEZE,
+            &SOURCE_RECORD,
+            &COMPOSITE_BLUR,
+            &EFFECT_3D,
+            &SCALE_TO_SOUND,
+            &STROKE,
+            &GLOW,
+            &SHADOW,
+        ])
         .chain(script_filters())
         .filter(|t| !t.obsolete && compatible(async_list, source, t.flags))
         .collect();
@@ -577,6 +598,7 @@ pub fn defaults(versioned: &str, s: &mut Data) -> bool {
         crate::source_record::ID => crate::source_record::defaults(s),
         crate::composite_blur::ID => crate::composite_blur::defaults(s),
         crate::effect_3d::ID => crate::effect_3d::defaults(s),
+        crate::scale_to_sound::ID => crate::scale_to_sound::defaults(s),
         id => match crate::stroke_glow::filter(id) {
             Some(kind) => crate::stroke_glow::defaults(kind, s),
             None => return false,
@@ -667,6 +689,9 @@ pub fn properties(versioned: &str, s: &Data, ctx: &Ctx) -> Option<Properties> {
     }
     if versioned == crate::effect_3d::ID {
         return Some(crate::effect_3d::properties());
+    }
+    if versioned == crate::scale_to_sound::ID {
+        return Some(crate::scale_to_sound::properties(&ctx.audio_sources));
     }
     if versioned == crate::composite_blur::ID {
         return Some(crate::composite_blur::properties(&ctx.sources));

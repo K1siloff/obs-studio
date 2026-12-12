@@ -109,6 +109,7 @@ mod remux;
 mod replay;
 mod replay_ui;
 mod safe_mode;
+mod scale_to_sound;
 mod scene_hotkeys;
 mod scene_mix;
 mod scene_switcher;

@@ -11568,6 +11568,75 @@ fn effet_3d_reel() {
     assert_eq!(px(&h, right + 3.0, 50.0), GRIS, "droite {right}");
 }
 
+/// Scale To Sound dans l'application : le carré rouge de 100 px suit le
+/// niveau du son de la scène B, injecté comme le ferait sa capture audio
+/// (`obs_source_add_audio_capture_callback`) ; silence : taille minimale,
+/// -20 dB : 75 %, -6 dB : 92 %, alignement en haut à gauche comme le module.
+#[test]
+fn scale_to_sound_reel() {
+    use crate::scale_to_sound as sts;
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let carre = "00000000-0000-4000-8000-000000000e41";
+    let b = "00000000-0000-4000-8000-00000000000b";
+    let name_b = json["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["uuid"] == b)
+        .map(|s| s["name"].as_str().unwrap().to_owned())
+        .unwrap();
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({"name": "Carré", "uuid": carre,
+        "id": "color_source", "versioned_id": "color_source_v3",
+        "settings": {"color": 0xFF00_00FFu32, "width": 100, "height": 100},
+        "filters": [{"name": "Son", "uuid": "00000000-0000-4000-8000-000000000e42", "id": sts::ID,
+            "versioned_id": sts::ID, "enabled": true,
+            "settings": {"STS_AUDSRC": name_b, "STS_MINPER": 50}}]}));
+    json["sources"][1]["settings"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"name": "Carré", "source_uuid": carre, "id": 1, "visible": true, "locked": false}));
+    json["sources"][0]["settings"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"name": "B", "source_uuid": b, "id": 3, "visible": true, "locked": false}));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let video = crate::video::Video::new(None);
+    let Some(_) = &video else {
+        eprintln!("pas de GPU : passé");
+        return;
+    };
+    h.state_mut().video = video;
+    h.run_steps(3);
+    let px = |h: &Harness<'static, App>, x: f32, y: f32| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(crate::video::Video::OUTPUT).unwrap();
+        let i = (y as usize * w as usize + x as usize) * 4;
+        [img[i], img[i + 1], img[i + 2]]
+    };
+    // Un paquet de 480 échantillons constants avant chaque image.
+    let sound = |h: &mut Harness<'static, App>, amp: f32| {
+        let plane = vec![amp; 480];
+        for _ in 0..3 {
+            obs_audio::filters::capture_audio(b, &[&plane, &plane], 480, false);
+            h.run_steps(1);
+        }
+    };
+    const GRIS: [u8; 3] = [209, 209, 209];
+    let red = |p: [u8; 3]| p[0] >= 250 && p[1] <= 6 && p[2] <= 6;
+    // Bord droit du carré dessiné, cherché sur la ligne y = 10.
+    let edge = |h: &Harness<'static, App>| (0..120).take_while(|&x| red(px(h, x as f32, 10.0))).count();
+    sound(&mut h, 0.0);
+    assert_eq!(edge(&h), 50, "silence");
+    assert_eq!(px(&h, 10.0, 55.0), GRIS);
+    sound(&mut h, 0.1);
+    assert_eq!(edge(&h), 75, "-20 dB");
+    sound(&mut h, 0.5);
+    assert_eq!(edge(&h), 92, "-6 dB");
+    assert!(red(px(&h, 10.0, 90.0)) && px(&h, 10.0, 94.0) == GRIS, "{:?}", px(&h, 10.0, 94.0));
+}
+
 /// Composite Blur dans l'application : la scène B (un carré rouge) floutée
 /// sur le GPU au-dessus du fond gris de A par chaque algorithme (bord du
 /// carré mêlé, loin du bord intact), masque de rognage qui rend la cible au
