@@ -29,7 +29,7 @@ pub const MODE_ORTHOGRAPHIC: i64 = 1;
 
 const PLUGIN_INFO: &str = "<a href=\"https://obsproject.com/forum/resources/3d-effect.1692/\">3D Effect</a> (0.1.5) by <a href=\"https://www.exeldro.com\">Exeldro</a>";
 
-type M4 = [[f32; 4]; 4];
+pub(crate) type M4 = [[f32; 4]; 4];
 
 /// `effect_3d_defaults`
 pub fn defaults(s: &mut Data) {
@@ -117,29 +117,30 @@ fn mul(a: &M4, b: &M4) -> M4 {
     r
 }
 
-const IDENTITY: M4 = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+pub(crate) const IDENTITY: M4 =
+    [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
 
 /// Pile de matrices de libobs : chaque opération s'applique aux sommets
 /// avant les précédentes (`matrix4_*_i`, `gs_matrix_mul`).
-struct Stack(M4);
+pub(crate) struct Stack(pub(crate) M4);
 
 impl Stack {
-    fn pre(&mut self, m: &M4) {
+    pub(crate) fn pre(&mut self, m: &M4) {
         self.0 = mul(m, &self.0);
     }
 
     /// `gs_matrix_translate3f` (`matrix4_translate3v_i`).
-    fn translate(&mut self, x: f32, y: f32, z: f32) {
+    pub(crate) fn translate(&mut self, x: f32, y: f32, z: f32) {
         self.pre(&[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [x, y, z, 1.0]]);
     }
 
     /// `gs_matrix_scale3f` (`matrix4_scale_i`).
-    fn scale(&mut self, x: f32, y: f32, z: f32) {
+    pub(crate) fn scale(&mut self, x: f32, y: f32, z: f32) {
         self.pre(&[[x, 0.0, 0.0, 0.0], [0.0, y, 0.0, 0.0], [0.0, 0.0, z, 0.0], [0.0, 0.0, 0.0, 1.0]]);
     }
 
     /// `gs_matrix_rotaa4f` : `quat_from_axisang` puis `matrix4_from_quat`.
-    fn rotate(&mut self, x: f32, y: f32, z: f32, angle: f32) {
+    pub(crate) fn rotate(&mut self, x: f32, y: f32, z: f32, angle: f32) {
         let half = angle * 0.5;
         let s = half.sin();
         let q = [x * s, y * s, z * s, half.cos()];

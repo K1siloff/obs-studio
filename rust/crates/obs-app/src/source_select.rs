@@ -773,6 +773,8 @@ mod tests {
                 "Contour",
                 "Couleur",
                 "Diaporama",
+                // Module réécrit (`gradient_source.rs`).
+                "Gradient",
                 "Image",
                 "Lueur",
                 "Média",

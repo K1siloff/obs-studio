@@ -492,7 +492,7 @@ impl App {
 }
 
 /// Types que le moteur vidéo rend.
-const RENDERED: [&str; 13] = [
+const RENDERED: [&str; 14] = [
     "color_source",
     "image_source",
     "text_gdiplus",
@@ -502,6 +502,7 @@ const RENDERED: [&str; 13] = [
     "scene",
     "group",
     crate::source_clone::ID,
+    crate::gradient_source::ID,
     crate::downstream_keyer::OUTPUT_ID,
     crate::stroke_glow::STROKE_SOURCE,
     crate::stroke_glow::GLOW_SOURCE,

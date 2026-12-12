@@ -61,6 +61,7 @@ pub fn addable() -> Vec<(&'static str, &'static str, &'static str)> {
     let mut v = ADDABLE.to_vec();
     // Modules réécrits (`obs_register_source` de leur DLL).
     v.push((crate::source_clone::ID, crate::source_clone::ID, crate::source_clone::NAME));
+    v.push((crate::gradient_source::ID, crate::gradient_source::ID, crate::gradient_source::NAME));
     use crate::stroke_glow as sg;
     v.push((sg::STROKE_SOURCE, sg::STROKE_SOURCE, sg::STROKE_NAME));
     v.push((sg::GLOW_SOURCE, sg::GLOW_SOURCE, sg::GLOW_NAME));

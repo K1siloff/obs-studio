@@ -308,6 +308,8 @@ pub struct Video {
     clones: HashMap<String, crate::source_clone::CloneState>,
     /// Sources « Contour », « Lueur » et « Ombre ».
     stroke_glow: HashMap<String, StrokeGlow>,
+    /// Sources « Gradient » : texture dessinée pour leurs réglages.
+    gradients: HashMap<String, Gradient>,
     /// Sources rendues pour connaître leur taille (garde contre une boucle).
     probing: Vec<String>,
     /// Sources média, par source.
@@ -1300,6 +1302,15 @@ pub enum ViewSrc {
     Empty,
 }
 
+/// Source « Gradient » : sa texture et les réglages qu'elle montre.
+struct Gradient {
+    /// Réglages dessinés (JSON) : redessinée quand ils changent.
+    key: String,
+    tex: TexId,
+    size: (u32, u32),
+    seen: u64,
+}
+
 /// Une source de la collection par son identifiant : entrée, scène ou
 /// canal audio global.
 /// Source « Contour », « Lueur » ou « Ombre » entre deux images.
@@ -1406,6 +1417,7 @@ impl Video {
             slides: HashMap::new(),
             clones: HashMap::new(),
             stroke_glow: HashMap::new(),
+            gradients: HashMap::new(),
             probing: Vec::new(),
             media: HashMap::new(),
             screens: HashMap::new(),
@@ -1550,6 +1562,13 @@ impl Video {
             let keep = st.seen + 1 >= frame;
             if !keep {
                 freed.extend(&st.ids);
+            }
+            keep
+        });
+        self.gradients.retain(|_, g| {
+            let keep = g.seen + 1 >= frame;
+            if !keep {
+                freed.push(g.tex);
             }
             keep
         });
@@ -1779,6 +1798,7 @@ impl Video {
         self.images.clear();
         self.filter_states.clear();
         self.stroke_glow.clear();
+        self.gradients.clear();
         self.shader_transitions.clear();
         // Les textures des scripts leur appartiennent : elles restent.
         let keep = self.script_tex.clone();
@@ -1913,6 +1933,7 @@ impl Video {
                 Some((size, nodes))
             }
             crate::source_clone::ID => Some(self.clone_content(l, src, depth)),
+            crate::gradient_source::ID => Some(self.gradient_content(src)),
             id if crate::stroke_glow::source(id).is_some() => {
                 Some(self.stroke_glow_content(l, src, crate::stroke_glow::source(id)?, depth))
             }
@@ -1999,6 +2020,45 @@ impl Video {
     /// Source « Contour », « Lueur » ou « Ombre »
     /// (`stroke_filter_video_render`, `glow_filter_video_render`) : l'effet
     /// seul, autour de la source qu'elle montre ; rendu une fois par image.
+    /// `gradient_update` (dessiné une fois par changement de réglages, dans
+    /// une texture gardée) puis `gradient_video_render` : la texture, à la
+    /// taille réglée, sans sRGB.
+    fn gradient_content(&mut self, src: &Source) -> Content {
+        let key = src.settings.to_json();
+        let frame = self.frame;
+        let fresh = self.gradients.get(&src.uuid).is_some_and(|g| g.key == key);
+        if !fresh {
+            let (w, h, nodes) = crate::gradient_source::render(&src.settings);
+            let tex = match self.gradients.get(&src.uuid) {
+                Some(g) => g.tex,
+                None => {
+                    self.next_id += 1;
+                    self.next_id - 1
+                }
+            };
+            if w > 0 && h > 0 {
+                self.engine.render_to_texture(tex, w, h, false, &nodes);
+            }
+            self.gradients.insert(src.uuid.clone(), Gradient { key, tex, size: (w, h), seen: frame });
+        }
+        let Some(g) = self.gradients.get_mut(&src.uuid) else { return ((0, 0), Vec::new()) };
+        g.seen = frame;
+        let (w, h) = g.size;
+        if w == 0 || h == 0 {
+            return ((w, h), Vec::new());
+        }
+        let node = Node::Texture {
+            xf: Affine2::IDENTITY,
+            width: w as f32,
+            height: h as f32,
+            tex: g.tex,
+            blend: obs_video::Blend::Straight,
+            srgb: false,
+            point: false,
+        };
+        ((w, h), vec![node])
+    }
+
     fn stroke_glow_content(
         &mut self,
         l: &Loaded,

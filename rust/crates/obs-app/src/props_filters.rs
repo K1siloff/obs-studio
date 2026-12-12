@@ -1016,7 +1016,8 @@ mod tests {
         let img = source_flags("image_source");
         assert!(addable(true, img).is_empty());
         let names: Vec<&str> = addable(false, img).iter().map(|t| t.name).collect();
-        assert_eq!(names.first(), Some(&"Accentuer"));
+        // « 3D Effect » (module réécrit) passe devant, comme dans OBS.
+        assert_eq!(names[..2], ["3D Effect", "Accentuer"]);
         assert!(names.contains(&"Incrustation par chrominance (Chroma Key)"));
         // Filtres des modules réécrits : Freeze, Composite Blur.
         assert!(names.contains(&"Freeze") && names.contains(&"Composite Blur"));

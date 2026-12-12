@@ -505,6 +505,7 @@ pub fn type_label(id: &str) -> &'static str {
         "image_source" => "Image",
         "slideshow" | "slideshow_v2" => "Diaporama",
         crate::source_clone::ID => crate::source_clone::NAME,
+        crate::gradient_source::ID => crate::gradient_source::NAME,
         crate::downstream_keyer::OUTPUT_ID => crate::downstream_keyer::OUTPUT_NAME,
         crate::stroke_glow::STROKE_SOURCE => crate::stroke_glow::STROKE_NAME,
         crate::stroke_glow::GLOW_SOURCE => crate::stroke_glow::GLOW_NAME,

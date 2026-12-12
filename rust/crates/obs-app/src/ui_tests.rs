@@ -11425,6 +11425,60 @@ fn downstream_keyer_reel() {
     }
 }
 
+/// Source « Gradient » dans l'application : 200 × 100, gris D1 vers noir
+/// de gauche à droite (270°), lue sur le GPU ; tournée à 90°, le sens
+/// s'inverse (texture redessinée) ; mélange sRGB : milieu plus clair.
+#[test]
+fn source_gradient_reel() {
+    use crate::gradient_source as gr;
+    let dir = fixture();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let grad = "00000000-0000-4000-8000-000000000e41";
+    let b = "00000000-0000-4000-8000-00000000000b";
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({"name": "Dégradé", "uuid": grad,
+        "id": gr::ID, "versioned_id": gr::ID, "settings": {"width": 200, "height": 100}}));
+    json["sources"][1]["settings"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"name": "Dégradé", "source_uuid": grad, "id": 1, "visible": true, "locked": false}));
+    json["sources"][0]["settings"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"name": "B", "source_uuid": b, "id": 3, "visible": true, "locked": false}));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let video = crate::video::Video::new(None);
+    if video.is_none() {
+        eprintln!("pas de GPU : passé");
+        return;
+    }
+    h.state_mut().video = video;
+    h.run_steps(3);
+    let px = |h: &Harness<'static, App>, x: usize, y: usize| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(crate::video::Video::OUTPUT).unwrap();
+        let i = (y * w as usize + x) * 4;
+        [img[i], img[i + 1], img[i + 2]]
+    };
+    let set = |h: &mut Harness<'static, App>, json: &str| {
+        let settings = obs_data::Data::from_json(json).unwrap();
+        h.state_mut().doc.as_mut().unwrap().edit_source_quiet(grad, |s| s.settings = settings);
+        h.state_mut().refresh();
+        h.run_steps(3);
+    };
+    let near = |p: [u8; 3], v: i32| p.iter().all(|c| (i32::from(*c) - v).abs() <= 3);
+    assert_eq!(h.state().video.as_ref().unwrap().sizes().get(grad), Some(&(200, 100)));
+    assert!(near(px(&h, 1, 50), 209), "{:?}", px(&h, 1, 50));
+    assert!(near(px(&h, 100, 50), 104), "{:?}", px(&h, 100, 50));
+    assert!(near(px(&h, 198, 50), 1), "{:?}", px(&h, 198, 50));
+    // Hors de la source : le fond de la scène.
+    assert_eq!(px(&h, 205, 50), [209, 209, 209]);
+    set(&mut h, r#"{"width": 200, "height": 100, "rotation": 90.0}"#);
+    assert!(near(px(&h, 1, 50), 1) && near(px(&h, 198, 50), 209), "{:?} {:?}", px(&h, 1, 50), px(&h, 198, 50));
+    set(&mut h, r#"{"width": 200, "height": 100, "srgb": true}"#);
+    assert!(near(px(&h, 100, 50), 152), "{:?}", px(&h, 100, 50));
+}
+
 /// 3D Effect dans l'application : un carré rouge de 100 × 100 sur le
 /// fond gris, réduit de moitié (centré), décalé en orthographique, puis
 /// tourné autour de Y en perspective (le bord qui s'approche plus haut que

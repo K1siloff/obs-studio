@@ -58,6 +58,7 @@ mod filters_ui;
 mod first_run;
 mod freeze_filter;
 mod golive;
+mod gradient_source;
 mod help;
 mod highlights;
 mod importers;

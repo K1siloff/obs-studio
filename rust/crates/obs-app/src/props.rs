@@ -90,6 +90,7 @@ pub fn defaults(versioned_id: &str, base: (u32, u32), s: &mut Data) {
             s.set_default_bool("linear_alpha", false);
         }
         crate::source_clone::ID => crate::source_clone::defaults(s),
+        crate::gradient_source::ID => crate::gradient_source::defaults(s),
         id if crate::stroke_glow::source(id).is_some() => {
             if let Some(kind) = crate::stroke_glow::source(id) {
                 crate::stroke_glow::defaults(kind, s);
@@ -2024,6 +2025,12 @@ impl App {
         } else if let Some(kind) = crate::stroke_glow::source(&src.id) {
             let mut eff = effective(&src.versioned_id, &src.settings, base);
             let mut p = crate::stroke_glow::properties(kind, true, &crate::shader_filter::enum_sources(l));
+            p.apply_settings(&mut eff);
+            Some((p, eff))
+        } else if src.id == crate::gradient_source::ID {
+            // `gradient_steps_modified` : une ligne de réglages par étape.
+            let mut eff = effective(&src.versioned_id, &src.settings, base);
+            let mut p = crate::gradient_source::properties(&eff);
             p.apply_settings(&mut eff);
             Some((p, eff))
         } else if src.id == crate::source_clone::ID {
