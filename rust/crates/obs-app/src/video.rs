@@ -1543,7 +1543,7 @@ impl Video {
         let gone: Vec<String> = self
             .filter_states
             .iter()
-            .filter(|(_, st)| st.seen + 1 < frame && st.freeze.is_none())
+            .filter(|(_, st)| st.seen + 1 < frame && st.freeze.is_none() && !st.keeps_frames())
             .map(|(k, _)| k.clone())
             .collect();
         for k in gone {

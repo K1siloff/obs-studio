@@ -309,15 +309,16 @@ pub fn scan(
 }
 
 impl crate::App {
-    /// `tws_enable_hotkey`, `tws_disable_hotkey` : le filtre activé ou
-    /// désactivé, sans étape d'annulation (rien s'il l'est déjà).
-    pub(crate) fn time_warp_hotkey(&mut self, filter: &str, on: bool) -> bool {
+    /// `tws_enable_hotkey`, `tws_disable_hotkey` (et ceux de Recursion
+    /// Effect) : le filtre activé ou désactivé, sans étape d'annulation
+    /// (rien s'il l'est déjà).
+    pub(crate) fn filter_toggle_hotkey(&mut self, filter: &str, on: bool) -> bool {
         let Ok(l) = &self.loaded else { return false };
         let Some(parent) = l
             .sources
             .iter()
             .chain(l.globals.iter().map(|(_, g)| g))
-            .find(|s| s.filters.iter().any(|f| f.uuid == filter && f.id == ID && f.enabled != on))
+            .find(|s| s.filters.iter().any(|f| f.uuid == filter && f.enabled != on))
             .map(|s| s.uuid.clone())
         else {
             return false;

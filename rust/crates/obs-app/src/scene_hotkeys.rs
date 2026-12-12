@@ -77,9 +77,9 @@ pub(crate) enum Action {
     /// Paire d'un filtre « Composite Blur » (`composite_blur_enable_hotkey`,
     /// `_disable_hotkey`).
     CompositeBlur { filter: String, on: bool },
-    /// Paire d'un filtre « Time Warp Scan » (`tws_enable_hotkey`,
-    /// `tws_disable_hotkey`).
-    TimeWarp { filter: String, on: bool },
+    /// Paire « activer / désactiver » d'un filtre (`tws_enable_hotkey`,
+    /// `recursion_effect_enable_hotkey`…).
+    FilterToggle { filter: String, on: bool },
     /// Raccourci d'un filtre « Source Record ».
     SourceRecord { filter: String, op: RecordOp },
 }
@@ -101,8 +101,8 @@ pub(crate) enum FilterKind {
     Freeze,
     /// « Composite Blur » : son nom, dans ses descriptions.
     Blur(String),
-    /// « Time Warp Scan ».
-    TimeWarp,
+    /// Filtre dont la seule paire l'active et le désactive : son type.
+    Toggle(&'static str),
     /// « Source Record » : enregistre, en pause.
     Record {
         recording: bool,
@@ -408,6 +408,18 @@ const FREEZE_ENABLE: &str = "Activer le gel";
 const FREEZE_DISABLE: &str = "Désactiver le gel";
 const FREEZE_SCREENSHOT: &str = "Capture d'écran du filtre de gel";
 
+/// Noms et descriptions de la paire d'un filtre [`FilterKind::Toggle`].
+fn toggle_names(id: &str) -> ([&'static str; 2], [&'static str; 2]) {
+    if id == crate::recursion_effect::ID {
+        (
+            ["RecursionEffect.Enable", "RecursionEffect.Disable"],
+            ["Activer Recursion Effect", "Désactiver Recursion Effect"],
+        )
+    } else {
+        (["tws.Enable", "tws.Disable"], ["Activer Time Warp Scan", "Désactiver Time Warp Scan"])
+    }
+}
+
 /// `CompositeBlurFilter.Enable`, `.Disable` suivis du nom du filtre.
 fn blur_descriptions(name: &str) -> [String; 2] {
     [format!("Activer {name}"), format!("Désactiver {name}")]
@@ -502,26 +514,21 @@ fn sync_freeze_hotkeys(
             continue;
         }
         let flag = Arc::new(AtomicBool::new(*enabled));
-        // `tws_tick` : la paire « tws.Enable » / « tws.Disable ».
-        if *kind == FilterKind::TimeWarp {
+        // `tws_tick`, `recursion_effect_update` : la paire du module.
+        if let FilterKind::Toggle(id) = kind {
+            let (names, descriptions) = toggle_names(id);
             let f = |on: bool| -> PairFn {
                 let (q, flag, filter) = (queue.clone(), flag.clone(), uuid.clone());
                 Arc::new(move |_, _, pressed| {
                     if !pressed || flag.load(Ordering::SeqCst) == on {
                         return false;
                     }
-                    push(&q, Action::TimeWarp { filter: filter.clone(), on });
+                    push(&q, Action::FilterToggle { filter: filter.clone(), on });
                     true
                 })
             };
-            let pair = hk.register_pair(
-                Some(ctx),
-                RegistererType::Source,
-                None,
-                ["tws.Enable", "tws.Disable"],
-                ["Activer Time Warp Scan", "Désactiver Time Warp Scan"],
-                [f(true), f(false)],
-            );
+            let pair =
+                hk.register_pair(Some(ctx), RegistererType::Source, None, names, descriptions, [f(true), f(false)]);
             freezes.push(FreezeHotkeys {
                 filter: uuid.clone(),
                 pair,

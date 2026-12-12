@@ -11637,6 +11637,118 @@ fn scale_to_sound_reel() {
     assert!(red(px(&h, 10.0, 90.0)) && px(&h, 10.0, 94.0) == GRIS, "{:?}", px(&h, 10.0, 94.0));
 }
 
+/// Recursion Effect dans l'application, sur le GPU : un carré rouge de
+/// 20 px sur une image transparente laisse une traînée de carrés décalés
+/// de 20 px à chaque image vidéo ; atténuée avec l'alpha ; « Reset
+/// Trigger » sur l'activation : file vidée quand le filtre est désactivé,
+/// gardée sinon ; paire de raccourcis sur la source.
+#[test]
+fn recursion_effect_reel() {
+    use crate::recursion_effect as re;
+    use std::time::Duration;
+    let dir = fixture();
+    let png = dir.join("carre.png");
+    let mut img = image::RgbaImage::new(100, 100);
+    for y in 0..20 {
+        for x in 0..20 {
+            img.put_pixel(x, y, image::Rgba([255, 0, 0, 255]));
+        }
+    }
+    img.save(&png).unwrap();
+    let path = dir.join("basic/scenes/Essai.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let carre = "00000000-0000-4000-8000-000000000e61";
+    let rec = "00000000-0000-4000-8000-000000000e62";
+    let b = "00000000-0000-4000-8000-00000000000b";
+    json["sources"].as_array_mut().unwrap().push(serde_json::json!({"name": "Carré", "uuid": carre,
+        "id": "image_source", "versioned_id": "image_source",
+        "settings": {"file": png.to_string_lossy()},
+        "filters": [{"name": "Récursion", "uuid": rec, "id": re::ID, "versioned_id": re::ID, "enabled": true,
+            "settings": {"offset_x": 20.0, "offset_y": 20.0}}]}));
+    json["sources"][1]["settings"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"name": "Carré", "source_uuid": carre, "id": 1, "visible": true, "locked": false}));
+    json["sources"][0]["settings"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"name": "B", "source_uuid": b, "id": 3, "visible": true, "locked": false}));
+    std::fs::write(&path, json.to_string()).unwrap();
+    let mut h = harness(&dir);
+    let desc = |h: &Harness<'static, App>, n: &str| {
+        h.state().hotkeys.hotkeys().into_iter().find(|i| i.name == n).map(|i| i.description.to_string())
+    };
+    assert_eq!(desc(&h, "RecursionEffect.Enable").as_deref(), Some("Activer Recursion Effect"));
+    assert_eq!(desc(&h, "RecursionEffect.Disable").as_deref(), Some("Désactiver Recursion Effect"));
+    let video = crate::video::Video::new(None);
+    let Some(_) = &video else {
+        eprintln!("pas de GPU : passé");
+        return;
+    };
+    h.state_mut().video = video;
+    let px = |h: &Harness<'static, App>, x: usize, y: usize| {
+        let (w, _, img) = h.state().video.as_ref().unwrap().read(crate::video::Video::OUTPUT).unwrap();
+        let i = (y * w as usize + x) * 4;
+        [img[i], img[i + 1], img[i + 2]]
+    };
+    // Une dizaine d'images vidéo.
+    let frames = |h: &mut Harness<'static, App>| {
+        for _ in 0..12 {
+            h.run_steps(1);
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    };
+    let set = |h: &mut Harness<'static, App>, json: &str| {
+        let settings = obs_data::Data::from_json(json).unwrap();
+        h.state_mut().doc.as_mut().unwrap().edit_source_quiet(carre, |s| s.filters[0].settings = settings);
+        h.state_mut().refresh();
+    };
+    let toggle = |h: &mut Harness<'static, App>, on: bool| {
+        h.state()
+            .hk_queue
+            .lock()
+            .unwrap()
+            .push(crate::scene_hotkeys::Action::FilterToggle { filter: rec.to_owned(), on });
+        h.run_steps(2);
+    };
+    const RED: [u8; 3] = [255, 0, 0];
+    const GRIS: [u8; 3] = [209, 209, 209];
+    frames(&mut h);
+    for k in 0..5 {
+        assert_eq!(px(&h, 20 * k + 10, 20 * k + 10), RED, "carré {k}");
+    }
+    assert_eq!(px(&h, 30, 10), GRIS);
+    assert_eq!(px(&h, 10, 30), GRIS);
+    // Alpha 0,5 : chaque carré plus pâle que le précédent.
+    set(&mut h, r#"{"offset_x": 20.0, "offset_y": 20.0, "alpha": 0.5}"#);
+    frames(&mut h);
+    let (c0, c1, c2) = (px(&h, 10, 10), px(&h, 30, 30), px(&h, 50, 50));
+    assert_eq!(c0, RED);
+    assert!(c1[1] > 20 && c1[1] < c2[1] && c2[1] < 209 && c1[0] > c2[0], "{c1:?} {c2:?}");
+    // Sans remise à zéro : la traînée revient avec le filtre.
+    set(&mut h, r#"{"offset_x": 20.0, "offset_y": 20.0}"#);
+    frames(&mut h);
+    toggle(&mut h, false);
+    assert!(!h.state().loaded.as_ref().unwrap().source(carre).unwrap().filters[0].enabled);
+    assert_eq!(px(&h, 50, 50), GRIS, "filtre désactivé");
+    toggle(&mut h, true);
+    assert_eq!(px(&h, 50, 50), RED, "traînée gardée");
+    // Remise à zéro sur l'activation : la cible seule au retour.
+    set(&mut h, r#"{"offset_x": 20.0, "offset_y": 20.0, "reset_trigger": 5}"#);
+    frames(&mut h);
+    toggle(&mut h, false);
+    h.state()
+        .hk_queue
+        .lock()
+        .unwrap()
+        .push(crate::scene_hotkeys::Action::FilterToggle { filter: rec.to_owned(), on: true });
+    h.run_steps(1);
+    assert_eq!(px(&h, 10, 10), RED);
+    assert_eq!(px(&h, 90, 90), GRIS, "file vidée");
+    frames(&mut h);
+    assert_eq!(px(&h, 90, 90), RED, "traînée refaite");
+}
+
 /// Time Warp Scan dans l'application, sur le GPU : la ligne descend sur un
 /// carré rouge qui passe au vert pendant le balayage ; au-dessus de la
 /// ligne, ce qu'elle a vu reste figé (rouge puis vert), la ligne a sa
@@ -11727,7 +11839,7 @@ fn time_warp_scan_reel() {
         .hk_queue
         .lock()
         .unwrap()
-        .push(crate::scene_hotkeys::Action::TimeWarp { filter: scan.to_owned(), on: false });
+        .push(crate::scene_hotkeys::Action::FilterToggle { filter: scan.to_owned(), on: false });
     h.run_steps(3);
     assert!(!h.state().loaded.as_ref().unwrap().source(carre).unwrap().filters[0].enabled);
     assert!(column(&h).iter().all(|p| near(*p, [0, 0, 255])), "{:?}", column(&h));

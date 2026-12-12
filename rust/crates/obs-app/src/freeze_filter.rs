@@ -335,7 +335,14 @@ impl App {
                         .iter()
                         .filter_map(|f| match f.id.as_str() {
                             ID => Some((f.uuid.clone(), f.enabled, FilterKind::Freeze)),
-                            crate::time_warp_scan::ID => Some((f.uuid.clone(), f.enabled, FilterKind::TimeWarp)),
+                            id @ (crate::time_warp_scan::ID | crate::recursion_effect::ID) => {
+                                let id = if id == crate::time_warp_scan::ID {
+                                    crate::time_warp_scan::ID
+                                } else {
+                                    crate::recursion_effect::ID
+                                };
+                                Some((f.uuid.clone(), f.enabled, FilterKind::Toggle(id)))
+                            }
                             crate::composite_blur::ID => {
                                 Some((f.uuid.clone(), f.enabled, FilterKind::Blur(f.name.clone())))
                             }

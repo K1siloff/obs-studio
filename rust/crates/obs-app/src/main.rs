@@ -105,6 +105,7 @@ mod props_transitions;
 mod rec_names;
 mod recording_ui;
 mod recordings;
+mod recursion_effect;
 mod remux;
 mod replay;
 mod replay_ui;
@@ -574,6 +575,9 @@ struct App {
     move_pending: move_filter_app::Pending,
     /// Filtres « Freeze » : état entre deux images, raccourcis pressés.
     freezes: freeze_filter::Freezes,
+    /// Filtres « Recursion Effect » : sources actives et montrées à
+    /// l'image précédente (déclencheurs de remise à zéro).
+    recursions: Option<(std::collections::HashSet<String>, std::collections::HashSet<String>)>,
     /// Filtres « Source Record ».
     records: source_record::Records,
     /// Raccourcis propres aux sources (diaporamas).
@@ -959,6 +963,7 @@ impl App {
             move_filters: Default::default(),
             move_pending: Default::default(),
             freezes: Default::default(),
+            recursions: None,
             records: Default::default(),
             source_hk: Vec::new(),
             hk_queue: Default::default(),
@@ -1300,7 +1305,11 @@ impl App {
                     move_filter::is_ported(&f.id)
                         || matches!(
                             f.id.as_str(),
-                            freeze_filter::ID | composite_blur::ID | source_record::ID | time_warp_scan::ID
+                            freeze_filter::ID
+                                | composite_blur::ID
+                                | source_record::ID
+                                | time_warp_scan::ID
+                                | recursion_effect::ID
                         )
                 })
         };
@@ -1812,6 +1821,7 @@ impl eframe::App for App {
         self.transition_table_tick();
         self.downstream_keyer_tick();
         self.composite_blur_tick();
+        self.recursion_tick();
         let decay = self.profile.as_ref().map_or(DECAY_FAST, |p| p.meter_decay);
         self.follow_program_mix();
         self.audio_activity();

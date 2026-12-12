@@ -35,6 +35,9 @@ pub(super) struct FilterState {
     sts: Option<crate::scale_to_sound::State>,
     /// Filtre « Time Warp Scan » : temps, position de la ligne, textures.
     tws: Option<crate::time_warp_scan::State>,
+    /// Filtre « Recursion Effect » : file d'images, gardée pendant que la
+    /// source est cachée (vidée par « Reset Trigger » : `recursion_sync`).
+    rec: Option<crate::recursion_effect::State>,
     /// Filtres « Contour », « Lueur », « Ombre » : textures de leurs passes.
     passes: Vec<TexId>,
 }
@@ -292,7 +295,13 @@ impl FilterState {
         out.extend(self.blur.as_ref().and_then(|b| b.scratch));
         out.extend(&self.passes);
         out.extend(self.tws.as_ref().map(|t| t.textures()).unwrap_or_default());
+        out.extend(self.rec.as_ref().map(|r| r.textures()).unwrap_or_default());
         out
+    }
+
+    /// File de Recursion Effect : gardée quand le filtre n'est pas rendu.
+    pub(super) fn keeps_frames(&self) -> bool {
+        self.rec.is_some()
     }
 }
 
@@ -760,6 +769,13 @@ enum Draw {
         uuid: String,
         mask: Option<[f32; 4]>,
     },
+    /// Filtre « Recursion Effect » : réglages, image d'interface où le
+    /// temps avance.
+    Recursion {
+        uuid: String,
+        params: crate::recursion_effect::Params,
+        tick: bool,
+    },
     /// Filtre « Time Warp Scan » : réglages et image de fond.
     TimeWarp {
         uuid: String,
@@ -889,6 +905,7 @@ impl Video {
                 Draw::Delay { uuid, delay_ms, tick } => self.gpu_delay(uuid, *delay_ms, *tick, step, nodes, current),
                 Draw::Freeze { uuid, mask } => self.freeze(uuid, *mask, step, nodes),
                 Draw::TimeWarp { uuid, params, image } => self.time_warp(uuid, params, *image, step, nodes),
+                Draw::Recursion { uuid, params, tick } => self.recursion(uuid, params, *tick, step, nodes),
                 Draw::Script(uuid, out, captures) => {
                     let refs = self.render_refs(l, uuid, depth);
                     for (id, size, c, depth) in captures {
@@ -1220,6 +1237,12 @@ impl Video {
                 let nodes = crate::effect_3d::render(&p, size);
                 (Some(Draw::Script(f.uuid.clone(), nodes, Vec::new())), size, Space::Srgb)
             }
+            // `recursion_effect_tick`, `_video_render` : une image par
+            // image vidéo.
+            crate::recursion_effect::ID => {
+                let params = crate::recursion_effect::Params::read(&s);
+                (Some(Draw::Recursion { uuid: f.uuid.clone(), params, tick }), size, Space::Srgb)
+            }
             // `tws_tick` : temps écoulé depuis l'activation ; le rendu
             // (`tws_video_render`) suit, une fois par image.
             crate::time_warp_scan::ID => {
@@ -1503,6 +1526,97 @@ impl Video {
         st.tws = Some(tws);
         self.filter_states.insert(uuid.to_owned(), st);
         out
+    }
+
+    /// `recursion_effect_video_render` : à chaque image vidéo, la plus
+    /// ancienne image de la file redessinée avec la cible dans `render`,
+    /// qui passe en tête ; `draw_frame` : la plus récente, en ONE /
+    /// INVSRCALPHA.
+    fn recursion(
+        &mut self,
+        uuid: &str,
+        p: &crate::recursion_effect::Params,
+        tick: bool,
+        step: &Step,
+        input: Vec<Node>,
+    ) -> Vec<Node> {
+        use crate::recursion_effect as re;
+        let size = step.in_size;
+        let interval_ns = self.interval_ns();
+        let now = Instant::now();
+        let Some(mut st) = self.filter_states.remove(uuid) else { return input };
+        let mut r = st.rec.take().unwrap_or_default();
+        let mut freed = Vec::new();
+        // `check_size` : nouvelle taille, file refaite (`reset_textures`).
+        if r.size != size {
+            freed.extend(r.textures());
+            r = re::State { size, ..Default::default() };
+        }
+        // `update_interval` : file allongée à la fin, raccourcie au début.
+        if r.interval_ns != interval_ns || r.delay_ns != p.delay_ns {
+            r.interval_ns = interval_ns;
+            r.delay_ns = p.delay_ns;
+            let n = re::frame_count(p.delay_ns, interval_ns);
+            while r.frames.len() > n {
+                freed.extend(r.frames.pop_front().map(|f| f.0));
+            }
+            while r.frames.len() < n {
+                self.next_id += 1;
+                r.frames.push_back((self.next_id - 1, false));
+            }
+        }
+        if !freed.is_empty() {
+            self.engine.retain_textures(|id| !freed.contains(&id));
+        }
+        let due = tick && r.next.is_none_or(|t| now >= t);
+        if due && let Some((front, rendered)) = r.frames.pop_front() {
+            let interval = std::time::Duration::from_nanos(interval_ns);
+            r.next = Some(match r.next {
+                Some(t) if now.duration_since(t) < interval => t + interval,
+                _ => now + interval,
+            });
+            let id = *r.render.get_or_insert_with(|| {
+                self.next_id += 1;
+                self.next_id - 1
+            });
+            let nodes = re::render(p, size, rendered.then_some(front), input);
+            self.engine.render_to_texture(id, size.0, size.1, false, &nodes);
+            r.render = Some(front);
+            r.frames.push_back((id, true));
+        }
+        let back = r.frames.back().copied();
+        st.rec = Some(r);
+        self.filter_states.insert(uuid.to_owned(), st);
+        let Some((tex, true)) = back else { return Vec::new() };
+        vec![Node::Texture {
+            xf: Affine2::IDENTITY,
+            width: size.0 as f32,
+            height: size.1 as f32,
+            tex,
+            blend: Blend::Premultiplied,
+            srgb: false,
+            point: false,
+        }]
+    }
+
+    /// Files de Recursion Effect : celles des filtres retirés libérées,
+    /// celles de `reset` vidées (`reset_textures`).
+    pub(crate) fn recursion_sync(&mut self, keep: &std::collections::HashSet<String>, reset: &[String]) {
+        let gone: Vec<String> = self
+            .filter_states
+            .iter()
+            .filter(|(k, s)| s.rec.is_some() && (!keep.contains(*k) || reset.contains(*k)))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut freed = Vec::new();
+        for k in gone {
+            if let Some(r) = self.filter_states.get_mut(&k).and_then(|s| s.rec.take()) {
+                freed.extend(r.textures());
+            }
+        }
+        if !freed.is_empty() {
+            self.engine.retain_textures(|id| !freed.contains(&id));
+        }
     }
 
     /// Texture d'une bande de Time Warp Scan (`role` 0 : fond, 1 : cible) :
