@@ -1044,3 +1044,17 @@ technique Draw { pass { vertex_shader = VSMain(v); pixel_shader = PSMain(v); } }
         assert!((got[i] as i32 - want[i] as i32).abs() <= 1, "{got:?} / {want:?}");
     }
 }
+
+/// Partage avec l'encodeur créé puis moteur libéré sans aucune image :
+/// wgpu décharge `d3d12.dll` avec son instance, les objets Direct3D 12 du
+/// partage ne doivent pas être relâchés après (le programme plantait).
+#[cfg(windows)]
+#[test]
+fn partage_libere_sans_image() {
+    for _ in 0..2 {
+        let Some(mut e) = Engine::headless() else { return };
+        let dev = e.shared_device();
+        drop(e);
+        drop(dev);
+    }
+}

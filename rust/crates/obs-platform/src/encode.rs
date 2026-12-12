@@ -1576,15 +1576,23 @@ mod imp {
             if codec.is_null() { Err(format!("encodeur « {name} » absent du FFmpeg d'OBS")) } else { Ok(codec) }
         }
 
-        /// Contexte d'encodage vidéo ; NVENC en NV12 prend ses images sur
-        /// le périphérique partagé s'il y en a un (sinon, ou s'il refuse,
-        /// des images en mémoire comme avant).
+        /// Contexte d'encodage vidéo ; NVENC et AMF en NV12 prennent leurs
+        /// images sur le périphérique partagé s'il est sur une carte de
+        /// leur fabricant (sinon, ou s'ils le refusent, des images en
+        /// mémoire comme avant), comme OBS qui ne passe ses textures qu'à
+        /// l'encodeur de la carte du rendu.
         fn open_video(&self, v: &VideoSpec, global: bool) -> Result<(Ptr, Option<Gpu>), String> {
-            let dev = (v.codec.ends_with("_nvenc")
-                && v.pix_fmt == "nv12"
-                && std::env::var_os("OBS_RS_NO_GPU_INPUT").is_none())
-            .then(|| GPU_DEVICE.lock().unwrap_or_else(|e| e.into_inner()).clone())
-            .flatten();
+            let vendor = if v.codec.ends_with("_nvenc") {
+                Some(0x10de)
+            } else if v.codec.ends_with("_amf") {
+                Some(0x1002)
+            } else {
+                None
+            };
+            let dev = (vendor.is_some() && v.pix_fmt == "nv12" && std::env::var_os("OBS_RS_NO_GPU_INPUT").is_none())
+                .then(|| GPU_DEVICE.lock().unwrap_or_else(|e| e.into_inner()).clone())
+                .flatten()
+                .filter(|d| Self::device_vendor(d) == vendor);
             if let Some(dev) = dev {
                 match self.open_video_on(v, global, Some(&dev)) {
                     Ok(r) => return Ok(r),
@@ -1592,6 +1600,14 @@ mod imp {
                 }
             }
             self.open_video_on(v, global, None)
+        }
+
+        /// Fabricant (identifiant PCI) de la carte de `dev`.
+        fn device_vendor(dev: &windows::Win32::Graphics::Direct3D11::ID3D11Device) -> Option<u32> {
+            use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+            use windows::core::Interface;
+            // SAFETY : appels COM sur un périphérique valide.
+            unsafe { Some(dev.cast::<IDXGIDevice>().ok()?.GetAdapter().ok()?.GetDesc().ok()?.VendorId) }
         }
 
         /// Images Direct3D 11 NV12 de `v` sur `dev` (`AVHWFramesContext`).

@@ -1409,21 +1409,91 @@ pub(crate) mod tests {
     /// par relecture du même rendu.
     #[test]
     fn nvenc_entree_gpu() {
+        entree_gpu_comme_relue(obs_video::Engine::headless(), "obs_nvenc_h264_tex");
+    }
+
+    /// AMF de même, rendu sur la carte AMD (DX12) pour que l'encodeur et
+    /// le rendu partagent le périphérique.
+    #[test]
+    fn amf_entree_gpu() {
+        for id in ["h264_texture_amf", "h265_texture_amf"] {
+            let e =
+                obs_video::Engine::headless_on(|i| i.vendor == 0x1002 && i.backend == obs_video::wgpu::Backend::Dx12);
+            entree_gpu_comme_relue(e, id);
+        }
+    }
+
+    /// Rendu sur une autre carte qu'AMF (RTX et puce AMD ici) : AMF n'a
+    /// pas le périphérique (comme OBS, qui ne donne ses textures qu'à une
+    /// carte AMD), l'encodeur s'ouvre et prend les images relues.
+    #[test]
+    fn amf_sur_une_autre_carte() {
+        use obs_platform::encode::{ColorSpace, Spec, VideoSpec, Writer};
+        let Some(bin) = crate::encoder_props::obs_bin_dir() else { return };
+        let Some(mut e) =
+            obs_video::Engine::headless_on(|i| i.vendor != 0x1002 && i.backend == obs_video::wgpu::Backend::Dx12)
+        else {
+            return;
+        };
+        if obs_platform::encode::encoders_available(&bin, &["h264_amf"]).is_empty() {
+            return;
+        }
+        let _lock = GPU_DEVICE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(dev) = e.shared_device() else { return };
+        let mut d = data("{}");
+        crate::encoder_props::defaults("h264_texture_amf", &NvCaps::default(), &mut d);
+        let (codec, options) = video_encoder("h264_texture_amf", &d, (60, 1)).unwrap();
+        let file = std::env::temp_dir().join("obs-rs-amf-autre-carte.mp4");
+        let spec = Spec {
+            url: file.to_string_lossy().into_owned(),
+            format: None,
+            muxer: String::new(),
+            video: Some(VideoSpec {
+                codec,
+                width: 640,
+                height: 360,
+                fps: (60, 1),
+                options,
+                color: ColorSpace::Bt709,
+                full_range: false,
+                pix_fmt: "yuv420p".into(),
+            }),
+            audio: Vec::new(),
+        };
+        obs_platform::encode::set_gpu_device(Some(dev));
+        let wr = Writer::open(&bin, &spec);
+        obs_platform::encode::set_gpu_device(None);
+        let mut wr = wr.expect("AMF ouvert par la relecture");
+        assert!(!wr.gpu_input());
+        let img = vec![16u8; 640 * 360 * 3 / 2];
+        for f in 0..10 {
+            wr.video(&img, 640, 360, f).expect("image");
+        }
+        wr.finish().unwrap();
+        let _ = std::fs::remove_file(&file);
+        eprintln!("AMF sur une autre carte : repli sur la relecture");
+        drop(e);
+    }
+
+    fn entree_gpu_comme_relue(e: Option<obs_video::Engine>, id: &str) {
         use obs_platform::encode::{ColorSpace, Spec, VideoSpec, Writer};
         use obs_scene::Affine2;
         use obs_video::{Blend, Node};
-        let (Some(bin), Some(mut e)) = (crate::encoder_props::obs_bin_dir(), obs_video::Engine::headless()) else {
-            return;
-        };
-        if obs_platform::encode::encoders_available(&bin, &["h264_nvenc"]).is_empty() {
-            eprintln!("NVENC absent : passé");
-            return;
-        }
-        let Some(dev) = e.shared_device() else {
-            eprintln!("pas de partage D3D11 : passé");
+        let (Some(bin), Some(mut e)) = (crate::encoder_props::obs_bin_dir(), e) else {
+            eprintln!("{id} : pas de carte ou pas d'OBS, passé");
             return;
         };
         let _lock = GPU_DEVICE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(dev) = e.shared_device() else {
+            eprintln!("{id} : pas de partage D3D11, passé");
+            return;
+        };
+        let probe = data("{}");
+        let (name, _) = video_encoder(id, &probe, (60, 1)).unwrap();
+        if obs_platform::encode::encoders_available(&bin, &[&name]).is_empty() {
+            eprintln!("{name} absent : passé");
+            return;
+        }
         let (w, h, frames) = (1280u32, 720u32, 90i64);
         let rows = crate::vcam::yuv_rows(ColorSpace::Bt709, false);
         let target = e.create_target(w, h);
@@ -1432,9 +1502,9 @@ pub(crate) mod tests {
         let mut pixels = Vec::new();
         for gpu in [true, false] {
             let mut d = data(r#"{"rate_control": "CQP", "cqp": 18}"#);
-            crate::encoder_props::defaults("obs_nvenc_h264_tex", &NvCaps::default(), &mut d);
-            let (codec, options) = video_encoder("obs_nvenc_h264_tex", &d, (60, 1)).unwrap();
-            let file = dir.join(format!("gpu-{gpu}.mp4"));
+            crate::encoder_props::defaults(id, &NvCaps::default(), &mut d);
+            let (codec, options) = video_encoder(id, &d, (60, 1)).unwrap();
+            let file = dir.join(format!("{id}-gpu-{gpu}.mp4"));
             let spec = Spec {
                 url: file.to_string_lossy().into_owned(),
                 format: None,
@@ -1454,7 +1524,7 @@ pub(crate) mod tests {
             obs_platform::encode::set_gpu_device(gpu.then(|| dev.clone()));
             let mut wr = Writer::open(&bin, &spec).expect("encodeur");
             obs_platform::encode::set_gpu_device(None);
-            assert_eq!(wr.gpu_input(), gpu);
+            assert_eq!(wr.gpu_input(), gpu, "{id}");
             for f in 0..frames {
                 let solid = |x: f32, width: f32, color: [f32; 4]| Node::Solid {
                     xf: Affine2 { tx: x, ..Affine2::IDENTITY },
@@ -1490,15 +1560,16 @@ pub(crate) mod tests {
                 [px[i], px[i + 1], px[i + 2]]
             };
             let (l, r) = (at(300, 360), at(1000, 360));
-            assert!(l[0] > 180 && l[2] < 60, "gpu={gpu} : gauche {l:?}");
-            assert!(r[2] > 180 && r[0] < 60, "gpu={gpu} : droite {r:?}");
+            assert!(l[0] > 180 && l[2] < 60, "{id} gpu={gpu} : gauche {l:?}");
+            assert!(r[2] > 180 && r[0] < 60, "{id} gpu={gpu} : droite {r:?}");
             pixels.push(px);
             let _ = std::fs::remove_file(&file);
         }
         // Même entrée NV12 : mêmes images décodées.
         let diff: u64 = pixels[0].iter().zip(&pixels[1]).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
         let mean = diff as f64 / pixels[0].len() as f64;
-        assert!(mean < 0.5, "écart moyen {mean}");
+        assert!(mean < 0.5, "{id} : écart moyen {mean}");
+        eprintln!("{id} : entrée GPU, écart moyen {mean:.3} avec la relecture");
     }
 
     /// Temps processeur cumulé du programme (ms).

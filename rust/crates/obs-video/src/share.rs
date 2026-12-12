@@ -27,7 +27,8 @@ use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_SHARED_RESOURCE_READ, DXGI_SHARED_RESOURCE_WRITE, IDXGIAdapter, IDXGIFactory4,
     IDXGIResource1,
 };
-use windows::core::{Interface, PCWSTR};
+use windows::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW};
+use windows::core::{Interface, PCWSTR, w};
 
 type Dx12 = wgpu::hal::api::Dx12;
 
@@ -148,6 +149,12 @@ impl Share {
         let queue12 = d3d12_queue(queue).ok_or("file DX12")?;
         // SAFETY : appels COM ; la carte est celle du périphérique de wgpu.
         unsafe {
+            // wgpu charge `d3d12.dll` et la décharge avec son instance : nos
+            // objets Direct3D 12 (et ceux que tiennent encore les encodeurs)
+            // seraient relâchés dans du code déchargé. Elle reste chargée.
+            let mut pinned = HMODULE::default();
+            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, w!("d3d12.dll"), &mut pinned)
+                .map_err(|e| format!("d3d12.dll : {e}"))?;
             let luid = d12.GetAdapterLuid();
             let factory: IDXGIFactory4 = CreateDXGIFactory1().map_err(|e| format!("DXGI : {e}"))?;
             let adapter: IDXGIAdapter = factory.EnumAdapterByLuid(luid).map_err(|e| format!("carte : {e}"))?;

@@ -678,6 +678,10 @@ struct Pass {
 
 /// Le moteur : périphérique, pipelines, textures des sources.
 pub struct Engine {
+    /// Textures partagées avec l'encodeur (`None` : pas encore essayé).
+    /// Premier champ : libéré avant le périphérique de wgpu.
+    #[cfg(windows)]
+    share: Option<Option<share::Share>>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     layout: wgpu::BindGroupLayout,
@@ -701,9 +705,6 @@ pub struct Engine {
     /// Tampons de relecture rendus par [`Engine::read_finish`], repris
     /// par les relectures suivantes de même taille.
     read_pool: std::sync::Mutex<Vec<wgpu::Buffer>>,
-    /// Textures partagées avec l'encodeur (`None` : pas encore essayé).
-    #[cfg(windows)]
-    share: Option<Option<share::Share>>,
 }
 
 impl Engine {
@@ -872,9 +873,16 @@ impl Engine {
 
     /// Périphérique à part (rendu OpenGL de l'interface, tests).
     pub fn headless() -> Option<Self> {
+        Self::headless_on(|_| true)
+    }
+
+    /// Périphérique à part sur la meilleure des cartes que `keep` retient
+    /// (une carte précise, pour les essais d'un encodeur matériel).
+    pub fn headless_on(keep: impl Fn(&wgpu::AdapterInfo) -> bool) -> Option<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
-        let adapters = pollster::block_on(instance.enumerate_adapters(backends));
+        let mut adapters = pollster::block_on(instance.enumerate_adapters(backends));
+        adapters.retain(|a| keep(&a.get_info()));
         let adapter = Self::pick_adapter(&adapters, None)?;
         let desc = wgpu::DeviceDescriptor { required_features: Self::wanted_features(&adapter), ..Default::default() };
         let (device, queue) = pollster::block_on(adapter.request_device(&desc)).ok()?;
